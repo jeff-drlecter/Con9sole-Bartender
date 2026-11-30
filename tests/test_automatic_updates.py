@@ -37,6 +37,33 @@ def notice():
 
 
 class FeedTests(unittest.TestCase):
+    def test_hmt_mixed_index_only_queues_one_new_official_update_after_restart(self):
+        site = "https://www.wherewindsmeetgame.com"
+        paths = ("/hmt/news/official/1126update.html", "/hmt/news/official/1127patchnotes.html",
+                 "/hmt/news/official/Banreport1127.html", "/global/news/official/1127patchnotes.html")
+        rows = []
+        for path in paths:
+            day = "26" if "1126" in path else "27"
+            rows.append(f'<a href="{site}{path}" title="測試公告"><p class="news_text">修復測試項目。</p>'
+                        f'<p class="date_day">11.{day}</p><p class="date_year">2026</p></a>')
+        notices = hmt_notices(('<ul class="news_list">' + ''.join(rows) + '</ul>').encode())
+        self.assertEqual([notice.url for notice in notices], [site + path for path in paths[:2]])
+        old, new = notices
+        with TemporaryDirectory() as tmp:
+            db = Path(tmp) / "updates.db"
+            for start in (old.published, new.published + 1):
+                store = AutomaticReceipts(db, start)
+                for notice in notices:
+                    store.observe(notice, now=new.published)
+            job = store.next(new.published + 601)
+            self.assertIsNotNone(job)
+            key, notice, parent, aliases = job
+            self.assertEqual(notice.url, new.url)
+            self.assertIn(new.url, aliases)
+            self.assertTrue(store.claim_send(key, parent))
+            store.finish(key, "sent", from_stage="posting", message=123)
+            self.assertIsNone(store.next(new.published + 7200))
+
     def test_nine_destinations_and_game_and_publisher_scope(self):
         self.assertEqual(set(APPS) | {HMT}, set(OFFICIAL_UPDATE_CHANNELS.values()))
         for game in APPS:

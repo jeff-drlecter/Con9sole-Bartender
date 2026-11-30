@@ -122,7 +122,7 @@ def source(game, url):
             version = "1.042.00.03" if match[1] == "668380665149915562" else ""
             return Source("wilds:article:" + match[1], version)
     if game == "wwmhmt":
-        match = re.fullmatch(r"https://www\.wherewindsmeetgame\.com/hmt/news/official/([0-9]{4})update\.html", url)
+        match = re.fullmatch(r"https://www\.wherewindsmeetgame\.com/hmt/news/official/([0-9]{4})(?:update|patchnotes)\.html", url)
         if match:
             return Source(url, month_day=match[1])
     if game == "nba27" and url == NBA_PAGE:

@@ -115,6 +115,21 @@ class ReviewedGamesTests(IsolatedAsyncioTestCase):
         with self.assertRaises(ReviewError):
             replace(draft("wwmhmt"), gloss="另一句引文").check_translation()
 
+    def test_hmt_patchnotes_review_keeps_the_source_and_checks_the_date_and_region(self):
+        url = "https://www.wherewindsmeetgame.com/hmt/news/official/1127patchnotes.html"
+
+        def review(link, day):
+            return Release.from_input(day, link, NATIVE, "修復一覽", game="wwmhmt", headline="版本調整與修復公告")
+
+        sample = review(url, "2026-11-27")
+        sample.check_translation()
+        self.assertEqual(sample.recap, NATIVE)
+        self.assertIn(url, sample.owner_keys)
+        for link, day in ((url, "2026-11-26"), (url.replace("1127patchnotes", "Banreport1127"), "2026-11-27"),
+                          (url.replace("/hmt/", "/global/"), "2026-11-27")):
+            with self.subTest(link=link, day=day), self.assertRaises(ReviewError):
+                review(link, day)
+
     async def relay(self, ui, text):
         series = GTATranslation(ui.bot, TranslationQueue(self.store.path), None, "", "")
         await series.on_message(SimpleNamespace(id=501, guild=ui.guild, channel=ui.room,
