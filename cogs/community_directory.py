@@ -10,6 +10,7 @@ from discord.ext import commands
 import config
 from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
 from core.storage_paths import DATA_DIR
+from core.card_navigation import MainMenuButton
 from features.community_directory import Directory, DirectoryError, DirectoryUnavailable, STATUSES, public_text
 from features.community_directory_ui import DirectoryForm, DirectoryView
 
@@ -119,6 +120,7 @@ class CommunityDirectory(commands.Cog):
 
     async def saved_reply(self, interaction, key, content):
         view = DirectoryView(self, interaction.user.id)
+        view.add_item(MainMenuButton())
         view.button('查看公會卡', partial(view.navigate, render=self.render_card, key=key))
         view.button('返回目錄', partial(view.navigate, render=self.render_directory))
         await self.reply(interaction, content, view=view)
