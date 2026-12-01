@@ -100,7 +100,11 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
     async def test_welcome_only_and_copy_before_press(self):
         view = MemberEntryView(welcome=True)
         self.assertEqual([item.label for item in view.children],
-                         ['選擇遊戲', '開啟主選單', '向 Helper 求助', '我是人類'])
+                         ['選擇遊戲', '開啟主選單', '向 Helper 求助', '邀請朋友', '我是人類'])
+        invite, verify = view.children[-2:]
+        self.assertEqual((invite.row, verify.row), (1, 1))
+        self.assertEqual((invite.style, verify.style), (discord.ButtonStyle.primary, discord.ButtonStyle.success))
+        self.assertNotIn(invite.custom_id, [b.custom_id for b in MemberEntryView().children])
         self.assertEqual(view.children[-1].custom_id, self.old_button.custom_id)
         self.assertTrue(view.is_persistent())
         self.assertNotIn(v.VERIFY_BUTTON, [item.custom_id for item in MemberEntryView().children])

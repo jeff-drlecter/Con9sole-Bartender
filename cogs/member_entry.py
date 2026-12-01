@@ -55,10 +55,17 @@ class MemberEntryView(SafeView):
             self.add_item(button)
 
         if welcome:
+            invite = discord.ui.Button(label='邀請朋友', emoji='🤝', style=discord.ButtonStyle.primary,
+                                       custom_id='entry:invite:v2', row=1)
+            invite.callback = self.invite
+            self.add_item(invite)
             button = discord.ui.Button(label='我是人類', style=discord.ButtonStyle.success,
-                                       custom_id=VERIFY_BUTTON, row=0)
+                                       custom_id=VERIFY_BUTTON, row=1)
             button.callback = self.verify
             self.add_item(button)
+
+    async def invite(self, interaction):
+        await self.open(interaction, 'invite')
 
     async def verify(self, interaction):
         cog = interaction.client.get_cog('MemberEntry')
@@ -76,7 +83,7 @@ class MemberEntryView(SafeView):
             from core.newcomer_routes import show_route
             await show_route(interaction, action)
             return
-        name = {'menu': 'Menu', 'plan': 'SquadPlans', 'language': 'LanguagePreferences'}[action]
+        name = {'menu': 'Menu', 'plan': 'SquadPlans', 'language': 'LanguagePreferences', 'invite': 'Invites'}[action]
         cog = interaction.client.get_cog(name)
         if cog is None:
             await interaction.response.send_message('功能暫時無法使用，請稍後再試或通知 Helper。', ephemeral=True)

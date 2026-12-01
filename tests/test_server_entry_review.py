@@ -127,7 +127,7 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(v.is_persistent() for v in registered))
         self.assertCountEqual([b.custom_id for v in registered for b in v.children],
                               [f'entry:{action}:v2' for action in ('games', 'menu', 'help')]
-                              + ['entry:verify:v1']
+                              + ['entry:invite:v2', 'entry:verify:v1']
                               + [f'entry:{action}:v1' for action in
                                  ('games', 'menu', 'plan', 'language', 'help', 'observe')])
         i = interaction(channel(2, 'bartender使用指南', writable=False))
@@ -141,6 +141,14 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         i.channel.guild=i.guild
         await view.open(i, 'games')
         self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+
+    async def test_welcome_invite_routes_the_clicking_member_to_personal_invites(self):
+        i = interaction(channel(2, 'welcome', writable=False))
+        invites = N(menu_entry=AsyncMock())
+        i.client = N(get_cog={'Invites': invites}.get)
+        button = next(b for b in MemberEntryView(welcome=True).children if b.custom_id == 'entry:invite:v2')
+        await button.callback(i)
+        invites.menu_entry.assert_awaited_once_with(i)
 
     async def test_legacy_entry_buttons_still_dispatch_to_their_original_actions(self):
         view = MemberEntryView(legacy=True)
