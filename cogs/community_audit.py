@@ -378,18 +378,6 @@ class CommunityAudit(commands.Cog):
             target_label=who(entry.guild.get_member(target) or target_obj)
         elif target and kind in {'channel','thread'}:
             target_label=f'**{safe(getattr(target_obj,"name","未快取名稱"),100)}** · <#{target}>'
-        action=ACTIONS.get(entry.action.name,entry.action.name.replace('_',' '))
-        detail=f'**操作者**\n{actor}\n**對象**\n{target_label}\n原因：{safe(entry.reason or "未提供",500)}\n審核編號：`{entry.id}`'
-        # This entry is authoritative only for its own target/action, never guessed onto a message.
-        fields=[('name','名稱'),('permissions','權限'),('topic','主題'),('roles','身份組'),('communication_disabled_until','禁言至'),('mute','靜音'),('deaf','拒聽'),('nsfw','年齡限制')]
-        detail+='\n'+'\n'.join(changes(entry.before,entry.after,fields))
-        extra=getattr(entry,'extra',None)
-        if extra:
-            channel=getattr(extra,'channel',None)
-            if channel: detail+=f'\n頻道：<#{channel.id}>'
-            count=getattr(extra,'count',None)
-            if count is not None: detail+=f'\n涉及數量：{count}'
-        await self.emit('server','官方審核｜'+action,detail,key=f'audit:{entry.id}',subject=actor_user)
         if entry.action == discord.AuditLogAction.member_role_update:
             member = entry.guild.get_member(target) if target else None
             executor = getattr(self.bot, 'user', None)
@@ -404,6 +392,20 @@ class CommunityAudit(commands.Cog):
             await self.emit('member','成員身份組變更',member_detail,subject=member,
                             key=f'member-role-audit:{entry.id}',role_delta=role_delta_key(target, added, removed),
                             audit_time=entry.created_at.timestamp())
+            return
+
+        action=ACTIONS.get(entry.action.name,entry.action.name.replace('_',' '))
+        detail=f'**操作者**\n{actor}\n**對象**\n{target_label}\n原因：{safe(entry.reason or "未提供",500)}\n審核編號：`{entry.id}`'
+        # This entry is authoritative only for its own target/action, never guessed onto a message.
+        fields=[('name','名稱'),('permissions','權限'),('topic','主題'),('roles','身份組'),('communication_disabled_until','禁言至'),('mute','靜音'),('deaf','拒聽'),('nsfw','年齡限制')]
+        detail+='\n'+'\n'.join(changes(entry.before,entry.after,fields))
+        extra=getattr(entry,'extra',None)
+        if extra:
+            channel=getattr(extra,'channel',None)
+            if channel: detail+=f'\n頻道：<#{channel.id}>'
+            count=getattr(extra,'count',None)
+            if count is not None: detail+=f'\n涉及數量：{count}'
+        await self.emit('server','官方審核｜'+action,detail,key=f'audit:{entry.id}',subject=actor_user)
 
     async def menu_entry(self,inter):
         await self.show_status(inter)
