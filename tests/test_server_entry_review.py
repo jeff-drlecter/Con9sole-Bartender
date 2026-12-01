@@ -119,7 +119,7 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
     async def test_public_entry_is_persistent_and_opens_private_personal_menu(self):
         view = MemberEntryView()
         self.assertTrue(view.is_persistent())
-        self.assertEqual([b.label for b in view.children], ['選擇遊戲', '開主選單', '搵 Helper'])
+        self.assertEqual([b.label for b in view.children], ['選擇遊戲', '開啟主選單', '向 Helper 求助'])
         self.assertIn(f'<#{config.RULES_CHANNEL_ID}>', ENTRY_COPY)
         bot = N(add_view=MagicMock())
         await MemberEntry(bot).cog_load()
@@ -127,7 +127,7 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(v.is_persistent() for v in registered))
         self.assertCountEqual([b.custom_id for v in registered for b in v.children],
                               [f'entry:{action}:v2' for action in ('games', 'menu', 'help')]
-                              + ['entry:verify:v1']
+                              + ['entry:invite:v2', 'entry:verify:v1']
                               + [f'entry:{action}:v1' for action in
                                  ('games', 'menu', 'plan', 'language', 'help', 'observe')])
         i = interaction(channel(2, 'bartender使用指南', writable=False))
@@ -141,6 +141,14 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         i.channel.guild=i.guild
         await view.open(i, 'games')
         self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+
+    async def test_welcome_invite_routes_the_clicking_member_to_personal_invites(self):
+        i = interaction(channel(2, 'welcome', writable=False))
+        invites = N(menu_entry=AsyncMock())
+        i.client = N(get_cog={'Invites': invites}.get)
+        button = next(b for b in MemberEntryView(welcome=True).children if b.custom_id == 'entry:invite:v2')
+        await button.callback(i)
+        invites.menu_entry.assert_awaited_once_with(i)
 
     async def test_legacy_entry_buttons_still_dispatch_to_their_original_actions(self):
         view = MemberEntryView(legacy=True)
@@ -168,10 +176,14 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         localized, _ = localize_menu(member, build_quick_bar_embed(member))
         self.assertNotIn('嘢', localized.description)
         neutral = welcome_message(member, '<#1>', '<@99>')
-        member.roles = [N(name=ROLE_NAMES['hk'], managed=False, permissions=discord.Permissions.none())]
-        self.assertEqual(welcome_message(member, '<#1>', '<@99>'), neutral)
+        for locales in (['hk'], ['tw'], ['hk', 'tw']):
+            with self.subTest(locales=locales):
+                member.roles = [N(name=ROLE_NAMES[locale], managed=False, permissions=discord.Permissions.none())
+                                for locale in locales]
+                self.assertEqual(welcome_message(member, '<#1>', '<@99>'), neutral)
+        self.assertNotRegex(neutral, '[喺嘅撳搵揀]')
         self.assertIn('<#1>', neutral)
-        self.assertIn('搵 Helper', neutral)
+        self.assertIn('向 Helper 求助', neutral)
 
 
 class CredentialTests(unittest.TestCase):

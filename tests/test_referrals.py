@@ -130,7 +130,13 @@ class ReferralUI(unittest.IsolatedAsyncioTestCase):
             def interaction():
                 return SimpleNamespace(guild_id=config.GUILD_ID,guild=guild,user=SimpleNamespace(id=10,bot=False),
                     response=SimpleNamespace(defer=AsyncMock()),followup=SimpleNamespace(send=AsyncMock()))
-            await asyncio.gather(cog.menu_entry(interaction()),cog.menu_entry(interaction()))
+            first, repeat = interaction(), interaction()
+            await asyncio.gather(cog.menu_entry(first), cog.menu_entry(repeat))
+            for inter in (first, repeat):
+                reply = inter.followup.send.await_args
+                self.assertIn('你的專屬邀請連結', reply.args[0])
+                self.assertIn('https://discord.gg/new-code', reply.args[0])
+                self.assertTrue(reply.kwargs['ephemeral'])
             channel.create_invite.assert_awaited_once()
             self.assertEqual(store.link(config.GUILD_ID,10),'new-code')
             self.assertEqual(cog.snapshots[config.GUILD_ID]['new-code'],0)

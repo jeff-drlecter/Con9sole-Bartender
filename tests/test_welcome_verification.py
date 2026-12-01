@@ -100,12 +100,16 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
     async def test_welcome_only_and_copy_before_press(self):
         view = MemberEntryView(welcome=True)
         self.assertEqual([item.label for item in view.children],
-                         ['選擇遊戲', '開主選單', '搵 Helper', '我是人類'])
+                         ['選擇遊戲', '開啟主選單', '向 Helper 求助', '邀請朋友', '我是人類'])
+        invite, verify = view.children[-2:]
+        self.assertEqual((invite.row, verify.row), (1, 1))
+        self.assertEqual((invite.style, verify.style), (discord.ButtonStyle.primary, discord.ButtonStyle.success))
+        self.assertNotIn(invite.custom_id, [b.custom_id for b in MemberEntryView().children])
         self.assertEqual(view.children[-1].custom_id, self.old_button.custom_id)
         self.assertTrue(view.is_persistent())
         self.assertNotIn(v.VERIFY_BUTTON, [item.custom_id for item in MemberEntryView().children])
         copy = welcome_message(N(mention='<@22>', guild=N(name='x')), '<#7>', '')
-        for word in ('<#7>', '打招呼', '搵隊友', '我是人類', '任何人嘅歡迎訊息', '解鎖完整會員功能', '搵 Helper'):
+        for word in ('<#7>', '打招呼', '找隊友', '我是人類', '任何一張歡迎卡', '解鎖完整會員功能', '向 Helper 求助'):
             self.assertIn(word, copy)
         guild = await self.get_guild(GUILD)
         ch = await guild.fetch_channel(WELCOME)
