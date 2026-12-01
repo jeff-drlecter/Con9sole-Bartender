@@ -75,7 +75,8 @@ class ReadableTests(unittest.IsolatedAsyncioTestCase):
                  before=NS(permissions=discord.Permissions.none()),after=NS(permissions=discord.Permissions(view_audit_log=True)))
         await cog.on_audit_log_entry_create(entry)
         args=cog.emit.await_args.args
-        self.assertEqual(args[1],'官方審核｜修改身份組')
+        cog.emit.assert_awaited_once()
+        self.assertEqual(args[:2],('server','官方審核｜修改身份組'))
         self.assertIn('家用夠のAdmin',args[2])
         self.assertIn('Helpers',args[2]); self.assertIn('<@&123>',args[2])
         self.assertIn('允許：查看審核紀錄',args[2])
