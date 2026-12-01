@@ -8,7 +8,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = {
-    "members": ("test_staff_boundaries", "test_role_authorization", "test_private_notification_center"),
+    "members": ("test_staff_boundaries", "test_role_authorization", "test_private_notification_center",
+                "test_welcome_verification", "test_staff_welcome_service", "test_staff_welcome_ui"),
     "assembly": ("test_plan_assembly_state", "test_plan_assembly_delivery", "test_plan_assembly_ui",
                  "test_unified_squad_flow", "test_plan_response_deadline"),
     "plans": ("test_plan_services", "test_plan_delivery", "test_squad_plans", "test_squad_interest",

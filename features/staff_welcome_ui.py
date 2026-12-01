@@ -35,7 +35,7 @@ async def preview(interaction: discord.Interaction, message: discord.Message):
         view = ConfirmVerification(interaction.user.id, message.id, target.id)
     except CheckFailed as error:
         content, view = str(error), None
-    except (discord.DiscordException, OSError, sqlite3.Error):
+    except (discord.DiscordException, OSError, sqlite3.Error, ValueError, KeyError, TypeError):
         log.exception('Could not preview staff Welcome verification')
         content, view = UNAVAILABLE, None
     await interaction.edit_original_response(content=content, view=view, allowed_mentions=NONE)
@@ -65,7 +65,7 @@ class ConfirmVerification(SafeView):
             content = f'已為成員 `{target.id}` 派發 Verified。'
         except CheckFailed as error:
             content = str(error)
-        except (discord.DiscordException, OSError, sqlite3.Error):
+        except (discord.DiscordException, OSError, sqlite3.Error, ValueError, KeyError, TypeError):
             log.exception('Could not confirm staff Welcome verification')
             content = UNAVAILABLE
         await interaction.edit_original_response(content=content, view=None, allowed_mentions=NONE)

@@ -66,6 +66,7 @@ class StaffWelcomeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(str(NEW), preview['content'])
         self.assertFalse(v.STATS_DB.exists())
         confirmation = self.click(STAFF)
+        confirmation.message = base.N(id=2468)  # Private prompt has its own message ID.
         await preview['view'].confirm.callback(confirmation)
         self.assertEqual(self.add.await_args.args, (GUILD, NEW, VERIFIED))
         self.assertEqual(parse_role_audit_reason(self.add.await_args.kwargs['reason']),
