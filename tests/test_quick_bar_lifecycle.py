@@ -77,12 +77,20 @@ async def run():
         directory_before = directory
         await bot.reload_extension("cogs.community_directory")
         directory = bot.tree.get_command("community", guild=discord.Object(config.GUILD_ID))
+        checkin_before = bot.get_cog("DailyCheckin")
+        await bot.reload_extension("cogs.daily_checkin")
+        checkin = bot.get_cog("DailyCheckin")
+        checkin_command = bot.tree.get_command("簽到", guild=guild)
         print(json.dumps({"extensions": len(bot.extensions), "missing": missing,\n            "community_commands": sorted(c.name for c in directory.commands),
             "revoke_verified": bot.tree.get_command("撤回會員驗證", guild=discord.Object(config.GUILD_ID)) is not None,
             "chinese_directory": bot.tree.get_command("公會", guild=discord.Object(config.GUILD_ID)) is not None,
             "community_reloaded": directory is not directory_before,
             "community_global": bot.tree.get_command("community") is not None,
             "plans_loaded": bot.get_cog("SquadPlans") is not None,
+            "daily_checkin_loaded": "cogs.daily_checkin" in bot.extensions and checkin is not None,
+            "daily_checkin_reloaded": checkin_before is not None and checkin is not checkin_before,
+            "daily_checkin_registered": checkin_command is not None and checkin_command.binding is checkin,
+            "daily_checkin_global": bot.tree.get_command("簽到") is not None,
             "sweeper_restarted": before is not None and after is not None and before is not after,
             "maintenance_restarted": maintenance_before is not maintenance_after and maintenance_before.cancelling() > 0,
             "command_count": len(bot.tree.get_commands(guild=guild, type=discord.AppCommandType.chat_input)) }))
@@ -127,12 +135,16 @@ asyncio.run(run())
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout.strip().splitlines()[-1])
-        self.assertEqual(report["extensions"], 38, result.stderr)
+        self.assertEqual(report["extensions"], 39, result.stderr)
         self.assertEqual(report["missing"], [])
         self.assertTrue(report["plans_loaded"])
         self.assertTrue(report["sweeper_restarted"])
         self.assertTrue(report["maintenance_restarted"])
-        self.assertEqual(report["command_count"], 68)
+        self.assertEqual(report["command_count"], 69)
+        self.assertTrue(report["daily_checkin_loaded"])
+        self.assertTrue(report["daily_checkin_reloaded"])
+        self.assertTrue(report["daily_checkin_registered"])
+        self.assertFalse(report["daily_checkin_global"])
         self.assertTrue(report["revoke_verified"])
 
         self.assertEqual(report["community_commands"], ["archive", "create", "edit", "list", "restore", "show"])
