@@ -17,10 +17,10 @@ def welcome_message(member, rules_mention: str, bot_mention: str) -> str:
     """Explain what the newcomer can already do and what the button grants."""
     return "\n".join((
         f"🎉 歡迎 {member.mention} 加入 **{member.guild.name}**！",
-        f"📜 喺 Discord 確認 {rules_mention} 嘅入群守則後，就可以同大家打招呼、搵隊友。",
-        "你可以喺任何人嘅歡迎訊息撳「我是人類」，為自己領取 Verified 身份，解鎖完整會員功能。",
-        "如果按鈕沒有回應，請等約 10 秒再試一次。仍然無法驗證的話，可以在本頻道找 Helper 幫忙。",
-        "想揀遊戲或開主選單，可以用下面嘅按鈕。有問題就按「搵 Helper」。",
+        f"📜 在 Discord 確認 {rules_mention} 的入群守則後，就可以和大家打招呼、找隊友。",
+        "按下任何一張歡迎卡上的「我是人類」，就能為自己取得 Verified 身分組，解鎖完整會員功能。",
+        "如果按鈕沒有回應，請等約 10 秒再試一次。如果仍無法驗證，可以在本頻道找 Helper 幫忙。",
+        "下方也可以選擇遊戲、開啟主選單，或按「向 Helper 求助」。",
     ))
 
 

@@ -15,9 +15,9 @@ from features.welcome_verification import APPROVED_ROLE_ID, VERIFY_BUTTON, Welco
 
 ENTRY_COPY = (
     f'🎮 **歡迎加入社群**\n請先閱讀 <#{config.RULES_CHANNEL_ID}>，再選擇想玩的遊戲。\n'
-    '想找隊友或調整設定，可開主選單。有問題可按「搵 Helper」查看求助方式。'
+    '想找隊友或調整設定，可開啟主選單。有問題可按「向 Helper 求助」查看求助方式。'
 )
-ENTRY_BUTTONS = (('games', '選擇遊戲'), ('menu', '開主選單'), ('help', '搵 Helper'))
+ENTRY_BUTTONS = (('games', '選擇遊戲'), ('menu', '開啟主選單'), ('help', '向 Helper 求助'))
 LEGACY_BUTTONS = (
     ('games', '🎮 選擇遊戲'), ('menu', '🍸 開啟功能'), ('plan', '📅 約一局'),
     ('language', '🌐 語言設定'), ('help', '求助／建議'), ('observe', '先觀望'),
