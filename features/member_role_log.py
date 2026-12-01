@@ -54,8 +54,11 @@ def attribution(entry, bot_id, actor, actor_id, target_id, added, removed):
         if source.operation.startswith('verification_') and changed[0].id != config.VERIFIED_ROLE_ID:
             return unknown
         label = {'self': '會員自助', 'helper': 'Helper 經 Bot', 'admin': '管理員經 Bot'}[source.actor_kind]
+        action = _ACTION_LABELS[source.operation]
+        if source.operation == 'verification_grant' and source.actor_kind != 'self':
+            action = '代新人驗證'
         member = entry.guild.get_member(source.actor_id)
-        return f'{label}（{_ACTION_LABELS[source.operation]}）', who(member) if member else user_identity(source.actor_id)
+        return f'{label}（{action}）', who(member) if member else user_identity(source.actor_id)
     if getattr(actor, 'bot', None) is True:
         return '其他 Bot 執行', '未有可核實的發起人紀錄'
     if getattr(actor, 'bot', None) is not False:

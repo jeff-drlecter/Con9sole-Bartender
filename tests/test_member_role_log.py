@@ -52,6 +52,8 @@ class MemberRoleLogTests(unittest.IsolatedAsyncioTestCase):
     async def test_welcome_self_and_staff_actions_name_the_initiator_and_bot(self):
         for key, (actor, kind, op, label) in enumerate([
             (self.target, 'self', 'verification_grant', '會員自助（我是人類）'),
+            (self.staff, 'helper', 'verification_grant', 'Helper 經 Bot（代新人驗證）'),
+            (self.staff, 'admin', 'verification_grant', '管理員經 Bot（代新人驗證）'),
             (self.staff, 'helper', 'verification_revoke', 'Helper 經 Bot'),
             (self.staff, 'admin', 'role_grant', '管理員經 Bot'),
         ], 1):
