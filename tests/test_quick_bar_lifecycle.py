@@ -85,7 +85,7 @@ async def run():
             "plans_loaded": bot.get_cog("SquadPlans") is not None,
             "sweeper_restarted": before is not None and after is not None and before is not after,
             "maintenance_restarted": maintenance_before is not maintenance_after and maintenance_before.cancelling() > 0,
-            "command_count": len(bot.tree.get_commands(guild=discord.Object(626378673523785731))) }))
+            "command_count": len(bot.tree.get_commands(guild=guild, type=discord.AppCommandType.chat_input)) }))
         for name in list(bot.extensions):
             await bot.unload_extension(name)
 asyncio.run(run())
