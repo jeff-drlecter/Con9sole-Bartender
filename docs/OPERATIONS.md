@@ -39,6 +39,8 @@ The first boot syncs the empty global registry and the configured guild's comman
 
 Admin `/reload` always syncs the guild. If Discord's command list was changed externally, the volume was restored, or a release predating these receipts ran in between, set `FORCE_COMMAND_SYNC=1` for one startup to reconcile both scopes, then clear it. A receipt that cannot be removed blocks the overwrite for that scope; restore write access before retrying. The bot can still connect to the gateway.
 
+After syncing the Welcome verification message command, grant the configured Helper role access to that single command in Discord Integrations. [Setup and acceptance](WELCOME_VERIFICATION.md)
+
 ## Rollback decision
 
 Rollback when a new release repeatedly crashes, cannot log in to Discord, loses a core command, or produces data-write errors. Do not roll back merely for a cosmetic issue that can be fixed forward safely.

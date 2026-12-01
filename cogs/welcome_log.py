@@ -4,9 +4,11 @@ import logging
 from typing import Union
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 import config
+from features import staff_welcome_ui
 
 log = logging.getLogger("con9sole-bartender.welcome")
 
@@ -49,6 +51,18 @@ async def mention_or_id(
 class WelcomeLog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self.verify_newcomer = app_commands.ContextMenu(
+            name=staff_welcome_ui.COMMAND, callback=staff_welcome_ui.preview,
+        )
+        # Helpers receive access via the guild's override for this command.
+        self.verify_newcomer.default_permissions = discord.Permissions(manage_guild=True)
+
+    async def cog_load(self):
+        self.bot.tree.add_command(self.verify_newcomer, guild=discord.Object(id=config.GUILD_ID))
+
+    async def cog_unload(self):
+        self.bot.tree.remove_command(self.verify_newcomer.name, guild=discord.Object(id=config.GUILD_ID),
+                                     type=self.verify_newcomer.type)
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):
