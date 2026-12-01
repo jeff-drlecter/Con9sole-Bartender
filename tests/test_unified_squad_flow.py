@@ -59,6 +59,8 @@ async def main():
         with patch('cogs.squad_cards.run_stats',new=AsyncMock(return_value=None)), patch('cogs.squad_cards.interest_topic',return_value=None):
             await SquadCards.render(cog,voice,session)
             assert '前往原卡' in old.edit.await_args.kwargs['content']
+            assert [b.custom_id for b in old.edit.await_args.kwargs['view'].children] == ['entry:menu:v2']
+            assert old.edit.await_args.kwargs['allowed_mentions'].to_dict() == {'parse':[]}
             assert session['message']==99
             destination.send.assert_not_awaited()
 
