@@ -68,7 +68,7 @@ class AssemblyDeliveryTests(unittest.IsolatedAsyncioTestCase):
         return self.messages[mid]
 
     async def send(self, content, **kw):
-        kind = 'due' if kw['view'] is not None else 'nudge'
+        kind = 'nudge' if content.startswith('有隊友提醒') else 'due'
         persisted = PlanBook(self.book.path).get(self.key)['assembly'][kind]
         self.assertEqual(persisted['state'], 'sending')
         mid = 300 + len(self.messages)
@@ -212,7 +212,8 @@ class AssemblyDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.mentions(), [1])
         self.assertNotIn('<@2>', self.channel.send.await_args.args[0])
         self.assertIn(2, [c.args[0] for c in self.guild.fetch_member.await_args_list])
-        self.assertIsNone(self.channel.send.await_args.kwargs['view'])
+        self.assertEqual([b.custom_id for b in self.channel.send.await_args.kwargs['view'].children],
+                         ['entry:menu:v2'])
         self.assertEqual(self.p()['assembly']['nudge']['state'], 'sent')
         self.assertNotEqual(*(c.kwargs['nonce'] for c in self.channel.send.await_args_list))
         await self.tick()
@@ -268,7 +269,8 @@ class AssemblyDeliveryTests(unittest.IsolatedAsyncioTestCase):
         await self.tick()
         self.assertEqual(self.p()['assembly']['retired'], [])
         self.assertEqual(self.messages[mid].content, assembly.CLOSED_TEXT)
-        self.assertEqual(self.messages[mid].components, [])
+        self.assertEqual([c.to_dict() for c in self.messages[mid].components],
+                         assembly.MainMenuView().to_components())
         self.guild.fetch_channel.reset_mock()
         self.delivery = assembly.AssemblyDelivery(self.cog)
         await self.tick()
@@ -282,7 +284,8 @@ class AssemblyDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.book.availability(self.key, 'card_deleted')
         await self.delivery.refresh(self.p())
         self.assertEqual(self.messages[mid].content, assembly.CLOSED_TEXT)
-        self.assertEqual(self.messages[mid].components, [])
+        self.assertEqual([c.to_dict() for c in self.messages[mid].components],
+                         assembly.MainMenuView().to_components())
 
     async def test_wrong_author_guild_channel_or_id_never_edits(self):
         self.due()

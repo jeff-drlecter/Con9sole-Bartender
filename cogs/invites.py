@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 import config
+from core.card_navigation import MainMenuButton
 from core.permissions import is_server_admin, is_verified_member
 from features.referrals import Referrals, source_invites, INVITE_XP, match_batch, month_start
 
@@ -17,6 +18,7 @@ class InviteView(discord.ui.View):
     def __init__(self,cog):
         super().__init__(timeout=None)
         self.cog=cog
+        self.add_item(MainMenuButton())
 
     @discord.ui.button(label='邀請朋友',emoji='🔗',style=discord.ButtonStyle.primary,custom_id='referrals:invite')
     async def invite(self,inter,button):await self.cog.menu_entry(inter)
@@ -32,6 +34,7 @@ class BoardView(discord.ui.View):
     def __init__(self,cog):
         super().__init__(timeout=180)
         self.cog=cog
+        self.add_item(MainMenuButton())
     @discord.ui.button(label='本月')
     async def month(self,inter,button):await self.cog.show_board(inter,True)
     @discord.ui.button(label='累計')
@@ -42,6 +45,7 @@ class AdminInviteView(discord.ui.View):
     def __init__(self,cog):
         super().__init__(timeout=None)
         self.cog=cog
+        self.add_item(MainMenuButton())
     @discord.ui.button(label='平台邀請連結',emoji='🔗',custom_id='referrals:platforms')
     async def platforms(self,inter,button):await self.cog.platform_entry(inter)
 

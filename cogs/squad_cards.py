@@ -20,6 +20,7 @@ from core.permissions import is_admin_or_helper, is_server_admin
 from core.action_guard import shared_async_lock
 from core.storage_paths import DATA_DIR
 from core.ui import SafeView
+from core.card_navigation import MainMenuButton, MainMenuView
 from features import squad_interest, squad_participants, voice_invites, voice_invite_trial as invite_trial
 from features.menu_stats import run_stats
 
@@ -284,7 +285,7 @@ def add_interest_fields(embed, roster, preferences):
 
 
 class FootprintView(SafeView):
-    def __init__(self, cog, value, *, ended=True):
+    def __init__(self, cog, value, *, ended=True, legacy_menu=False):
         super().__init__(timeout=None)
         self.cog = cog
         self.guild_id = value['guild_id'] if value else config.GUILD_ID
@@ -292,11 +293,12 @@ class FootprintView(SafeView):
             self.lock = cog.lock if cog is not None else asyncio.Lock()
             self.topic = dict(value, label=value['label'].split(' · ', 1)[0])
             self.add_topic_buttons(value, ended=ended)
-        if ended:
-            menu_id = f"squad-main-menu:{value['id']}" if value else "squad-main-menu"
-            button = discord.ui.Button(label='開主選單', emoji='🍸', custom_id=menu_id, row=0)
-            button.callback = self.open_menu
-            self.add_item(button)
+        button = MainMenuButton(row=0)
+        if legacy_menu:
+            # Dispatch old footprint buttons after restart without rendering a
+            # second menu button on new cards or requiring the old game/room.
+            button.custom_id = f"squad-main-menu:{value['id']}" if value else "squad-main-menu"
+        self.add_item(button)
 
     def add_topic_buttons(self, value, *, ended):
         for kind, label, prefix in (("once", "🙋 下次通知我", "squad-interest"),
@@ -319,15 +321,6 @@ class FootprintView(SafeView):
                                        custom_id=f"squad-next-plan:{value['id']}", row=1)
             button.callback = self.create_next
             self.add_item(button)
-
-    async def open_menu(self, interaction):
-        if not await self.permitted(interaction):
-            return
-        menu = interaction.client.get_cog('Menu')
-        if menu is None:
-            await interaction.response.send_message('主選單暫時無法開啟，請稍後再試。', ephemeral=True)
-            return
-        await menu.open_main_menu(interaction)
 
     async def show_participants(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -491,9 +484,9 @@ class SquadCards(commands.Cog):
         for key, session in self.state["sessions"].items():
             if session.get("message") and not session.get('plan_id'):
                 bot.add_view(CardView(self, key, session), message_id=session["message"])
-        bot.add_view(FootprintView(self, None))  # Also dispatch footprints without a game after restart.
+        bot.add_view(FootprintView(self, None, legacy_menu=True))  # Historical topicless footprints.
         for value in squad_interest.topics():
-            bot.add_view(FootprintView(self, value))
+            bot.add_view(FootprintView(self, value, legacy_menu=True))
         self.tick.start()
 
     def save(self):
@@ -837,7 +830,7 @@ class SquadCards(commands.Cog):
                     if old.author.id != self.bot.user.id:
                         raise RuntimeError('Linked squad card author mismatch')
                     url = f"https://discord.com/channels/{plan['guild']}/{plan['channel']}/{plan['message']}"
-                    await checked(old.edit(content=f'本局已連接約局 · [前往原卡]({url})', embed=None, view=None,
+                    await checked(old.edit(content=f'本局已連接約局 · [前往原卡]({url})', embed=None, view=MainMenuView(),
                                    allowed_mentions=discord.AllowedMentions.none()))
                     await checked(run_stats(squad_interest.forget_card, old.id))
                 except discord.NotFound:
@@ -1027,11 +1020,11 @@ class SquadCards(commands.Cog):
         """Journal the separate closing post before sending; never replay uncertainty."""
         async with shared_async_lock('squad-footprint', config.GUILD_ID, session['id']):
             await original.edit(content='本局已結束 · 正在整理足跡', embed=None,
-                                view=None, allowed_mentions=discord.AllowedMentions.none())
+                                view=MainMenuView(), allowed_mentions=discord.AllowedMentions.none())
             # Legacy footprint eligibility is presentation only, not proof of concurrent play.
             qualified = len(session['participants']) >= 2 and session['ended'] - session['started'] >= 60
             if not qualified:
-                await original.edit(content='本局已結束', embed=None, view=None,
+                await original.edit(content='本局已結束', embed=None, view=MainMenuView(),
                                     allowed_mentions=discord.AllowedMentions.none())
                 await run_stats(squad_interest.forget_card, original.id)
                 session['dirty'] = False
@@ -1057,7 +1050,7 @@ class SquadCards(commands.Cog):
             self.save()
             url = f'https://discord.com/channels/{config.GUILD_ID}/{destination.id}/{footprint_id}'
             await original.edit(content=f'本局已結束 · [查看足跡]({url})', embed=None,
-                                view=None, allowed_mentions=discord.AllowedMentions.none())
+                                view=MainMenuView(), allowed_mentions=discord.AllowedMentions.none())
             await run_stats(squad_interest.forget_card, original.id)
             if value:
                 await run_stats(squad_interest.track_card, value['id'], destination.id, footprint_id, '')
@@ -1095,7 +1088,7 @@ class SquadCards(commands.Cog):
                     continue
                 if callable(ready) and not ready():return
                 await message.edit(content=f'本局已結束 · [查看足跡]({url})',
-                    view=None,allowed_mentions=discord.AllowedMentions.none())
+                    view=MainMenuView(),allowed_mentions=discord.AllowedMentions.none())
                 await run_stats(squad_interest.forget_card,message.id)
                 await run_stats(squad_interest.notice_closed,row)
             except discord.NotFound:
@@ -1248,7 +1241,7 @@ class SquadCards(commands.Cog):
                     try:
                         message=await destination.send(
                             f"{mentions}｜🎮 **{label}** 開局了！[查看召人卡]({url})",
-                            suppress_embeds=True,
+                            suppress_embeds=True, view=MainMenuView(),
                             allowed_mentions=discord.AllowedMentions(
                                 users=[discord.Object(id=uid) for uid in batch], roles=False,
                                 everyone=False, replied_user=False))
@@ -1441,7 +1434,7 @@ class SquadCards(commands.Cog):
                 original = await destination.fetch_message(session['message'])
                 original_url = original.jump_url
                 notice = await destination.send(f'【測試】開局提醒 · [查看召人卡]({original_url})',
-                    suppress_embeds=True, allowed_mentions=discord.AllowedMentions.none())
+                    suppress_embeds=True, view=MainMenuView(), allowed_mentions=discord.AllowedMentions.none())
                 await destination.send('【測試】這則訊息模擬中途聊天，足跡卡應出現在它之後。',
                     allowed_mentions=discord.AllowedMentions.none())
                 session['ended'] = now
@@ -1452,17 +1445,19 @@ class SquadCards(commands.Cog):
                 assert session['footprint'] == footprint_id
                 footprint = await destination.fetch_message(footprint_id)
                 await notice.edit(content=f'【測試】本局已結束 · [查看足跡]({footprint.jump_url})',
-                    view=None, allowed_mentions=discord.AllowedMentions.none())
+                    view=MainMenuView(), allowed_mentions=discord.AllowedMentions.none())
                 original = await destination.fetch_message(original.id)
-                assert not original.embeds and not original.components
+                assert not original.embeds
+                assert [c.custom_id for row in original.components for c in row.children] == ['entry:menu:v2']
                 assert footprint.jump_url in original.content
                 controls = [c.custom_id for row in footprint.components for c in row.children]
                 assert footprint.embeds and len(controls) == 6
-                assert f"squad-main-menu:{session['interest_topic']['id']}" in controls
+                assert 'entry:menu:v2' in controls
                 assert footprint.id > notice.id
-                assert not notice.components and not original.mentions and not footprint.mentions
+                assert [c.custom_id for row in notice.components for c in row.children] == ['entry:menu:v2']
+                assert not original.mentions and not footprint.mentions
                 await interaction.followup.send(
-                    f'測試通過：[查看足跡]({footprint.jump_url})\n舊卡已收起操作；新卡位於聊天之後；重試沒有重發。\n使用模擬參與資料，未測真人進出語音。',
+                    f'測試通過：[查看足跡]({footprint.jump_url})\n舊卡只保留主選單；新卡位於聊天之後；重試沒有重發。\n使用模擬參與資料，未測真人進出語音。',
                     ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             except Exception:
                 log.exception('Squad test incomplete: session=%s', session['id'])
