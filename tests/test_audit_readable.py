@@ -92,6 +92,23 @@ class ReadableTests(unittest.IsolatedAsyncioTestCase):
         for uid in (7, 8):
             self.assertIn(f'名稱未取得\n用戶 ID：`{uid}`',description)
 
+    async def test_uncached_member_role_assignment_keeps_target_and_audit_id_in_member_log(self):
+        guild = NS(id=config.GUILD_ID, _state=NS(), get_member=lambda _: None, get_role=lambda _: None)
+        entry = discord.AuditLogEntry(
+            guild=guild, users={}, integrations={}, app_commands={}, automod_rules={}, webhooks={},
+            data={'id': '99', 'action_type': discord.AuditLogAction.member_role_update.value,
+                  'user_id': None, 'target_id': '8',
+                  'changes': [{'key': '$add', 'new_value': [{'id': '123', 'name': 'Verified'}]}]})
+        cog = CommunityAudit(NS())
+        cog.emit = AsyncMock()
+        await cog.on_audit_log_entry_create(entry)
+        cog.emit.assert_awaited_once()
+        category, title, description = cog.emit.await_args.args
+        self.assertEqual((category, title), ('member', '成員身份組變更'))
+        self.assertIn('**受影響會員**　名稱未取得\n用戶 ID：`8`', description)
+        self.assertIn('Verified', description)
+        self.assertIn('審核編號：`99`', description)
+
     async def test_uncached_edit_snapshots_names_or_records_known_id(self):
         member=NS(id=7,name='player7',display_name='隊長')
         guild=NS(get_channel_or_thread=lambda _:None,get_member=lambda uid:member if uid==7 else None)

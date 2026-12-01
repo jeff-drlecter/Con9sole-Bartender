@@ -362,22 +362,6 @@ class CommunityAudit(commands.Cog):
                 raise
             target_obj=None
         target=getattr(target_obj,'id',None)
-        if entry.action == discord.AuditLogAction.member_role_update:
-            member = entry.guild.get_member(target) if target else None
-            executor = getattr(self.bot, 'user', None)
-            added, removed = role_changes(getattr(entry.before, 'roles', ()), getattr(entry.after, 'roles', ()))
-            source, initiator = attribution(entry, getattr(executor, 'id', None), actor_user, actor_id, target, added, removed)
-            member_detail = '\n'.join([
-                f'**操作來源**　{source}', f'**發起人**　{initiator}', f'**執行帳戶**　{actor}',
-                f'**受影響會員**　{who(member) if member else target_label}', *role_change_lines(added, removed),
-                f'審核編號：`{entry.id}`',
-            ])
-            # The Discord snowflake dates the audit itself, even after delayed delivery.
-            await self.emit('member','成員身份組變更',member_detail,subject=member,
-                            key=f'member-role-audit:{entry.id}',role_delta=role_delta_key(target, added, removed),
-                            audit_time=entry.created_at.timestamp())
-            return
-
         kind=entry.action.target_type
         target_label=f'ID `{target}`' if target else '未提供'
         # discord.py 2.7 classifies soundboard actions as user targets.
@@ -394,6 +378,22 @@ class CommunityAudit(commands.Cog):
             target_label=who(entry.guild.get_member(target) or target_obj)
         elif target and kind in {'channel','thread'}:
             target_label=f'**{safe(getattr(target_obj,"name","未快取名稱"),100)}** · <#{target}>'
+        if entry.action == discord.AuditLogAction.member_role_update:
+            member = entry.guild.get_member(target) if target else None
+            executor = getattr(self.bot, 'user', None)
+            added, removed = role_changes(getattr(entry.before, 'roles', ()), getattr(entry.after, 'roles', ()))
+            source, initiator = attribution(entry, getattr(executor, 'id', None), actor_user, actor_id, target, added, removed)
+            member_detail = '\n'.join([
+                f'**操作來源**　{source}', f'**發起人**　{initiator}', f'**執行帳戶**　{actor}',
+                f'**受影響會員**　{who(member) if member else target_label}', *role_change_lines(added, removed),
+                f'審核編號：`{entry.id}`',
+            ])
+            # The Discord snowflake dates the audit itself, even after delayed delivery.
+            await self.emit('member','成員身份組變更',member_detail,subject=member,
+                            key=f'member-role-audit:{entry.id}',role_delta=role_delta_key(target, added, removed),
+                            audit_time=entry.created_at.timestamp())
+            return
+
         action=ACTIONS.get(entry.action.name,entry.action.name.replace('_',' '))
         detail=f'**操作者**\n{actor}\n**對象**\n{target_label}\n原因：{safe(entry.reason or "未提供",500)}\n審核編號：`{entry.id}`'
         # This entry is authoritative only for its own target/action, never guessed onto a message.
