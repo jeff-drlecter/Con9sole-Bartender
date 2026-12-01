@@ -322,10 +322,6 @@ class FootprintView(SafeView):
             button.callback = self.create_next
             self.add_item(button)
 
-    async def open_menu(self, interaction):
-        # Historical callbacks have the same viewer-only menu boundary.
-        await MainMenuButton().callback(interaction)
-
     async def show_participants(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
         pages = ParticipantPages(interaction)

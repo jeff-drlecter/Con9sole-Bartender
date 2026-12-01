@@ -85,7 +85,8 @@ async def run():
             "plans_loaded": bot.get_cog("SquadPlans") is not None,
             "sweeper_restarted": before is not None and after is not None and before is not after,
             "maintenance_restarted": maintenance_before is not maintenance_after and maintenance_before.cancelling() > 0,
-            "command_count": len(bot.tree.get_commands(guild=discord.Object(626378673523785731))) }))
+            "message_commands": [cmd.name for cmd in bot.tree.get_commands(guild=guild, type=discord.AppCommandType.message)],
+            "slash_command_count": len(bot.tree.get_commands(guild=guild, type=discord.AppCommandType.chat_input)) }))
         for name in list(bot.extensions):
             await bot.unload_extension(name)
 asyncio.run(run())
@@ -132,7 +133,8 @@ asyncio.run(run())
         self.assertTrue(report["plans_loaded"])
         self.assertTrue(report["sweeper_restarted"])
         self.assertTrue(report["maintenance_restarted"])
-        self.assertEqual(report["command_count"], 68)
+        self.assertEqual(report["slash_command_count"], 68)
+        self.assertEqual(report["message_commands"], ["開主選單"])
         self.assertTrue(report["revoke_verified"])
 
         self.assertEqual(report["community_commands"], ["archive", "create", "edit", "list", "restore", "show"])

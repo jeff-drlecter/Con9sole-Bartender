@@ -294,6 +294,7 @@ class TeamCountView(SafeView):
         self.message: discord.InteractionMessage | None = None
         for count in (1, 2, 3):
             self.add_item(TeamCountButton(count))
+        self.add_item(MainMenuButton(row=1))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id == self.owner_id:
@@ -316,13 +317,13 @@ class TeamCountView(SafeView):
         self, interaction: discord.Interaction, _: discord.ui.Button
     ) -> None:
         self.stop()
-        await interaction.response.edit_message(content="已取消招募。", view=None)
+        await interaction.response.edit_message(content="已取消招募。", view=MainMenuView())
 
     async def finish_prompt(self) -> None:
         self.stop()
         if self.message is not None:
             try:
-                await self.message.edit(content="✅ 招募已開好。", view=None)
+                await self.message.edit(content="✅ 招募已開好。", view=MainMenuView())
             except discord.HTTPException:
                 pass
 
@@ -330,7 +331,7 @@ class TeamCountView(SafeView):
         if self.message is not None:
             try:
                 await self.message.edit(
-                    content="選單已過期，請用 `/menu` 重新開啟。", view=None
+                    content="選單已過期，可從主選單再開。", view=MainMenuView()
                 )
             except discord.HTTPException:
                 pass
