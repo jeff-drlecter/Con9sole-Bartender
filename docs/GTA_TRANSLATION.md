@@ -2,7 +2,7 @@
 
 俱樂部助手以 [Apps Script 內置 LanguageApp](https://developers.google.com/apps-script/reference/language/language-app) 將官方更新譯成繁體中文。使用個人 Google 帳戶的 Apps Script 配額，毋須開通 Cloud Billing。Bot 直接在相同頻道回覆官方原帖，讀者可以從回覆跳回原文。一般長度直接顯示，超過 Discord 單則訊息長度的全文附為 UTF-8 文字檔。譯文靜音送出並停用提及。
 
-FC 及 Apex 的官方 Discord Follow 繼續接收原生訊息，包括 FUT、FC Pro、電競、活動及路線圖。這兩個目的地停用舊 Follow 自動翻譯，已排隊的翻譯及回覆保留在 SQLite，暫停期間不再扣額或送出。可辨識的轉發仍參與人工發布查重。私人 Update Publisher 繼續使用同一翻譯服務和額度，其餘遊戲的 Follow 翻譯照常。若要回復自動翻譯，先核對積存工作，重新啟用可能送出舊回覆。
+在 `AUTOMATIC_OFFICIAL_UPDATES=1` 的共用流程下，九個頻道的新原生官方 Follow 英文公告都可翻譯，包括 FC Pro、電競、活動、Steam Awards 及沒有版本／官方文章網址的英文修正。FC／Apex 的舊獨立 worker 仍停用，工作由共用自動佇列處理，沒有第二條直接發送路徑。私人 Update Publisher 沿用同一服務、額度及文章收據。未啟用共用自動流程時，舊模式的 FC／Apex 暫停設定不變。
 
 ## 啟用範圍
 
@@ -85,10 +85,24 @@ SELECT message_id, stage, attempt FROM posts WHERE stage IN ('posting', 'failed'
 
 ## 九個頻道自動整理
 
-正式設定 `AUTOMATIC_OFFICIAL_UPDATES=1` 時，現有助手接手新更新的來源檢查、翻譯及靜音發布。每小時檢查八款遊戲的 Steam 發行商公告（只收指定 App 的官方 feed），燕雲則檢查港澳台官網。各站未同步至這些來源的更新，亦可從頻道收到的可辨識 Discord Follow 進入。這不涵蓋只登在其他網站、其他地區或只有圖片且無可辨識文字的消息。人工 Update Publisher 可繼續使用，共用送達收據。
+正式設定 `AUTOMATIC_OFFICIAL_UPDATES=1` 時，現有助手接手網站檢查及九個頻道新原生官方 Follow 的處理。網站路徑每小時檢查八款遊戲的 Steam 發行商更新公告，以及燕雲港澳台官網；既有網站來源範圍及每來源每月 6,000 字元限制不變。Follow 路徑不要求版本號、修正標題或已認可網址：有英文正文的宣傳、活動及修正通知亦會完整送譯，不截成兩句摘要。純網址／媒體只有來源連結紀錄，不排翻譯工作，也不會永久阻止之後的合規網站整理；已經是中文的通知不再翻譯。
 
-首次啟用時間保存在原有 SQLite 檔。等於或早於起點的來源只建基線；燕雲索引只有日期，啟用當日按舊資料處理。遇到新項目先等十分鐘讓 Discord 原帖到達，並在翻譯前及發送前核對頻道訊息。已有英文 Follow 就回覆原帖，否則只發一則附來源的靜音整理。遲到的 Discord 原生轉發仍會由 Discord 顯示。歷史超出上限、發現相關繁中回覆、原帖已有討論串、或附近有無法識別的轉發時會暫停該項。無法識別的其他標題、長時間延遲或來源欠缺相同識別資料仍可能需要人手核對。
+只接受指定伺服器及九個頻道的原生 crossposted webhook 訊息，並要求有效原始訊息 reference。以來源訊息 snowflake 時間判斷啟用前後；來源 ID 缺失或時間在未來時不猜測。**升級不補發**：這版首次啟用時間另外持久保存，已有 `auto_news.pending/held` 及舊 `posts.translate/deliver` 轉為 baseline，保留原來源別名；已送出及結果不明的 posting 收據保留。重新啟動不重設起點。包括舊上游公告延遲轉入、舊燕雲基線和被 hold 的公告，都不會因新規則重播。
 
-摘要採用發行商標題及最多兩句完整重點。以來源發布日期標示，平台或生效時間只採用來源文字。燕雲採用官方繁中，其他沿用共用 Apps Script，每月總額 450,000 字元、每來源 6,000 字元。來源暫不可用時繼續檢查其他遊戲。若 Discord 寫入結果未明，保留 `auto_news.stage=posting`，先核對目的地，避免自動重送。正常應只有 `pending`、`baseline`、`sent`；`held` 是查重未通過。無需為驗收發測試帖。停用時經正常部署還原設定，保留資料庫及 baseline；停用期間如要維持「舊的不補」，重新啟用前須核對暫停期間的範圍。
+網站及 Follow 共用 `auto_news`／別名收據，並使用同一 SQLite `posts` 翻譯佇列及每月 450,000 字元帳本。英文 Follow 沿用原有全文策略及有上限的重試，不受人工摘要專用的每來源 6,000 字元限制；整篇額度不足便延後，不以局部譯文冒充全文。網址先換代號，翻譯後放回原位置。完整正文、embed 標題／描述／欄位會保留；超過 Discord 一則長度的譯文附為 UTF-8 文字檔。只回覆原帖，靜音、停用提及，並使用原帖 ID 作 nonce；原帖失效不改為獨立貼文。
 
-離線執行 `python -m unittest discover -s tests -p test_automatic_updates.py -v`。
+同一篇文章可辨識時，網站和 Follow 不論先後均只讓助手發一次，包括其中一邊已完成後才到另一邊。網站 pending 後收到英文 Follow，會保留完整英文正文及 canonical 來源；發送前再次核對歷史、parent 和整份 packet，避免翻譯期間更新了父帖仍發舊形態。網站摘要已在翻譯途中才收到全文時，可能需另譯完整正文；不會重用短摘要冒充全文，也不會發第二帖。兩個送出 claim 在同一交易保存，未知送達結果不重試。
+
+燕雲**官網繁中**不用機器翻譯；燕雲 **Discord 英文正文**照常翻譯。歷史查重以文章／可靠識別資料為準，不會單憑同日日期將未確認地區的英文修正視作港澳台更新。清楚屬於 Reveal Trailer、Showcase、Player Stories、聚會等的標題，不會只因內文提到「update」便阻止新的港澳台官網更新。真正無法識別的修正／維護公告、已有中文回覆、原帖已有討論串、來源文字在入列後改動或歷史不完整，仍會 hold 供核對。
+
+網站路徑先等十分鐘讓 Follow 到達；發送前再次核對目的地。沒有匹配原帖時網站可發一則來源整理；Follow 本身則必須有可核實原帖。只有短網址、不同語言且沒有共同文章／版本證據時，無法保證跨來源為同一篇，會保留歧義保障。停用或回退前核對未完成及 posting 收據，保留 SQLite；回退舊程式不代表可以重播 baseline。
+
+離線測試：`python -m unittest discover -s tests -p test_follow_english.py -v`、`test_automatic_updates.py`、`test_gta_translation.py`；完整執行 `python scripts/verify.py all`。這些使用合成正文、模擬 Google／Discord transport 及臨時 SQLite，沒有使用正式翻譯額度或送出訊息。
+
+本版去重不以原生 Follow 的相同標題／同日日期認定同篇；不同上游來源 ID 的活動通知可各回覆一次，網站關聯仍需已核實文章或發布版本證據。中文內的遊戲品牌名稱不視為英文正文。
+
+Follow 發送明確收到 Discord HTTP 429 時，兩份 posting 收據以同一交易重開，沿用譯文及最多三次 delivery 嘗試，退避為 300／600 秒；第三次拒絕轉 held／failed。網絡中斷、timeout 及 5xx 保留 posting，不自動重送。
+
+**回退相容性**：本版 Notice packet 新增 body、follow_source、follow_kind，舊程式不能直接讀取。降版前必須停用自動處理並完成或隔離 pending 工作，核對 posting 未知結果，保留 SQLite 備份及全部去重收據；不可直接以舊程式讀取新 packet，亦不可清除收據重播。隔離後仍須由相容版本處理或明確遷移 packet，不能把 baseline 當待發項目。
+
+原生 Follow 的唯一非歷史官方文章可從正規化正文識別，不依賴固定 CTA 或語言（例如 More info、Learn more、公告正文詳見，或句中網址）；Steam 同一 app／announcement ID 的商店、community 及尾斜線／追蹤參數形式會歸為相同文章。歷史／舊版引用不作目前來源，多個不同目前來源或與 embed 衝突時不猜測。同一 canonical 文章已出現但無法唯一確認來源時，兩個抵達次序、所有遊戲均暫停供核對，不另發第二帖；不恢復只按標題合併的別名。

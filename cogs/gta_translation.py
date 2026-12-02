@@ -64,7 +64,7 @@ async def translate(session: aiohttp.ClientSession, url: str, token: str, text: 
     return translated
 
 
-async def reply_with_translation(channel, job: Job) -> None:
+async def reply_with_translation(channel, job: Job):
     heading = "**繁體中文｜自動翻譯** · [Google Translate](https://translate.google.com/)"
     content = f"{heading}\n{job.text}"
     reference = discord.MessageReference(message_id=job.message_id, channel_id=job.channel_id,
@@ -72,11 +72,11 @@ async def reply_with_translation(channel, job: Job) -> None:
     options = dict(reference=reference, mention_author=False, allowed_mentions=discord.AllowedMentions.none(), silent=True,
                    suppress_embeds=True, nonce=job.message_id)
     if len(content.encode("utf-16-le")) <= 4000:
-        await channel.send(content, **options)
+        return await channel.send(content, **options)
     else:
         with io.BytesIO(job.text.encode("utf-8")) as data:
             game = OFFICIAL_UPDATE_CHANNELS[job.channel_id]
-            await channel.send(heading, file=discord.File(data, filename=f"{game}-繁中翻譯.txt"), **options)
+            return await channel.send(heading, file=discord.File(data, filename=f"{game}-繁中翻譯.txt"), **options)
 
 
 class GTATranslation(commands.Cog):

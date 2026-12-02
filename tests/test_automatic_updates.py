@@ -113,7 +113,7 @@ class AutomaticFlow(unittest.IsolatedAsyncioTestCase):
         dt = datetime.fromtimestamp(NOW, timezone.utc)
         mid = discord.utils.time_snowflake(dt)
         return SimpleNamespace(guild=self.channel.guild, channel=self.channel, id=mid, webhook_id=12,
-                               type=discord.MessageType.default, content=title, embeds=[], reference=None,
+                               type=discord.MessageType.default, content=title, embeds=[], reference=SimpleNamespace(message_id=mid),
                                created_at=dt, jump_url=f"https://discord.com/channels/{config.GUILD_ID}/{CHANNEL}/{mid}",
                                flags=SimpleNamespace(is_crossposted=True, has_thread=False))
 
@@ -162,9 +162,11 @@ class AutomaticFlow(unittest.IsolatedAsyncioTestCase):
     async def test_platform_specific_follow_releases_stay_separate(self):
         from features.automatic_updates import from_follow
         channel = SimpleNamespace(id=DESTINATIONS["Helldivers 2"])
-        for platform in ("PC", "PS5"):
+        for index, platform in enumerate(("PC", "PS5")):
             msg = self.original("Helldivers 2 Patch 7.2.0 for " + platform)
             msg.channel = channel
+            msg.id += index
+            msg.reference.message_id = msg.id
             item = from_follow(msg, NOW)
             self.assertIn("hd2:platform:7.2.0:" + platform, item.keys)
             self.store.observe(item, now=NOW)
@@ -213,7 +215,8 @@ class AutomaticFlow(unittest.IsolatedAsyncioTestCase):
         later = self.store.next(NOW + 5000)
         await deliver(self.cog, later)
         self.assertEqual(self.channel.send.await_args.kwargs["reference"].message_id, msg.id)
-        self.cog.translate_reviewed.assert_awaited_once()
+        self.assertEqual(self.cog.translate_reviewed.await_count, 2)
+        self.assertEqual(self.cog.translate_reviewed.await_args.args[0], msg.content)
 
     async def test_no_parent_posts_one_silent_message_then_late_follow_and_restart_skip(self):
         await self.poll()
