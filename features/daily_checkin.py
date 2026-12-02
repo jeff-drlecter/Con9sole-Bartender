@@ -261,7 +261,7 @@ class CheckinStore:
                      delta: int, reason: str, when: datetime, expected_balance: int) -> CoinAdjustment:
         """Apply exactly the previewed signed adjustment, or replay its receipt.
 
-        Callers authorize administrators and freeze the preview timestamp. This
+        Callers authorize administrators and provide the confirmation timestamp. This
         storage boundary only validates/audits the request and wallet invariants.
         """
         self._validate_adjustment_ids(guild, actor, target, request_id)
@@ -280,7 +280,9 @@ class CheckinStore:
                 WHERE guild=? AND request_id=?""", (guild, request_id)).fetchone()
             if saved is not None:
                 saved = (*saved[:7], int(saved[7]), saved[8])
-                if saved[:-1] != data:
+                # A second confirm has a new interaction time, but must return
+                # the receipt (and original time) for the same approved preview.
+                if saved[:6] != data[:6] or saved[7] != expected_balance:
                     raise AdjustmentConflict("Request ID already belongs to a different adjustment")
                 return CoinAdjustment(*saved)
             before = self._balance(db, guild, target)

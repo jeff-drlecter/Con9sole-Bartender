@@ -48,7 +48,7 @@ class AdminCoinStoreTests(unittest.TestCase):
         second = self.adjust(request_id=101, delta=-4, expected_balance=15)
         self.assertEqual((second.before, second.after), (15, 11))
         self.store = CheckinStore(self.path)
-        self.assertEqual(self.adjust(reason="  保留原有原因文字  "), first)
+        self.assertEqual(self.adjust(reason="  保留原有原因文字  ", when=NOW + timedelta(seconds=10)), first)
         self.assertEqual(self.store.balance(1, 10), 11)
         self.assertEqual(self.store.earned(1, 10), 10)
         self.assertEqual(self.store.receipt(1, 10, NOW), (10, None))
@@ -57,7 +57,7 @@ class AdminCoinStoreTests(unittest.TestCase):
     def test_same_request_rejects_every_changed_preview_field(self):
         self.adjust()
         for changes in (dict(actor=51), dict(target=11), dict(delta=-5), dict(reason="另一原因"),
-                        dict(when=NOW + timedelta(microseconds=1)), dict(expected_balance=9)):
+                        dict(expected_balance=9)):
             with self.subTest(changes=changes), self.assertRaises(AdjustmentConflict):
                 self.adjust(**changes)
         self.assertEqual(self.store.balance(1, 10), 15)

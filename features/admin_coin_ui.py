@@ -74,7 +74,7 @@ class AdjustmentForm(SafeModal, title="調整俱樂部幣"):
             await inter.edit_original_response(content="金額超出可用餘額或帳本上限，請重新填寫。")
             return
         after = before + delta
-        view = ConfirmAdjustment(self.store, self.owner, target.id, inter.id, delta, reason, inter.created_at, before)
+        view = ConfirmAdjustment(self.store, self.owner, target.id, inter.id, delta, reason, before)
         await inter.edit_original_response(
             content=(f"🪙 **調整預覽**\n會員：{safe_text(target.display_name)}（{target.id}）\n"
                      f"可用餘額：{before:,} → **{after:,}**（{delta:+,} 俱樂部幣）\n原因：{safe_text(reason)}"),
@@ -82,11 +82,11 @@ class AdjustmentForm(SafeModal, title="調整俱樂部幣"):
 
 
 class ConfirmAdjustment(SafeView):
-    def __init__(self, store, owner, target, request_id, delta, reason, when, before):
+    def __init__(self, store, owner, target, request_id, delta, reason, before):
         super().__init__(timeout=180)
         self.store, self.owner, self.target = store, owner, target
         self.request_id, self.delta, self.reason = request_id, delta, reason
-        self.when, self.before = when, before
+        self.before = before
 
     @discord.ui.button(label="確認調整", style=discord.ButtonStyle.primary)
     async def confirm(self, inter, button):
@@ -101,7 +101,7 @@ class ConfirmAdjustment(SafeView):
             try:
                 receipt = await asyncio.to_thread(self.store.adjust_coins, inter.guild_id, self.owner,
                                                   self.target, self.request_id, self.delta, self.reason,
-                                                  self.when, self.before)
+                                                  inter.created_at, self.before)
             except StaleCoinPreview:
                 text = "會員餘額已變動，請重新開啟調整並核對金額。"
             except (CoinBalanceOverflow, InsufficientCoins):
