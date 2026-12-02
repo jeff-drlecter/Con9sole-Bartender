@@ -33,6 +33,9 @@ class Notice:
     excerpt: str
     url: str
     published: float
+    body: str = ""  # Complete visible Follow text, never a website scrape.
+    follow_source: int = 0
+    follow_kind: str = ""  # english, source_only, or chinese; websites leave this empty.
 
 
 def fc_editions(title):

@@ -1,9 +1,10 @@
 """Coalesce the publisher feed, Follow gateway and existing Update Publisher in one SQLite DB."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 
 from core.automatic_updates import Notice
 from core.fc27_publication import Receipts
+from core.gta_translation import TranslationQueue
 from core.sqlite_storage import connect_sqlite
 
 
@@ -13,6 +14,7 @@ class AutomaticReceipts(Receipts):
         with connect_sqlite(path) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS auto_start (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS auto_follow_policy (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS auto_news (
                     id INTEGER PRIMARY KEY, packet TEXT NOT NULL, parent INTEGER, stage TEXT NOT NULL,
                     available REAL NOT NULL, sent_id INTEGER);
@@ -21,8 +23,18 @@ class AutomaticReceipts(Receipts):
                     PRIMARY KEY(channel,alias));
                 CREATE INDEX IF NOT EXISTS auto_due ON auto_news(stage,available);
             """)
+            db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR IGNORE INTO auto_start VALUES (1,?)", (now,))
-            self.started = db.execute("SELECT started FROM auto_start WHERE singleton=1").fetchone()[0]
+            fresh_policy = db.execute("INSERT OR IGNORE INTO auto_follow_policy VALUES (1,?)", (now,)).rowcount
+            if fresh_policy:
+                # This upgrade changes eligibility. Old held/pending work is a
+                # baseline, never silently replayed through the broader policy.
+                db.execute("UPDATE auto_news SET stage='baseline' WHERE stage IN ('pending','held')")
+                db.execute("UPDATE posts SET stage='baseline',body='' WHERE stage IN ('translate','deliver')")
+            original = db.execute("SELECT started FROM auto_start WHERE singleton=1").fetchone()[0]
+            policy = db.execute("SELECT started FROM auto_follow_policy WHERE singleton=1").fetchone()[0]
+            self.started = max(original, policy)
+        self.follow_queue = TranslationQueue(path)
 
     def seen(self, channel, alias):
         with connect_sqlite(self.path) as db:
@@ -33,7 +45,7 @@ class AutomaticReceipts(Receipts):
             return
         marks = ",".join("?" for _ in item.keys)
         packet = json.dumps(asdict(item), ensure_ascii=False)
-        old = item.published <= self.started
+        old = item.published <= self.started or item.follow_kind == "chinese"
         with connect_sqlite(self.path) as db:
             db.execute("BEGIN IMMEDIATE")
             matches = db.execute(f"SELECT DISTINCT news FROM auto_alias WHERE channel=? AND alias IN ({marks})",
@@ -43,17 +55,35 @@ class AutomaticReceipts(Receipts):
                 return
             if matches:
                 key = matches[0][0]
-                # Keep the dated publisher copy when it arrives after a native relay.
-                db.execute("UPDATE auto_news SET parent=coalesce(parent,?),packet=CASE WHEN ? IS NULL THEN ? ELSE packet END,"
-                           "stage=CASE WHEN ? THEN 'baseline' ELSE stage END WHERE id=? AND stage='pending'",
-                           (parent, parent, packet, old, key))
+                row = db.execute("SELECT packet,parent,stage FROM auto_news WHERE id=?", (key,)).fetchone()
+                existing = Notice(**json.loads(row[0]))
+                if parent is None:
+                    # Prefer canonical website metadata, but never lose a queued
+                    # Follow's complete text when the feed arrives second.
+                    merged = replace(item, body=existing.body, follow_source=existing.follow_source, follow_kind=existing.follow_kind)
+                elif existing.follow_kind == "source_only" and item.follow_kind == "english":
+                    merged = replace(existing, body=item.body, follow_source=item.follow_source, follow_kind="english")
+                elif existing.follow_source:
+                    merged = existing
+                else:
+                    merged = replace(existing, body=item.body, follow_source=item.follow_source, follow_kind=item.follow_kind)
+                replace_parent = existing.follow_kind == "source_only" and item.follow_kind == "english"
+                if row[2] == "linked" and (parent is None or replace_parent or old):
+                    db.execute("UPDATE auto_news SET stage='pending' WHERE id=?", (key,))
+                db.execute("UPDATE auto_news SET parent=CASE WHEN ? THEN ? ELSE coalesce(parent,?) END,packet=?,"
+                           "stage=CASE WHEN ? THEN 'baseline' ELSE stage END,available=MIN(available,?) WHERE id=? AND stage='pending'",
+                           (replace_parent, parent, parent, json.dumps(asdict(merged), ensure_ascii=False), old, now + 60, key))
             else:
+                if item.follow_source and db.execute("SELECT 1 FROM posts WHERE source_id=?",
+                                                     (item.follow_source,)).fetchone():
+                    old = True  # Includes legacy sent, uncertain and upgrade baselines.
                 key = db.execute("INSERT INTO auto_news(packet,parent,stage,available) VALUES (?,?,?,?)",
-                                 (packet, parent, "baseline" if old else "pending", now + 600)).lastrowid
+                                 (packet, parent, "baseline" if old else "linked" if item.follow_kind == "source_only" else "pending", now + 600)).lastrowid
             db.executemany("INSERT OR IGNORE INTO auto_alias VALUES (?,?,?)", [(item.channel, k, key) for k in item.keys])
             if not old:
                 # Manual review/legacy delivery already owns an alias: never post a second recap.
-                owner = "automatic:" + str(key)
+                stage = db.execute("SELECT stage FROM auto_news WHERE id=?", (key,)).fetchone()[0]
+                owner = "observed" if stage == "linked" else "automatic:" + str(key)
                 for alias in item.keys:
                     held = db.execute("SELECT owner FROM fc27_delivery_owner WHERE version=?", (alias,)).fetchone()
                     if held and held[0] not in (owner, "observed"):
@@ -74,12 +104,44 @@ class AutomaticReceipts(Receipts):
                 return row[0], item, row[2], aliases
         return None
 
-    def claim_send(self, key, expected_parent):
+    def follow_job(self, key, item, parent, now):
+        if not parent or not item.follow_source or not item.body:
+            return None
         with connect_sqlite(self.path) as db:
-            return bool(db.execute("UPDATE auto_news SET stage='posting' WHERE id=? AND stage='pending' "
-                                   "AND parent IS ?", (key, expected_parent)).rowcount)
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT packet,parent FROM auto_news WHERE id=? AND stage='pending'", (key,)).fetchone()
+            if not row or row[1] != parent or row[0] != json.dumps(asdict(item), ensure_ascii=False):
+                return None
+            db.execute("INSERT OR IGNORE INTO posts(message_id,source_id,stage,body,channel_id) "
+                       "VALUES (?,?,'translate',?,?)", (parent, item.follow_source, item.body, item.channel))
+        # One shared queue/budget, scoped to this auto receipt; never drain old work.
+        job = self.follow_queue.claim(now, message_id=parent)
+        if job is None:
+            with connect_sqlite(self.path) as db:
+                failed = db.execute("SELECT 1 FROM posts WHERE message_id=? AND stage='failed'", (parent,)).fetchone()
+                if failed:
+                    db.execute("UPDATE auto_news SET stage='held' WHERE id=? AND stage='pending'", (key,))
+        return job
+
+    def claim_send(self, key, expected_parent, *, item=None, follow_job=None):
+        with connect_sqlite(self.path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT packet,parent FROM auto_news WHERE id=? AND stage='pending'", (key,)).fetchone()
+            if not row or row[1] != expected_parent:
+                return False
+            if item is not None and row[0] != json.dumps(asdict(item), ensure_ascii=False):
+                return False
+            if follow_job is not None and not db.execute("UPDATE posts SET stage='posting' WHERE message_id=? "
+                    "AND stage='deliver' AND attempt=?", (follow_job.message_id, follow_job.attempt)).rowcount:
+                return False
+            db.execute("UPDATE auto_news SET stage='posting' WHERE id=?", (key,))
+            return True
 
     def finish(self, key, stage, *, from_stage, message=None):
         with connect_sqlite(self.path) as db:
-            db.execute("UPDATE auto_news SET stage=?,sent_id=? WHERE id=? AND stage=?",
-                       (stage, message, key, from_stage))
+            db.execute("BEGIN IMMEDIATE")
+            changed = db.execute("UPDATE auto_news SET stage=?,sent_id=? WHERE id=? AND stage=?",
+                                 (stage, message, key, from_stage)).rowcount
+            if changed and stage == "sent":
+                db.execute("UPDATE posts SET stage='sent',body='' WHERE stage='posting' "
+                           "AND message_id=(SELECT parent FROM auto_news WHERE id=?)", (key,))
