@@ -18,11 +18,11 @@ HK = ZoneInfo("Asia/Hong_Kong")  # Taiwan has the same daily boundary.
 
 
 class InsufficientCoins(ValueError):
-    """The member cannot fund a new dice round; no dice have been rolled."""
+    """The member cannot fund a new game round; no random outcome occurred."""
 
 
 class CoinBalanceOverflow(ValueError):
-    """The potential settlement cannot fit a SQLite INTEGER; no roll occurred."""
+    """A wallet change cannot safely cover its SQLite INTEGER settlement bounds."""
 
 
 @dataclass(frozen=True)
@@ -80,6 +80,24 @@ class CheckinStore:
                     SELECT guild,user,round_id,side,die1,die2,die3,?,delta,balance
                     FROM club_coin_dice_fixed_stake""", (DICE_STAKE,))
                 db.execute("DROP TABLE club_coin_dice_fixed_stake")
+            db.execute("""CREATE TABLE IF NOT EXISTS club_coin_blackjack (
+                guild INTEGER NOT NULL, user INTEGER NOT NULL, round_id INTEGER NOT NULL,
+                revision INTEGER NOT NULL CHECK(revision>=0),
+                stake INTEGER NOT NULL CHECK(typeof(stake)='integer' AND stake>=1),
+                status TEXT NOT NULL CHECK(status IN ('open','win','loss','push')),
+                deck TEXT NOT NULL, player TEXT NOT NULL, dealer TEXT NOT NULL,
+                delta INTEGER CHECK(delta IS NULL OR (typeof(delta)='integer' AND delta IN (-stake,0,stake))),
+                balance INTEGER CHECK(balance IS NULL OR (typeof(balance)='integer' AND balance>=0)),
+                CHECK((status='open' AND delta IS NULL AND balance IS NULL) OR
+                    (status<>'open' AND delta IS NOT NULL AND balance IS NOT NULL)),
+                PRIMARY KEY(guild,user,round_id))""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS club_blackjack_one_open
+                ON club_coin_blackjack(guild,user) WHERE status='open'""")
+            db.execute("""CREATE TABLE IF NOT EXISTS club_blackjack_openings (
+                guild INTEGER NOT NULL, user INTEGER NOT NULL, opening_id INTEGER NOT NULL,
+                round_id INTEGER NOT NULL, PRIMARY KEY(guild,user,opening_id),
+                FOREIGN KEY(guild,user,round_id)
+                    REFERENCES club_coin_blackjack(guild,user,round_id))""")
 
     def claim(self, guild: int, user: int, interaction: int, when: datetime) -> bool:
         day = local_day(when)
@@ -88,6 +106,10 @@ class CheckinStore:
             result = db.execute("""INSERT OR IGNORE INTO daily_checkins
                 (guild,user,day,coins,interaction,credited_at) VALUES(?,?,?,?,?,?)""",
                 (guild, user, day, COINS, interaction, when.timestamp()))
+            if result.rowcount == 1:
+                liability = self._blackjack_liability(db, guild, user)
+                if liability and self._balance(db, guild, user) + liability > MAX_COIN_VALUE:
+                    raise CoinBalanceOverflow("Credit would exceed outstanding hand liability limit")
             return result.rowcount == 1
 
     def delivered(self, guild: int, user: int, when: datetime, message: int) -> None:
@@ -114,20 +136,30 @@ class CheckinStore:
         # credits in the original ledger includes both old and future claims
         # without a migration/backfill or a second credit that could drift.
         try:
-            credits, net = db.execute("""SELECT
+            credits, net, blackjack = db.execute("""SELECT
                 (SELECT COALESCE(SUM(coins),0) FROM daily_checkins WHERE guild=? AND user=?) AS credits,
-                (SELECT COALESCE(SUM(delta),0) FROM club_coin_dice WHERE guild=? AND user=?) AS net""",
-                (guild, user, guild, user)).fetchone()
-            # Add the two aggregates as Python integers so SQLite never silently
+                (SELECT COALESCE(SUM(delta),0) FROM club_coin_dice WHERE guild=? AND user=?) AS net,
+                (SELECT COALESCE(SUM(CASE WHEN status='open' THEN -stake ELSE delta END),0)
+                    FROM club_coin_blackjack WHERE guild=? AND user=?) AS blackjack""",
+                (guild, user, guild, user, guild, user)).fetchone()
+            # Add the aggregates as Python integers so SQLite never silently
             # promotes an overflowing integer addition to an imprecise REAL.
-            return credits + net
+            return credits + net + blackjack
         except sqlite3.OperationalError as error:
             if str(error) == "integer overflow":
                 raise CoinBalanceOverflow("Wallet ledger exceeds SQLite INTEGER max") from error
             raise
 
+    @staticmethod
+    def _blackjack_liability(db, guild: int, user: int) -> int:
+        # Available balance already excludes the stake; a win returns it plus
+        # one stake profit. At most one open hand exists for this owner.
+        stake = db.execute("""SELECT stake FROM club_coin_blackjack
+            WHERE guild=? AND user=? AND status='open'""", (guild, user)).fetchone()
+        return 2 * stake[0] if stake else 0
+
     def balance(self, guild: int, user: int) -> int:
-        """Spendable check-in credits plus settled game net results."""
+        """Spendable credits plus settled game nets, less open-hand stakes."""
         with connect_sqlite(self.path) as db:
             return self._balance(db, guild, user)
 
@@ -153,7 +185,7 @@ class CheckinStore:
             if balance < stake:
                 raise InsufficientCoins("The stake exceeds the available club coins")
             multiplier = TRIPLE_PAYOUT if side == "triple" else 1
-            if balance + multiplier * stake > MAX_COIN_VALUE:
+            if balance + multiplier * stake + self._blackjack_liability(db, guild, user) > MAX_COIN_VALUE:
                 raise CoinBalanceOverflow("Potential winnings exceed SQLite INTEGER max")
             dice = tuple(secrets.randbelow(6) + 1 for _ in range(3))
             total = sum(dice)
