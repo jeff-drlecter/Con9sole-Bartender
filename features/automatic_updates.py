@@ -75,6 +75,10 @@ def describe(msg, name):
     if native(msg) and type(original) is int and original > 0:
         stamp = discord.utils.snowflake_time(original).timestamp()
     keys = dated_keys(identities(name, title, source), stamp)
+    if native(msg):
+        # A headline/date is not an origin identity: recurring announcements can
+        # share both. Associate websites only through article or release evidence.
+        keys = {key for key in keys if not key.startswith("auto:")}
     return text, [title] if title else [], set(keys), source
 
 
@@ -269,7 +273,14 @@ async def deliver(cog, job):
         return
     if follow_job:
         from cogs.gta_translation import reply_with_translation
-        sent = await reply_with_translation(channel, replace(follow_job, text=content))
+        try:
+            sent = await reply_with_translation(channel, replace(follow_job, text=content))
+        except discord.HTTPException as exc:
+            # 429 is a definitive rejection. Network failures and server errors
+            # may have accepted the send and must retain both posting claims.
+            if exc.status == 429:
+                await asyncio.to_thread(store.rejected_follow, key, follow_job, time.time())
+            raise
     else:
         reference = discord.MessageReference(message_id=found.id, guild_id=channel.guild.id,
                                              channel_id=channel.id, fail_if_not_exists=True) if found else None

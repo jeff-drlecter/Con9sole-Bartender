@@ -98,3 +98,9 @@ SELECT message_id, stage, attempt FROM posts WHERE stage IN ('posting', 'failed'
 網站路徑先等十分鐘讓 Follow 到達；發送前再次核對目的地。沒有匹配原帖時網站可發一則來源整理；Follow 本身則必須有可核實原帖。只有短網址、不同語言且沒有共同文章／版本證據時，無法保證跨來源為同一篇，會保留歧義保障。停用或回退前核對未完成及 posting 收據，保留 SQLite；回退舊程式不代表可以重播 baseline。
 
 離線測試：`python -m unittest discover -s tests -p test_follow_english.py -v`、`test_automatic_updates.py`、`test_gta_translation.py`；完整執行 `python scripts/verify.py all`。這些使用合成正文、模擬 Google／Discord transport 及臨時 SQLite，沒有使用正式翻譯額度或送出訊息。
+
+本版去重不以原生 Follow 的相同標題／同日日期認定同篇；不同上游來源 ID 的活動通知可各回覆一次，網站關聯仍需已核實文章或發布版本證據。中文內的遊戲品牌名稱不視為英文正文。
+
+Follow 發送明確收到 Discord HTTP 429 時，兩份 posting 收據以同一交易重開，沿用譯文及最多三次 delivery 嘗試，退避為 300／600 秒；第三次拒絕轉 held／failed。網絡中斷、timeout 及 5xx 保留 posting，不自動重送。
+
+**回退相容性**：本版 Notice packet 新增 body、follow_source、follow_kind，舊程式不能直接讀取。降版前必須停用自動處理並完成或隔離 pending 工作，核對 posting 未知結果，保留 SQLite 備份及全部去重收據；不可直接以舊程式讀取新 packet，亦不可清除收據重播。隔離後仍須由相容版本處理或明確遷移 packet，不能把 baseline 當待發項目。

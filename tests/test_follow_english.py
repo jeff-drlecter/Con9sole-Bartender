@@ -286,6 +286,71 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
         self.channel.send.assert_awaited_once()
         self.assertEqual(self.channel.send.call_args.kwargs['reference'].message_id,first.id)
 
+    async def test_distinct_follow_origins_with_same_headline_and_day_both_translate(self):
+        title='Community event registration is now open'
+        for sequence,day in enumerate(('Saturday','Sunday'),1):
+            msg=self.relay(title+'\nJoin us on '+day+'.',game='Delta Force',sequence=sequence)
+            await self.intake(msg)
+            await self.send()
+        self.assertEqual(self.channel.send.await_count,2)
+        self.assertEqual(self.cog.translate_reviewed.await_count,2)
+        self.assertEqual(self.rows('auto_news','stage'),[('sent',),('sent',)])
+        self.assertFalse(any(key.startswith('auto:') for key in from_follow(msg,NOW).keys))
+        await self.intake(msg)
+        await self.send()
+        self.assertEqual(self.channel.send.await_count,2)
+
+    async def test_chinese_brand_names_skip_while_real_english_body_translates(self):
+        for sequence,body in enumerate(('Delta Force 現已更新。', 'Apex Legends 現已更新。',
+                                       'Where Winds Meet現已修復。'),1):
+            await self.intake(self.relay(body,game='Delta Force',sequence=sequence))
+        await self.send()
+        self.channel.send.assert_not_awaited()
+        self.cog.translate_reviewed.assert_not_awaited()
+        msg=self.relay('Delta Force update now available.\nOnly PC players receive this fix. 中文標題',
+                       game='Delta Force',sequence=4)
+        await self.intake(msg)
+        await self.send()
+        self.cog.translate_reviewed.assert_awaited_once_with(msg.content,channel_id=self.channel.id)
+
+    async def test_definitive_429_reopens_both_claims_then_sends_once_after_restart(self):
+        msg=self.relay('New fixes apply only to PC players.')
+        await self.intake(msg)
+        self.channel.send.side_effect=discord.HTTPException(NS(status=429,reason='Too Many Requests'), 'rate limited')
+        await self.send()
+        self.assertEqual(self.rows('auto_news','stage'),[('pending',)])
+        self.assertEqual(self.rows('posts','stage,attempt'),[('deliver',1)])
+        self.assertIsNone(self.store.next(NOW+611))
+        self.cog.automatic=AutomaticReceipts(self.path,NOW+9000)
+        self.channel.send.side_effect=None
+        with patch('features.automatic_updates.time.time',return_value=NOW+1000):
+            await deliver(self.cog,self.store.next(NOW+1000))
+        self.assertEqual(self.channel.send.await_count,2)
+        self.cog.translate_reviewed.assert_awaited_once()
+        self.assertEqual(self.rows('auto_news','stage'),[('sent',)])
+        self.assertEqual(self.rows('posts','stage'),[('sent',)])
+        await self.intake(msg)
+        await self.send()
+        self.assertEqual(self.channel.send.await_count,2)
+
+    async def test_repeated_429_is_bounded_and_5xx_never_reopens_claims(self):
+        await self.intake(self.relay('New fixes apply only to PC players.'))
+        self.channel.send.side_effect=discord.HTTPException(NS(status=429,reason='Too Many Requests'), 'rate limited')
+        for stamp in (NOW+610,NOW+1000,NOW+1700):
+            with patch('cogs.gta_translation.time.time',return_value=stamp):
+                await self.cog.publish_notices.coro(self.cog)
+        self.assertEqual(self.channel.send.await_count,3)
+        self.assertEqual(self.rows('auto_news','stage'),[('held',)])
+        self.assertEqual(self.rows('posts','stage'),[('failed',)])
+        await self.intake(self.relay('Another official notification is here.',sequence=2))
+        self.channel.send.side_effect=discord.HTTPException(NS(status=503,reason='Unavailable'), 'unknown')
+        await self.send()
+        self.assertIn(('posting',),self.rows('auto_news','stage'))
+        self.assertIn(('posting',),self.rows('posts','stage'))
+        self.cog.automatic=AutomaticReceipts(self.path,NOW+9000)
+        await self.send()
+        self.assertEqual(self.channel.send.await_count,4)
+
     async def test_link_only_then_english_notice_upgrades_parent_to_full_body(self):
         url='https://store.steampowered.com/news/app/1172470/view/987654321'
         linked=self.relay(url,game='Apex Legends',sequence=1)

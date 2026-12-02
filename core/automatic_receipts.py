@@ -4,7 +4,7 @@ import json
 
 from core.automatic_updates import Notice
 from core.fc27_publication import Receipts
-from core.gta_translation import TranslationQueue
+from core.gta_translation import MAX_ATTEMPTS, TranslationQueue
 from core.sqlite_storage import connect_sqlite
 
 
@@ -136,6 +136,22 @@ class AutomaticReceipts(Receipts):
                 return False
             db.execute("UPDATE auto_news SET stage='posting' WHERE id=?", (key,))
             return True
+
+    def rejected_follow(self, key, job, now):
+        """Reopen both claims only after a definite retryable rejection."""
+        with connect_sqlite(self.path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT parent FROM auto_news WHERE id=? AND stage='posting'", (key,)).fetchone()
+            if not row or row[0] != job.message_id:
+                return
+            exhausted = job.attempt >= MAX_ATTEMPTS
+            retry = now + min(3600, 300 * 2 ** (job.attempt - 1))
+            changed = db.execute("UPDATE posts SET stage=?,available=? WHERE message_id=? "
+                                 "AND stage='posting' AND attempt=?",
+                                 ("failed" if exhausted else "deliver", retry, job.message_id, job.attempt)).rowcount
+            if changed:
+                db.execute("UPDATE auto_news SET stage=?,available=? WHERE id=? AND stage='posting'",
+                           ("held" if exhausted else "pending", retry, key))
 
     def finish(self, key, stage, *, from_stage, message=None):
         with connect_sqlite(self.path) as db:

@@ -130,6 +130,11 @@ def source_text(message) -> str:
 def english_prose(text: str) -> bool:
     """Translate English prose, not links, media-only cards or Chinese with brand names."""
     prose = LOCAL_LINK.sub("", text)
+    # Product names are labels, not evidence of an English sentence in Chinese.
+    if re.search(r"[\u3400-\u9fff]", prose):
+        brands = sorted((*OFFICIAL_UPDATE_CHANNELS.values(), "Monster Hunter Wilds", "NBA 2K27",
+                         "EA SPORTS FC 27", "FC27", "PC", "Steam", "PS5", "Xbox"), key=len, reverse=True)
+        prose = re.sub(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(name) for name in brands) + r")(?![A-Za-z0-9])", "", prose, flags=re.I)
     words = re.findall(r"[A-Za-z]+", prose)
     letters = sum(map(len, words))
     chinese = len(re.findall(r"[\u3400-\u9fff]", prose))
