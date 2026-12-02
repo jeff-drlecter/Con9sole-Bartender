@@ -97,6 +97,7 @@ NO_COOLDOWN_ITEM_IDS = {
     "quick_bar",
     "help",
     "admin_tool",
+    "admin_coins",
     "invite",
     "instagram",
     "threads",

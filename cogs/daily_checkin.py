@@ -49,6 +49,10 @@ class DailyCheckin(commands.Cog):
         self.store = CheckinStore(DATA_DIR / "daily_checkin.sqlite3")
         self.blackjack = BlackjackStore(self.store)
 
+    async def admin_coins_entry(self, inter: discord.Interaction):
+        from features.admin_coin_ui import open_adjustment
+        await open_adjustment(inter, self.store)
+
     async def blackjack_entry(self, inter: discord.Interaction):
         from features.club_blackjack_ui import open_blackjack
         await open_blackjack(inter, self.blackjack, self.store)

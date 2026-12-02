@@ -16,7 +16,7 @@ SUITES = {
               "test_squad_integration", "test_unified_squad_flow"),
     "growth": ("test_community_levels", "test_level_membership", "test_level_audit", "test_title_roles",
                "test_daily_checkin", "test_club_coin_dice", "test_club_games_ui",
-               "test_club_blackjack", "test_club_blackjack_ui"),
+               "test_club_blackjack", "test_club_blackjack_ui", "test_admin_coin_store", "test_admin_coin_ui"),
     "locale": ("test_language_preferences", "test_stage3_wording"),
     "runtime": ("test_round_readiness", "test_runtime_backup", "test_audit_readable", "test_audit_recovery_privacy",
                 "test_member_role_log", "test_role_audit_reason"),
