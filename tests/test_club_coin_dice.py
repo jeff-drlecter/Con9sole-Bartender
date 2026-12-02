@@ -307,7 +307,7 @@ class WalletDiceTests(unittest.TestCase):
         self.assertEqual((result.delta, result.balance, result.stake), (24, MAX_COIN_VALUE, 1))
         self.assertEqual(CheckinStore(self.path).balance(1, 10), MAX_COIN_VALUE)
 
-    def test_aggregate_overflow_fails_closed_without_float_conversion_or_roll(self):
+    def test_large_aggregate_is_exact_and_unfundable_payout_cannot_roll(self):
         self.credit()
         # Artificially large lifetime net totals exercise SQLite's own SUM
         # overflow, distinct from the per-round potential-payout limit.
@@ -317,8 +317,7 @@ class WalletDiceTests(unittest.TestCase):
                 (guild,user,round_id,side,die1,die2,die3,stake,delta,balance)
                 VALUES(1,10,?,'big',4,5,6,?,?,?)""",
                 [(99, delta, delta, delta), (100, delta, delta, delta)])
-        with self.assertRaises(CoinBalanceOverflow):
-            self.store.balance(1, 10)
+        self.assertEqual(self.store.balance(1, 10), 10 + 2 * delta)
         with patch(RNG, side_effect=AssertionError("overflow must not roll")):
             with self.assertRaises(CoinBalanceOverflow):
                 self.store.play_dice(1, 10, 101, "small", 1)

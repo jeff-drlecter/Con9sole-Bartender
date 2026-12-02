@@ -12,6 +12,7 @@ import secrets
 import sqlite3
 
 from core.sqlite_storage import connect_sqlite
+from features.club_spectators import SpectatorStore
 from features.daily_checkin import CheckinStore, CoinBalanceOverflow, InsufficientCoins, MAX_COIN_VALUE
 
 
@@ -131,7 +132,7 @@ class BlackjackStore:
             return "win"
         return "push" if player_total == dealer_total else "loss"
 
-    def begin(self, guild: int, user: int, round_id: int, stake: int) -> BlackjackHand:
+    def begin(self, guild: int, user: int, round_id: int, stake: int, *, origin_channel: int = 0) -> BlackjackHand:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             alias = db.execute("""SELECT round_id FROM club_blackjack_openings
@@ -160,6 +161,8 @@ class BlackjackStore:
                 VALUES(?,?,?,0,?,'open',?,?,?)""",
                 (guild, user, round_id, stake, json.dumps(deck), json.dumps(player), json.dumps(dealer)))
             db.execute("INSERT INTO club_blackjack_openings VALUES(?,?,?,?)", (guild, user, round_id, round_id))
+            # Scope is committed with the initial debit, never inferred on resume.
+            SpectatorStore.pin(db, guild, user, "blackjack", round_id, origin_channel)
             row = self._find(db, guild, user, round_id)
             if _natural(player) or _natural(dealer):
                 status = ("push" if _natural(player) and _natural(dealer)
