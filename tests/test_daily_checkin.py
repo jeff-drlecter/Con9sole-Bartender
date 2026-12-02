@@ -151,7 +151,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.cog.bot = NS(get_cog=lambda name: None)
         self.cog.store.claim(1, 10, 900, NOW - timedelta(days=1))
         with patch("features.daily_checkin.secrets.randbelow", return_value=0):
-            self.cog.store.play_dice(1, 10, 901, "small")
+            self.cog.store.play_dice(1, 10, 901, "small", 5)
         result = await self.run_command()
         private = result.edit_original_response.call_args.kwargs
         self.assertIn("10 俱樂部幣已入帳", private["content"])

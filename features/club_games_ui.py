@@ -7,8 +7,8 @@ import discord
 
 import config
 from core.permissions import is_verified_member
-from core.ui import SafeView
-from features.daily_checkin import DICE_STAKE, CheckinStore, InsufficientCoins
+from core.ui import SafeModal, SafeView
+from features.daily_checkin import MAX_COIN_VALUE, TRIPLE_PAYOUT, CheckinStore, CoinBalanceOverflow, InsufficientCoins
 from features.language_preferences import language
 
 
@@ -33,15 +33,64 @@ class GameNavigation(SafeView):
         await menu.open_main_menu(inter)
 
 
-class DiceView(GameNavigation):
+class StakeEntry(GameNavigation):
     def __init__(self, store: CheckinStore, inter: discord.Interaction, balance: int):
         super().__init__(timeout=180)
         self.store = store
         self.owner_id = inter.user.id
         self.round_id = inter.id
-        self.big.label = f"買大 · {DICE_STAKE} 幣"
-        self.small.label = f"{'買細' if language(inter.user) == 'hk' else '買小'} · {DICE_STAKE} 幣"
-        self.big.disabled = self.small.disabled = balance < DICE_STAKE
+        self.enter.disabled = balance < 1
+
+    @discord.ui.button(label="填寫注碼", style=discord.ButtonStyle.primary, row=0)
+    async def enter(self, inter: discord.Interaction, button: discord.ui.Button):
+        if inter.user.id != self.owner_id or not can_play(inter):
+            await deny(inter)
+            return
+        await inter.response.send_modal(StakeModal(self.store, self.owner_id, self.round_id))
+
+
+class StakeModal(SafeModal, title="填寫注碼"):
+    amount = discord.ui.TextInput(label="下注金額（俱樂部幣）", placeholder="例如 5", max_length=19)
+
+    def __init__(self, store: CheckinStore, owner_id: int, round_id: int):
+        super().__init__(timeout=180)
+        self.store = store
+        self.owner_id = owner_id
+        self.round_id = round_id
+
+    async def on_submit(self, inter: discord.Interaction):
+        if inter.user.id != self.owner_id or not can_play(inter):
+            await deny(inter)
+            return
+        raw = self.amount.value.strip()
+        if not (raw.isascii() and raw.isdecimal() and len(raw) <= 19 and int(raw) > 0):
+            await inter.response.send_message("請輸入至少 1 幣的整數。", ephemeral=True)
+            return
+        stake = int(raw)
+        if stake > MAX_COIN_VALUE:
+            await inter.response.send_message("注碼超出帳本上限，請重新填寫。", ephemeral=True)
+            return
+        await inter.response.defer()
+        balance = await asyncio.to_thread(self.store.balance, inter.guild_id, self.owner_id)
+        if stake > balance:
+            await inter.followup.send(f"注碼超出餘額。現有 {balance:,} 俱樂部幣，請重新填寫。", ephemeral=True)
+            return
+        await inter.edit_original_response(
+            content=(f"本局注碼：**{stake:,} 俱樂部幣**。選擇下方玩法後即結算。\n"
+                     f"猜中大小淨贏 {stake:,} 幣，猜中圍骰淨贏 {TRIPLE_PAYOUT * stake:,} 幣。猜錯扣 {stake:,} 幣。"),
+            view=DiceView(self.store, inter, self.round_id, stake),
+            allowed_mentions=discord.AllowedMentions.none())
+
+
+class DiceView(GameNavigation):
+    def __init__(self, store: CheckinStore, inter: discord.Interaction, round_id: int, stake: int):
+        super().__init__(timeout=180)
+        self.store = store
+        self.owner_id = inter.user.id
+        self.round_id = round_id
+        self.stake = stake
+        self.big.label = "買大"
+        self.small.label = "買細" if language(inter.user) == "hk" else "買小"
 
     @discord.ui.button(style=discord.ButtonStyle.primary, row=0)
     async def big(self, inter: discord.Interaction, button: discord.ui.Button):
@@ -51,23 +100,29 @@ class DiceView(GameNavigation):
     async def small(self, inter: discord.Interaction, button: discord.ui.Button):
         await self.play(inter, "small")
 
+    @discord.ui.button(label="圍骰", style=discord.ButtonStyle.primary, row=0)
+    async def triple(self, inter: discord.Interaction, button: discord.ui.Button):
+        await self.play(inter, "triple")
+
     async def play(self, inter: discord.Interaction, side: str):
         if inter.user.id != self.owner_id or not can_play(inter):
             await deny(inter)
             return
-        # Defer an update to the original private panel. Both buttons share its round ID.
+        # Competing button presses share the round ID from the original private panel.
         await inter.response.defer()
         try:
             result = await asyncio.to_thread(
-                self.store.play_dice, inter.guild_id, self.owner_id, self.round_id, side)
+                self.store.play_dice, inter.guild_id, self.owner_id, self.round_id, side, self.stake)
         except InsufficientCoins:
-            text = f"俱樂部幣不足 {DICE_STAKE}。你可以到每日簽到頻道使用 `/簽到` 領幣。"
+            text = f"俱樂部幣不足 {self.stake:,}。你可以到每日簽到頻道使用 `/簽到` 領幣。"
+        except CoinBalanceOverflow:
+            text = "這筆注碼的最高派彩超出帳本上限，請重新開局並降低注碼。"
         else:
             small = "細" if language(inter.user) == "hk" else "小"
-            pick = "大" if result.side == "big" else small
+            pick = {"big": "大", "small": small, "triple": "圍骰"}[result.side]
             dice = " + ".join(str(value) for value in result.dice)
-            outcome = "三骰相同" if len(set(result.dice)) == 1 else ("猜中" if result.delta > 0 else "未猜中")
-            text = (f"🎲 你買了「{pick}」｜{dice} ＝ {sum(result.dice)}\n"
+            outcome = "猜中" if result.delta > 0 else "未猜中"
+            text = (f"🎲 你買了「{pick}」{result.stake:,} 幣｜{dice} ＝ {sum(result.dice)}\n"
                     f"{outcome}，本局 {result.delta:+} 俱樂部幣。\n"
                     f"結算後餘額：{result.balance:,} 俱樂部幣")
         await inter.edit_original_response(content=text, view=GameNavigation(timeout=180),
@@ -85,8 +140,8 @@ async def open_games(inter: discord.Interaction, store: CheckinStore):
              "擲三顆骰子，4–10 點為小，11–17 點為大。三顆相同時，押大或押小都輸。")
     title = "買大細" if hk else "猜大小"
     text = (f"🎲 **俱樂部遊戲 · {title}**\n俱樂部幣餘額：{balance:,} 俱樂部幣\n\n"
-            f"{rules}\n按一下即下注 {DICE_STAKE} 幣。猜中淨賺 {DICE_STAKE} 幣，猜錯扣 {DICE_STAKE} 幣。")
-    if balance < DICE_STAKE:
+            f"{rules} 選「圍骰」時，任意三骰相同即淨贏注碼的 {TRIPLE_PAYOUT} 倍。\n先填寫注碼，再按玩法下注。")
+    if balance < 1:
         text += "\n餘額不足。到每日簽到頻道使用 `/簽到` 即可領幣。"
-    await inter.edit_original_response(content=text, view=DiceView(store, inter, balance),
+    await inter.edit_original_response(content=text, view=StakeEntry(store, inter, balance),
                                        allowed_mentions=discord.AllowedMentions.none())

@@ -202,7 +202,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         store=CheckinStore(Path(self.tmp.name)/'checkin.sqlite3')
         store.claim(1,10,100,datetime(2026,12,2,tzinfo=timezone.utc))
         with patch('features.daily_checkin.secrets.randbelow',return_value=0):
-            store.play_dice(1,10,101,'big')
+            store.play_dice(1,10,101,'big',5)
         self.cog.bot.get_cog=lambda name:types.SimpleNamespace(store=store) if name=='DailyCheckin' else None
         self.member.mention='<@10>'
         cards=[]
