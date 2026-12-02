@@ -290,7 +290,10 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
         canonical='https://store.steampowered.com/news/app/1172470/view/123456789'
         variants=(f'[Read the full notes](<{canonical}>)',
                   f'[Read the full notes]({canonical}/?utm_source=discord#details)',
-                  'Read full patch notes here: https://steamcommunity.com/ogg/1172470/announcements/detail/123456789/.')
+                  'Read full patch notes here: https://steamcommunity.com/ogg/1172470/announcements/detail/123456789/.',
+                  f'[More info](<{canonical}>)', f'[Learn more]({canonical})',
+                  f'本次公告詳見 <{canonical}>。',
+                  f'The developers have explained these changes at <{canonical}>.')
         for website_first in (True,False):
             for link in variants:
                 with self.subTest(website_first=website_first,link=link):
@@ -298,7 +301,7 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
                     item=fixtures.steam_notices('Apex Legends',json.dumps(fixtures.payload(title='New Season Patch Notes')))[0]
                     # Match fetch() after the verified Steam redirect supplies its canonical ID.
                     item=replace(item,url=canonical,keys=tuple(set(item.keys)|set(identities('Apex Legends',item.title,canonical))))
-                    msg=self.relay('New Season Patch Notes\nCurrent changes apply on PC.\n'+link,game='Apex Legends')
+                    msg=self.relay('A new chapter begins\nCurrent changes apply on PC.\n'+link,game='Apex Legends')
                     if website_first:
                         self.store.observe(item,now=NOW)
                         await self.send()
@@ -330,6 +333,32 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
         msg.content=f'New Season Patch Notes\n[Read full notes](<{current}>)'
         msg.embeds=[discord.Embed(title='New Season Patch Notes',url=older)]
         self.assertFalse(any(key.startswith('steam:') for key in from_follow(msg,NOW).keys))
+
+    async def test_shared_canonical_with_ambiguous_sources_is_held_both_orders(self):
+        url='https://store.steampowered.com/news/app/1172470/view/123456789'
+        other=url.replace('123456789','222222222')
+        for website_first in (True,False):
+            with self.subTest(website_first=website_first):
+                self.setUp()
+                item=replace(notice(),url=url,keys=('steam:1172470:123456789',))
+                msg=self.relay('Explore the new chapter\nCurrent conditions apply on PC.\n'
+                               f'[More info](<{url}>) and [Learn more](<{other}>)',game='Apex Legends')
+                if website_first:
+                    self.store.observe(item,now=NOW)
+                    await self.send()
+                    recap=self.original(self.channel.send.call_args.args[0])
+                    recap.id=123
+                    recap.webhook_id=None
+                    recap.reference=None
+                    self.messages.append(recap)
+                    await self.intake(msg)
+                else:
+                    await self.intake(msg)
+                    await self.send()
+                    self.store.observe(item,now=NOW)
+                await self.send()
+                self.channel.send.assert_awaited_once()
+                self.assertIn(('held',),self.rows('auto_news','stage'))
 
     async def test_distinct_follow_origins_with_same_headline_and_day_both_translate(self):
         title='Community event registration is now open'

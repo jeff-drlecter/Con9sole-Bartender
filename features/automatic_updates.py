@@ -57,32 +57,39 @@ def native(msg):
     return bool(msg.webhook_id and msg.flags.is_crossposted and msg.type == discord.MessageType.default)
 
 
+def visible_links(text):
+    """Non-historical links from the already normalised visible payload."""
+    links = []
+    for line in text.splitlines():
+        label = LOCAL_LINK.sub("", line)
+        if re.search(r"\b(?:previous|older?|earlier|historical|comparison|archive|introduced in)\b|先前|舊版|歷史|比較", label, re.I):
+            continue
+        links.extend(match[1] for match in LOCAL_LINK.finditer(line))
+    return links
+
+
+def message_links(msg):
+    links = [e.url for e in msg.embeds if e.url]
+    links.extend(visible_links(source_text(msg)))
+    # Pure-link source_text is deliberately empty (not translatable).
+    links.extend(line.strip(" <>") for line in (msg.content or "").splitlines()
+                 if re.fullmatch(r"<?https://[^\s<>]+>?", line.strip()))
+    return links
+
+
+def canonical_links(name, links):
+    return {source for link in links if (source := current_article(name, "", link))}
+
+
 def describe(msg, name):
     text = message_text(msg)
     titles = [e.title for e in msg.embeds if e.title]
     first_line = next((line.strip(" #*") for line in source_text(msg).splitlines()
                        if line.strip(" #*") and not re.fullmatch(r"<?https?://[^\s<>]+>?|@(?:everyone|here)", line.strip())), "")
     title = next((t for t in titles if t and "://" not in t), first_line)
-    links = [e.url for e in msg.embeds if e.url]
-    # source_text normalises Markdown labels and bare URLs to label <URL>.
-    # Only source CTA lines qualify; an inline historical citation does not.
-    normalised = source_text(msg)
-    for line in normalised.splitlines():
-        matches = list(LOCAL_LINK.finditer(line))
-        if not matches:
-            continue
-        label = LOCAL_LINK.sub("", line).strip(" #*:：.!。")
-        historical = re.search(r"\b(?:previous|older?|earlier|historical|comparison|archive)\b|先前|舊版|歷史", label, re.I)
-        current_cta = re.fullmatch(
-            r"(?:(?:read|view|see|check(?: out)?)\s+)?(?:the\s+)?(?:full\s+)?"
-            r"(?:(?:patch|update|release)\s+)?(?:notes|details|article)"
-            r"(?:\s+(?:are available\s+)?here)?|official source|官方(?:來源|全文)", label, re.I)
-        if not label or (not historical and current_cta):
-            links.extend(match[1] for match in matches)
-    # Pure-link source_text is deliberately empty (not translatable).
-    links.extend(line.strip(" <>") for line in (msg.content or "").splitlines()
-                 if re.fullmatch(r"<?https://[^\s<>]+>?", line.strip()))
-    links = {current_article(name, title, link) or link for link in links}
+    # A unique official article is evidence regardless of its label language.
+    # Keep all non-historical links in the conflict set, including unknown URLs.
+    links = {current_article(name, title, link) or link for link in message_links(msg)}
     link = next(iter(links)) if len(links) == 1 else ""
     source = current_article(name, title, link)
     stamp = msg.created_at.timestamp()
@@ -158,6 +165,7 @@ async def destination(channel, item, aliases, parent, since):
     unidentified_hmt_release = (name == HMT and item.follow_kind == "english"
                                 and hmt_release_candidate([item.title], item.body)
                                 and not any(not k.startswith(("auto:", "follow:")) for k in aliases))
+    item_articles = canonical_links(name, [item.url, *visible_links(item.body)])
     count = 0
     async for msg in channel.history(limit=1001, after=since):
         count += 1
@@ -169,7 +177,11 @@ async def destination(channel, item, aliases, parent, since):
         if native(msg):
             original = getattr(msg.reference, "message_id", None) or msg.id
             keys.add("follow:" + str(original))
-        if msg.id != parent and not aliases.intersection(keys) and item.url not in text:
+        if msg.id != parent and not aliases.intersection(keys):
+            # A shared canonical article with conflicting/multiple source evidence
+            # is not proof of a distinct item, in either arrival order or game.
+            if item_articles & canonical_links(name, message_links(msg)):
+                raise ReviewError("shared article without a unique current source")
             # A relay may use a short link or a different title. Do not infer that an
             # unmatched nearby announcement lacking a comparable edition is a different release.
             # The reverse arrival order needs the same conservative guard: an
