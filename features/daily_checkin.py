@@ -25,6 +25,45 @@ class CoinBalanceOverflow(ValueError):
     """A wallet change cannot safely cover its SQLite INTEGER settlement bounds."""
 
 
+class AdjustmentConflict(ValueError):
+    """An adjustment request ID was already committed with different data."""
+
+
+class StaleCoinPreview(ValueError):
+    """Available coins changed after the administrator previewed the action."""
+
+
+class _ExactCoinSum:
+    """SQLite fallback aggregate: bounded memory, exact offsetting integers.
+
+    Decimal TEXT crosses the SQLite callback boundary without forcing an
+    overflowing lifetime subtotal into a signed 64-bit return value.
+    """
+
+    def __init__(self):
+        self.total = 0
+
+    def step(self, value):
+        if value is not None:
+            self.total += value
+
+    def finalize(self):
+        return str(self.total)
+
+
+@dataclass(frozen=True)
+class CoinAdjustment:
+    guild: int
+    actor: int
+    target: int
+    request_id: int
+    delta: int
+    reason: str
+    adjusted_at: float
+    before: int
+    after: int
+
+
 @dataclass(frozen=True)
 class DiceResult:
     side: str
@@ -98,6 +137,18 @@ class CheckinStore:
                 round_id INTEGER NOT NULL, PRIMARY KEY(guild,user,opening_id),
                 FOREIGN KEY(guild,user,round_id)
                     REFERENCES club_coin_blackjack(guild,user,round_id))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS club_coin_adjustments (
+                guild INTEGER NOT NULL, request_id INTEGER NOT NULL,
+                actor INTEGER NOT NULL, target INTEGER NOT NULL,
+                delta INTEGER NOT NULL CHECK(typeof(delta)='integer' AND delta<>0),
+                reason TEXT NOT NULL CHECK(length(reason) BETWEEN 1 AND 500),
+                adjusted_at REAL NOT NULL,
+                balance_before TEXT NOT NULL CHECK(length(balance_before)>0 AND
+                    balance_before NOT GLOB '*[^0-9]*'),
+                balance_after INTEGER NOT NULL CHECK(typeof(balance_after)='integer' AND balance_after>=0),
+                PRIMARY KEY(guild,request_id))""")
+            db.execute("""CREATE INDEX IF NOT EXISTS club_coin_adjustments_target
+                ON club_coin_adjustments(guild,target)""")
 
     def claim(self, guild: int, user: int, interaction: int, when: datetime) -> bool:
         day = local_day(when)
@@ -136,18 +187,31 @@ class CheckinStore:
         # credits in the original ledger includes both old and future claims
         # without a migration/backfill or a second credit that could drift.
         try:
-            credits, net, blackjack = db.execute("""SELECT
+            credits, net, blackjack, adjustments = db.execute("""SELECT
                 (SELECT COALESCE(SUM(coins),0) FROM daily_checkins WHERE guild=? AND user=?) AS credits,
                 (SELECT COALESCE(SUM(delta),0) FROM club_coin_dice WHERE guild=? AND user=?) AS net,
                 (SELECT COALESCE(SUM(CASE WHEN status='open' THEN -stake ELSE delta END),0)
-                    FROM club_coin_blackjack WHERE guild=? AND user=?) AS blackjack""",
-                (guild, user, guild, user, guild, user)).fetchone()
+                    FROM club_coin_blackjack WHERE guild=? AND user=?) AS blackjack,
+                (SELECT COALESCE(SUM(delta),0) FROM club_coin_adjustments
+                    WHERE guild=? AND target=?) AS adjustments""",
+                (guild, user, guild, user, guild, user, guild, user)).fetchone()
             # Add the aggregates as Python integers so SQLite never silently
             # promotes an overflowing integer addition to an imprecise REAL.
-            return credits + net + blackjack
+            return credits + net + blackjack + adjustments
         except sqlite3.OperationalError as error:
             if str(error) == "integer overflow":
-                raise CoinBalanceOverflow("Wallet ledger exceeds SQLite INTEGER max") from error
+                # Large grants/removals may cause a lifetime module subtotal or
+                # an intermediate SUM to overflow although spendable coins are
+                # valid. Keep native SUM fast normally, falling back only then.
+                db.create_aggregate("club_exact_sum", 1, _ExactCoinSum)
+                total = db.execute("""SELECT club_exact_sum(coins) FROM (
+                    SELECT coins FROM daily_checkins WHERE guild=? AND user=?
+                    UNION ALL SELECT delta FROM club_coin_dice WHERE guild=? AND user=?
+                    UNION ALL SELECT CASE WHEN status='open' THEN -stake ELSE delta END
+                        FROM club_coin_blackjack WHERE guild=? AND user=?
+                    UNION ALL SELECT delta FROM club_coin_adjustments WHERE guild=? AND target=?)""",
+                    (guild, user, guild, user, guild, user, guild, user)).fetchone()[0]
+                return int(total or "0")
             raise
 
     @staticmethod
@@ -162,6 +226,71 @@ class CheckinStore:
         """Spendable credits plus settled game nets, less open-hand stakes."""
         with connect_sqlite(self.path) as db:
             return self._balance(db, guild, user)
+
+    @staticmethod
+    def _validate_adjustment_ids(*values):
+        for value in values:
+            if type(value) is not int or not 1 <= value <= MAX_COIN_VALUE:
+                raise ValueError("Guild, actor, target and request IDs must be positive SQLite integers")
+
+    @staticmethod
+    def _validate_adjustment_delta(delta):
+        if type(delta) is not int or delta == 0 or not -MAX_COIN_VALUE - 1 <= delta <= MAX_COIN_VALUE:
+            raise ValueError("Adjustment must be a nonzero signed SQLite integer")
+
+    @classmethod
+    def _adjustment_after(cls, db, guild, target, before, delta):
+        after = before + delta
+        if after < 0:
+            raise InsufficientCoins("Adjustment would remove more than available club coins")
+        if after + cls._blackjack_liability(db, guild, target) > MAX_COIN_VALUE:
+            raise CoinBalanceOverflow("Adjustment exceeds wallet or outstanding hand liability limit")
+        return after
+
+    def preview_adjustment(self, guild: int, target: int, delta: int) -> int:
+        """Return the available balance for a valid adjustment, without writing."""
+        self._validate_adjustment_ids(guild, target)
+        self._validate_adjustment_delta(delta)
+        with connect_sqlite(self.path) as db:
+            db.execute("BEGIN")  # Balance and liability must share one read snapshot.
+            before = self._balance(db, guild, target)
+            self._adjustment_after(db, guild, target, before, delta)
+            return before
+
+    def adjust_coins(self, guild: int, actor: int, target: int, request_id: int,
+                     delta: int, reason: str, when: datetime, expected_balance: int) -> CoinAdjustment:
+        """Apply exactly the previewed signed adjustment, or replay its receipt.
+
+        Callers authorize administrators and freeze the preview timestamp. This
+        storage boundary only validates/audits the request and wallet invariants.
+        """
+        self._validate_adjustment_ids(guild, actor, target, request_id)
+        self._validate_adjustment_delta(delta)
+        if type(expected_balance) is not int or expected_balance < 0:
+            raise ValueError("Preview balance must be a nonnegative integer")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+            raise ValueError("Adjustment reason must contain 1 to 500 characters")
+        local_day(when)  # Reject timezone-naive audit timestamps, as check-in does.
+        adjusted_at = when.timestamp()
+        data = (guild, actor, target, request_id, delta, reason, adjusted_at, expected_balance)
+        with connect_sqlite(self.path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            saved = db.execute("""SELECT guild,actor,target,request_id,delta,reason,adjusted_at,
+                balance_before,balance_after FROM club_coin_adjustments
+                WHERE guild=? AND request_id=?""", (guild, request_id)).fetchone()
+            if saved is not None:
+                saved = (*saved[:7], int(saved[7]), saved[8])
+                if saved[:-1] != data:
+                    raise AdjustmentConflict("Request ID already belongs to a different adjustment")
+                return CoinAdjustment(*saved)
+            before = self._balance(db, guild, target)
+            if before != expected_balance:
+                raise StaleCoinPreview("Available balance changed; preview the adjustment again")
+            after = self._adjustment_after(db, guild, target, before, delta)
+            db.execute("""INSERT INTO club_coin_adjustments
+                (guild,actor,target,request_id,delta,reason,adjusted_at,balance_before,balance_after)
+                VALUES(?,?,?,?,?,?,?,?,?)""", (*data[:7], str(expected_balance), after))
+            return CoinAdjustment(*data, after)
 
     def play_dice(self, guild: int, user: int, round_id: int, side: str, stake: int) -> DiceResult:
         """Settle one opening interaction once, including opposing-button retries.
