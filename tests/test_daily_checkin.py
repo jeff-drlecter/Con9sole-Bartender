@@ -123,7 +123,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("10 俱樂部幣已入帳", private["content"])
         self.assertIsInstance(private["view"], MemberCardView)
         fields = {field.name: field.value for field in private["embed"].fields}
-        self.assertEqual(fields["🪙 累計簽到所得"], "10 俱樂部幣")
+        self.assertEqual(fields["🪙 俱樂部幣餘額"], "10 俱樂部幣")
         self.assertEqual(fields["🍾 酒吧收藏"], "已收藏 1 款酒")
         self.assertIn("0 XP", private["embed"].description)
         self.assertEqual(private["allowed_mentions"].to_dict()["parse"], [])
@@ -140,7 +140,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.store.receipt(1, 10, NOW), (10, 55))
         duplicate = await self.run_command(self.interaction(id=1001))
         self.assertIn("不會重複", duplicate.edit_original_response.call_args.kwargs["content"])
-        self.assertNotIn("累計簽到所得：", duplicate.edit_original_response.call_args.kwargs["content"])
+        self.assertNotIn("俱樂部幣餘額：", duplicate.edit_original_response.call_args.kwargs["content"])
         self.assertEqual(private["embed"].to_dict(),
                          duplicate.edit_original_response.call_args.kwargs["embed"].to_dict())
         self.assertIsInstance(duplicate.edit_original_response.call_args.kwargs["view"], MemberCardView)
@@ -152,7 +152,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         result = await self.run_command()
         private = result.edit_original_response.call_args.kwargs
         self.assertIn("10 俱樂部幣已入帳", private["content"])
-        self.assertIn("累計簽到所得：10 俱樂部幣", private["content"])
+        self.assertIn("俱樂部幣餘額：10 俱樂部幣", private["content"])
         self.assertNotIn("embed", private)
         self.channel.send.assert_awaited_once()
 
@@ -163,8 +163,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(earned.call_count, 2)
         for result in (first, again):
             private = result.edit_original_response.call_args.kwargs
-            self.assertNotIn("累計簽到所得", private["content"])
-            self.assertEqual(sum(field.name == "🪙 累計簽到所得"
+            self.assertNotIn("俱樂部幣餘額", private["content"])
+            self.assertEqual(sum(field.name == "🪙 俱樂部幣餘額"
                                  for field in private["embed"].fields), 1)
         self.channel.send.assert_awaited_once()
 
@@ -184,8 +184,8 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                 result = await self.run_command()
         private = result.edit_original_response.call_args.kwargs
         self.assertIn("10 俱樂部幣已入帳", private["content"])
-        self.assertNotIn("累計簽到所得：", private["content"])
-        coins = next(field for field in private["embed"].fields if field.name == "🪙 累計簽到所得")
+        self.assertNotIn("俱樂部幣餘額：", private["content"])
+        coins = next(field for field in private["embed"].fields if field.name == "🪙 俱樂部幣餘額")
         self.assertIn("稍後再試", coins.value)
         self.assertNotIn("0 俱樂部幣", coins.value)
         self.channel.send.assert_awaited_once()
@@ -285,7 +285,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         again = await self.run_command(self.interaction(id=1001))
         self.assertIn("未能確認", again.edit_original_response.call_args.kwargs["content"])
         fields = {field.name: field.value for field in again.edit_original_response.call_args.kwargs["embed"].fields}
-        self.assertEqual(fields["🪙 累計簽到所得"], "10 俱樂部幣")
+        self.assertEqual(fields["🪙 俱樂部幣餘額"], "10 俱樂部幣")
         self.channel.send.assert_awaited_once()
         self.assertEqual(self.cog.store.receipt(1, 10, NOW), (10, None))
 
