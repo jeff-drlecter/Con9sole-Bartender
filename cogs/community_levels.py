@@ -640,6 +640,11 @@ class CommunityLevels(commands.Cog):
     @levels.command(name='rank',description='查看等級、升級進度及 XP 來源')
     async def rank(self,inter:discord.Interaction,member:discord.Member|None=None):
         await inter.response.defer(ephemeral=True,thinking=True)
+        await inter.followup.send(**await self.member_card(inter,member),ephemeral=True,
+                                  allowed_mentions=discord.AllowedMentions.none())
+
+    async def member_card(self,inter,member=None):
+        """Build the existing private card for rank/menu and check-in replies."""
         target=member or inter.user
         p=await asyncio.to_thread(self.ledger.profile,inter.guild_id,target.id)
         position=await asyncio.to_thread(self.ledger.rank_position,inter.guild_id,target.id)
@@ -650,6 +655,18 @@ class CommunityLevels(commands.Cog):
         e=discord.Embed(title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡') if target.id==inter.user.id else '🎖️ 會員卡',description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,}',color=0xe5b65b)
         e.add_field(name='總榜排名',value=str(position) if position else '未上榜')
         e.add_field(name='XP 來源',value=f"文字 {p['text']:,}｜互動 {p['activity']:,}｜語音 {p['voice']:,}\n匯入基準 {p['imported']:,}\n調整通知偏好不計 EXP",inline=False)
+        # Check-in earnings are private and are not a spendable wallet balance.
+        # Never even query them when inspecting another member's rank.
+        if target.id==inter.user.id:
+            coins=wording_text(inter.user,'暫時讀取唔到，請稍後再試。')
+            try:
+                checkin=self.bot.get_cog('DailyCheckin')
+                if checkin is not None:
+                    total=await asyncio.to_thread(checkin.store.earned,inter.guild_id,inter.user.id)
+                    coins=f'{total:,} 俱樂部幣'
+            except Exception:
+                log.exception('Could not load own member card check-in earnings')
+            e.add_field(name='🪙 累計簽到所得',value=coins,inline=False)
         e.set_footer(text=f'模式：{self.cfg["mode"]}｜'+('已正式接管；管理調整另計' if self.cfg['mode']=='active' else '試行／暫停資料；管理調整另計'))
         from features.collection_milestones import collection_snapshot
         from features.drink_views import MemberCardView
@@ -664,7 +681,7 @@ class CommunityLevels(commands.Cog):
         except Exception:
             log.exception('Could not load member card collection')
             e.add_field(name='🍾 酒吧收藏',value=wording_text(getattr(inter, "user", None), '暫時讀取唔到，請稍後再試。'),inline=False)
-        await inter.followup.send(embed=e,view=wording_view(inter.user, MemberCardView()),allowed_mentions=discord.AllowedMentions.none())
+        return dict(embed=e,view=wording_view(inter.user, MemberCardView()))
 
     @levels.command(name='leaderboard',description='查看總榜或香港時間每週榜')
     async def leaderboard(self,inter:discord.Interaction,weekly:bool=False,page:app_commands.Range[int,1,10000]=1,period:str|None=None):

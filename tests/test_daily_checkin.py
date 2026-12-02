@@ -13,8 +13,11 @@ import discord
 
 import config
 from cogs.daily_checkin import DailyCheckin, safe_name
+from cogs.community_levels import CommunityLevels
 from core.sqlite_storage import connect_sqlite
 from features.daily_checkin import CheckinStore, local_day
+from features.community_levels import Ledger
+from features.drink_views import MemberCardView
 
 
 NOW = datetime(2026, 12, 2, 15, 59, 59, tzinfo=timezone.utc)
@@ -66,6 +69,13 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.config.start()
         self.cog = object.__new__(DailyCheckin)
         self.cog.store = CheckinStore(Path(self.temp.name) / "checkin.sqlite3")
+        self.levels = CommunityLevels(NS(get_cog=self.get_cog))
+        self.levels.ledger = Ledger(Path(self.temp.name) / "levels.sqlite3")
+        self.levels.cfg = self.levels.ledger.configure(1, mode="preview")
+        self.cog.bot = self.levels.bot
+        self.collection = patch("features.collection_milestones.collection_snapshot", return_value={
+            "names": ["合成收藏"], "awards": [], "selected": None})
+        self.collection.start()
         self.guild = NS(id=1, me=NS(id=50), fetch_member=AsyncMock())
         self.member = MagicMock(spec=discord.Member)
         self.member.id = 10
@@ -84,8 +94,12 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.channel.send = AsyncMock(return_value=NS(id=55))
 
     def tearDown(self):
+        self.collection.stop()
         self.config.stop()
         self.temp.cleanup()
+
+    def get_cog(self, name):
+        return {"DailyCheckin": self.cog, "CommunityLevels": self.levels}.get(name)
 
     def interaction(self, **changes):
         values = dict(id=1000, guild_id=1, guild=self.guild, channel_id=100, channel=self.channel,
@@ -104,7 +118,15 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         return inter
 
     async def test_success_silent_public_no_balance_or_ping_and_duplicate_private(self):
-        await self.run_command()
+        first = await self.run_command()
+        private = first.edit_original_response.call_args.kwargs
+        self.assertIn("10 俱樂部幣已入帳", private["content"])
+        self.assertIsInstance(private["view"], MemberCardView)
+        fields = {field.name: field.value for field in private["embed"].fields}
+        self.assertEqual(fields["🪙 累計簽到所得"], "10 俱樂部幣")
+        self.assertEqual(fields["🍾 酒吧收藏"], "已收藏 1 款酒")
+        self.assertIn("0 XP", private["embed"].description)
+        self.assertEqual(private["allowed_mentions"].to_dict()["parse"], [])
         self.guild.fetch_member.assert_awaited_once_with(10)
         text = self.channel.send.call_args.args[0]
         kwargs = self.channel.send.call_args.kwargs
@@ -118,7 +140,66 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.store.receipt(1, 10, NOW), (10, 55))
         duplicate = await self.run_command(self.interaction(id=1001))
         self.assertIn("不會重複", duplicate.edit_original_response.call_args.kwargs["content"])
-        self.assertIn("累計簽到所得：10 俱樂部幣", duplicate.edit_original_response.call_args.kwargs["content"])
+        self.assertNotIn("累計簽到所得：", duplicate.edit_original_response.call_args.kwargs["content"])
+        self.assertEqual(private["embed"].to_dict(),
+                         duplicate.edit_original_response.call_args.kwargs["embed"].to_dict())
+        self.assertIsInstance(duplicate.edit_original_response.call_args.kwargs["view"], MemberCardView)
+        self.assertEqual(self.levels.ledger.profile(1, 10)["total"], 0)
+        self.channel.send.assert_awaited_once()
+
+    async def test_missing_card_cog_retains_credit_confirmation_and_total(self):
+        self.cog.bot = NS(get_cog=lambda name: None)
+        result = await self.run_command()
+        private = result.edit_original_response.call_args.kwargs
+        self.assertIn("10 俱樂部幣已入帳", private["content"])
+        self.assertIn("累計簽到所得：10 俱樂部幣", private["content"])
+        self.assertNotIn("embed", private)
+        self.channel.send.assert_awaited_once()
+
+    async def test_each_card_reads_earnings_once_and_does_not_repeat_total_in_text(self):
+        with patch.object(self.cog.store, "earned", wraps=self.cog.store.earned) as earned:
+            first = await self.run_command()
+            again = await self.run_command(self.interaction(id=1001))
+        self.assertEqual(earned.call_count, 2)
+        for result in (first, again):
+            private = result.edit_original_response.call_args.kwargs
+            self.assertNotIn("累計簽到所得", private["content"])
+            self.assertEqual(sum(field.name == "🪙 累計簽到所得"
+                                 for field in private["embed"].fields), 1)
+        self.channel.send.assert_awaited_once()
+
+    async def test_failed_or_timed_out_card_keeps_confirmation_without_public_retry(self):
+        for error in (RuntimeError("optional card failed"), asyncio.TimeoutError()):
+            with patch.object(self.levels, "member_card", new=AsyncMock(side_effect=error)):
+                with self.assertLogs("cogs.daily_checkin", level="ERROR"):
+                    result = await self.run_command(self.interaction(id=1001))
+                self.assertIn("10 俱樂部幣", result.edit_original_response.call_args.kwargs["content"])
+                self.assertNotIn("embed", result.edit_original_response.call_args.kwargs)
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(self.cog.store.earned(1, 10), 10)
+
+    async def test_failed_optional_coin_read_never_invents_zero_or_loses_confirmation(self):
+        with patch.object(self.cog.store, "earned", side_effect=RuntimeError("unavailable")):
+            with self.assertLogs(level="ERROR"):
+                result = await self.run_command()
+        private = result.edit_original_response.call_args.kwargs
+        self.assertIn("10 俱樂部幣已入帳", private["content"])
+        self.assertNotIn("累計簽到所得：", private["content"])
+        coins = next(field for field in private["embed"].fields if field.name == "🪙 累計簽到所得")
+        self.assertIn("稍後再試", coins.value)
+        self.assertNotIn("0 俱樂部幣", coins.value)
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(self.cog.store.earned(1, 10), 10)
+
+    async def test_both_optional_displays_fail_but_saved_credit_is_still_confirmed(self):
+        with patch.object(self.levels, "member_card", new=AsyncMock(side_effect=RuntimeError("card"))):
+            with patch.object(self.cog.store, "earned", side_effect=sqlite3.OperationalError("coins")):
+                with self.assertLogs("cogs.daily_checkin", level="ERROR"):
+                    result = await self.run_command()
+        private = result.edit_original_response.call_args.kwargs
+        self.assertEqual(private["content"], "簽到完成，10 俱樂部幣已入帳。")
+        self.assertNotIn("embed", private)
+        self.assertEqual(self.cog.store.earned(1, 10), 10)
         self.channel.send.assert_awaited_once()
 
     async def test_concurrent_callbacks_only_one_public_receipt(self):
@@ -198,10 +279,13 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("cogs.daily_checkin", level="ERROR"):
             first = await self.run_command()
         self.assertIn("未能確認", first.edit_original_response.call_args.kwargs["content"])
+        self.assertIsInstance(first.edit_original_response.call_args.kwargs["view"], MemberCardView)
         self.cog.store = CheckinStore(self.cog.store.path)
         self.channel.send.side_effect = None
         again = await self.run_command(self.interaction(id=1001))
         self.assertIn("未能確認", again.edit_original_response.call_args.kwargs["content"])
+        fields = {field.name: field.value for field in again.edit_original_response.call_args.kwargs["embed"].fields}
+        self.assertEqual(fields["🪙 累計簽到所得"], "10 俱樂部幣")
         self.channel.send.assert_awaited_once()
         self.assertEqual(self.cog.store.receipt(1, 10, NOW), (10, None))
 

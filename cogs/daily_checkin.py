@@ -57,15 +57,25 @@ class DailyCheckin(commands.Cog):
 
         async def finish(key):
             text = private_text(inter.user, key)
+            card = {}
             if key == "channel":
                 text = text.format(channel=f"<#{target}>" if target else "（尚未設定）")
             if key in ("done", "duplicate", "uncertain"):
                 try:
-                    earned = await asyncio.to_thread(self.store.earned, guild.id, inter.user.id)
-                    text += f"\n累計簽到所得：{earned} 俱樂部幣。"
-                except (OSError, sqlite3.Error):
-                    log.exception("Daily check-in earnings total unavailable")
-            await inter.edit_original_response(content=text,
+                    levels = self.bot.get_cog("CommunityLevels")
+                    if levels is not None:
+                        card = await asyncio.wait_for(levels.member_card(inter), timeout=5)
+                except Exception:
+                    # Optional display must not turn a saved credit into a failure,
+                    # nor retry the public send after it may already have arrived.
+                    log.exception("Daily check-in member card unavailable")
+                if not card:
+                    try:
+                        earned = await asyncio.to_thread(self.store.earned, guild.id, inter.user.id)
+                        text += f"\n累計簽到所得：{earned} 俱樂部幣。"
+                    except Exception:
+                        log.exception("Daily check-in earnings total unavailable")
+            await inter.edit_original_response(content=text, **card,
                                                allowed_mentions=discord.AllowedMentions.none())
 
         target = getattr(config, "DAILY_CHECKIN_CHANNEL_ID", None)
