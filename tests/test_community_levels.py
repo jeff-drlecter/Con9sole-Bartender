@@ -217,7 +217,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsInstance(sent['view'],MemberCardView)
                 self.assertEqual(sent['allowed_mentions'].to_dict()['parse'],[])
                 fields={field.name:field.value for field in sent['embed'].fields}
-                self.assertEqual(fields['🪙 累計簽到所得'],'10 俱樂部幣')
+                self.assertEqual(fields['🪙 俱樂部幣餘額'],'10 俱樂部幣')
                 cards.append(sent['embed'].to_dict())
         self.assertEqual(cards[0],cards[1])
 
@@ -248,7 +248,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         card=inter.followup.send.call_args.kwargs['embed']
         self.assertIn('0 XP',card.description)
         fields={field.name:field.value for field in card.fields}
-        self.assertIn('稍後再試',fields['🪙 累計簽到所得'])
+        self.assertIn('稍後再試',fields['🪙 俱樂部幣餘額'])
         self.assertIn('稍後再試',fields['🍾 酒吧收藏'])
 
     async def test_untrusted_bot_cannot_award_and_preview_never_changes_roles(self):
