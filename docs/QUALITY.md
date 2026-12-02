@@ -8,7 +8,7 @@
 | 語音房、招募卡、足跡卡、舊按鈕重啟後註冊 | `cogs/squad_cards.py` 的 `add_view`、`features/squad_interest.py` 的訂閱及發送收據；歡迎選單另見 `cogs/member_entry.py` | `plans`；歡迎選單見 `tests/test_welcome_verification.py` |
 | 預約、加入／退出、發起人通知、Discord Event | `cogs/squad_plans.py` 接互動，`features/squad_plans.py` 的 `PlanBook` 寫 JSON，`features/plan_delivery_ui.py` 接收設定，`features/plan_delivery.py` 管理活動及通知狀態 | `plans` |
 | EXP、排行榜、回鍋、稱號角色 | `features/community_levels.py` 的 SQLite 帳本，`cogs/community_levels.py` 的升級公告，`features/title_roles.py` 及 `cogs/title_roles.py` 的稱號同步 | `growth` |
-| 每日簽到、俱樂部幣及靜音回條 | `cogs/daily_checkin.py` 核對簽到頻道及 Verified 身分，`features/daily_checkin.py` 按香港及台灣日期保存每日入帳紀錄 | `growth` |
+| 每日簽到、俱樂部幣及靜音回條 | `cogs/daily_checkin.py` 核對簽到頻道及 Verified 身分，`features/daily_checkin.py` 保存每日入帳及買大細每局的結算，會員卡與私人遊戲選單共用餘額；遊戲入口見 `features/club_games_ui.py` | `growth` |
 | 香港／台灣語言及中性預設 | `features/language_preferences.py` 從 Discord 身份組讀取偏好，`features/notification_words.py` 管理通知文案 | `locale` |
 | 日誌私隱、備份、部署前檢查 | `core/audit_privacy.py`、`core/storage_paths.py`、`scripts/backup_runtime.py`、`scripts/inspect_round_readiness.py` | `runtime` |
 | 背景工作、外部 API 及啟動 | `bot.py` 建立 Bot 時傳入已設定嘅 intents，`setup_hook` 載入 cogs 及同步指令。RSS 的 429／退避分別見 `cogs/rss_delivery.py` 及 `core/rss_delivery.py`，直播通知另見 `cogs/stream_alerts.py` | `all`，可先搜尋對應 `tests/test_rss*` 或 `tests/test_stream*` |

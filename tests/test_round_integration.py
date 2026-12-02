@@ -57,7 +57,7 @@ class RoundIntegrationTests(unittest.IsolatedAsyncioTestCase):
             user.roles = [] if code == 'neutral' else [S(name='語境偏好｜' + ('香港' if code == 'hk' else '台灣'),
                                                         managed=False, permissions=S(value=0))]
             embed, view = localize_menu(user, build_quick_bar_embed(user), QuickBarView(S()))
-            self.assertEqual(len(view.children), 12)
+            self.assertEqual(len(view.children), 13)
             self.assertTrue(all(sum(c.row == row for c in view.children) == 3 for row in range(4)))
             self.assertIn('偏好與設定' if code != 'hk' else '偏好同設定', embed.description)
             self.assertEqual(view.children[6].label, '飲一杯' if code == 'hk' else '喝一杯')

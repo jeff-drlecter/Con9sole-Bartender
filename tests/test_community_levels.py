@@ -195,12 +195,14 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.config_patch.stop(); self.tmp.cleanup()
 
-    async def test_self_menu_and_explicit_rank_share_card_and_persisted_earnings(self):
+    async def test_self_menu_and_explicit_rank_share_balance_after_settlement(self):
         from datetime import datetime, timezone
         from features.daily_checkin import CheckinStore
         from features.drink_views import MemberCardView
         store=CheckinStore(Path(self.tmp.name)/'checkin.sqlite3')
         store.claim(1,10,100,datetime(2026,12,2,tzinfo=timezone.utc))
+        with patch('features.daily_checkin.secrets.randbelow',return_value=0):
+            store.play_dice(1,10,101,'big',5)
         self.cog.bot.get_cog=lambda name:types.SimpleNamespace(store=store) if name=='DailyCheckin' else None
         self.member.mention='<@10>'
         cards=[]
@@ -217,12 +219,12 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsInstance(sent['view'],MemberCardView)
                 self.assertEqual(sent['allowed_mentions'].to_dict()['parse'],[])
                 fields={field.name:field.value for field in sent['embed'].fields}
-                self.assertEqual(fields['🪙 俱樂部幣餘額'],'10 俱樂部幣')
+                self.assertEqual(fields['🪙 俱樂部幣餘額'],'5 俱樂部幣')
                 cards.append(sent['embed'].to_dict())
         self.assertEqual(cards[0],cards[1])
 
     async def test_other_member_rank_never_reads_or_exposes_checkin_earnings(self):
-        store=types.SimpleNamespace(earned=MagicMock(side_effect=AssertionError('private balance queried')))
+        store=types.SimpleNamespace(balance=MagicMock(side_effect=AssertionError('private balance queried')))
         self.cog.bot.get_cog=MagicMock(return_value=types.SimpleNamespace(store=store))
         target=types.SimpleNamespace(id=11,mention='<@11>')
         inter=types.SimpleNamespace(guild_id=1,guild=self.guild,user=self.member,
@@ -230,7 +232,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         with patch('features.collection_milestones.collection_snapshot',return_value={
                 'names':[],'awards':[],'selected':None}):
             await self.cog.rank.callback(self.cog,inter,target)
-        store.earned.assert_not_called()
+        store.balance.assert_not_called()
         self.cog.bot.get_cog.assert_not_called()
         sent=inter.followup.send.call_args.kwargs
         self.assertTrue(sent['ephemeral'])
