@@ -48,7 +48,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
         inter.client.get_cog.return_value = target
         menu = MagicMock()
         menu.enforce_menu_button_cooldown = AsyncMock(return_value=True)
-        view = SectionMenuView(menu, 'social')
+        view = SectionMenuView(menu, 'entertainment')
         await view.handle_item(inter, next(b.item for b in view.children if b.item.id == 'confession'))
         inter.response.send_modal.assert_awaited_once()
         self.assertIsInstance(inter.response.send_modal.call_args.args[0], ConfessionModal)

@@ -87,7 +87,7 @@ async def open_threads_menu(interaction: discord.Interaction) -> None:
 
 async def send_public_entry(message: discord.Message) -> None:
     from cogs.member_entry import MemberEntryView
-    await message.reply("🍸 按「開主選單」查看個人選單。", view=MemberEntryView(),
+    await message.reply("🍸 按 📅 約一局、按 🎲 開啟俱樂部娛樂，或按「開啟主選單」查看個人選單。", view=MemberEntryView(),
                         mention_author=False, allowed_mentions=discord.AllowedMentions.none())
 
 

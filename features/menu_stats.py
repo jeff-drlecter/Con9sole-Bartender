@@ -20,6 +20,11 @@ HK_TZ = timezone(timedelta(hours=8))
 COMMUNITY_NAME = getattr(config, "COMMUNITY_NAME", "Con9sole Community")
 
 FEATURE_LABELS: dict[str, str] = {
+    "menu_entertainment": "俱樂部娛樂",
+    "menu_records": "會員中心",
+    "menu_rankings": "排行榜",
+    "menu_social": "社群資訊",
+    "menu_info": "偏好與設定",
     "title_roles_admin": "稱號管理",
     "bot_health": "系統狀態",
     "community_rank": "我的會員卡",
@@ -58,6 +63,11 @@ FEATURE_LABELS: dict[str, str] = {
 }
 
 FEATURE_EMOJIS: dict[str, str] = {
+    "menu_entertainment": "🎲",
+    "menu_records": "🎖️",
+    "menu_rankings": "🏆",
+    "menu_social": "ℹ️",
+    "menu_info": "⚙️",
     "menu": "⬅️",
     "home_menu": "🍸",
     "team": "👥",

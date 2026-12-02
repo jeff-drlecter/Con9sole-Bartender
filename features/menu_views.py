@@ -104,7 +104,7 @@ NO_COOLDOWN_ITEM_IDS = {
     "drink_collection",
     "drink_leaderboard",
     "daily_bar",
-    "language", "records", "rankings", "social", "info", "customize", "titles", "squad_subscriptions",
+    "language", "entertainment", "records", "rankings", "social", "info", "customize", "titles", "squad_subscriptions",
 }
 
 LABEL_OVERRIDES: dict[str, str] = {
@@ -416,7 +416,8 @@ class LegacyMenuView(RegistryMenuView):
             public.row = 4
             self.add_item(public)
         seen = set()
-        for item in old_items:
+        # If an ID appeared in several menu generations, keep its latest route.
+        for item in reversed(old_items):
             if item.id not in current_ids and item.id not in seen:
                 button = RegistryButton(item)
                 button.row = len(seen) // 5
