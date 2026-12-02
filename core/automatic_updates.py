@@ -6,6 +6,7 @@ from html import unescape
 from html.parser import HTMLParser
 import json
 import re
+from urllib.parse import urlsplit
 
 from core import apex_updates, reviewed_games
 from core.fc27_publication import VERSION, mentioned_versions, normalized, source_version
@@ -48,6 +49,12 @@ def fc_editions(title):
 def current_article(name, title, url):
     if not URL.fullmatch(url):
         return ""
+    app = APPS.get(name)
+    parsed = urlsplit(url)
+    steam = re.fullmatch(rf"/(?:news/app/{app}/view|(?:app|games|ogg)/{app}/announcements/detail)/(\d+)/?", parsed.path)
+    if (app and parsed.netloc in {"store.steampowered.com", "steamcommunity.com"} and steam
+            and ((parsed.netloc == "store.steampowered.com") == parsed.path.startswith("/news/app/"))):
+        return f"https://store.steampowered.com/news/app/{app}/view/{steam[1]}"
     if name == "EA SPORTS FC":
         edition = source_version(url)
         versions = fc_editions(title)
@@ -56,9 +63,6 @@ def current_article(name, title, url):
         day = apex_updates.dated_hotfix(url)
         editions = apex_updates.relay_keys(title, VERSION)
         return url if not day or not editions or "apex:" + day in editions else ""
-    app = APPS.get(name)
-    if app and re.fullmatch(rf"https://(?:store\.steampowered\.com/news/app/{app}/view/|steamcommunity\.com/(?:app|games|ogg)/{app}/announcements/detail/)\d+/?", url):
-        return url
     for game, route in reviewed_games.ROUTES.items():
         item = reviewed_games.source(game, url) if route.channel == name else None
         if item:

@@ -104,3 +104,5 @@ SELECT message_id, stage, attempt FROM posts WHERE stage IN ('posting', 'failed'
 Follow 發送明確收到 Discord HTTP 429 時，兩份 posting 收據以同一交易重開，沿用譯文及最多三次 delivery 嘗試，退避為 300／600 秒；第三次拒絕轉 held／failed。網絡中斷、timeout 及 5xx 保留 posting，不自動重送。
 
 **回退相容性**：本版 Notice packet 新增 body、follow_source、follow_kind，舊程式不能直接讀取。降版前必須停用自動處理並完成或隔離 pending 工作，核對 posting 未知結果，保留 SQLite 備份及全部去重收據；不可直接以舊程式讀取新 packet，亦不可清除收據重播。隔離後仍須由相容版本處理或明確遷移 packet，不能把 baseline 當待發項目。
+
+原生 Follow 的目前官方文章可從標準 Markdown「Read the full notes」或對應全文 CTA 行識別；Steam 同一 app／announcement ID 的商店、community 及尾斜線／追蹤參數形式會歸為相同文章。歷史／舊版引用不作目前來源，多個不同目前來源或與 embed 衝突時不猜測；不恢復只按標題合併的別名。

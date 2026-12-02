@@ -13,7 +13,7 @@ from core.automatic_updates import (
     APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
 )
 from core.fc27_publication import BOT_ID, ReviewError
-from core.gta_translation import HONG_KONG, OFFICIAL_UPDATE_CHANNELS, english_prose, source_text
+from core.gta_translation import HONG_KONG, OFFICIAL_UPDATE_CHANNELS, LOCAL_LINK, english_prose, source_text
 from features.fc27_publisher import message_text
 
 
@@ -64,11 +64,26 @@ def describe(msg, name):
                        if line.strip(" #*") and not re.fullmatch(r"<?https?://[^\s<>]+>?|@(?:everyone|here)", line.strip())), "")
     title = next((t for t in titles if t and "://" not in t), first_line)
     links = [e.url for e in msg.embeds if e.url]
-    if not links:
-        # A standalone link line is a source; inline historical citations are not.
-        links = [line.strip(" <>") for line in (msg.content or "").splitlines()
-                 if re.fullmatch(r"<?https://[^\s<>]+>?", line.strip())]
-    link = links[0] if len(set(links)) == 1 else ""
+    # source_text normalises Markdown labels and bare URLs to label <URL>.
+    # Only source CTA lines qualify; an inline historical citation does not.
+    normalised = source_text(msg)
+    for line in normalised.splitlines():
+        matches = list(LOCAL_LINK.finditer(line))
+        if not matches:
+            continue
+        label = LOCAL_LINK.sub("", line).strip(" #*:：.!。")
+        historical = re.search(r"\b(?:previous|older?|earlier|historical|comparison|archive)\b|先前|舊版|歷史", label, re.I)
+        current_cta = re.fullmatch(
+            r"(?:(?:read|view|see|check(?: out)?)\s+)?(?:the\s+)?(?:full\s+)?"
+            r"(?:(?:patch|update|release)\s+)?(?:notes|details|article)"
+            r"(?:\s+(?:are available\s+)?here)?|official source|官方(?:來源|全文)", label, re.I)
+        if not label or (not historical and current_cta):
+            links.extend(match[1] for match in matches)
+    # Pure-link source_text is deliberately empty (not translatable).
+    links.extend(line.strip(" <>") for line in (msg.content or "").splitlines()
+                 if re.fullmatch(r"<?https://[^\s<>]+>?", line.strip()))
+    links = {current_article(name, title, link) or link for link in links}
+    link = next(iter(links)) if len(links) == 1 else ""
     source = current_article(name, title, link)
     stamp = msg.created_at.timestamp()
     original = getattr(msg.reference, "message_id", None)

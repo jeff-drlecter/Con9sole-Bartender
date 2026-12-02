@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 import discord
 from cogs import gta_translation as pilot
 from core.automatic_receipts import AutomaticReceipts
-from core.automatic_updates import DESTINATIONS, HMT, Notice
+from core.automatic_updates import DESTINATIONS, HMT, Notice, identities
 from core.gta_translation import OFFICIAL_UPDATE_CHANNELS, TranslationQueue, source_text, translation_input
 from core.sqlite_storage import connect_sqlite
 from features.automatic_updates import deliver, from_follow
@@ -285,6 +285,51 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
         await self.send()
         self.channel.send.assert_awaited_once()
         self.assertEqual(self.channel.send.call_args.kwargs['reference'].message_id,first.id)
+
+    async def test_markdown_current_article_dedupes_finalized_website_and_follow_both_orders(self):
+        canonical='https://store.steampowered.com/news/app/1172470/view/123456789'
+        variants=(f'[Read the full notes](<{canonical}>)',
+                  f'[Read the full notes]({canonical}/?utm_source=discord#details)',
+                  'Read full patch notes here: https://steamcommunity.com/ogg/1172470/announcements/detail/123456789/.')
+        for website_first in (True,False):
+            for link in variants:
+                with self.subTest(website_first=website_first,link=link):
+                    self.setUp()
+                    item=fixtures.steam_notices('Apex Legends',json.dumps(fixtures.payload(title='New Season Patch Notes')))[0]
+                    # Match fetch() after the verified Steam redirect supplies its canonical ID.
+                    item=replace(item,url=canonical,keys=tuple(set(item.keys)|set(identities('Apex Legends',item.title,canonical))))
+                    msg=self.relay('New Season Patch Notes\nCurrent changes apply on PC.\n'+link,game='Apex Legends')
+                    if website_first:
+                        self.store.observe(item,now=NOW)
+                        await self.send()
+                        await self.intake(msg)
+                    else:
+                        await self.intake(msg)
+                        await self.send()
+                        self.store.observe(item,now=NOW)
+                    await self.send()
+                    self.channel.send.assert_awaited_once()
+                    self.cog.translate_reviewed.assert_awaited_once()
+                    self.assertEqual(len(self.rows('auto_news')),1)
+                    self.assertIn('steam:1172470:123456789',from_follow(msg,NOW).keys)
+
+    async def test_current_markdown_ignores_older_reference_but_conflicting_links_do_not_identify(self):
+        current='https://store.steampowered.com/news/app/1172470/view/123456789'
+        older=current.replace('123456789','111111111')
+        msg=self.relay('New Season Patch Notes\n'
+                       f'For comparison see [older notes](<{older}>)\n'
+                       f'[Read the full notes](<{current}>)',game='Apex Legends')
+        item=from_follow(msg,NOW)
+        self.assertIn('steam:1172470:123456789',item.keys)
+        self.assertNotIn('steam:1172470:111111111',item.keys)
+        for content in (f'New Season Patch Notes\n[Read older notes](<{older}>)',
+                        f'New Season Patch Notes\n[Read full notes](<{current}>)\n[View notes](<{older}>)',
+                        f'New Season Patch Notes\nRead notes: <{current}> <{older}>'):
+            msg.content=content
+            self.assertFalse(any(key.startswith('steam:') for key in from_follow(msg,NOW).keys))
+        msg.content=f'New Season Patch Notes\n[Read full notes](<{current}>)'
+        msg.embeds=[discord.Embed(title='New Season Patch Notes',url=older)]
+        self.assertFalse(any(key.startswith('steam:') for key in from_follow(msg,NOW).keys))
 
     async def test_distinct_follow_origins_with_same_headline_and_day_both_translate(self):
         title='Community event registration is now open'
