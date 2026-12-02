@@ -14,6 +14,7 @@ from discord.ext import commands
 import config
 from core.permissions import is_verified_member
 from core.storage_paths import DATA_DIR
+from features.club_blackjack import BlackjackStore
 from features.daily_checkin import COINS, CheckinStore
 from features.language_preferences import language
 
@@ -46,6 +47,11 @@ class DailyCheckin(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.store = CheckinStore(DATA_DIR / "daily_checkin.sqlite3")
+        self.blackjack = BlackjackStore(self.store)
+
+    async def blackjack_entry(self, inter: discord.Interaction):
+        from features.club_blackjack_ui import open_blackjack
+        await open_blackjack(inter, self.blackjack, self.store)
 
     async def games_entry(self, inter: discord.Interaction):
         from features.club_games_ui import open_games

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 ButtonStyleName = Literal["primary", "secondary", "success", "danger", "link"]
-MenuLayer = Literal["quick", "home", "admin", "records", "rankings", "social", "info"]
+MenuLayer = Literal["quick", "home", "admin", "records", "rankings", "social", "info", "entertainment"]
 
 
 @dataclass(frozen=True)
@@ -323,7 +323,7 @@ PREVIOUS_QUICK_MENU_ITEMS: list[MenuItem] = [
 
 LEGACY_QUICK_MENU_ITEMS += PREVIOUS_QUICK_MENU_ITEMS
 
-QUICK_MENU_ITEMS: list[MenuItem] = [
+RETIRED_QUICK_MENU_ITEMS: list[MenuItem] = [
     MenuItem("squad_plans", "搵隊友／約局", "🎮", "primary", "quick", 0, "SquadPlans"),
     MenuItem("tempvc", "開房／房控", "🎧", "primary", "quick", 0, "TempVC"),
     MenuItem("guild_cards", "公會卡", "🪪", "secondary", "quick", 0, "CommunityDirectory"),
@@ -338,6 +338,21 @@ QUICK_MENU_ITEMS: list[MenuItem] = [
     MenuItem("support", "搵 Helper", "🛟", "secondary", "quick", 3, "Menu", "open_support_menu"),
     MenuItem("club_games", "俱樂部遊戲", "🎲", "primary", "quick", 4, "DailyCheckin", "games_entry"),
     MenuItem("admin_tool", "管理工具", "🛠️", "secondary", "quick", 4, "Menu", "open_admin_tool_from_button", admin_only=True),
+]
+
+LEGACY_QUICK_MENU_ITEMS += RETIRED_QUICK_MENU_ITEMS
+
+QUICK_MENU_ITEMS: list[MenuItem] = [
+    MenuItem("squad_plans", "搵隊友／約局", "🎮", "primary", "quick", 0, "SquadPlans"),
+    MenuItem("tempvc", "開房／房控", "🎧", "primary", "quick", 0, "TempVC"),
+    MenuItem("guild_cards", "公會列表", "🪪", "secondary", "quick", 0, "CommunityDirectory"),
+    MenuItem("entertainment", "俱樂部娛樂", "🎲", "primary", "quick", 1, "Menu", "open_entertainment_menu"),
+    MenuItem("records", "會員中心", "🎖️", "secondary", "quick", 1, "Menu", "open_records_menu"),
+    MenuItem("news", "遊戲情報", "📰", "secondary", "quick", 2, "RSSDelivery"),
+    MenuItem("social", "社群資訊", "ℹ️", "secondary", "quick", 2, "Menu", "open_social_menu"),
+    MenuItem("support", "搵 Helper", "🛟", "secondary", "quick", 3, "Menu", "open_support_menu"),
+    MenuItem("info", "偏好同設定", "⚙️", "secondary", "quick", 3, "Menu", "open_info_menu"),
+    MenuItem("admin_tool", "管理工具", "🛠️", "secondary", "quick", 3, "Menu", "open_admin_tool_from_button", admin_only=True),
 ]
 
 PREVIOUS_HOME_MENU_ITEMS: list[MenuItem] = [
@@ -359,7 +374,7 @@ PREVIOUS_HOME_MENU_ITEMS: list[MenuItem] = [
 # Keep every previously posted home button routable after reorganising the menu.
 LEGACY_HOME_MENU_ITEMS += PREVIOUS_HOME_MENU_ITEMS
 
-HOME_MENU_ITEMS: list[MenuItem] = [
+RETIRED_HOME_MENU_ITEMS: list[MenuItem] = [
     MenuItem("invite", "邀請朋友", "🔗", "primary", "home", 0, "Invites"),
     MenuItem("records", "我的紀錄", "🎖️", "primary", "home", 0, "Menu", "open_records_menu"),
     MenuItem("rankings", "社群排行", "🏆", "secondary", "home", 0, "Menu", "open_rankings_menu"),
@@ -370,12 +385,27 @@ HOME_MENU_ITEMS: list[MenuItem] = [
     MenuItem("admin_tool", "管理工具", "🛠️", "secondary", "home", 2, "Menu", "open_admin_tool_from_button", admin_only=True),
 ]
 
+LEGACY_HOME_MENU_ITEMS += RETIRED_HOME_MENU_ITEMS
+
+HOME_MENU_ITEMS = [replace(item, layer="home") for item in QUICK_MENU_ITEMS]
+
 SECTION_MENU_ITEMS: dict[str, list[MenuItem]] = {
+    "entertainment": [
+        MenuItem("daily_bar", "今日小任務", "📅", "secondary", "entertainment", 0, "DailyBar"),
+        MenuItem("club_games", "買大細／圍骰", "🎲", "primary", "entertainment", 0, "DailyCheckin", "games_entry"),
+        MenuItem("blackjack", "21 點 Blackjack", "🃏", "primary", "entertainment", 0, "DailyCheckin", "blackjack_entry"),
+        MenuItem("drink", "飲一杯", "🍹", "success", "entertainment", 1, "Drink"),
+        MenuItem("drink_gift", "請人飲", "🥂", "primary", "entertainment", 1, "Drink", "gift_drink_entry"),
+        MenuItem("cheers", "加油", "🎉", "success", "entertainment", 2, "Cheers"),
+        MenuItem("cheers_target", "幫人加油", "🙌", "primary", "entertainment", 2, "Cheers", "cheer_for_member_entry"),
+        MenuItem("confession", "無名告白", "🕯️", "secondary", "entertainment", 3, "Confession"),
+    ],
     "records": [
         MenuItem("community_rank", "我的會員卡", "🎖️", "secondary", "records", 0, "CommunityLevels"),
-        MenuItem("drink_collection", "我的收藏", "🍾", "primary", "records", 0, "Drink", "collection_entry"),
+        MenuItem("rankings", "排行榜", "🏆", "secondary", "records", 0, "Menu", "open_rankings_menu"),
+        MenuItem("drink_collection", "我的收藏", "🍾", "primary", "records", 1, "Drink", "collection_entry"),
         MenuItem("drink_stats", "酒吧紀錄", "📊", "secondary", "records", 1, "Drink", "stats_entry"),
-        MenuItem("titles", "我的稱號", "🏅", "secondary", "records", 1, "TitleRoles"),
+        MenuItem("titles", "我的稱號", "🏅", "secondary", "records", 2, "TitleRoles"),
     ],
     "rankings": [
         MenuItem("invite_leaderboard", "邀請排行榜", "🤝", "secondary", "rankings", 1, "Invites", "leaderboard_entry"),
@@ -386,12 +416,9 @@ SECTION_MENU_ITEMS: dict[str, list[MenuItem]] = {
     ],
     "social": [
         MenuItem("invite", "邀請朋友", "🔗", "primary", "social", 0, "Invites"),
-        MenuItem("instagram", "IG", "📸", "secondary", "social", 2, "Menu", "open_instagram_from_button"),
-        MenuItem("threads", "Threads", "🧵", "secondary", "social", 2, "Menu", "open_threads_from_button"),
-        MenuItem("help", "使用說明", "ℹ️", "secondary", "social", 3, "Menu", "open_help_from_button"),
-        MenuItem("cheers", "打氣", "🎉", "success", "social", 0, "Cheers"),
-        MenuItem("cheers_target", "幫人打氣", "🙌", "primary", "social", 0, "Cheers", "cheer_for_member_entry"),
-        MenuItem("confession", "無名告白", "🕯️", "secondary", "social", 1, "Confession"),
+        MenuItem("instagram", "IG", "📸", "secondary", "social", 0, "Menu", "open_instagram_from_button"),
+        MenuItem("threads", "Threads", "🧵", "secondary", "social", 0, "Menu", "open_threads_from_button"),
+        MenuItem("help", "使用說明", "ℹ️", "secondary", "social", 1, "Menu", "open_help_from_button"),
     ],
     "info": [
         MenuItem("squad_subscriptions", "我的組隊通知", "🔔", "secondary", "info", 1, "SquadCards"),
@@ -402,7 +429,7 @@ SECTION_MENU_ITEMS: dict[str, list[MenuItem]] = {
     ],
 }
 for section, items in SECTION_MENU_ITEMS.items():
-    items.append(MenuItem("quick_bar", "返回主選單", "🍸", "secondary", section, 4, "Menu", "open_main_menu"))
+    items.append(MenuItem("quick_bar", "返回主選單", "🍸", "secondary", section, 3 if section == "entertainment" else 4, "Menu", "open_main_menu"))
 
 
 
@@ -411,7 +438,11 @@ RETIRED_SECTION_ITEMS: dict[str, list[MenuItem]] = {
     "rankings": [
         MenuItem("invite", "邀請朋友", "🔗", "primary", "rankings", 0, "Invites"),
     ],
+    "entertainment": [],
     "social": [
+        MenuItem("cheers", "打氣", "🎉", "success", "social", 0, "Cheers"),
+        MenuItem("cheers_target", "幫人打氣", "🙌", "primary", "social", 0, "Cheers", "cheer_for_member_entry"),
+        MenuItem("confession", "無名告白", "🕯️", "secondary", "social", 1, "Confession"),
         MenuItem("squad_subscriptions", "我的組隊通知", "🔔", "secondary", "social", 1, "SquadCards"),
     ],
     "info": [

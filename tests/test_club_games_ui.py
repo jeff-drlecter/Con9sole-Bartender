@@ -40,8 +40,9 @@ class ClubGameTests(unittest.IsolatedAsyncioTestCase):
 
     async def open(self):
         interaction = self.interaction()
-        menu = QuickBarView(self.menu)
-        button = next(child for child in menu.children if child.custom_id == "bartender:quick:club_games")
+        from features.menu_views import SectionMenuView
+        menu = SectionMenuView(self.menu, "entertainment")
+        button = next(child for child in menu.children if child.custom_id == "bartender:entertainment:club_games")
         await button.callback(interaction)
         interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         return interaction.edit_original_response.call_args.kwargs

@@ -10,16 +10,15 @@ from features.menu_views import HomeMenuView, LegacyMenuView, QuickBarView, Sect
 
 
 class MenuTests(unittest.IsolatedAsyncioTestCase):
-    async def test_quick_bar_includes_direct_rank_entry(self):
+    async def test_main_menu_has_four_rows_with_member_and_entertainment_sections(self):
         view = QuickBarView(MagicMock())
         self.assertEqual(
             [(b.label, b.row) for b in view.children],
             [
-                ("搵隊友／約局", 0), ("開房／房控", 0), ("公會卡", 0),
-                ("我的會員卡", 1), ("排行榜", 1), ("今日小任務", 1),
-                ("飲一杯", 2), ("請人飲", 2), ("社群互動", 2),
-                ("遊戲情報", 3), ("偏好同設定", 3), ("搵 Helper", 3),
-                ("俱樂部遊戲", 4),
+                ("搵隊友／約局", 0), ("開房／房控", 0), ("公會列表", 0),
+                ("俱樂部娛樂", 1), ("會員中心", 1),
+                ("遊戲情報", 2), ("社群資訊", 2),
+                ("搵 Helper", 3), ("偏好同設定", 3),
             ],
         )
         self.assertTrue(view.is_persistent())
@@ -31,7 +30,7 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("bartender:home:admin_tool", ids)
         self.assertIn("bartender:home:records", ids)
         self.assertIn("bartender:home:social", ids)
-        self.assertIn("bartender:home:rankings", ids)
+        self.assertIn("bartender:home:entertainment", ids)
         self.assertIn("bartender:home:info", ids)
         self.assertIn(
             "bartender:home:admin_tool",
@@ -44,7 +43,7 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
     async def test_old_menu_button_ids_remain_routable(self):
         cog = MagicMock()
         for layer, items, new in (
-            ("quick", LEGACY_QUICK_MENU_ITEMS, QuickBarView(cog)),
+            ("quick", LEGACY_QUICK_MENU_ITEMS, QuickBarView(cog, include_admin=True)),
             ("home", LEGACY_HOME_MENU_ITEMS, HomeMenuView(cog, include_admin=True)),
         ):
             registered = {b.custom_id for b in new.children} | {
@@ -89,7 +88,7 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
         menu.enforce_menu_button_cooldown = AsyncMock(return_value=False)
         levels = MagicMock(menu_entry=AsyncMock(), leaderboard_entry=AsyncMock(), weekly_entry=AsyncMock())
         for view, item_id, method in (
-            (QuickBarView(menu), "community_rank", "menu_entry"),
+            (SectionMenuView(menu, "records"), "community_rank", "menu_entry"),
             (SectionMenuView(menu, "rankings"), "community_leaderboard", "leaderboard_entry"),
             (SectionMenuView(menu, "rankings"), "community_weekly", "weekly_entry"),
         ):
