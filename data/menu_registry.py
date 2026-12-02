@@ -393,6 +393,7 @@ SECTION_MENU_ITEMS: dict[str, list[MenuItem]] = {
     "entertainment": [
         MenuItem("daily_bar", "今日小任務", "📅", "secondary", "entertainment", 0, "DailyBar"),
         MenuItem("club_games", "買大細／圍骰", "🎲", "primary", "entertainment", 0, "DailyCheckin", "games_entry"),
+        MenuItem("blackjack", "21 點 Blackjack", "🃏", "primary", "entertainment", 0, "DailyCheckin", "blackjack_entry"),
         MenuItem("drink", "飲一杯", "🍹", "success", "entertainment", 1, "Drink"),
         MenuItem("drink_gift", "請人飲", "🥂", "primary", "entertainment", 1, "Drink", "gift_drink_entry"),
         MenuItem("cheers", "加油", "🎉", "success", "entertainment", 2, "Cheers"),

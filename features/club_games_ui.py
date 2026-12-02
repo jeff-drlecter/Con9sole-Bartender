@@ -23,6 +23,21 @@ async def deny(inter: discord.Interaction) -> None:
     await inter.response.send_message("請使用本人已驗證的會員帳戶，在可使用指令的社群頻道開啟選單。", ephemeral=True)
 
 
+async def read_stake(inter: discord.Interaction, owner_id: int, value: str) -> int | None:
+    if inter.user.id != owner_id or not can_play(inter):
+        await deny(inter)
+        return None
+    raw = value.strip()
+    if not (raw.isascii() and raw.isdecimal() and len(raw) <= 19 and int(raw) > 0):
+        await inter.response.send_message("請輸入至少 1 幣的整數。", ephemeral=True)
+        return None
+    stake = int(raw)
+    if stake > MAX_COIN_VALUE:
+        await inter.response.send_message("注碼超出帳本上限，請重新填寫。", ephemeral=True)
+        return None
+    return stake
+
+
 class GameNavigation(SafeView):
     @discord.ui.button(label="返回主選單", emoji="🍸", row=1)
     async def home(self, inter: discord.Interaction, button: discord.ui.Button):
@@ -59,16 +74,8 @@ class StakeModal(SafeModal, title="填寫注碼"):
         self.round_id = round_id
 
     async def on_submit(self, inter: discord.Interaction):
-        if inter.user.id != self.owner_id or not can_play(inter):
-            await deny(inter)
-            return
-        raw = self.amount.value.strip()
-        if not (raw.isascii() and raw.isdecimal() and len(raw) <= 19 and int(raw) > 0):
-            await inter.response.send_message("請輸入至少 1 幣的整數。", ephemeral=True)
-            return
-        stake = int(raw)
-        if stake > MAX_COIN_VALUE:
-            await inter.response.send_message("注碼超出帳本上限，請重新填寫。", ephemeral=True)
+        stake = await read_stake(inter, self.owner_id, self.amount.value)
+        if stake is None:
             return
         await inter.response.defer()
         balance = await asyncio.to_thread(self.store.balance, inter.guild_id, self.owner_id)
