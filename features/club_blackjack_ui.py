@@ -10,6 +10,7 @@ from features.club_blackjack import BlackjackHand, BlackjackStore
 from features.club_games_ui import GameNavigation, can_play, deny, read_stake
 from features.daily_checkin import CheckinStore, CoinBalanceOverflow, InsufficientCoins
 from features.language_preferences import language
+from features.club_spectators import notice, origin_channel, publish_blackjack
 
 
 async def show_hand(inter: discord.Interaction, store: BlackjackStore, hand: BlackjackHand):
@@ -29,7 +30,10 @@ async def show_hand(inter: discord.Interaction, store: BlackjackStore, hand: Bla
         outcome = {"win": "你贏了", "loss": "你輸了", "push": "和局，退回注碼"}[hand.status]
         text += f"\n{outcome}（本局 {hand.delta:+,} 幣）。結算後餘額：{hand.balance:,} 俱樂部幣。"
         view = GameNavigation(timeout=180)
-    await inter.edit_original_response(content=text, view=view, allowed_mentions=discord.AllowedMentions.none())
+    try:
+        await inter.edit_original_response(content=text, view=view, allowed_mentions=discord.AllowedMentions.none())
+    finally:
+        await publish_blackjack(inter, store, hand.round_id)
 
 
 class PlayHand(GameNavigation):
@@ -61,11 +65,12 @@ class PlayHand(GameNavigation):
 class BlackjackStake(SafeModal, title="21 點 · 輸入注碼開局"):
     amount = discord.ui.TextInput(label="下注金額（俱樂部幣）", placeholder="例如 5", max_length=19)
 
-    def __init__(self, store: BlackjackStore, owner_id: int, round_id: int):
+    def __init__(self, store: BlackjackStore, owner_id: int, round_id: int, origin: int = 0):
         super().__init__(timeout=180)
         self.store = store
         self.owner_id = owner_id
         self.round_id = round_id
+        self.origin = origin
 
     async def on_submit(self, inter: discord.Interaction):
         stake = await read_stake(inter, self.owner_id, self.amount.value)
@@ -73,7 +78,8 @@ class BlackjackStake(SafeModal, title="21 點 · 輸入注碼開局"):
             return
         await inter.response.defer()
         try:
-            hand = await asyncio.to_thread(self.store.begin, inter.guild_id, self.owner_id, self.round_id, stake)
+            hand = await asyncio.to_thread(self.store.begin, inter.guild_id, self.owner_id, self.round_id, stake,
+                                           origin_channel=self.origin if origin_channel(inter) == self.origin else 0)
         except InsufficientCoins:
             await inter.followup.send("注碼超出可用餘額，請重新填寫。", ephemeral=True)
             return
@@ -89,6 +95,7 @@ class BlackjackEntry(GameNavigation):
         self.store = store
         self.owner_id = inter.user.id
         self.round_id = inter.id
+        self.origin = origin_channel(inter)
         self.enter.disabled = balance < 1
 
     @discord.ui.button(label="填寫注碼開局", emoji="🃏", style=discord.ButtonStyle.primary, row=0)
@@ -96,7 +103,7 @@ class BlackjackEntry(GameNavigation):
         if inter.user.id != self.owner_id or not can_play(inter):
             await deny(inter)
             return
-        await inter.response.send_modal(BlackjackStake(self.store, self.owner_id, self.round_id))
+        await inter.response.send_modal(BlackjackStake(self.store, self.owner_id, self.round_id, self.origin))
 
 
 async def open_blackjack(inter: discord.Interaction, store: BlackjackStore, wallet: CheckinStore):
@@ -115,6 +122,7 @@ async def open_blackjack(inter: discord.Interaction, store: BlackjackStore, wall
     text = (f"🃏 **21 點 Blackjack**　可用餘額：{balance:,} 俱樂部幣\n{rules}\n"
             "A 可當 1 或 11 點。莊家未到 17 點要牌，17 點起停牌（包括軟 17）。\n"
             "送出注碼即開局。所有勝局（包括起手 Blackjack）淨贏 1 倍注碼，和局退回注碼。")
+    text += notice(origin_channel(inter))
     if balance < 1:
         text += "\n到每日簽到頻道使用 `/簽到` 即可領幣。"
     await inter.edit_original_response(content=text, view=BlackjackEntry(store, inter, balance),

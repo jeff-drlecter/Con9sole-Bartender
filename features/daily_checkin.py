@@ -9,6 +9,7 @@ import sqlite3
 from zoneinfo import ZoneInfo
 
 from core.sqlite_storage import connect_sqlite, enable_wal
+from features.club_spectators import SpectatorStore
 
 COINS = 10
 DICE_STAKE = 5  # Historical fixed-stake receipts only; new rounds require a stake.
@@ -92,6 +93,7 @@ class CheckinStore:
         with connect_sqlite(self.path) as db:
             enable_wal(db)
             db.execute("BEGIN IMMEDIATE")
+            SpectatorStore.schema(db)
             db.execute("""CREATE TABLE IF NOT EXISTS daily_checkins (
                 guild INTEGER NOT NULL, user INTEGER NOT NULL, day TEXT NOT NULL,
                 coins INTEGER NOT NULL CHECK(coins=10), interaction INTEGER NOT NULL,
@@ -294,7 +296,8 @@ class CheckinStore:
                 VALUES(?,?,?,?,?,?,?,?,?)""", (*data[:7], str(expected_balance), after))
             return CoinAdjustment(*data, after)
 
-    def play_dice(self, guild: int, user: int, round_id: int, side: str, stake: int) -> DiceResult:
+    def play_dice(self, guild: int, user: int, round_id: int, side: str, stake: int, *,
+                  origin_channel: int = 0) -> DiceResult:
         """Settle one opening interaction once, including opposing-button retries.
 
         The original side, secure roll and balance at settlement are committed
@@ -330,4 +333,5 @@ class CheckinStore:
                 (guild,user,round_id,side,die1,die2,die3,stake,delta,balance)
                 VALUES(?,?,?,?,?,?,?,?,?,?)""",
                 (guild, user, round_id, side, *dice, stake, delta, balance))
+            SpectatorStore.pin(db, guild, user, "dice", round_id, origin_channel)
             return DiceResult(side, dice, balance, delta, stake)
