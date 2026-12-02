@@ -19,6 +19,7 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
                 ("我的會員卡", 1), ("排行榜", 1), ("今日小任務", 1),
                 ("飲一杯", 2), ("請人飲", 2), ("社群互動", 2),
                 ("遊戲情報", 3), ("偏好同設定", 3), ("搵 Helper", 3),
+                ("俱樂部遊戲", 4),
             ],
         )
         self.assertTrue(view.is_persistent())

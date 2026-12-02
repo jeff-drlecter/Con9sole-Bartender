@@ -147,20 +147,23 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.levels.ledger.profile(1, 10)["total"], 0)
         self.channel.send.assert_awaited_once()
 
-    async def test_missing_card_cog_retains_credit_confirmation_and_total(self):
+    async def test_missing_card_cog_shows_net_balance_and_today_credit(self):
         self.cog.bot = NS(get_cog=lambda name: None)
+        self.cog.store.claim(1, 10, 900, NOW - timedelta(days=1))
+        with patch("features.daily_checkin.secrets.randbelow", return_value=0):
+            self.cog.store.play_dice(1, 10, 901, "small")
         result = await self.run_command()
         private = result.edit_original_response.call_args.kwargs
         self.assertIn("10 俱樂部幣已入帳", private["content"])
-        self.assertIn("俱樂部幣餘額：10 俱樂部幣", private["content"])
+        self.assertIn("俱樂部幣餘額：15 俱樂部幣", private["content"])
         self.assertNotIn("embed", private)
         self.channel.send.assert_awaited_once()
 
     async def test_each_card_reads_earnings_once_and_does_not_repeat_total_in_text(self):
-        with patch.object(self.cog.store, "earned", wraps=self.cog.store.earned) as earned:
+        with patch.object(self.cog.store, "balance", wraps=self.cog.store.balance) as balance:
             first = await self.run_command()
             again = await self.run_command(self.interaction(id=1001))
-        self.assertEqual(earned.call_count, 2)
+        self.assertEqual(balance.call_count, 2)
         for result in (first, again):
             private = result.edit_original_response.call_args.kwargs
             self.assertNotIn("俱樂部幣餘額", private["content"])
@@ -179,7 +182,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.store.earned(1, 10), 10)
 
     async def test_failed_optional_coin_read_never_invents_zero_or_loses_confirmation(self):
-        with patch.object(self.cog.store, "earned", side_effect=RuntimeError("unavailable")):
+        with patch.object(self.cog.store, "balance", side_effect=RuntimeError("unavailable")):
             with self.assertLogs(level="ERROR"):
                 result = await self.run_command()
         private = result.edit_original_response.call_args.kwargs
@@ -193,7 +196,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_both_optional_displays_fail_but_saved_credit_is_still_confirmed(self):
         with patch.object(self.levels, "member_card", new=AsyncMock(side_effect=RuntimeError("card"))):
-            with patch.object(self.cog.store, "earned", side_effect=sqlite3.OperationalError("coins")):
+            with patch.object(self.cog.store, "balance", side_effect=sqlite3.OperationalError("coins")):
                 with self.assertLogs("cogs.daily_checkin", level="ERROR"):
                     result = await self.run_command()
         private = result.edit_original_response.call_args.kwargs

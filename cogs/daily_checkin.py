@@ -47,6 +47,10 @@ class DailyCheckin(commands.Cog):
         self.bot = bot
         self.store = CheckinStore(DATA_DIR / "daily_checkin.sqlite3")
 
+    async def games_entry(self, inter: discord.Interaction):
+        from features.club_games_ui import open_games
+        await open_games(inter, self.store)
+
     @app_commands.command(name="簽到", description="每日簽到，領取一次 10 俱樂部幣")
     @app_commands.guilds(discord.Object(id=config.GUILD_ID))
     async def checkin(self, inter: discord.Interaction):
@@ -71,10 +75,10 @@ class DailyCheckin(commands.Cog):
                     log.exception("Daily check-in member card unavailable")
                 if not card:
                     try:
-                        earned = await asyncio.to_thread(self.store.earned, guild.id, inter.user.id)
-                        text += f"\n俱樂部幣餘額：{earned:,} 俱樂部幣。"
+                        balance = await asyncio.to_thread(self.store.balance, guild.id, inter.user.id)
+                        text += f"\n俱樂部幣餘額：{balance:,} 俱樂部幣。"
                     except Exception:
-                        log.exception("Daily check-in earnings total unavailable")
+                        log.exception("Club coin balance unavailable")
             await inter.edit_original_response(content=text, **card,
                                                allowed_mentions=discord.AllowedMentions.none())
 

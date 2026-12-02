@@ -336,6 +336,7 @@ QUICK_MENU_ITEMS: list[MenuItem] = [
     MenuItem("news", "遊戲情報", "📰", "secondary", "quick", 3, "RSSDelivery"),
     MenuItem("info", "偏好同設定", "⚙️", "secondary", "quick", 3, "Menu", "open_info_menu"),
     MenuItem("support", "搵 Helper", "🛟", "secondary", "quick", 3, "Menu", "open_support_menu"),
+    MenuItem("club_games", "俱樂部遊戲", "🎲", "primary", "quick", 4, "DailyCheckin", "games_entry"),
     MenuItem("admin_tool", "管理工具", "🛠️", "secondary", "quick", 4, "Menu", "open_admin_tool_from_button", admin_only=True),
 ]
 

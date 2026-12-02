@@ -655,17 +655,16 @@ class CommunityLevels(commands.Cog):
         e=discord.Embed(title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡') if target.id==inter.user.id else '🎖️ 會員卡',description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,}',color=0xe5b65b)
         e.add_field(name='總榜排名',value=str(position) if position else '未上榜')
         e.add_field(name='XP 來源',value=f"文字 {p['text']:,}｜互動 {p['activity']:,}｜語音 {p['voice']:,}\n匯入基準 {p['imported']:,}\n調整通知偏好不計 EXP",inline=False)
-        # Check-ins are currently the only coin transactions. Only show the owner their total.
-        # Never even query them when inspecting another member's rank.
+        # Never look up a private coin balance when viewing another member.
         if target.id==inter.user.id:
             coins=wording_text(inter.user,'暫時讀取唔到，請稍後再試。')
             try:
                 checkin=self.bot.get_cog('DailyCheckin')
                 if checkin is not None:
-                    total=await asyncio.to_thread(checkin.store.earned,inter.guild_id,inter.user.id)
+                    total=await asyncio.to_thread(checkin.store.balance,inter.guild_id,inter.user.id)
                     coins=f'{total:,} 俱樂部幣'
             except Exception:
-                log.exception('Could not load own member card check-in earnings')
+                log.exception('Could not load own member card coin balance')
             e.add_field(name='🪙 俱樂部幣餘額',value=coins,inline=False)
         e.set_footer(text=f'模式：{self.cfg["mode"]}｜'+('已正式接管；管理調整另計' if self.cfg['mode']=='active' else '試行／暫停資料；管理調整另計'))
         from features.collection_milestones import collection_snapshot

@@ -86,7 +86,7 @@ NO_COOLDOWN_ITEM_IDS = {
     "squad_plans",
     "stream_admin",
     "invite_leaderboard", "invite_mine", "platform_invites",
-    "community_rank",
+    "community_rank", "club_games",
     "community_leaderboard",
     "community_weekly",
     "guild_cards", "support",
