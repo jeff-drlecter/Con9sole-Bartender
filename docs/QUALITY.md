@@ -16,6 +16,8 @@
 
 管理工具的「調整俱樂部幣」在 `features/admin_coin_ui.py` 核對操作者及所選會員，按簽到帳本的可用餘額作私人預覽。確認會重查權限、餘額及 21 點預留款，帳本保存操作者、對象、原因、加減額、時間、前後餘額及收據。重複確認取回同一筆收據。以 `growth` 測試組驗證。
 
+買大細與 21 點在開局交易記錄來源。只有指定伺服器的「每日簽到-俱樂部娛樂」會建立靜音旁觀卡。21 點在其他頻道續玩仍沿用開局時的公開或私人狀態。旁觀卡隱藏餘額及未揭的莊家暗牌，操作留在私人選單。收據及傳送恢復見 `features/club_spectators.py` 及 `tests/test_club_spectators.py`。
+
 ## 本機與 CI
 
 FC27、Apex 及其他已核實遊戲的人工更新從 Update Publisher 的版本或日期輸入、私人預覽及校訂開始。以 `python -m unittest discover -s tests -p 'test_*publisher.py' -v` 核對助手發布、權限、原生繁中零翻譯用量及中斷續傳。新增遊戲的官方來源、日期／平台鍵在 `core/reviewed_games.py`。[操作及額度說明](GTA_TRANSLATION.md#fc27-人工輸入更新)
