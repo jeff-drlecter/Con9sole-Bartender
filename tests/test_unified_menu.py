@@ -121,6 +121,9 @@ class UnifiedMenuTests(unittest.IsolatedAsyncioTestCase):
                     panel = inter.response.send_message.call_args.kwargs
                     self.assertTrue(panel['ephemeral'])
                     self.assertEqual(panel['embed'].title, '🎲 俱樂部娛樂')
+                    expected_copy = ('買大細／圍骰、21 點、飲一杯、請人飲' if code == 'hk'
+                                     else '猜大小／圍骰、21 點、喝一杯、請客喝一杯')
+                    self.assertIn(expected_copy, panel['embed'].description)
                     games = panel['view']
                     self.assertEqual(next(b.label for b in games.children if b.item.id == 'club_games'),
                                      '買大細／圍骰' if code == 'hk' else '猜大小／圍骰')
