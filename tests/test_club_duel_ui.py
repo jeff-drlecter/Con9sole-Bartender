@@ -85,8 +85,9 @@ class DuelUITests(unittest.IsolatedAsyncioTestCase):
             member.bot = member.pending = False
             member.roles = [NS(id=20)]
             self.members[uid] = member
+        self.guild.fetch_roles = AsyncMock(return_value=[NS(id=20)])
         self.guild.fetch_member = AsyncMock(side_effect=lambda uid: self.members[uid])
-        self.channels = {cid: self.channel(cid) for cid in (10, 11)}
+        self.channels = {cid: self.channel(cid) for cid in (10, 11, 12)}
         self.guild.fetch_channel = AsyncMock(side_effect=lambda cid: self.channels[cid])
         self.menu = NS(open_main_menu=AsyncMock())
 
@@ -96,6 +97,7 @@ class DuelUITests(unittest.IsolatedAsyncioTestCase):
         channel.permissions_for.return_value = discord.Permissions(view_channel=True, use_application_commands=True, send_messages=True)
         channel.send = AsyncMock(return_value=NS(id=999))
         if thread:
+            channel.parent_id = 12
             channel.is_private.return_value = True
             channel.fetch_member = AsyncMock(side_effect=lambda uid: NS(id=uid))
         return channel
@@ -211,6 +213,44 @@ class DuelUITests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('沒有可查看', click.edit_original_response.call_args.kwargs['content'])
         self.assertEqual(self.store.responses, [])
         self.assertEqual(self.channels[10].send.await_count, 1)
+
+    async def test_stale_role_definition_cannot_authorise_wallet_settlement(self):
+        await self.invite()
+        reply = (await self.round())['view']
+        inter = self.inter(8)
+        state = discord.Client(intents=discord.Intents.none())._connection
+        allowed = discord.Permissions(view_channel=True, use_application_commands=True)
+        guild = discord.Guild(state=state, data={
+            'id': '1', 'name': 'fixture', 'owner_id': '99',
+            'roles': [{'id': '1', 'name': '@everyone', 'permissions': '0'},
+                      {'id': '20', 'name': 'Verified', 'permissions': str(allowed.value)}]})
+        channel = discord.TextChannel(state=state, guild=guild, data={
+            'id': '11', 'name': 'origin', 'type': 0, 'position': 0, 'permission_overwrites': []})
+        def member(uid):
+            return discord.Member(state=state, guild=guild, data={
+                'user': {'id': str(uid), 'username': 'player', 'discriminator': '0', 'avatar': None},
+                'roles': ['20'], 'joined_at': None, 'flags': 0})
+        revoked = discord.Role(state=state, guild=guild, data={'id': '20', 'name': 'Verified', 'permissions': '0'})
+        inter.guild, inter.user = guild, member(8)
+        self.assertTrue(channel.permissions_for(inter.user).use_application_commands)
+        with patch.object(discord.Guild, 'fetch_member', AsyncMock(side_effect=member)), \
+             patch.object(discord.Guild, 'fetch_roles', AsyncMock(return_value=[guild.default_role, revoked])), \
+             patch.object(discord.Guild, 'fetch_channel', AsyncMock(return_value=channel)):
+            await reply.accept.callback(inter)
+        self.assertEqual(inter.edit_original_response.call_args.kwargs['content'], ui.DENIED)
+        self.assertEqual(self.store.responses, [])
+        self.assertTrue(channel.permissions_for(inter.user).use_application_commands)
+
+    async def test_revoked_thread_parent_access_blocks_accept_even_with_membership(self):
+        self.channels[11] = self.channel(11, thread=True)
+        await self.invite()
+        reply = (await self.round())['view']
+        self.channels[12].permissions_for.return_value = discord.Permissions(view_channel=True)
+        inter = self.inter(8)
+        await reply.accept.callback(inter)
+        self.assertEqual(inter.edit_original_response.call_args.kwargs['content'], ui.DENIED)
+        self.assertEqual(self.store.responses, [])
+        self.guild.fetch_channel.assert_any_await(12)
 
     async def test_private_thread_requires_fresh_membership_for_both(self):
         self.channels[11] = self.channel(11, thread=True)

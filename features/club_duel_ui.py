@@ -1,6 +1,8 @@
 """Private, mutually accepted club-coin duels; optional silent public cards."""
 from __future__ import annotations
 
+from copy import copy
+
 import asyncio
 import logging
 import time
@@ -8,6 +10,7 @@ import time
 import discord
 
 import config
+from core.private_source import SourceUnavailable, fresh_channel
 from core.permissions import is_verified_member
 from core.ui import SafeModal, SafeView
 from features.daily_checkin import MAX_COIN_VALUE, CoinBalanceOverflow, InsufficientCoins
@@ -48,15 +51,19 @@ async def authorised(inter, players, origin):
     if not basic(inter) or inter.user.id not in players or not origin:
         return None
     try:
-        channel = await inter.guild.fetch_channel(origin)
-        if channel.guild.id != config.GUILD_ID:
-            return None
+        channel, parent = await fresh_channel(inter.guild, origin)
         members = []
         for player in players:
-            member = await inter.guild.fetch_member(player)
-            if (member.id != player or member.guild.id != config.GUILD_ID or member.bot or member.pending
-                    or not is_verified_member(member)):
+            member = copy(await inter.guild.fetch_member(player))
+            if (member.id != player or member.guild.id != config.GUILD_ID or member.bot or member.pending):
                 return None
+            member.guild = channel.guild
+            if not is_verified_member(member):
+                return None
+            if parent is not None:
+                parent_perms = parent.permissions_for(member)
+                if not (parent_perms.view_channel and parent_perms.use_application_commands):
+                    return None
             perms = channel.permissions_for(member)
             if not (perms.view_channel and perms.use_application_commands):
                 return None
@@ -67,7 +74,7 @@ async def authorised(inter, players, origin):
                     return None
             members.append(member)
         return channel, members
-    except (discord.HTTPException, discord.InvalidData, AttributeError):
+    except (discord.HTTPException, discord.InvalidData, SourceUnavailable, OSError, AttributeError):
         return None
 
 

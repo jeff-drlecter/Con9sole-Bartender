@@ -44,24 +44,34 @@ class Source:
             raise SourceUnavailable() from exc
 
 
+async def fresh_channel(guild, channel_id):
+    """Bind a channel and its thread parent to one fresh guild role snapshot."""
+    channel = copy(await guild.fetch_channel(channel_id))
+    if channel.guild.id != guild.id:
+        raise SourceUnavailable()
+    snapshot = copy(guild)
+    snapshot._roles = {role.id: role for role in await guild.fetch_roles()}
+    channel.guild = snapshot
+    parent = None
+    if isinstance(channel, discord.Thread):
+        parent = copy(await guild.fetch_channel(channel.parent_id))
+        if parent.guild.id != guild.id:
+            raise SourceUnavailable()
+        parent.guild = snapshot
+        snapshot._channels = dict(getattr(guild, '_channels', {}))
+        snapshot._channels[parent.id] = parent
+    return channel, parent
+
+
 async def fresh_access(guild, owner, channel_id):
     """Use REST roles/member/overwrites in a local snapshot, never mutate gateway cache."""
     try:
         member = copy(await guild.fetch_member(owner))
-        channel = copy(await guild.fetch_channel(channel_id))
-        if channel.guild.id != guild.id or member.bot:
+        if member.bot:
             raise SourceUnavailable()
-        snapshot = copy(guild)
-        snapshot._roles = {role.id: role for role in await guild.fetch_roles()}
-        member.guild = snapshot
-        channel.guild = snapshot
-        if isinstance(channel, discord.Thread):
-            parent = copy(await guild.fetch_channel(channel.parent_id))
-            if parent.guild.id != guild.id:
-                raise SourceUnavailable()
-            parent.guild = snapshot
-            snapshot._channels = dict(getattr(guild, '_channels', {}))
-            snapshot._channels[parent.id] = parent
+        channel, parent = await fresh_channel(guild, channel_id)
+        member.guild = channel.guild
+        if parent is not None:
             p = parent.permissions_for(member)
             if not p.view_channel or not p.read_message_history:
                 raise SourceUnavailable()

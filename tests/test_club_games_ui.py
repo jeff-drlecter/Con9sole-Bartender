@@ -105,6 +105,7 @@ class ClubGameTests(unittest.IsolatedAsyncioTestCase):
         channel.id, channel.guild = 77, self.guild
         channel.permissions_for.return_value = discord.Permissions(view_channel=True, use_application_commands=True)
         self.guild.fetch_channel = AsyncMock(return_value=channel)
+        self.guild.fetch_roles = AsyncMock(return_value=opponent.roles)
         self.guild.fetch_member = AsyncMock(side_effect=users.__getitem__)
         for player in users:
             self.store.claim(1, player, player, datetime.now(timezone.utc))
