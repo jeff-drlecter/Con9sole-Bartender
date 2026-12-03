@@ -74,6 +74,11 @@ class BlackjackMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("7♦", settled["content"])
         self.assertIn("+3", settled["content"])
         self.assertEqual(settled["allowed_mentions"].to_dict()["parse"], [])
+        replay = self.interaction(28)
+        await settled["view"].again.callback(replay)
+        lobby = replay.edit_original_response.call_args.kwargs["view"]
+        self.assertEqual(lobby.round_id, replay.id)
+        self.assertIsNone(self.cog.blackjack.active(1, 7))
         await resumed["view"].stand.callback(self.interaction(27))
         self.assertEqual(self.cog.store.balance(1, 7), 13)
 
