@@ -151,6 +151,31 @@ class CheckinStore:
                 PRIMARY KEY(guild,request_id))""")
             db.execute("""CREATE INDEX IF NOT EXISTS club_coin_adjustments_target
                 ON club_coin_adjustments(guild,target)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS club_coin_duels (
+                guild INTEGER NOT NULL, round_id INTEGER NOT NULL,
+                challenger INTEGER NOT NULL, opponent INTEGER NOT NULL CHECK(opponent<>challenger),
+                stake INTEGER NOT NULL CHECK(typeof(stake)='integer' AND stake>=1),
+                origin INTEGER NOT NULL, created_at REAL NOT NULL,
+                expires_at REAL NOT NULL CHECK(expires_at>created_at),
+                status TEXT NOT NULL CHECK(status IN ('pending','settled','declined','expired')),
+                challenger_roll INTEGER CHECK(challenger_roll BETWEEN 1 AND 6),
+                opponent_roll INTEGER CHECK(opponent_roll BETWEEN 1 AND 6),
+                challenger_delta INTEGER NOT NULL DEFAULT 0
+                    CHECK(typeof(challenger_delta)='integer' AND challenger_delta IN (-stake,0,stake)),
+                opponent_delta INTEGER NOT NULL DEFAULT 0 CHECK(opponent_delta=-challenger_delta),
+                ended_at REAL, invite_claimed INTEGER NOT NULL DEFAULT 0 CHECK(invite_claimed IN (0,1)),
+                result_claimed INTEGER NOT NULL DEFAULT 0 CHECK(result_claimed IN (0,1)),
+                CHECK((status='settled' AND challenger_roll IS NOT NULL AND opponent_roll IS NOT NULL) OR
+                    (status<>'settled' AND challenger_roll IS NULL AND opponent_roll IS NULL AND challenger_delta=0)),
+                PRIMARY KEY(guild,round_id))""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS club_duel_one_outgoing
+                ON club_coin_duels(guild,challenger) WHERE status='pending'""")
+            db.execute("""CREATE INDEX IF NOT EXISTS club_duel_challenger
+                ON club_coin_duels(guild,challenger,created_at)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS club_duel_opponent
+                ON club_coin_duels(guild,opponent,status,created_at)""")
+            db.execute("""CREATE INDEX IF NOT EXISTS club_duel_expiry
+                ON club_coin_duels(guild,status,expires_at)""")
 
     def claim(self, guild: int, user: int, interaction: int, when: datetime) -> bool:
         day = local_day(when)
@@ -189,17 +214,21 @@ class CheckinStore:
         # credits in the original ledger includes both old and future claims
         # without a migration/backfill or a second credit that could drift.
         try:
-            credits, net, blackjack, adjustments = db.execute("""SELECT
+            credits, net, blackjack, adjustments, duel_challenger, duel_opponent = db.execute("""SELECT
                 (SELECT COALESCE(SUM(coins),0) FROM daily_checkins WHERE guild=? AND user=?) AS credits,
                 (SELECT COALESCE(SUM(delta),0) FROM club_coin_dice WHERE guild=? AND user=?) AS net,
                 (SELECT COALESCE(SUM(CASE WHEN status='open' THEN -stake ELSE delta END),0)
                     FROM club_coin_blackjack WHERE guild=? AND user=?) AS blackjack,
                 (SELECT COALESCE(SUM(delta),0) FROM club_coin_adjustments
-                    WHERE guild=? AND target=?) AS adjustments""",
-                (guild, user, guild, user, guild, user, guild, user)).fetchone()
+                    WHERE guild=? AND target=?) AS adjustments,
+                (SELECT COALESCE(SUM(challenger_delta),0) FROM club_coin_duels
+                    WHERE guild=? AND challenger=?) AS duel_challenger,
+                (SELECT COALESCE(SUM(opponent_delta),0) FROM club_coin_duels
+                    WHERE guild=? AND opponent=?) AS duel_opponent""",
+                (guild, user, guild, user, guild, user, guild, user, guild, user, guild, user)).fetchone()
             # Add the aggregates as Python integers so SQLite never silently
             # promotes an overflowing integer addition to an imprecise REAL.
-            return credits + net + blackjack + adjustments
+            return credits + net + blackjack + adjustments + duel_challenger + duel_opponent
         except sqlite3.OperationalError as error:
             if str(error) == "integer overflow":
                 # Large grants/removals may cause a lifetime module subtotal or
@@ -211,8 +240,10 @@ class CheckinStore:
                     UNION ALL SELECT delta FROM club_coin_dice WHERE guild=? AND user=?
                     UNION ALL SELECT CASE WHEN status='open' THEN -stake ELSE delta END
                         FROM club_coin_blackjack WHERE guild=? AND user=?
-                    UNION ALL SELECT delta FROM club_coin_adjustments WHERE guild=? AND target=?)""",
-                    (guild, user, guild, user, guild, user, guild, user)).fetchone()[0]
+                    UNION ALL SELECT delta FROM club_coin_adjustments WHERE guild=? AND target=?
+                    UNION ALL SELECT challenger_delta FROM club_coin_duels WHERE guild=? AND challenger=?
+                    UNION ALL SELECT opponent_delta FROM club_coin_duels WHERE guild=? AND opponent=?)""",
+                    (guild, user, guild, user, guild, user, guild, user, guild, user, guild, user)).fetchone()[0]
                 return int(total or "0")
             raise
 
