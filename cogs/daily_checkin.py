@@ -57,6 +57,10 @@ class DailyCheckin(commands.Cog):
         from features.club_blackjack_ui import open_blackjack
         await open_blackjack(inter, self.blackjack, self.store)
 
+    async def duels_entry(self, inter: discord.Interaction):
+        from features.club_duel_ui import open_duels
+        await open_duels(inter, self.store)
+
     async def games_entry(self, inter: discord.Interaction):
         from features.club_games_ui import open_games
         await open_games(inter, self.store)

@@ -392,13 +392,14 @@ HOME_MENU_ITEMS = [replace(item, layer="home") for item in QUICK_MENU_ITEMS]
 SECTION_MENU_ITEMS: dict[str, list[MenuItem]] = {
     "entertainment": [
         MenuItem("daily_bar", "今日小任務", "📅", "secondary", "entertainment", 0, "DailyBar"),
-        MenuItem("club_games", "買大細／圍骰", "🎲", "primary", "entertainment", 0, "DailyCheckin", "games_entry"),
-        MenuItem("blackjack", "21 點 Blackjack", "🃏", "primary", "entertainment", 0, "DailyCheckin", "blackjack_entry"),
-        MenuItem("drink", "飲一杯", "🍹", "success", "entertainment", 1, "Drink"),
-        MenuItem("drink_gift", "請人飲", "🥂", "primary", "entertainment", 1, "Drink", "gift_drink_entry"),
-        MenuItem("cheers", "加油", "🎉", "success", "entertainment", 2, "Cheers"),
-        MenuItem("cheers_target", "幫人加油", "🙌", "primary", "entertainment", 2, "Cheers", "cheer_for_member_entry"),
-        MenuItem("confession", "無名告白", "🕯️", "secondary", "entertainment", 3, "Confession"),
+        MenuItem("club_games", "買大細／圍骰", "🎲", "primary", "entertainment", 1, "DailyCheckin", "games_entry"),
+        MenuItem("blackjack", "21 點 Blackjack", "🃏", "primary", "entertainment", 1, "DailyCheckin", "blackjack_entry"),
+        MenuItem("dice_duel", "鬥大點數", "⚔️", "primary", "entertainment", 1, "DailyCheckin", "duels_entry"),
+        MenuItem("drink", "飲一杯", "🍹", "success", "entertainment", 2, "Drink"),
+        MenuItem("drink_gift", "請人飲", "🥂", "primary", "entertainment", 2, "Drink", "gift_drink_entry"),
+        MenuItem("cheers", "加油", "🎉", "success", "entertainment", 3, "Cheers"),
+        MenuItem("cheers_target", "幫人加油", "🙌", "primary", "entertainment", 3, "Cheers", "cheer_for_member_entry"),
+        MenuItem("confession", "無名告白", "🕯️", "secondary", "entertainment", 4, "Confession"),
     ],
     "records": [
         MenuItem("community_rank", "我的會員卡", "🎖️", "secondary", "records", 0, "CommunityLevels"),
@@ -429,7 +430,7 @@ SECTION_MENU_ITEMS: dict[str, list[MenuItem]] = {
     ],
 }
 for section, items in SECTION_MENU_ITEMS.items():
-    items.append(MenuItem("quick_bar", "返回主選單", "🍸", "secondary", section, 3 if section == "entertainment" else 4, "Menu", "open_main_menu"))
+    items.append(MenuItem("quick_bar", "返回主選單", "🍸", "secondary", section, 4, "Menu", "open_main_menu"))
 
 
 

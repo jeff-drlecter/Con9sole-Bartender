@@ -7,7 +7,7 @@ import discord
 
 from core.ui import SafeModal
 from features.club_blackjack import BlackjackHand, BlackjackStore
-from features.club_games_ui import GameNavigation, can_play, deny, read_stake
+from features.club_games_ui import FinishedGame, GameNavigation, can_play, deny, read_stake
 from features.daily_checkin import CheckinStore, CoinBalanceOverflow, InsufficientCoins
 from features.language_preferences import language
 from features.club_spectators import notice, origin_channel, publish_blackjack
@@ -29,7 +29,7 @@ async def show_hand(inter: discord.Interaction, store: BlackjackStore, hand: Bla
             text += f"\n{winner}起手 Blackjack。"
         outcome = {"win": "你贏了", "loss": "你輸了", "push": "和局，退回注碼"}[hand.status]
         text += f"\n{outcome}（本局 {hand.delta:+,} 幣）。結算後餘額：{hand.balance:,} 俱樂部幣。"
-        view = GameNavigation(timeout=180)
+        view = FinishedGame(inter.user.id, "blackjack_entry")
     try:
         await inter.edit_original_response(content=text, view=view, allowed_mentions=discord.AllowedMentions.none())
     finally:

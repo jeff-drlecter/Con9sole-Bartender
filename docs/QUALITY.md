@@ -18,6 +18,8 @@
 
 買大細與 21 點在開局交易記錄來源。只有指定伺服器的「每日簽到-俱樂部娛樂」會建立靜音旁觀卡。21 點在其他頻道續玩仍沿用開局時的公開或私人狀態。旁觀卡隱藏餘額及未揭的莊家暗牌，操作留在私人選單。收據及傳送恢復見 `features/club_spectators.py` 及 `tests/test_club_spectators.py`。
 
+買大細及 21 點結算後的「再玩一局」會重新開啟該遊戲，讓玩家自行選擇下一局注碼。鬥大點數由 `features/club_duel_ui.py` 處理邀請及應邀權限，`features/club_duels.py` 保存邀請與兩名玩家共用的結算收據。兩人各擲一顆六面骰，贏家從另一人取得約定注碼，平手維持原餘額。以 `python scripts/verify.py growth` 驗證重複點擊、逾期及錢包一致性。
+
 ## 本機與 CI
 
 FC27、Apex 及其他已核實遊戲的人工更新從 Update Publisher 的版本或日期輸入、私人預覽及校訂開始。以 `python -m unittest discover -s tests -p 'test_*publisher.py' -v` 核對助手發布、權限、原生繁中零翻譯用量及中斷續傳。新增遊戲的官方來源、日期／平台鍵在 `core/reviewed_games.py`。[操作及額度說明](GTA_TRANSLATION.md#fc27-人工輸入更新)

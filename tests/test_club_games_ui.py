@@ -75,9 +75,84 @@ class ClubGameTests(unittest.IsolatedAsyncioTestCase):
         await view.small.callback(retry)
         self.assertEqual(retry.edit_original_response.call_args.kwargs["content"], result["content"])
         self.assertEqual(result["allowed_mentions"].to_dict()["parse"], [])
+        result_balance = self.store.balance(1, 7)
+        replay = self.interaction(110)
+        await result["view"].again.callback(replay)
+        fresh = replay.edit_original_response.call_args.kwargs["view"]
+        self.assertEqual(fresh.round_id, replay.id)
+        self.assertNotEqual(fresh.round_id, view.round_id)
+        self.assertIn("填寫注碼", [button.label for button in fresh.children])
+        self.assertEqual(self.store.balance(1, 7), result_balance)
+        other = self.interaction(111)
+        with patch.object(self.member, "id", 8):
+            await result["view"].again.callback(other)
+        other.response.send_message.assert_awaited_once()
+        other.edit_original_response.assert_not_awaited()
         back = self.interaction(103)
         await result["view"].home.callback(back)
         self.menu.open_main_menu.assert_awaited_once_with(back)
+
+    async def test_duel_menu_invitation_then_acceptance_settles_actual_wallet(self):
+        from features.menu_views import SectionMenuView
+
+        opponent = MagicMock(spec=discord.Member)
+        opponent.id, opponent.guild, opponent.roles = 8, self.guild, self.member.roles
+        opponent.bot = opponent.pending = False
+        opponent.display_name = "Opponent"
+        self.member.display_name = "Challenger"
+        users = {7: self.member, 8: opponent}
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.id, channel.guild = 77, self.guild
+        channel.permissions_for.return_value = discord.Permissions(view_channel=True, use_application_commands=True)
+        self.guild.fetch_channel = AsyncMock(return_value=channel)
+        self.guild.fetch_roles = AsyncMock(return_value=opponent.roles)
+        self.guild.fetch_member = AsyncMock(side_effect=users.__getitem__)
+        for player in users:
+            self.store.claim(1, player, player, datetime.now(timezone.utc))
+
+        def interaction(event_id, actor):
+            result = self.interaction(event_id)
+            result.user, result.channel_id, result.channel = users[actor], channel.id, channel
+            return result
+
+        async def enter(event_id, actor):
+            inter = interaction(event_id, actor)
+            menu = SectionMenuView(self.menu, "entertainment")
+            button = next(b for b in menu.children if b.item.id == "dice_duel")
+            await button.callback(inter)
+            return inter.edit_original_response.call_args.kwargs["view"]
+
+        entry = await enter(200, 7)
+        select = next(child for child in entry.children if isinstance(child, discord.ui.UserSelect))
+        select._values = [opponent]
+        selection = interaction(201, 7)
+        await select.callback(selection)
+        stake = selection.response.send_modal.call_args.args[0]
+        stake.amount._value = "3"
+        await stake.on_submit(interaction(202, 7))
+        self.assertEqual([self.store.balance(1, uid) for uid in users], [10, 10])
+
+        recipient = await enter(203, 8)
+        inbox = interaction(204, 8)
+        await recipient.inbox.callback(inbox)
+        picker = next(b for b in inbox.edit_original_response.call_args.kwargs["view"].children
+                      if isinstance(b, discord.ui.Select))
+        picker._values = [picker.options[0].value]
+        detail = interaction(205, 8)
+        await picker.callback(detail)
+        reply = detail.edit_original_response.call_args.kwargs["view"]
+        accepted = interaction(206, 8)
+        with patch("features.club_duels.secrets.randbelow", side_effect=[5, 1]):
+            await reply.accept.callback(accepted)
+            await reply.accept.callback(interaction(207, 8))
+        self.assertEqual([self.store.balance(1, uid) for uid in users], [13, 7])
+        finished = accepted.edit_original_response.call_args.kwargs["view"]
+        replay = interaction(208, 8)
+        await finished.again.callback(replay)
+        self.assertTrue(any(isinstance(b, discord.ui.UserSelect)
+                            for b in replay.edit_original_response.call_args.kwargs["view"].children))
+        self.assertEqual([self.store.balance(1, uid) for uid in users], [13, 7])
+        channel.send.assert_not_called()
 
     async def test_no_funds_and_revoked_or_wrong_account(self):
         self.member.roles.append(NS(id=22, name="語境偏好｜香港", managed=False, permissions=discord.Permissions.none()))

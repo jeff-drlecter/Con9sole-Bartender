@@ -49,6 +49,25 @@ class GameNavigation(SafeView):
         await menu.open_main_menu(inter)
 
 
+class FinishedGame(GameNavigation):
+    """Reopen the chosen game's private entry with a fresh interaction and stake."""
+    def __init__(self, owner_id: int, entry_method: str):
+        super().__init__(timeout=180)
+        self.owner_id = owner_id
+        self.entry_method = entry_method
+
+    @discord.ui.button(label="再玩一局", emoji="🔁", style=discord.ButtonStyle.primary, row=0)
+    async def again(self, inter: discord.Interaction, button: discord.ui.Button):
+        if inter.user.id != self.owner_id or not can_play(inter):
+            await deny(inter)
+            return
+        entry = getattr(inter.client.get_cog("DailyCheckin"), self.entry_method, None)
+        if entry is None:
+            await inter.response.send_message("遊戲暫時未能開啟，請稍後再試。", ephemeral=True)
+            return
+        await entry(inter)
+
+
 class StakeEntry(GameNavigation):
     def __init__(self, store: CheckinStore, inter: discord.Interaction, balance: int):
         super().__init__(timeout=180)
@@ -141,7 +160,7 @@ class DiceView(GameNavigation):
                     f"{outcome}，本局 {result.delta:+} 俱樂部幣。\n"
                     f"結算後餘額：{result.balance:,} 俱樂部幣")
         try:
-            await inter.edit_original_response(content=text, view=GameNavigation(timeout=180),
+            await inter.edit_original_response(content=text, view=FinishedGame(self.owner_id, "games_entry"),
                                                allowed_mentions=discord.AllowedMentions.none())
         finally:
             if result is not None:

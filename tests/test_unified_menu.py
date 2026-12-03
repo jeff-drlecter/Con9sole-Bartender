@@ -93,8 +93,8 @@ class UnifiedMenuTests(unittest.IsolatedAsyncioTestCase):
         menu = MagicMock()
         entertainment = SectionMenuView(menu, 'entertainment')
         self.assertEqual([(b.item.id, b.row) for b in entertainment.children], [
-            ('daily_bar', 0), ('club_games', 0), ('blackjack', 0), ('drink', 1), ('drink_gift', 1),
-            ('cheers', 2), ('cheers_target', 2), ('confession', 3), ('quick_bar', 3),
+            ('daily_bar', 0), ('club_games', 1), ('blackjack', 1), ('dice_duel', 1), ('drink', 2), ('drink_gift', 2),
+            ('cheers', 3), ('cheers_target', 3), ('confession', 4), ('quick_bar', 4),
         ])
         self.assertEqual({b.item.id for b in SectionMenuView(menu, 'records').children}, {
             'community_rank', 'rankings', 'drink_collection', 'drink_stats', 'titles', 'quick_bar',
@@ -121,8 +121,8 @@ class UnifiedMenuTests(unittest.IsolatedAsyncioTestCase):
                     panel = inter.response.send_message.call_args.kwargs
                     self.assertTrue(panel['ephemeral'])
                     self.assertEqual(panel['embed'].title, '🎲 俱樂部娛樂')
-                    expected_copy = ('買大細／圍骰、21 點、飲一杯、請人飲' if code == 'hk'
-                                     else '猜大小／圍骰、21 點、喝一杯、請客喝一杯')
+                    expected_copy = ('買大細／圍骰、21 點、鬥大點數、飲一杯、請人飲' if code == 'hk'
+                                     else '猜大小／圍骰、21 點、鬥大點數、喝一杯、請客喝一杯')
                     self.assertIn(expected_copy, panel['embed'].description)
                     games = panel['view']
                     self.assertEqual(next(b.label for b in games.children if b.item.id == 'club_games'),
