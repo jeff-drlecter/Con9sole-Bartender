@@ -67,31 +67,75 @@ class NotifyConfirmation(SafeView):
                     and voice_invites.presence_token(cog, int(self.key)) == self.presence
                     and channel and channel.guild.id == config.GUILD_ID
                     and self.owner in {m.id for m in channel.members if not m.bot}
-                    and tempvc_storage.creator_id(channel.id) == self.owner)
+                    and tempvc_storage.creator_id(channel.id) == self.owner
+                    and self.member_allowed(getattr(self, 'owner_member', None)
+                                            or channel.guild.get_member(self.owner), owner=True))
+
+    def member_allowed(self, member, *, owner=False):
+        """Both current gateway data and the latest REST snapshot must allow access.
+
+        Evaluate both cached and fetched member role assignments against both
+        channel/role snapshots: a deny or missing cache entry never becomes a grant.
+        No awaits here, so a change observed during earlier requests is checked at
+        the last checkpoint rather than hidden by an older channel object.
+        """
+        if member is None or member.bot:
+            return False
+        voice = self.cog.bot.get_channel(int(self.key))
+        destination = self.cog.bot.get_channel(self.source[1])
+        if voice is None or destination is None:
+            return False
+        cached = voice.guild.get_member(member.id)
+        if cached is None or cached.bot:
+            return False
+        pairs = [(voice, destination)]
+        if hasattr(self, 'voice'):
+            pairs.append((self.voice, self.destination))
+        for current_voice, current_destination in pairs:
+            for actor in (member, cached):
+                vp = current_voice.permissions_for(actor)
+                dp = current_destination.permissions_for(actor)
+                if not (vp.view_channel and vp.connect and dp.view_channel
+                        and (not owner or dp.read_message_history)):
+                    return False
+        return True
+
+    async def refresh_permissions(self):
+        """One bounded role/channel/owner refresh per reserve or delivery batch."""
+        if not self.valid():
+            return False
+        try:
+            # fetch_guild supplies current roles. fetch_channel alone would retain
+            # cached role permissions even when its overwrites were freshly read.
+            guild = await self.cog.bot.fetch_guild(config.GUILD_ID)
+            voice = await guild.fetch_channel(int(self.key))
+            destination = await guild.fetch_channel(self.source[1])
+            member = await guild.fetch_member(self.owner)
+        except discord.HTTPException:
+            return False
+        if (not isinstance(voice, discord.VoiceChannel)
+                or not isinstance(destination, discord.TextChannel)
+                or guild.id != config.GUILD_ID or voice.guild.id != config.GUILD_ID
+                or destination.guild.id != config.GUILD_ID
+                or member is None or member.id != self.owner or member.bot):
+            return False
+        self.voice, self.destination, self.owner_member = voice, destination, member
+        return self.valid()
 
     async def authorize(self, interaction):
         if (interaction.guild is None or interaction.user.id != self.owner or interaction.user.bot
                 or interaction.guild_id != config.GUILD_ID
-                or interaction.channel_id != self.source[1] or not self.valid()):
+                or interaction.channel_id != self.source[1]
+                or not await self.refresh_permissions()):
             return None
         try:
-            voice = await interaction.guild.fetch_channel(int(self.key))
-            destination = await interaction.guild.fetch_channel(self.source[1])
-            member = await interaction.guild.fetch_member(self.owner)
-            message = await destination.fetch_message(self.source[2])
+            message = await self.destination.fetch_message(self.source[2])
         except discord.HTTPException:
             return None
-        if (not self.valid() or not isinstance(voice, discord.VoiceChannel)
-                or not isinstance(destination, discord.TextChannel)
-                or voice.guild.id != config.GUILD_ID or destination.guild.id != config.GUILD_ID
-                or member is None or member.id != self.owner or member.bot or message.author.id != self.cog.bot.user.id
+        if (not self.valid() or message.author.id != self.cog.bot.user.id
                 or message.id != self.source[2]):
             return None
-        vp, dp = voice.permissions_for(member), destination.permissions_for(member)
-        if not (vp.view_channel and vp.connect and dp.view_channel and dp.read_message_history):
-            return None
-        self.voice, self.destination = voice, destination
-        return voice, destination
+        return self.voice, self.destination
 
     async def eligible(self, voice, destination):
         ids = await run_stats(squad_interest.unreserved_members, self.source[0], self.source[3])
@@ -104,8 +148,7 @@ class NotifyConfirmation(SafeView):
                 continue
             if member is None or member.bot or uid in present:
                 continue
-            vp, dp = voice.permissions_for(member), destination.permissions_for(member)
-            if vp.view_channel and vp.connect and dp.view_channel:
+            if self.member_allowed(member):
                 eligible.append(uid)
         return tuple(eligible)
 

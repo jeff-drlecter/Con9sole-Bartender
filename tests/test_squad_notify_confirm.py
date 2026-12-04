@@ -50,6 +50,7 @@ class FCNotifyConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.cog.lock = asyncio.Lock()
         self.cog.bot = MagicMock()
         self.cog.bot.user.id = 42
+        self.cog.bot.fetch_guild = AsyncMock(return_value=self.guild)
         self.cog.bot.is_ready.return_value = True
         self.cog.bot.get_cog.return_value = None
         self.cog.bot.get_channel.side_effect = lambda uid: self.voice if uid == 20 else self.destination
@@ -321,3 +322,112 @@ class FCNotifyConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reopened.recipients, (11,))
         await self.confirm(reopened)
         self.destination.send.assert_awaited_once()
+
+    def detached_permission_snapshots(self):
+        """Model REST channels/roles as separate snapshots, not gateway objects."""
+        denied = set()
+        fresh_guild = MagicMock(spec=discord.Guild)
+        fresh_guild.id = 1
+        fresh_guild.fetch_member = AsyncMock(side_effect=lambda uid: self.people.get(uid))
+        def channel_snapshot(uid):
+            result = MagicMock(spec=discord.VoiceChannel if uid == 20 else discord.TextChannel)
+            result.id, result.guild = uid, fresh_guild
+            snapshot = set(denied)
+            result.permissions_for.side_effect = lambda m: discord.Permissions(
+                view_channel=True, read_message_history=True, connect=m.id not in snapshot)
+            result.fetch_message = AsyncMock(return_value=self.message)
+            return result
+        fresh_guild.fetch_channel = AsyncMock(side_effect=channel_snapshot)
+        self.cog.bot.fetch_guild.return_value = fresh_guild
+        return denied, fresh_guild
+
+    async def test_owner_connect_revoked_during_recipient_fetch_preserves_once(self):
+        self.detached_permission_snapshots()
+        _, view = await self.preview()
+        def revoke(uid):
+            if uid == 12:
+                self.voice.permissions_for.side_effect = lambda m: discord.Permissions(
+                    view_channel=True, connect=m.id != 10)
+            return self.people.get(uid)
+        self.guild.fetch_member.side_effect = revoke
+        result = await self.confirm(view)
+        self.destination.send.assert_not_awaited()
+        self.assertEqual(store.unreserved_members('s', self.topic['id']), [11, 12])
+        self.assertIn('未確認送出', result.followup.send.call_args.args[0])
+
+    async def test_cached_recipient_deny_wins_over_independent_rest_allow(self):
+        self.detached_permission_snapshots()
+        _, view = await self.preview()
+        def revoke(uid):
+            # User 11 was already fetched. The later await exposes the revocation.
+            if uid == 12:
+                self.voice.permissions_for.side_effect = lambda m: discord.Permissions(
+                    view_channel=True, connect=m.id != 11)
+            return self.people.get(uid)
+        self.guild.fetch_member.side_effect = revoke
+        result = await self.confirm(view)
+        self.destination.send.assert_not_awaited()
+        self.assertEqual(store.unreserved_members('s', self.topic['id']), [11, 12])
+        self.assertIn('未確認送出', result.followup.send.call_args.args[0])
+
+    async def test_rest_role_or_overwrite_revocation_wins_over_cached_allow(self):
+        denied, _ = self.detached_permission_snapshots()
+        _, view = await self.preview()
+        def revoke(uid):
+            if uid == 12:
+                denied.add(11)
+            return self.people.get(uid)
+        self.guild.fetch_member.side_effect = revoke
+        result = await self.confirm(view)
+        self.destination.send.assert_not_awaited()
+        self.assertEqual(store.unreserved_members('s', self.topic['id']), [11, 12])
+        self.assertIn('未確認送出', result.followup.send.call_args.args[0])
+        self.assertEqual(self.cog.bot.fetch_guild.await_count, 3)  # preview, confirm, reserve
+
+    async def test_owner_permission_revoke_during_batch_await_stops_send(self):
+        self.detached_permission_snapshots()
+        _, view = await self.preview()
+        calls = 0
+        def revoke(uid):
+            nonlocal calls
+            if uid == 12:
+                calls += 1
+                if calls == 2:  # After reservation, during this batch's member checks.
+                    self.voice.permissions_for.side_effect = lambda m: discord.Permissions(
+                        view_channel=True, connect=m.id != 10)
+            return self.people.get(uid)
+        self.guild.fetch_member.side_effect = revoke
+        result = await self.confirm(view)
+        self.destination.send.assert_not_awaited()
+        self.assertIn('已確認送出 0 位', result.followup.send.call_args.args[0])
+        self.assertIn('不會自動重發', result.followup.send.call_args.args[0])
+        # Existing journal semantics: reservation occurred, but send did not.
+        self.assertEqual(store.preferences(self.topic['id']), {12: 'always'})
+
+    async def test_recipient_permission_revoke_during_batch_await_stops_send(self):
+        denied, _ = self.detached_permission_snapshots()
+        _, view = await self.preview()
+        calls = 0
+        def revoke(uid):
+            nonlocal calls
+            if uid == 12:
+                calls += 1
+                if calls == 2:
+                    denied.add(11)  # Only the next REST snapshot sees the new denial.
+            return self.people.get(uid)
+        self.guild.fetch_member.side_effect = revoke
+        result = await self.confirm(view)
+        self.destination.send.assert_not_awaited()
+        self.assertIn('已確認送出 0 位', result.followup.send.call_args.args[0])
+        self.assertEqual(self.cog.bot.fetch_guild.await_count, 4)
+
+    async def test_permission_refresh_is_per_batch_not_per_recipient(self):
+        self.detached_permission_snapshots()
+        for uid in range(100, 121):
+            self.people[uid] = member(uid, guild=self.guild)
+            store.toggle(self.topic['id'], 1, uid)
+        _, view = await self.preview()
+        result = await self.confirm(view)
+        self.assertEqual(self.destination.send.await_count, 2)
+        self.assertIn('已確認送出 23 位', result.followup.send.call_args.args[0])
+        self.assertEqual(self.cog.bot.fetch_guild.await_count, 5)  # preview, confirm, reserve, two batches

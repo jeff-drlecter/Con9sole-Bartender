@@ -1214,6 +1214,7 @@ class SquadCards(commands.Cog):
                 return
             present = {m.id for m in humans(channel)}
             eligible = []
+            recipient_members = {}
             for uid in ids:
                 try:
                     member = await guild.fetch_member(uid)
@@ -1225,11 +1226,14 @@ class SquadCards(commands.Cog):
                 text_perms = permission_destination.permissions_for(member)
                 if voice_perms.view_channel and voice_perms.connect and text_perms.view_channel:
                     eligible.append(uid)
+                    recipient_members[uid] = member
             if gated and (not fc_confirmation.valid() or set(eligible) != set(fc_confirmation.recipients)):
                 return False
             await run_stats(squad_interest.remember, value)
-            if gated and not fc_confirmation.valid():
-                return False
+            if gated:
+                if (not await fc_confirmation.refresh_permissions()
+                        or not all(fc_confirmation.member_allowed(recipient_members[uid]) for uid in eligible)):
+                    return False
             if retry_batch is None:
                 reserved = await run_stats(squad_interest.reserve, session['id'], value['id'], eligible,
                                            plan_users=plan_users, session_once=gated,
@@ -1260,6 +1264,7 @@ class SquadCards(commands.Cog):
                                           plan_users=current_plan_users)
                     present={m.id for m in humans(channel)}
                     allowed=[]
+                    batch_members = {}
                     for uid in batch:
                         try:
                             member = await guild.fetch_member(uid)
@@ -1269,6 +1274,7 @@ class SquadCards(commands.Cog):
                             vp=permission_voice.permissions_for(member)
                             if vp.view_channel and vp.connect and permission_destination.permissions_for(member).view_channel:
                                 allowed.append(uid)
+                                batch_members[uid] = member
                     batch=allowed
                     if not batch:
                         await run_stats(squad_interest.finish_delivery,session['id'],value['id'],batch_id,expected_revision=revision)
@@ -1278,7 +1284,8 @@ class SquadCards(commands.Cog):
                     if callable(ready) and not ready():
                         await run_stats(squad_interest.finish_delivery,session['id'],value['id'],batch_id,retry=True,expected_revision=revision)
                         return dict(status='stopped', sent=sent_count) if gated else None
-                    if gated and not fc_confirmation.valid():
+                    if gated and (not await fc_confirmation.refresh_permissions()
+                                  or not all(fc_confirmation.member_allowed(batch_members[uid]) for uid in batch)):
                         await run_stats(squad_interest.finish_delivery,session['id'],value['id'],batch_id,
                                         retry=True,expected_revision=revision)
                         return dict(status='stopped', sent=sent_count)
