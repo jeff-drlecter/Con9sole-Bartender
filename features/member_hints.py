@@ -25,7 +25,7 @@ DISPLAY_CHANCE = 0.25
 MENTION_WEIGHT = 0.60
 DAILY_LIMIT = 2
 MIN_INTERVAL = 30 * 60
-HINT_PREFIX = '\n\n-# 💡 '
+HINT_PREFIX = '💡 '
 PUBLIC_CONTEXTS = {'drink', 'cheers'}
 PRIVATE_CONTEXTS = {'menu', 'more'}
 
@@ -39,8 +39,8 @@ class Tip:
     neutral: str
     hk: str
 
-    def text(self, bot_id: int, code: str) -> str:
-        return (self.hk if code == 'hk' else self.neutral).format(bot=f'<@{bot_id}>')
+    def text(self, code: str) -> str:
+        return (self.hk if code == 'hk' else self.neutral).format(bot='@Con9sole｜俱樂部助手')
 
 
 ALL_CONTEXTS = ('drink', 'cheers', 'menu', 'more')
@@ -125,6 +125,10 @@ class HintStore:
         return tip
 
 
+def utf16_length(text: str) -> int:
+    return len(text.encode('utf-16-le')) // 2
+
+
 async def add_member_hint(bot, interaction, embed: discord.Embed, *, context: str,
                           private: bool = False) -> None:
     """Decorate only approved success surfaces; errors leave the original untouched."""
@@ -140,14 +144,18 @@ async def add_member_hint(bot, interaction, embed: discord.Embed, *, context: st
                 or not all(type(value) is int and value > 0 for value in (guild_id, channel_id, user_id, event_id, bot_id))):
             return
         description = embed.description or ''
-        if HINT_PREFIX in description or '\n\n💡 ' in description:
+        footer = embed.footer.text or ''
+        if any(line.startswith(('💡 ', '-# 💡 ')) for line in (description + '\n' + footer).splitlines()):
             return
         code = language(interaction.user) if private else 'neutral'
         tips = [tip for tip in TIPS if context in tip.contexts
                 and all(bot.get_cog(name) is not None for name in tip.cogs)]
         # Reserve only a tip which fits without trimming existing information.
-        remaining = min(4096 - len(description), 6000 - len(embed))
-        tips = [tip for tip in tips if len((HINT_PREFIX + tip.text(bot_id, code)).encode('utf-16-le')) <= 2 * remaining]
+        prefix = ('\n' if footer else '') + HINT_PREFIX
+        fields = [text for field in embed.fields for text in (field.name, field.value)]
+        used = sum(utf16_length(text) for text in (embed.title, description, embed.author.name, footer, *fields) if text)
+        remaining = min(2048 - utf16_length(footer), 6000 - used)
+        tips = [tip for tip in tips if utf16_length(prefix + tip.text(code)) <= remaining]
         if not tips:
             return
         # Optional copy must not delay an interaction's initial acknowledgement.
@@ -157,7 +165,7 @@ async def add_member_hint(bot, interaction, embed: discord.Embed, *, context: st
                                           'private' if private else 'public',
                                           user_id if private else channel_id, event_id, tips)
         if tip:
-            embed.description = description + HINT_PREFIX + tip.text(bot_id, code)
+            embed.set_footer(text=footer + prefix + tip.text(code), icon_url=embed.footer.icon_url)
     except Exception as exc:
         # Hints are optional: no member content, IDs or credentials in error output.
         log.warning('Member hint skipped: %s', type(exc).__name__)
