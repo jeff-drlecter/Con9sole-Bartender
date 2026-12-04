@@ -88,7 +88,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             embed = self.embed.copy()
             with patch.object(HintStore, 'reserve', return_value=TIPS[0]) as reserve:
                 await add_member_hint(self.bot, self.inter, embed, context='menu' if private else 'drink', private=private)
-            self.assertIn(expected + ' <@900>', embed.description)
+            self.assertIn('\n\n-# 💡 ' + expected + ' <@900>', embed.description)
             self.assertEqual(embed.footer.text, self.embed.footer.text)
             self.assertEqual(embed.fields, self.embed.fields)
             self.assertEqual(reserve.call_args.args[2], 20 if private else 10)
@@ -116,7 +116,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(keys, {'mention_open', 'mention_find', 'mention_shortcut', 'collection', 'gift'})
 
     async def test_full_embed_or_duplicate_hint_never_reserves_or_truncates(self):
-        for description in ('x' * 4096, '原有內容\n\n💡 已有提示'):
+        for description in ('x' * 4096, '原有內容\n\n💡 已有提示', '原有內容\n\n-# 💡 已有提示'):
             self.embed.description = description
             with patch.object(HintStore, 'reserve') as reserve:
                 await add_member_hint(self.bot, self.inter, self.embed, context='drink')
@@ -152,7 +152,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await cog.do_cheers(self.inter))
         self.inter.edit_original_response.assert_awaited_once()
         kwargs = self.inter.edit_original_response.call_args.kwargs
-        self.assertIn('💡', kwargs['embed'].description)
+        self.assertIn('\n\n-# 💡 ', kwargs['embed'].description)
         self.assertEqual(kwargs['embed'].footer.text, 'Author')
         self.assertGreater(len(kwargs['view'].children), 0)
         self.assertFalse(kwargs['allowed_mentions'].users)

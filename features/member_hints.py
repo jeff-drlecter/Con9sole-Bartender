@@ -25,6 +25,7 @@ DISPLAY_CHANCE = 0.25
 MENTION_WEIGHT = 0.60
 DAILY_LIMIT = 2
 MIN_INTERVAL = 30 * 60
+HINT_PREFIX = '\n\n-# 💡 '
 PUBLIC_CONTEXTS = {'drink', 'cheers'}
 PRIVATE_CONTEXTS = {'menu', 'more'}
 
@@ -139,14 +140,14 @@ async def add_member_hint(bot, interaction, embed: discord.Embed, *, context: st
                 or not all(type(value) is int and value > 0 for value in (guild_id, channel_id, user_id, event_id, bot_id))):
             return
         description = embed.description or ''
-        if '\n\n💡 ' in description:
+        if HINT_PREFIX in description or '\n\n💡 ' in description:
             return
         code = language(interaction.user) if private else 'neutral'
         tips = [tip for tip in TIPS if context in tip.contexts
                 and all(bot.get_cog(name) is not None for name in tip.cogs)]
         # Reserve only a tip which fits without trimming existing information.
-        tips = [tip for tip in tips if len(description) + len(tip.text(bot_id, code)) + 5 <= 4096
-                and len(embed) + len(tip.text(bot_id, code)) + 5 <= 6000]
+        remaining = min(4096 - len(description), 6000 - len(embed))
+        tips = [tip for tip in tips if len((HINT_PREFIX + tip.text(bot_id, code)).encode('utf-16-le')) <= 2 * remaining]
         if not tips:
             return
         # Optional copy must not delay an interaction's initial acknowledgement.
@@ -156,7 +157,7 @@ async def add_member_hint(bot, interaction, embed: discord.Embed, *, context: st
                                           'private' if private else 'public',
                                           user_id if private else channel_id, event_id, tips)
         if tip:
-            embed.description = description + '\n\n💡 ' + tip.text(bot_id, code)
+            embed.description = description + HINT_PREFIX + tip.text(bot_id, code)
     except Exception as exc:
         # Hints are optional: no member content, IDs or credentials in error output.
         log.warning('Member hint skipped: %s', type(exc).__name__)

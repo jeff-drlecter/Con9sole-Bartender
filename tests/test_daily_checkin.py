@@ -12,7 +12,7 @@ import aiohttp
 import discord
 
 import config
-from cogs.daily_checkin import DailyCheckin, safe_name
+from cogs.daily_checkin import CheckinGamesView, DailyCheckin, safe_name
 from cogs.community_levels import CommunityLevels
 from core.sqlite_storage import connect_sqlite
 from features.daily_checkin import CheckinStore, local_day
@@ -115,6 +115,12 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         inter.response.send_message.assert_not_called()
         self.assertTrue(inter.edit_original_response.await_count)
+        payload = inter.edit_original_response.call_args.kwargs
+        if any(word in payload['content'] for word in ('已入帳', '已簽到', '已記錄')):
+            buttons = [c for c in payload['view'].children if c.custom_id == 'bartender:checkin:play_games']
+            self.assertEqual(len(buttons), 1)
+            self.assertEqual(buttons[0].label, '玩俱樂部遊戲')
+            self.assertEqual(str(buttons[0].emoji), '🎲')
         return inter
 
     async def test_success_silent_public_no_balance_or_ping_and_duplicate_private(self):
@@ -321,13 +327,14 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_discord_textchannel_send_serializes_silent_and_nonce(self):
         # Keep the installed discord.py send path; replace only its HTTP transport.
         state = NS(allowed_mentions=None, http=NS(send_message=AsyncMock(return_value={})),
-                   create_message=MagicMock(return_value=NS(id=55)))
+                   create_message=MagicMock(return_value=NS(id=55)), store_view=MagicMock())
         channel = discord.TextChannel(state=state, guild=self.guild,
             data=dict(id="100", name="每日簽到", type=0, position=0, permission_overwrites=[]))
         with patch.object(discord.TextChannel, "permissions_for",
                           return_value=discord.Permissions(view_channel=True, send_messages=True,
                                                            use_application_commands=True)):
             await self.run_command(self.interaction(channel=channel))
+        state.store_view.assert_not_called()
         payload = state.http.send_message.call_args.kwargs["params"].payload
         self.assertTrue(discord.MessageFlags._from_value(payload["flags"]).suppress_notifications)
         self.assertEqual(payload["allowed_mentions"], dict(parse=[]))
@@ -336,6 +343,106 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payload["enforce_nonce"])
         self.assertFalse(payload["tts"])
         self.assertNotIn("embeds", payload)
+        component = payload['components'][0]['components'][0]
+        self.assertEqual(component['custom_id'], 'bartender:checkin:play_games')
+        self.assertEqual(component['label'], '玩俱樂部遊戲')
+        self.assertEqual(component['emoji']['name'], '🎲')
+
+    async def test_receipt_button_opens_clickers_real_private_entertainment_without_wallet_write(self):
+        from cogs.menu import Menu
+        result = await self.run_command()
+        public = self.channel.send.call_args.kwargs['view']
+        self.assertTrue(public.is_finished())
+        menu = object.__new__(Menu)
+        menu.record_usage = AsyncMock()
+        other = MagicMock(spec=discord.Member)
+        other.id = 11
+        other.guild = self.guild
+        other.roles = self.member.roles
+        other.bot = other.pending = False
+        # Run the actual Menu -> private renderer -> registry path for a different clicker.
+        click = self.interaction(user=other, type=discord.InteractionType.component,
+                                 message=NS(flags=discord.MessageFlags()),
+                                 client=NS(get_cog=lambda key: menu if key == 'Menu' else self.get_cog(key)))
+        click.response.is_done = lambda: False
+        click.response.edit_message = AsyncMock()
+        await public.children[0].callback(click)
+        click.response.edit_message.assert_not_awaited()
+        click.edit_original_response.assert_not_awaited()
+        sent = click.response.send_message.call_args.kwargs
+        self.assertTrue(sent['ephemeral'])
+        ids = {c.custom_id for c in sent['view'].children}
+        self.assertTrue({'bartender:entertainment:club_games', 'bartender:entertainment:blackjack',
+                         'bartender:entertainment:dice_duel'} <= ids)
+        menu.record_usage.assert_awaited_once_with('menu_entertainment', 11, 1)
+        self.assertEqual(self.cog.store.balance(1, 10), 10)
+        self.assertEqual(self.cog.store.balance(1, 11), 0)
+        self.channel.send.assert_awaited_once()
+        # Credited member card also has the route; unrelated generic card stays untouched.
+        private_view = result.edit_original_response.call_args.kwargs['view']
+        self.assertTrue(any(c.custom_id == 'bartender:checkin:play_games' for c in private_view.children))
+        generic = await self.levels.member_card(self.interaction())
+        self.assertFalse(any(c.custom_id == 'bartender:checkin:play_games' for c in generic['view'].children))
+
+    async def test_private_card_button_navigates_privately_and_missing_menu_is_private(self):
+        from cogs.menu import Menu
+        result = await self.run_command()
+        button = next(c for c in result.edit_original_response.call_args.kwargs['view'].children
+                      if c.custom_id == 'bartender:checkin:play_games')
+        menu = object.__new__(Menu)
+        menu.record_usage = AsyncMock()
+        flags = discord.MessageFlags()
+        flags.ephemeral = True
+        click = self.interaction(type=discord.InteractionType.component, message=NS(flags=flags),
+                                 client=NS(get_cog=lambda key: menu))
+        click.response.is_done = lambda: False
+        click.response.edit_message = AsyncMock()
+        with patch.object(self.cog.store, 'claim', wraps=self.cog.store.claim) as credit:
+            await button.callback(click)
+        credit.assert_not_called()
+        click.response.send_message.assert_not_awaited()
+        self.assertEqual(click.response.edit_message.call_args.kwargs['view'].layer, 'entertainment')
+        self.channel.send.assert_awaited_once()
+        unavailable = self.interaction(client=NS(get_cog=lambda key: None))
+        unavailable.response.is_done = lambda: False
+        await CheckinGamesView().children[0].callback(unavailable)
+        self.assertTrue(unavailable.response.send_message.call_args.kwargs['ephemeral'])
+        self.channel.send.assert_awaited_once()
+
+    async def test_restart_registers_same_stateless_receipt_route_once(self):
+        bot = NS(add_view=MagicMock())
+        with patch('cogs.daily_checkin.DATA_DIR', Path(self.temp.name)):
+            cog = DailyCheckin(bot)
+        await cog.cog_load()
+        await cog.cog_load()
+        bot.add_view.assert_called_once()
+        view = bot.add_view.call_args.args[0]
+        self.assertTrue(view.is_persistent())
+        self.assertEqual(view.children[0].custom_id, CheckinGamesView().children[0].custom_id)
+        await cog.cog_unload()
+        self.assertTrue(view.is_finished())
+
+    async def test_sent_receipts_dispatch_through_one_global_view(self):
+        from discord.ui.view import ViewStore
+        state = NS(allowed_mentions=None, http=NS(send_message=AsyncMock(return_value={})),
+                   create_message=MagicMock(side_effect=[NS(id=i) for i in range(1, 11)]))
+        registry = ViewStore(state)
+        state.store_view = registry.add_view
+        with patch('cogs.daily_checkin.DATA_DIR', Path(self.temp.name)):
+            cog = DailyCheckin(NS(add_view=registry.add_view))
+        await cog.cog_load()
+        channel = discord.TextChannel(state=state, guild=self.guild, data=dict(
+            id="100", name="簽到", type=0, position=0, permission_overwrites=[]))
+        for _ in range(10):
+            await channel.send("簽到", view=CheckinGamesView.receipt())
+        self.assertEqual(registry.persistent_views, [cog._games_view])
+        view = cog._games_view
+        button = view.children[0]
+        click = NS(message=NS(id=10))
+        with patch.object(view, "_dispatch_item", return_value=None) as dispatch:
+            registry.dispatch_view(button.type.value, button.custom_id, click)
+            dispatch.assert_called_once_with(button, click)
+        await cog.cog_unload()
 
     async def test_command_registration_and_setup(self):
         from cogs.daily_checkin import setup
