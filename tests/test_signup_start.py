@@ -100,6 +100,8 @@ class SignupStart(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(interest.members(other['id']),[2])
 
     async def test_unknown_send_result_is_not_replayed(self):
+        # Generic automatic-delivery contract; FC now needs the separate owner UI.
+        self.topic = interest.topic(1, 'NBA 2K27'); interest.remember(self.topic)
         interest.toggle(self.topic['id'],1,2)
         people={uid:N(id=uid,bot=False,display_name=str(uid)) for uid in (1,2)}
         perms=N(view_channel=True,connect=True)
@@ -122,6 +124,8 @@ class SignupStart(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(dest.send.await_count,1)
 
     async def test_fresh_departure_and_permission_change_before_send(self):
+        # Generic automatic-delivery contract; FC now needs the separate owner UI.
+        self.topic = interest.topic(1, 'NBA 2K27'); interest.remember(self.topic)
         interest.toggle(self.topic['id'],1,2)
         person=N(id=2,bot=False,display_name='two')
         perms=N(view_channel=True,connect=True)
