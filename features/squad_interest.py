@@ -135,6 +135,23 @@ def members(scope):
     return list(preferences(scope))
 
 
+def unreserved_members(session_id, scope):
+    """Read-only preview of subscriptions reserve() could consume for this session."""
+    initialize()
+    with connect_sqlite(STATS_DB) as conn:
+        scope = _scope(conn, scope)
+        if (conn.execute('SELECT 1 FROM squad_ended_sessions WHERE session_id=?', (session_id,)).fetchone()
+                or conn.execute('SELECT 1 FROM squad_interest_attempts WHERE session_id=?',
+                                (session_id,)).fetchone()):
+            return []
+        reserved = {uid for (raw,) in conn.execute(
+            'SELECT users FROM squad_interest_delivery WHERE session_id=?', (session_id,))
+            for uid in json.loads(raw)}
+        return [uid for uid, in conn.execute(
+            'SELECT user_id FROM squad_interest_members WHERE scope=? AND excluded_session!=? ORDER BY user_id',
+            (scope, session_id)) if uid not in reserved]
+
+
 def track_card(scope, channel_id, message_id, session_id=''):
     initialize()
     with connect_sqlite(STATS_DB) as conn:
@@ -164,7 +181,7 @@ def forget_card(message_id):
         conn.execute('DELETE FROM squad_interest_cards WHERE message_id=?', (message_id,))
 
 
-def reserve(session_id, scope, eligible, *, now=None, plan_users=()):
+def reserve(session_id, scope, eligible, *, now=None, plan_users=(), session_once=False, expected_members=None):
     """Claim before posting, consuming one-shots; uncertain sends never replay."""
     initialize()
     current = time.time() if now is None else now
@@ -175,12 +192,21 @@ def reserve(session_id, scope, eligible, *, now=None, plan_users=()):
         scope = _scope(conn, scope)
         if conn.execute('SELECT 1 FROM squad_ended_sessions WHERE session_id=?', (session_id,)).fetchone():
             return []
-        if not conn.execute('INSERT OR IGNORE INTO squad_interest_attempts VALUES (?,?,?)',
-                            (session_id, scope, current)).rowcount:
+        if session_once and conn.execute('SELECT 1 FROM squad_interest_attempts WHERE session_id=?',
+                                         (session_id,)).fetchone():
             return []
         reserved = {uid for (raw,) in conn.execute(
             'SELECT users FROM squad_interest_delivery WHERE session_id=?', (session_id,))
             for uid in json.loads(raw)}
+        if expected_members is not None:
+            available = {uid for uid, in conn.execute(
+                'SELECT user_id FROM squad_interest_members WHERE scope=? AND excluded_session!=?',
+                (scope, session_id))} - reserved
+            if available != set(expected_members):
+                return []  # A changed preview never consumes anyone or the session attempt.
+        if not conn.execute('INSERT OR IGNORE INTO squad_interest_attempts VALUES (?,?,?)',
+                            (session_id, scope, current)).rowcount:
+            return []
         for user_id in dict.fromkeys(eligible):
             if user_id in reserved:
                 continue

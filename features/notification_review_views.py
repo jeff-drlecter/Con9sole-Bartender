@@ -143,6 +143,9 @@ class ResolveModal(SafeModal):
                 topic=interest_topic(channel,session) if channel and session else None
                 if not topic or topic['id']!=row['scope'] or session.get('ended') or not humans(channel):raise ValueError('呢場開局已結束或資料已改變，唔會重試通知。')
                 if row.get('context',{}).get('channel')!=session['destination']:raise ValueError('原通知頻道已改變，唔會重試。')
+                from features.squad_notify_confirm import requires_confirmation
+                if requires_confirmation(channel, session):
+                    raise ValueError('FC 自動招募通知需要本局房主私人確認；此面板只可核對已送出或取消，不會重試或更改收據。')
             if self.action=='retry' and row['kind']=='weekly' and levels.cfg['mode']!='active':raise ValueError('請先恢復正式模式，再重試週榜。')
             changed=await asyncio.to_thread(store.resolve,levels.ledger,inter.guild_id,row,self.action,inter.user.id,str(self.reason.value),message_id)
             if not changed:raise ValueError('狀態已更新；請重新整理名單，避免重複處理。')

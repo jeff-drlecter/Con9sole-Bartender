@@ -149,3 +149,28 @@ class ResolutionTests(unittest.IsolatedAsyncioTestCase):
             await task
             mutate.assert_called_once()
         squad._notify_interested_locked.assert_awaited_once_with(channel,session,retry_batch=0)
+
+    async def test_fc_staff_retry_refuses_before_mutating_receipt(self):
+        modal = ResolveModal(20, self.row(), 'retry')
+        modal.reason = types.SimpleNamespace(value='checked')
+        channel = types.SimpleNamespace(id=50, category=types.SimpleNamespace(name='EA FC'),
+                                        members=[types.SimpleNamespace(bot=False)])
+        session = {'id': 'session', 'destination': 30}
+        squad = types.SimpleNamespace(state={'sessions': {'50': session}}, _notify_interested_locked=AsyncMock())
+        levels = types.SimpleNamespace(ledger=self.ledger)
+        inter = MagicMock()
+        inter.guild_id, inter.user.id = 1, 20
+        inter.followup.send = AsyncMock()
+        inter.guild.get_channel.return_value = channel
+        inter.client.get_cog.side_effect = lambda name: levels if name == 'CommunityLevels' else squad
+        before = review.subscription_rows(1)
+        with patch('features.notification_review_views.permitted', AsyncMock(return_value=True)), patch(
+                'cogs.squad_cards.interest_topic', return_value={'id': self.topic['id']}):
+            with self.assertRaisesRegex(ValueError, '房主私人確認'):
+                await modal.apply(inter)
+        self.assertEqual(review.subscription_rows(1), before)
+        squad._notify_interested_locked.assert_not_awaited()
+        inter.followup.send.assert_not_awaited()
+        # Existing recovery without another send remains available.
+        self.assertTrue(review.resolve(self.ledger, 1, self.row(), 'cancel', 20, 'abandon'))
+        self.assertEqual(review.subscription_rows(1), [])
