@@ -1,4 +1,4 @@
-"""Private, mutually accepted club-coin duels; optional silent public cards."""
+"""Private, mutually accepted club-coin duels; optional public invites and silent results."""
 from __future__ import annotations
 
 from copy import copy
@@ -89,7 +89,7 @@ def public_origin(channel):
 
 def publicity(origin):
     if origin == config.DAILY_CHECKIN_CHANNEL_ID:
-        return "\n本頻道會顯示靜音公開邀請及結果，包含雙方名稱、注碼及骰子；不顯示完整餘額。"
+        return "\n本頻道會公開邀請並提及受邀玩家。結果會靜音公開，顯示雙方名稱、注碼及骰子。"
     return "\n本局私人進行，只放入對方遊戲入口的邀請收件匣，不會發送私訊。"
 
 
@@ -129,9 +129,11 @@ async def publish(inter, store, duel, *, invitation=False):
             return
         view = Reply(store, duel.opponent, duel.round_id) if invitation else None
         content = result_text(duel, members)
+        mentions = NO_PINGS
         if invitation:
-            content += "\n只有受邀會員可應邀。按鈕失效時請使用私人邀請收件匣。"
-        await asyncio.wait_for(channel.send(content, view=view, silent=True, allowed_mentions=NO_PINGS,
+            mentions = discord.AllowedMentions(everyone=False, roles=False, users=[members[1]], replied_user=False)
+            content += f"\n<@{duel.opponent}>，有人邀請你鬥大點數！按鈕失效時請使用私人邀請收件匣。"
+        await asyncio.wait_for(channel.send(content, view=view, silent=not invitation, allowed_mentions=mentions,
                                              nonce=f"{duel.round_id}{'i' if invitation else 'r'}"), timeout=8)
     except Exception:
         log.warning("Duel public delivery unconfirmed; private record retained", exc_info=True)
