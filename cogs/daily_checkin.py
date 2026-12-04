@@ -14,9 +14,11 @@ from discord.ext import commands
 import config
 from core.permissions import is_verified_member
 from core.storage_paths import DATA_DIR
+from core.ui import SafeView
 from features.club_blackjack import BlackjackStore
 from features.daily_checkin import COINS, CheckinStore
 from features.language_preferences import language
+from features.drink_views import FeatureButton
 
 log = logging.getLogger(__name__)
 
@@ -43,11 +45,35 @@ def private_text(member, key: str) -> str:
     return hk if language(member) == "hk" else neutral
 
 
+def games_button(*, row=0):
+    return FeatureButton(label="玩俱樂部遊戲", emoji="🎲", cog="Menu",
+                         method="open_entertainment_menu", row=row,
+                         custom_id="bartender:checkin:play_games")
+
+
+class CheckinGamesView(SafeView):
+    """Stateless public receipt button; always routes for the clicking member."""
+    def __init__(self):
+        super().__init__(timeout=None)
+        self.add_item(games_button())
+
+
 class DailyCheckin(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.store = CheckinStore(DATA_DIR / "daily_checkin.sqlite3")
         self.blackjack = BlackjackStore(self.store)
+        self._games_view = None
+
+    async def cog_load(self):
+        if self._games_view is None:
+            self._games_view = CheckinGamesView()
+            self.bot.add_view(self._games_view)
+
+    async def cog_unload(self):
+        if self._games_view is not None:
+            self._games_view.stop()
+            self._games_view = None
 
     async def admin_coins_entry(self, inter: discord.Interaction):
         from features.admin_coin_ui import open_adjustment
@@ -93,6 +119,12 @@ class DailyCheckin(commands.Cog):
                         text += f"\n俱樂部幣餘額：{balance:,} 俱樂部幣。"
                     except Exception:
                         log.exception("Club coin balance unavailable")
+                # Enrich this check-in's freshly built card only. Generic member
+                # cards and their existing navigation remain unchanged.
+                if card.get("view") is not None:
+                    card["view"].add_item(games_button(row=3))
+                else:
+                    card["view"] = CheckinGamesView()
             await inter.edit_original_response(content=text, **card,
                                                allowed_mentions=discord.AllowedMentions.none())
 
@@ -136,7 +168,7 @@ class DailyCheckin(commands.Cog):
             receipt = await asyncio.wait_for(channel.send(
                 f"✅ {safe_name(member.display_name)} 完成今日簽到，獲得 {COINS} 俱樂部幣。",
                 silent=True, allowed_mentions=discord.AllowedMentions.none(),
-                suppress_embeds=True, nonce=inter.id), timeout=15)
+                suppress_embeds=True, nonce=inter.id, view=CheckinGamesView()), timeout=15)
             await asyncio.to_thread(self.store.delivered, guild.id, member.id, when, receipt.id)
         except (discord.HTTPException, aiohttp.ClientError, OSError, sqlite3.Error):
             log.exception("Daily check-in credit saved; receipt delivery unconfirmed")
