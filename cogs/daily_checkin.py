@@ -57,6 +57,14 @@ class CheckinGamesView(SafeView):
         super().__init__(timeout=None)
         self.add_item(games_button())
 
+    @classmethod
+    def receipt(cls):
+        # Serialize buttons without retaining a dispatch entry per message.
+        # The matching global view registered in cog_load handles every click.
+        view = cls()
+        view.stop()
+        return view
+
 
 class DailyCheckin(commands.Cog):
     def __init__(self, bot):
@@ -124,7 +132,7 @@ class DailyCheckin(commands.Cog):
                 if card.get("view") is not None:
                     card["view"].add_item(games_button(row=3))
                 else:
-                    card["view"] = CheckinGamesView()
+                    card["view"] = CheckinGamesView.receipt()
             await inter.edit_original_response(content=text, **card,
                                                allowed_mentions=discord.AllowedMentions.none())
 
@@ -168,7 +176,7 @@ class DailyCheckin(commands.Cog):
             receipt = await asyncio.wait_for(channel.send(
                 f"✅ {safe_name(member.display_name)} 完成今日簽到，獲得 {COINS} 俱樂部幣。",
                 silent=True, allowed_mentions=discord.AllowedMentions.none(),
-                suppress_embeds=True, nonce=inter.id, view=CheckinGamesView()), timeout=15)
+                suppress_embeds=True, nonce=inter.id, view=CheckinGamesView.receipt()), timeout=15)
             await asyncio.to_thread(self.store.delivered, guild.id, member.id, when, receipt.id)
         except (discord.HTTPException, aiohttp.ClientError, OSError, sqlite3.Error):
             log.exception("Daily check-in credit saved; receipt delivery unconfirmed")

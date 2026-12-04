@@ -334,6 +334,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
                           return_value=discord.Permissions(view_channel=True, send_messages=True,
                                                            use_application_commands=True)):
             await self.run_command(self.interaction(channel=channel))
+        state.store_view.assert_not_called()
         payload = state.http.send_message.call_args.kwargs["params"].payload
         self.assertTrue(discord.MessageFlags._from_value(payload["flags"]).suppress_notifications)
         self.assertEqual(payload["allowed_mentions"], dict(parse=[]))
@@ -351,7 +352,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         from cogs.menu import Menu
         result = await self.run_command()
         public = self.channel.send.call_args.kwargs['view']
-        self.assertTrue(public.is_persistent())
+        self.assertTrue(public.is_finished())
         menu = object.__new__(Menu)
         menu.record_usage = AsyncMock()
         other = MagicMock(spec=discord.Member)
@@ -420,6 +421,28 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.children[0].custom_id, CheckinGamesView().children[0].custom_id)
         await cog.cog_unload()
         self.assertTrue(view.is_finished())
+
+    async def test_sent_receipts_dispatch_through_one_global_view(self):
+        from discord.ui.view import ViewStore
+        state = NS(allowed_mentions=None, http=NS(send_message=AsyncMock(return_value={})),
+                   create_message=MagicMock(side_effect=[NS(id=i) for i in range(1, 11)]))
+        registry = ViewStore(state)
+        state.store_view = registry.add_view
+        with patch('cogs.daily_checkin.DATA_DIR', Path(self.temp.name)):
+            cog = DailyCheckin(NS(add_view=registry.add_view))
+        await cog.cog_load()
+        channel = discord.TextChannel(state=state, guild=self.guild, data=dict(
+            id="100", name="簽到", type=0, position=0, permission_overwrites=[]))
+        for _ in range(10):
+            await channel.send("簽到", view=CheckinGamesView.receipt())
+        self.assertEqual(registry.persistent_views, [cog._games_view])
+        view = cog._games_view
+        button = view.children[0]
+        click = NS(message=NS(id=10))
+        with patch.object(view, "_dispatch_item", return_value=None) as dispatch:
+            registry.dispatch_view(button.type.value, button.custom_id, click)
+            dispatch.assert_called_once_with(button, click)
+        await cog.cog_unload()
 
     async def test_command_registration_and_setup(self):
         from cogs.daily_checkin import setup
