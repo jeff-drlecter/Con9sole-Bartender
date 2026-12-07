@@ -18,7 +18,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from features.community_levels import Ledger, REWARD_NAMES, battle_identity, calendar, level_for, threshold, render_notice, build_level_notice_embed
+from features.community_levels import Ledger, REWARD_NAMES, battle_identity, calendar, level_for, threshold, render_notice, build_level_notice_embed, compare_membership_joins
 from features.level_history import HistoryAudit
 from features.level_activation import readiness as activation_readiness,commit as activation_commit,role_plan as activation_role_plan,pending_count as activation_pending
 from features.level_role_drill import restore as restore_role_drill
@@ -224,7 +224,9 @@ class CommunityLevels(commands.Cog):
         if joined is None:return not isinstance(member,discord.Member)
         get_member=getattr(member.guild,'get_member',None)
         current=get_member(member.id) if callable(get_member) else member
-        if current is None or self.member_joined(current)!=joined:return False
+        current_joined=self.member_joined(current) if current is not None else None
+        if current_joined is None or compare_membership_joins(current_joined,joined)!=0:return False
+        joined=max(joined,current_joined)
         if self.cfg['mode']=='active':
             return await asyncio.to_thread(self.ledger.ensure_membership,member.guild.id,member.id,joined,now,
                 previous_join=self.departing_members.get(member.id))
@@ -456,7 +458,9 @@ class CommunityLevels(commands.Cog):
             async with self.lock:
                 if self.cfg['mode']=='active' and self.cfg['clear_on_leave']:
                     current=member.guild.get_member(member.id) if callable(getattr(member.guild,'get_member',None)) else None
-                    if current is not None and self.member_joined(current)!=joined:
+                    current_joined=self.member_joined(current) if current is not None else None
+                    if current is not None and (joined is None or current_joined is None or
+                            compare_membership_joins(current_joined,joined)!=0):
                         await self.ensure_current_membership(current,time.time())
                     await asyncio.to_thread(self.ledger.member_left,member.guild.id,member.id,time.time(),joined)
 
