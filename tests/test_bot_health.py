@@ -67,4 +67,7 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         inter.edit_original_response.assert_awaited_once()
         inter.followup.send.assert_not_awaited()
         embed=inter.edit_original_response.call_args.kwargs['embed']
+        fields = {field.name: field.value for field in embed.fields}
+        self.assertNotIn('活動提醒', fields)
+        self.assertEqual(fields['玩家約局'], '未載入')
         self.assertTrue(any(f.name=='社群紀錄' and '3' in f.value for f in embed.fields))
