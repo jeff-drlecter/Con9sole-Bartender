@@ -7,20 +7,24 @@ import uuid
 from pathlib import Path
 
 from core.sqlite_storage import connect_sqlite
-from features.community_levels import REWARD_NAMES,level_for,threshold
+from features.community_levels import REWARD_NAMES,LEGACY_REWARD_LEVELS,level_for,threshold
 from features.level_migration import create_backup,digest,integer,strict_json
 
 
-def role_mapping(roles):
+def role_mapping(roles, *, levels=None):
     result={}
     for role in roles:
         match=re.fullmatch(r'Lv\s*(\d+)\s*(.+)',role['name'],re.I)
         if not match:continue
         level=int(match[1])
-        if level not in REWARD_NAMES or match[2]!=REWARD_NAMES[level]:continue
+        if level not in REWARD_NAMES or (levels is not None and level not in levels):continue
+        names={REWARD_NAMES[level]} | ({'註冊會員'} if level==5 else set())
+        if match[2] not in names:continue
         if level in result:raise ValueError('Duplicate level-role names; map actual role IDs before migration')
         result[level]=integer(role['id'],positive=True)
-    if set(result)!=set(REWARD_NAMES):raise ValueError('The full ten level-role IDs must be verified before migration')
+    required=set(levels) if levels is not None else LEGACY_REWARD_LEVELS
+    if not required<=set(result) or len(set(result.values()))!=len(result):
+        raise ValueError('The complete level-role IDs must be verified before migration')
     return result
 
 
