@@ -3,6 +3,7 @@ from __future__ import annotations
 from features.wording import text as wording_text, view_copy as wording_view, modal_copy as wording_modal
 
 import asyncio
+from copy import copy
 from contextlib import AsyncExitStack
 import logging
 import os
@@ -530,6 +531,8 @@ class SquadCards(commands.Cog):
             return None
         try:
             channel = await interaction.guild.fetch_channel(int(key))
+            if not isinstance(channel, discord.VoiceChannel) or channel.guild.id != config.GUILD_ID:
+                return None
             destination = await interaction.guild.fetch_channel(source[1])
             if not isinstance(destination, discord.TextChannel) or destination.guild.id != config.GUILD_ID:
                 return None
@@ -537,16 +540,23 @@ class SquadCards(commands.Cog):
                 message = await destination.fetch_message(source[2])
                 if message.id != source[2] or message.author.id != self.bot.user.id:
                     return None
-            member = await interaction.guild.fetch_member(interaction.user.id)
-        except discord.HTTPException:
+            member = copy(await interaction.guild.fetch_member(interaction.user.id))
+            guild = copy(interaction.guild)
+            guild._roles = {role.id: role for role in await interaction.guild.fetch_roles()}
+            member.guild = guild
+            channel.guild = guild
+            destination.guild = guild
+        except (discord.HTTPException, OSError):
             return None
         owner = tempvc_storage.creator_id(int(key))
         voice = getattr(getattr(member, 'voice', None), 'channel', None)
         from utils import is_temp_vc_id
         if (not current() or not isinstance(channel, discord.VoiceChannel)
                 or channel.guild.id != config.GUILD_ID or not is_temp_vc_id(channel.id)
-                or not owner or member.bot or voice is None or voice.id != channel.id
-                or (member.id != owner and not user_can_admin_teardown(member))):
+                or not owner or member.bot
+                or not (is_admin_or_helper(member) or (
+                    voice is not None and voice.id == channel.id
+                    and (member.id == owner or user_can_admin_teardown(member))))):
             return None
         permissions = channel.permissions_for(member)
         destination_permissions = destination.permissions_for(member)
@@ -566,7 +576,7 @@ class SquadCards(commands.Cog):
         async with self.lock:
             context = await self.community_room(interaction, key, expected, source)
         if context is None:
-            await interaction.followup.send('只限原小隊房的現行房主或獲授權房控管理者；約局請從原約局卡設定。', ephemeral=True)
+            await interaction.followup.send('只限原小隊房內的現行房主、獲授權房控管理者，或 Admin／Helper；約局請從原約局卡設定。', ephemeral=True)
             return
 
         async def selected(component, community_key):

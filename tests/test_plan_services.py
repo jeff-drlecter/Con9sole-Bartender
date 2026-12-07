@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as N
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import config
 from features.squad_plans import PlanBook
@@ -82,6 +82,31 @@ class Services(unittest.IsolatedAsyncioTestCase):
         k=self.create();self.book.act(k,2,'join')
         self.source.side_effect=AccessError('temporary_failure')
         self.assertFalse((await self.api.list_for_member(self.guild,2))['complete'])
+
+    async def test_community_staff_access_is_opt_in_and_keeps_visibility(self):
+        from features.plan_services import fresh_source
+        member = MagicMock(spec=discord.Member)
+        member.id, member.bot = 2, False
+        member.guild_permissions = discord.Permissions.none()
+        member.roles = [N(id=8, name='helpers')]
+        self.guild.fetch_member.return_value = member
+        self.guild.fetch_roles = AsyncMock(return_value=member.roles)
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.id, channel.guild = 30, self.guild
+        channel.permissions_for.return_value = N(view_channel=True, read_message_history=True)
+        self.guild.fetch_channel = AsyncMock(return_value=channel)
+        with self.assertRaises(AccessError):
+            await fresh_source(self.guild, 2, 30)
+        actor, _ = await fresh_source(self.guild, 2, 30, community_staff=True)
+        self.assertEqual(set(actor.guild._roles), {8})
+        for field in ('view_channel', 'read_message_history'):
+            setattr(channel.permissions_for.return_value, field, False)
+            with self.assertRaises(AccessError):
+                await fresh_source(self.guild, 2, 30, community_staff=True)
+            setattr(channel.permissions_for.return_value, field, True)
+        member.roles = []
+        with self.assertRaises(AccessError):
+            await fresh_source(self.guild, 2, 30, community_staff=True)
     async def test_original_button_and_center_share_revision(self):
         from cogs.squad_plans import ReminderView
         k=self.create();self.book.act(k,2,'join')
