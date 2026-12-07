@@ -18,7 +18,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from features.community_levels import Ledger, REWARD_NAMES, REWARD_LEVEL_SETS, battle_identity, calendar, level_for, threshold, render_notice, build_level_notice_embed, compare_membership_joins, rank_name
+from features.community_levels import Ledger, LEVEL_NOTICE_NOTE, REWARD_NAMES, REWARD_LEVEL_SETS, battle_identity, calendar, level_for, threshold, render_notice, build_level_notice_embed, compare_membership_joins, rank_name
 from features.level_history import HistoryAudit
 from features.level_activation import readiness as activation_readiness,commit as activation_commit,role_plan as activation_role_plan,pending_count as activation_pending
 from features.level_role_drill import restore as restore_role_drill
@@ -387,7 +387,9 @@ class CommunityLevels(commands.Cog):
                     else:
                         name=discord.utils.escape_mentions(discord.utils.escape_markdown(member.display_name))
                         text=render_notice(self.cfg,member,new,max(crossed))
-                        payload=dict(content=re.sub(r'<@!?'+str(member.id)+r'>',lambda _:name,text)[:1900])
+                        body=re.sub(r'<@!?'+str(member.id)+r'>',lambda _:name,text)
+                        footer=f'\n-# {LEVEL_NOTICE_NOTE}'
+                        payload=dict(content=body[:1900-len(footer)]+footer)
                     await channel.send(**payload,**({'silent':True} if silent_rank else {}),
                         allowed_mentions=discord.AllowedMentions(users=[member] if ping else False,roles=False,everyone=False,replied_user=False))
                     await asyncio.to_thread(self.ledger.mark_notice,member.guild.id,member.id,new)

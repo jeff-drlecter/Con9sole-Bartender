@@ -277,6 +277,7 @@ class LevelAuditTests(unittest.IsolatedAsyncioTestCase):
         await self.cog.apply_rewards(self.member,(threshold(15),threshold(16)))
         text=channel.send.call_args.kwargs['content']
         self.assertLessEqual(len(text),1900)
+        self.assertTrue(text.endswith('\n-# 等級記錄你在這裡參與的點滴。每位玩家都同樣重要，祝你繼續玩得開心！'))
         self.assertNotIn('<@10>',text)
 
     async def test_ordinary_notice_does_not_require_embed_links(self):
