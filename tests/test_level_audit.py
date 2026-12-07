@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import cogs.community_levels as levels
-from features.community_levels import Ledger, threshold
+from features.community_levels import Ledger, threshold, legacy_threshold
 
 
 class Role:
@@ -342,13 +342,14 @@ class LevelAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.cfg['mode'], 'preview')
         self.assertIn('未通過驗收', inter.followup.send.call_args.args[0])
 
-    def test_curve_matches_independent_official_table_examples(self):
+    def test_historical_curve_and_unchanged_level_two_plus_match_official_table(self):
         # Values transcribed from current Amari XP Info during the audit.
         examples = {0: 0, 1: 35, 2: 55, 3: 115, 5: 355,
                     15: 3955, 50: 48055, 75: 109555, 100: 196055}
         for level, xp in examples.items():
             with self.subTest(level=level):
-                self.assertEqual(threshold(level), xp)
+                self.assertEqual(threshold(level), 1 if level==1 else xp)
+                self.assertEqual(legacy_threshold(level), xp)
 
     def test_moderation_roles_cannot_be_automatic_level_rewards(self):
         me = types.SimpleNamespace(top_role=Role(999, 100))

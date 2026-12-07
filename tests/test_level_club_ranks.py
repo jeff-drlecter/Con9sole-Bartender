@@ -36,7 +36,7 @@ class RankStoreTests(unittest.TestCase):
         self.old = {str(level): level * 10 for level in LEGACY_REWARD_LEVELS}
         self.ledger.configure(1, mode='off', rewards=self.old)
         self.roles = [dict(id=level*10, name=(name if level>=50 and level!=75 else f'Lv {level} {name}'), position=level)
-                      for level, name in REWARD_NAMES.items() if level not in (250,350)]
+                      for level, name in REWARD_NAMES.items() if level not in (1,250,350)]
         self.members = [dict(user=1, roles=[50]), dict(user=2, roles=[150]),
                         dict(user=3, roles=[50]), dict(user=4, roles=[50]),
                         dict(user=5, roles=[50,150])]
@@ -50,7 +50,7 @@ class RankStoreTests(unittest.TestCase):
     def test_exact_curve_names_and_all_other_rank_thresholds(self):
         self.assertEqual(threshold(10),1655)
         self.assertEqual([level_for(xp) for xp in (1654,1655,1656)],[9,10,10])
-        self.assertEqual(rank_name(354),None)
+        self.assertEqual(rank_name(354),'俱樂部新朋友')
         self.assertEqual(rank_name(355),'俱樂部新秀')
         self.assertEqual(rank_name(1654),'俱樂部新秀')
         self.assertEqual(rank_name(1655),'俱樂部熟客')
@@ -232,7 +232,7 @@ class RankEntryTests(unittest.IsolatedAsyncioTestCase):
         self.inter.user=self.member
         self.cog.bot.get_cog.return_value=None
         self.inter.response.defer=AsyncMock()
-        for total,title in ((354,None),(355,'俱樂部新秀'),(1655,'俱樂部熟客'),(3955,'俱樂部會員')):
+        for total,title in ((0,None),(1,'俱樂部新朋友'),(354,'俱樂部新朋友'),(355,'俱樂部新秀'),(1655,'俱樂部熟客'),(3955,'俱樂部會員')):
             self.cog.ledger.adjust(1,99,99,total-self.cog.ledger.profile(1,99)['total'],'fixture',100)
             with patch('features.collection_milestones.collection_snapshot',return_value=dict(names=[],awards=[],selected=None)):
                 for entry in (self.cog.menu_entry,self.cog.rank.callback):
@@ -318,7 +318,7 @@ class RankEntryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_legacy_preflight_with_prepared_ten_role_does_not_force_cutover(self):
         old={k:v for k,v in self.mapping.items() if k!='10'}
-        self.roles[0].name='Lv 5 註冊會員'
+        self.guild.get_role(50).name='Lv 5 註冊會員'
         self.assertEqual(replacement_preflight(self.guild,old),{int(k):v for k,v in old.items()})
         # A new role carrying any channel overwrite is rejected even after binding.
         self.guild.channels=[types.SimpleNamespace(overwrites={self.rank10:discord.PermissionOverwrite(send_messages=False)})]

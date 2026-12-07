@@ -6,7 +6,7 @@ import hashlib
 import io
 from copy import deepcopy
 
-from features.community_levels import level_for,threshold
+from features.community_levels import legacy_level_for,legacy_threshold
 from features.level_migration import integer,instant,strict_json
 
 MAX_BYTES=20*1024*1024
@@ -55,11 +55,11 @@ def normalize(raw,format,mapping,*,weekly=False):
             uid=values['user_id']
             if uid in result:raise ValueError('Duplicate user ID')
             if not weekly:
-                xp=values['total_xp'];level=level_for(xp)
+                xp=values['total_xp'];level=legacy_level_for(xp)
                 if level>10000:raise ValueError('Level exceeds supported range')
                 if 'level' in values and values['level']!=level:raise ValueError('XP/level mismatch')
                 if 'level' not in values:derived=True
-                values.update(level=level,level_xp=xp-threshold(level))
+                values.update(level=level,level_xp=xp-legacy_threshold(level))
             result[uid]=values
         except (ValueError,TypeError,KeyError) as exc:
             # Do not include untrusted field contents or account names in error messages.

@@ -42,7 +42,7 @@ class MemberStarsTests(unittest.IsolatedAsyncioTestCase):
         return (await self.sync()).split('預覽摘要：')[1]
 
     def test_names_curve_aliases_and_exact_star_names(self):
-        expected={0:None,4:None,5:'俱樂部新秀',9:'俱樂部新秀',10:'俱樂部熟客',14:'俱樂部熟客',
+        expected={0:None,1:'俱樂部新朋友',4:'俱樂部新朋友',5:'俱樂部新秀',9:'俱樂部新秀',10:'俱樂部熟客',14:'俱樂部熟客',
                   15:'俱樂部會員',30:'俱樂部會員',49:'俱樂部會員',75:'★1｜俱樂部會員',499:'★8｜俱樂部會員'}
         for star,start in enumerate(range(50,401,50),1):
             expected[start]=f'★{star}｜俱樂部會員'

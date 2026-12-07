@@ -16,13 +16,13 @@ LEGACY_LEVEL5_TEMPLATE = '👋 {user} 升至 Lv.{level}，成為【註冊會員�
 LEGACY_LEVEL_TEMPLATES = {'5': '🌱 {user} 升至 Lv.{level}，成為【俱樂部新秀】！歡迎展開你的俱樂部旅程！', '10': '🎮 {user} 升至 Lv.{level}，成為【俱樂部熟客】！', '15': '✨ {user} 達到 Lv.{level}，升為【活躍會員】！繼續保持好表現！', '30': '💬 {user} 升到 Lv.{level}，晉升【常駐會員】，你已成為群內熟悉的存在～', '50': '📈 {user} 成功達成 Lv.{level}，晉身【高級會員】行列，邁向社群中層！', '75': '🛡️ {user} 獲得 Lv.{level} 成就，晉升為【資深會員】！長期守候有目共睹！', '100': '🎯 {user} 升至 Lv.{level}，正式踏入【核心會員】階層，歡迎加入主力陣線！', '150': '💎 {user} 現已晉升 Lv.{level}，榮獲【白金會員】稱號！高活躍代表！', '200': '🔥 {user} 升至 Lv.{level}，解鎖尊貴角色【黑金會員】！實至名歸！', '300': '🏅 {user} 成為 Lv.{level} 的《榮譽會員》！你嘅持續參與係社群中不可多得！', '400': '🎉 {user} 達成 Lv.{level}！正式晉升為【傳奇會員】👑 無人能及，傳奇由你創！'}
 LEGACY_REWARD_NAMES = {5:'俱樂部新秀',10:'俱樂部熟客',15:'活躍會員',30:'常駐會員',50:'高級會員',75:'資深會員',
                        100:'核心會員',150:'白金會員',200:'黑金會員',300:'榮譽會員',400:'傳奇會員'}
-REWARD_NAMES = {5:'俱樂部新秀',10:'俱樂部熟客',15:'俱樂部會員',30:'俱樂部會員',
+REWARD_NAMES = {1:'俱樂部新朋友',5:'俱樂部新秀',10:'俱樂部熟客',15:'俱樂部會員',30:'俱樂部會員',
                 **{level:f'★{star}｜俱樂部會員' for star,level in enumerate(range(50,401,50),1)},
                 75:'★1｜俱樂部會員'}
 LEGACY_REWARD_LEVELS = frozenset(LEGACY_REWARD_NAMES) - {10}
-STAR_REWARD_LEVELS = frozenset(REWARD_NAMES) - {10}
+STAR_REWARD_LEVELS = frozenset(REWARD_NAMES) - {1,10}
 REWARD_LEVEL_SETS = tuple(levels | extra for levels in (LEGACY_REWARD_LEVELS,STAR_REWARD_LEVELS)
-                          for extra in (frozenset(),frozenset({10})))
+                          for extra in (frozenset(),frozenset({10}),frozenset({1}),frozenset({1,10})))
 LEVEL_TEMPLATES = {str(level):f'🎖️ {{user}} 達到 Lv.{{level}}，目前的等級稱號為【{name}】！'
                    for level,name in REWARD_NAMES.items()}
 LEVEL_TEMPLATES.update({key:LEGACY_LEVEL_TEMPLATES[key] for key in ('5','10')})
@@ -52,16 +52,25 @@ def rank_name(total):
     return REWARD_NAMES.get(max((rank for rank in REWARD_NAMES if rank <= level), default=0))
 
 
-def threshold(level: int) -> int:
-    """Matches Amari current xp-info table; live runtime parity still requires validation."""
+def legacy_threshold(level: int) -> int:
+    """Original Amari curve, retained for external historical input validation."""
     if level < 0:
         raise ValueError("Level cannot be negative")
     return 0 if level == 0 else 20 * (level - 1) ** 2 + 35
 
 
-def level_for(xp: int) -> int:
+def legacy_level_for(xp: int) -> int:
     from math import isqrt
     return 0 if xp < 35 else 1 + isqrt((xp - 35) // 20)
+
+
+def threshold(level: int) -> int:
+    """One earned XP starts Lv1; every Lv2+ threshold stays unchanged."""
+    return 1 if level == 1 else legacy_threshold(level)
+
+
+def level_for(xp: int) -> int:
+    return 1 if 1 <= xp < 55 else legacy_level_for(xp)
 
 
 def calendar(now: float) -> tuple[str, str]:
@@ -424,7 +433,7 @@ class Ledger:
             if not commit:
                 return len(rows)
             for uid,level in rows:
-                amount=threshold(level)
+                amount=legacy_threshold(level)
                 db.execute('INSERT OR IGNORE INTO xp(guild,user) VALUES(?,?)',(guild,uid))
                 db.execute('UPDATE xp SET total=total+?,imported=? WHERE guild=? AND user=?',(amount,amount,guild,uid))
             db.execute('INSERT INTO imports VALUES(?,?,?)',(guild,digest,now))
