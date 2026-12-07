@@ -467,6 +467,9 @@ def battle_identity(embeds):
     return None
 
 
+LEVEL_NOTICE_NOTE = "等級記錄你在這裡參與的點滴。每位玩家都同樣重要，祝你繼續玩得開心！"
+
+
 def render_notice(cfg,member,level,milestone):
     import discord
     template=cfg['level_templates'].get(str(milestone),cfg['announcement_template'])
@@ -481,7 +484,7 @@ def build_level_notice_embed(cfg, member, level, milestone):
     embed = discord.Embed(title=f'{name} leveled up!'[:256],
         description=render_notice(cfg, member, level, milestone), color=0xFFF0B3)
     guild = member.guild
-    footer = dict(text=getattr(guild, 'name', 'Con9sole【家用夠】'))
+    footer = dict(text=f"{getattr(guild, 'name', 'Con9sole【家用夠】')} · {LEVEL_NOTICE_NOTE}")
     icon = getattr(guild, 'icon', None)
     if icon:
         footer['icon_url'] = str(icon.url)

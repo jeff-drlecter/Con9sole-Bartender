@@ -11,7 +11,7 @@ class LevelNoticeBoxTests(unittest.TestCase):
         embed=build_level_notice_embed(cfg,member,57,57)
         self.assertEqual(embed.title,'GaryKCT leveled up!')
         self.assertEqual(embed.description,'恭喜 <@10> 升級! 依家你係 等級57')
-        self.assertEqual(embed.footer.text,'Con9sole【家用夠】')
+        self.assertEqual(embed.footer.text,'Con9sole【家用夠】 · 等級記錄你在這裡參與的點滴。每位玩家都同樣重要，祝你繼續玩得開心！')
         self.assertEqual(embed.footer.icon_url,'https://example.com/icon.png')
         self.assertEqual(embed.color.value,0xFFF0B3)
 
