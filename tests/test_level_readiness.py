@@ -13,7 +13,7 @@ from core.sqlite_storage import connect_sqlite
 
 class Role:
     def __init__(self,rid,level):
-        self.id=rid;self.name=f'Lv {level} {REWARD_NAMES[level]}'
+        self.id=rid;self.name=REWARD_NAMES[level] if level>=50 and level!=75 else f'Lv {level} {REWARD_NAMES[level]}'
         self.permissions=discord.Permissions.none();self.managed=False
     def is_default(self):return False
     def __ge__(self,other):return False
@@ -36,7 +36,7 @@ class ReadinessTests(unittest.IsolatedAsyncioTestCase):
         me=types.SimpleNamespace(top_role=object(),guild_permissions=discord.Permissions(manage_roles=True))
         guild=types.SimpleNamespace(roles=roles,me=me,channels=[],get_role=lambda rid:next((r for r in roles if r.id==rid),None))
         mapping={str(level):level*10 for level in REWARD_NAMES}
-        self.assertEqual(len(replacement_preflight(guild,mapping)),11)
+        self.assertEqual(len(replacement_preflight(guild,mapping)),len(REWARD_NAMES))
         with self.assertRaises(ValueError):replacement_preflight(guild,{'5':50})
         channel=types.SimpleNamespace(permissions_for=lambda m:discord.Permissions(view_channel=True))
         with self.assertRaises(ValueError):replacement_preflight(guild,mapping,channel)

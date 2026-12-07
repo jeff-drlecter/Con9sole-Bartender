@@ -13,25 +13,36 @@ from core.storage_paths import DATA_DIR
 
 TZ = ZoneInfo('Asia/Hong_Kong')
 LEGACY_LEVEL5_TEMPLATE = '👋 {user} 升至 Lv.{level}，成為【註冊會員】！正式開展你嘅會員旅程啦～'
-LEVEL_TEMPLATES = {'5': '🌱 {user} 升至 Lv.{level}，成為【俱樂部新秀】！歡迎展開你的俱樂部旅程！', '10': '🎮 {user} 升至 Lv.{level}，成為【俱樂部熟客】！', '15': '✨ {user} 達到 Lv.{level}，升為【活躍會員】！繼續保持好表現！', '30': '💬 {user} 升到 Lv.{level}，晉升【常駐會員】，你已成為群內熟悉的存在～', '50': '📈 {user} 成功達成 Lv.{level}，晉身【高級會員】行列，邁向社群中層！', '75': '🛡️ {user} 獲得 Lv.{level} 成就，晉升為【資深會員】！長期守候有目共睹！', '100': '🎯 {user} 升至 Lv.{level}，正式踏入【核心會員】階層，歡迎加入主力陣線！', '150': '💎 {user} 現已晉升 Lv.{level}，榮獲【白金會員】稱號！高活躍代表！', '200': '🔥 {user} 升至 Lv.{level}，解鎖尊貴角色【黑金會員】！實至名歸！', '300': '🏅 {user} 成為 Lv.{level} 的《榮譽會員》！你嘅持續參與係社群中不可多得！', '400': '🎉 {user} 達成 Lv.{level}！正式晉升為【傳奇會員】👑 無人能及，傳奇由你創！'}
+LEGACY_LEVEL_TEMPLATES = {'5': '🌱 {user} 升至 Lv.{level}，成為【俱樂部新秀】！歡迎展開你的俱樂部旅程！', '10': '🎮 {user} 升至 Lv.{level}，成為【俱樂部熟客】！', '15': '✨ {user} 達到 Lv.{level}，升為【活躍會員】！繼續保持好表現！', '30': '💬 {user} 升到 Lv.{level}，晉升【常駐會員】，你已成為群內熟悉的存在～', '50': '📈 {user} 成功達成 Lv.{level}，晉身【高級會員】行列，邁向社群中層！', '75': '🛡️ {user} 獲得 Lv.{level} 成就，晉升為【資深會員】！長期守候有目共睹！', '100': '🎯 {user} 升至 Lv.{level}，正式踏入【核心會員】階層，歡迎加入主力陣線！', '150': '💎 {user} 現已晉升 Lv.{level}，榮獲【白金會員】稱號！高活躍代表！', '200': '🔥 {user} 升至 Lv.{level}，解鎖尊貴角色【黑金會員】！實至名歸！', '300': '🏅 {user} 成為 Lv.{level} 的《榮譽會員》！你嘅持續參與係社群中不可多得！', '400': '🎉 {user} 達成 Lv.{level}！正式晉升為【傳奇會員】👑 無人能及，傳奇由你創！'}
+LEGACY_REWARD_NAMES = {5:'俱樂部新秀',10:'俱樂部熟客',15:'活躍會員',30:'常駐會員',50:'高級會員',75:'資深會員',
+                       100:'核心會員',150:'白金會員',200:'黑金會員',300:'榮譽會員',400:'傳奇會員'}
+REWARD_NAMES = {5:'俱樂部新秀',10:'俱樂部熟客',15:'俱樂部會員',30:'俱樂部會員',
+                **{level:f'★{star}｜俱樂部會員' for star,level in enumerate(range(50,401,50),1)},
+                75:'★1｜俱樂部會員'}
+LEGACY_REWARD_LEVELS = frozenset(LEGACY_REWARD_NAMES) - {10}
+STAR_REWARD_LEVELS = frozenset(REWARD_NAMES) - {10}
+REWARD_LEVEL_SETS = tuple(levels | extra for levels in (LEGACY_REWARD_LEVELS,STAR_REWARD_LEVELS)
+                          for extra in (frozenset(),frozenset({10})))
+LEVEL_TEMPLATES = {str(level):f'🎖️ {{user}} 達到 Lv.{{level}}，目前的等級稱號為【{name}】！'
+                   for level,name in REWARD_NAMES.items()}
+LEVEL_TEMPLATES.update({key:LEGACY_LEVEL_TEMPLATES[key] for key in ('5','10')})
+
 DEFAULTS = dict(mode='off', text_cooldown=60, activity_cooldown=60,
                 activity_daily_cap=0, voice_interval=300, voice_xp=25,
                 booster_multiplier=2, announcement_channel=0, announcement_ping=True,
                 excluded_channels=[], excluded_roles=[], sources=[], rewards={},
                 announcement_mode='all', announcement_template='恭喜 {user.ping} 升級! 依家你係 等級{level}',
                 level_templates=LEVEL_TEMPLATES,clear_on_leave=True)
-REWARD_NAMES = {5:'俱樂部新秀',10:'俱樂部熟客',15:'活躍會員',30:'常駐會員',50:'高級會員',75:'資深會員',
-                100:'核心會員',150:'白金會員',200:'黑金會員',300:'榮譽會員',400:'傳奇會員'}
-
-LEGACY_REWARD_LEVELS = frozenset(REWARD_NAMES) - {10}
 
 
 def settings_defaults(saved):
     value = {**DEFAULTS, **saved}
     templates = dict(value['level_templates'])
-    templates.setdefault('10', LEVEL_TEMPLATES['10'])
-    if templates.get('5') == LEGACY_LEVEL5_TEMPLATE:
-        templates['5'] = LEVEL_TEMPLATES['5']
+    for key in ('10','250','350'):
+        templates.setdefault(key, LEVEL_TEMPLATES[key])
+    for key, stock in LEGACY_LEVEL_TEMPLATES.items():
+        if templates.get(key) == stock or (key == '5' and templates.get(key) == LEGACY_LEVEL5_TEMPLATE):
+            templates[key] = LEVEL_TEMPLATES[key]
     value['level_templates'] = templates
     return value
 
