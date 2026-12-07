@@ -241,4 +241,3 @@ class EntryRankTests(unittest.IsolatedAsyncioTestCase):
         rows[0][-1]=1
         bad=json.dumps(dict(batch='bad',part=1,parts=1,rows=rows,expected_count=3,observed_at=100))
         with self.assertRaises(ValueError):stage_public(self.cog.ledger,1,bad,100,expected_count=3)
-
