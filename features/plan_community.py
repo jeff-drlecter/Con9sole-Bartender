@@ -1,10 +1,12 @@
 """Optional community on a squad plan. The directory remains the source of public names."""
 import logging
 import sqlite3
+from copy import copy
 from types import SimpleNamespace
 
 import discord
 
+from core.permissions import is_admin_or_helper
 from features.community_directory import DirectoryUnavailable
 from features.member_names import plain_name
 from features.plan_services import AccessError, fresh_source, source
@@ -63,23 +65,56 @@ def add_draft_picker(view, data, owner_id):
     view.add_item(button)
 
 
-async def edit_plan_community(cog, interaction, plan_id):
+async def community_context(cog, interaction, initial):
+    """Fresh original-card access; staff assistance is limited to an owned live room."""
     from cogs.squad_plans import allowed
-    initial = cog.book.get(plan_id)
-    if (not initial or initial['owner'] != interaction.user.id or initial['status'] not in ACTIVE
+    from features import tempvc_storage
+    from utils import is_temp_vc_id
+    if (not initial or initial['status'] not in ACTIVE
             or initial['guild'] != interaction.guild_id or initial['channel'] != interaction.channel_id):
-        await interaction.response.send_message('只有發起人可以修改本局公會。', ephemeral=True)
+        raise AccessError('denied')
+    member, channel = await source(cog, interaction.guild, interaction.user.id, initial, community_staff=True)
+    staff = False
+    if (member.id != initial['owner'] and is_admin_or_helper(member)
+            and initial.get('voice') and initial['status'] in {'gathering', 'live'}):
+        try:
+            room = copy(await interaction.guild.fetch_channel(initial['voice']))
+        except (discord.HTTPException, OSError) as exc:
+            raise AccessError('room_unavailable') from exc
+        if not isinstance(room, discord.VoiceChannel) or room.guild.id != initial['guild']:
+            raise AccessError('room_unavailable')
+        room.guild = member.guild  # Use the same freshly fetched role permissions.
+        staff = (isinstance(room, discord.VoiceChannel) and room.guild.id == initial['guild']
+                 and is_temp_vc_id(room.id) and tempvc_storage.creator_id(room.id) == initial['owner']
+                 and room.permissions_for(member).view_channel and room.permissions_for(member).connect)
+    current = cog.book.get(initial['id'])
+    if (not current or current['status'] not in ACTIVE
+            or staff and current['status'] not in {'gathering', 'live'}
+            or any(current.get(k) != initial.get(k)
+            for k in ('owner', 'message', 'channel', 'voice', 'game', 'community_key'))
+            or not (staff or (member.id == initial['owner']
+                and allowed(SimpleNamespace(guild_id=interaction.guild_id, user=member), channel)))):
+        raise AccessError('denied')
+    return member, staff
+
+
+async def edit_plan_community(cog, interaction, plan_id):
+    initial = cog.book.get(plan_id)
+    if not interaction.response.is_done():
+        await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        await community_context(cog, interaction, initial)
+    except AccessError:
+        await interaction.followup.send('只限發起人，或協助已開局語音房的 Admin／Helper；請確認原卡及房間權限。', ephemeral=True)
         return
 
     async def select(click, key):
         async with cog.lock:
             try:
-                member, channel = await source(cog, click.guild, click.user.id, initial)
-                if not allowed(SimpleNamespace(guild_id=click.guild_id, user=member), channel):
-                    raise AccessError('denied')
+                member, staff = await community_context(cog, click, initial)
                 if key and not active_community(cog.bot, key):
                     raise ValueError('公會已無法選擇，請重新開啟。')
-                updated = cog.book.set_community(plan_id, member.id, key, expected=initial)
+                updated = cog.book.set_community(plan_id, member.id, key, expected=initial, community_staff=staff)
                 synced = await sync_community_rooms(cog, updated)
                 refreshed = await cog.refresh(cog.book.get(plan_id))
             except AccessError:

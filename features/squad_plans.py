@@ -392,13 +392,14 @@ class PlanBook:
     def for_voice(self, voice):
         return next((p for p in self.all() if p.get('voice') == voice and p['status'] in {'gathering', 'live'}), None)
 
-    def set_community(self, key, user, community_key, *, expected):
+    def set_community(self, key, user, community_key, *, expected, community_staff=False):
         with self.lock:
             p = self.get(key)
-            if (not p or p['owner'] != user or p['status'] not in ACTIVE
+            staff = (community_staff and p and p.get('voice') and p['status'] in {'gathering', 'live'})
+            if (not p or (p['owner'] != user and not staff) or p['status'] not in ACTIVE
                     or p['status'] != 'live' and self.clock() > deadline(p)):
                 raise ValueError('只有發起人可以修改進行中約局的公會。')
-            if any(p.get(k) != expected.get(k) for k in ('message', 'channel', 'voice', 'game', 'community_key')):
+            if any(p.get(k) != expected.get(k) for k in ('owner', 'message', 'channel', 'voice', 'game', 'community_key')):
                 raise ValueError('本局已更新，請重新開啟公會選單。')
             if p.get('community_key') == community_key:
                 return p

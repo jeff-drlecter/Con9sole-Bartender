@@ -10,7 +10,7 @@ class AccessError(Exception):
     def __init__(self, reason): self.reason = reason
 
 
-async def fresh_source(guild, actor, channel_id):
+async def fresh_source(guild, actor, channel_id, *, community_staff=False):
     from cogs.squad_plans import can_read
     if guild.id != config.GUILD_ID: raise AccessError('wrong_guild')
     try:
@@ -23,7 +23,12 @@ async def fresh_source(guild, actor, channel_id):
         snapshot = copy(guild)
         snapshot._roles = {r.id:r for r in await guild.fetch_roles()}
         member.guild = snapshot; channel.guild = snapshot
-        if member.bot or not can_read(SimpleNamespace(guild_id=guild.id,user=member,channel=channel)):
+        from core.permissions import is_admin_or_helper
+        staff_read = (community_staff and isinstance(channel, discord.TextChannel)
+                      and is_admin_or_helper(member)
+                      and channel.permissions_for(member).view_channel
+                      and channel.permissions_for(member).read_message_history)
+        if member.bot or not (can_read(SimpleNamespace(guild_id=guild.id,user=member,channel=channel)) or staff_read):
             raise AccessError('denied')
         return member, channel
     except discord.NotFound: raise AccessError('source_deleted')
@@ -31,9 +36,9 @@ async def fresh_source(guild, actor, channel_id):
     except (discord.HTTPException, OSError): raise AccessError('temporary_failure')
 
 
-async def source(cog, guild, actor, plan):
+async def source(cog, guild, actor, plan, *, community_staff=False):
     if not plan or plan['guild'] != guild.id: raise AccessError('not_found')
-    member, channel = await fresh_source(guild, actor, plan['channel'])
+    member, channel = await fresh_source(guild, actor, plan['channel'], **({'community_staff': True} if community_staff else {}))
     if not plan.get('message'): raise AccessError('unknown_result')
     try:
         message = await channel.fetch_message(plan['message'])

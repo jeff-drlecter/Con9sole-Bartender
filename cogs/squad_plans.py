@@ -12,7 +12,7 @@ from discord.ext import commands, tasks
 import config
 from core.channel_names import plain_channel_name, is_squad_chat_name
 from features.wording import modal_copy as wording_modal, view_copy as wording_view
-from core.permissions import is_server_admin, is_verified_member
+from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
 from core.storage_paths import DATA_DIR
 from core.ui import SafeModal, SafeView
 from features.community_outcomes import test_channel
@@ -308,9 +308,29 @@ class PlanView(SafeView):
     async def handle(self, interaction, action, *, generation=None):
         p = self.cog.book.get(self.key)
         permitted = can_read(interaction) if action == 'manage' else allowed(interaction)
-        if (not permitted or not p or p['guild'] != interaction.guild_id
+        if (not p or p['guild'] != interaction.guild_id
                 or p['channel'] != interaction.channel_id or p['message'] != interaction.message.id):
             await interaction.response.send_message('你無法操作此約局卡。', ephemeral=True)
+            return
+        community_staff = False
+        reply = interaction.response.send_message
+        if (action == 'manage' and interaction.user.id != p['owner']
+                and is_admin_or_helper(interaction.user)
+                and p.get('voice') and p['status'] in {'gathering', 'live'}):
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            reply = interaction.followup.send
+            from features.plan_community import community_context
+            from features.plan_services import AccessError
+            try:
+                _, community_staff = await community_context(self.cog, interaction, p)
+            except AccessError:
+                pass
+        if not permitted:
+            if community_staff:
+                await reply('可協助設定本局語音房的公會。',
+                    view=CommunityManageView(self.cog, self.key), ephemeral=True, allowed_mentions=NONE)
+            else:
+                await reply('你無法操作此約局卡。', ephemeral=True)
             return
         if action == 'reminder':
             await interaction.response.send_message(private_copy(interaction.user, '本局開局時提醒我：由你主動開啟，可隨時取消。'),
@@ -320,8 +340,8 @@ class PlanView(SafeView):
             active = p['status'] in ACTIVE
             roster = '\n'.join(f"<@{uid}> · {'待重新確認' if uid in p.get('unconfirmed', []) else '稍後到' if uid in p.get('late', []) else '已確認'}" for uid in p['members']) or '暫無成員按卡加入。'
             # Chunk into private messages without ever pinging the listed members.
-            controls = {'view': ManageView(self.cog, self.key, interaction.user.id == p['owner'], is_server_admin(interaction.user))} if active else {}
-            await interaction.response.send_message(f"原有 {p['party']} 人（包括發起人）；按卡加入 {len(p['members'])} 人。",
+            controls = {'view': ManageView(self.cog, self.key, interaction.user.id == p['owner'], is_server_admin(interaction.user), community_staff=community_staff)} if active else {}
+            await reply(f"原有 {p['party']} 人（包括發起人）；按卡加入 {len(p['members'])} 人。",
                 **controls, ephemeral=True, allowed_mentions=NONE)
             if active and interaction.user.id in p['members']:
                 await interaction.followup.send(private_copy(interaction.user, '本局開局時提醒我：由你主動開啟，可隨時取消。'),
@@ -413,17 +433,31 @@ class InstantChoices(SafeView):
             self.add_item(button)
 
 
-class ManageView(SafeView):
-    def __init__(self, cog, key, owner, admin):
+class CommunityManageView(SafeView):
+    """Only community selection for staff without ordinary roster access."""
+    def __init__(self, cog, key):
         super().__init__(timeout=120)
         self.cog, self.key = cog, key
+
+    @discord.ui.button(label='選擇／移除公會')
+    async def community(self, interaction, button):
+        await edit_plan_community(self.cog, interaction, self.key)
+
+
+class ManageView(SafeView):
+    def __init__(self, cog, key, owner, admin, *, community_staff=False):
+        super().__init__(timeout=120)
+        self.cog, self.key = cog, key
+        self.community_staff = community_staff
         self.edit.disabled = not owner
         self.cancel.disabled = not (owner or admin)
         self.start.disabled = not owner
         self.delivery.disabled = not owner
-        self.community.disabled = not owner
+        self.community.disabled = not (owner or community_staff)
 
     async def interaction_check(self, interaction):
+        if self.community_staff and (interaction.data or {}).get('custom_id') == self.community.custom_id:
+            return True  # The callback fetches current roles, original card and room again.
         p = self.cog.book.get(self.key)
         return bool(allowed(interaction) and p and p['channel'] == interaction.channel_id
                     and (p['owner'] == interaction.user.id or is_server_admin(interaction.user)))

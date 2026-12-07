@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import discord
 
-from cogs.squad_cards import Details, GamePicker, ModePicker, RecruitmentChoices, SquadCards, sync_mode_name
+from cogs.squad_cards import CardView, Details, GamePicker, ModePicker, RecruitmentChoices, SquadCards, sync_mode_name
 from cogs.tempvc import TempVC
 from core.action_guard import shared_async_lock
 from features import tempvc_storage
@@ -170,10 +170,13 @@ class RecruitmentCommunityTests(_RoomFixture):
         await super().asyncSetUp()
         self.member = MagicMock(spec=discord.Member)
         self.member.id, self.member.bot = 5, False
+        self.member.guild_permissions = discord.Permissions.none()
+        self.member.roles = []
         self.member.voice.channel = self.channel
         self.channel.members = [self.member]
         self.channel.permissions_for.return_value = types.SimpleNamespace(view_channel=True, connect=True)
         self.channel.guild.fetch_member = AsyncMock(return_value=self.member)
+        self.channel.guild.fetch_roles = AsyncMock(return_value=[])
         self.channel.category = None
         self.directory = types.SimpleNamespace(directory=types.SimpleNamespace(get=Mock(return_value={
             'key': 'team', 'name': '合成公會', 'game': '其他遊戲', 'archived': False,
@@ -330,6 +333,79 @@ class RecruitmentCommunityTests(_RoomFixture):
         await stale(self.interaction(), None)
         self.assertEqual(self.session['community_key'], 'team')
         await self.drain()
+
+    async def test_staff_from_original_card_outside_room_select_replace_clear(self):
+        for staff_role in ('Helper', 'Admin'):
+            with self.subTest(staff=staff_role):
+                self.member.id, self.member.voice = 6, None
+                self.member.roles = [types.SimpleNamespace(id=8, name='helpers')] if staff_role == 'Helper' else []
+                self.member.guild_permissions = discord.Permissions(administrator=staff_role == 'Admin')
+                original = self.interaction()
+                original.response.send_message = AsyncMock()
+                with patch('cogs.squad_cards.interest_topic', return_value=None):
+                    view = CardView(self.squad, '42', self.session)
+                button = next(c for c in view.children if c.custom_id == 'squad:s')
+                await button.callback(original)
+                choices = original.response.send_message.call_args.kwargs['view']
+                with patch('features.squad_community.choose_community', AsyncMock()) as chooser:
+                    await next(c for c in choices.children if getattr(c, 'label', None) == '公會（選填／清除）').callback(self.interaction())
+                    await chooser.call_args.args[2](self.interaction(), 'team')
+                await self.drain()
+                self.assertEqual(self.channel.name, '合成公會')
+                self.assertEqual(self.session['community_owner'], 5)
+                self.directory.directory.get.return_value['name'] = '另一公會'
+                callback = await self.callback()
+                await callback(self.interaction(), 'another')
+                await self.drain()
+                self.assertEqual(self.channel.name, '另一公會')
+                callback = await self.callback()
+                await callback(self.interaction(), None)
+                await self.drain()
+                self.assertEqual(self.channel.name, '原有完整房名')
+                self.directory.directory.get.return_value['name'] = '合成公會'
+
+    async def test_staff_picker_rechecks_fetched_roles_visibility_and_source(self):
+        self.member.id, self.member.voice = 6, None
+        self.member.roles = [types.SimpleNamespace(id=8, name='helpers')]
+        callback = await self.callback()
+        revoked = MagicMock(spec=discord.Member)
+        revoked.id, revoked.bot, revoked.voice = 6, False, None
+        revoked.roles, revoked.guild_permissions = [], discord.Permissions.none()
+        self.channel.guild.fetch_member.return_value = revoked
+        await callback(self.interaction(), 'team')  # Cached click still says Helper.
+        self.squad.save.assert_not_called()
+        self.channel.guild.fetch_member.return_value = self.member
+        for permission, field in ((self.channel.permissions_for.return_value, 'connect'),
+                                  (self.channel.permissions_for.return_value, 'view_channel'),
+                                  (self.destination.permissions_for.return_value, 'read_message_history')):
+            setattr(permission, field, False)
+            await callback(self.interaction(), 'team')
+            self.squad.save.assert_not_called()
+            setattr(permission, field, True)
+        self.session['message'] = 100
+        await callback(self.interaction(), 'team')
+        self.squad.save.assert_not_called()
+
+    async def test_room_control_without_staff_cannot_assist_outside_room(self):
+        self.member.id, self.member.voice = 6, None
+        with patch('cogs.tempvc.user_can_admin_teardown', return_value=True), \
+                patch('features.squad_community.choose_community', AsyncMock()) as chooser:
+            await RecruitmentChoices(self.squad, '42', self.session).community(self.interaction())
+            chooser.assert_not_awaited()
+
+    async def test_staff_cannot_relabel_wrong_guild_or_non_voice_fetch(self):
+        self.member.id, self.member.voice = 6, None
+        self.member.roles = [types.SimpleNamespace(id=8, name='helpers')]
+        callback = await self.callback()
+        for kind, guild_id in ((discord.VoiceChannel, 2), (discord.TextChannel, 1)):
+            channel = MagicMock(spec=kind)
+            channel.id, channel.guild.id = 42, guild_id
+            self.channel.guild.fetch_channel.side_effect = lambda cid: channel if cid == 42 else self.destination
+            await callback(self.interaction(), 'team')
+            self.squad.save.assert_not_called()
+        self.channel.guild.fetch_channel.side_effect = OSError('unavailable')
+        await callback(self.interaction(), 'team')
+        self.squad.save.assert_not_called()
 
     async def test_new_plan_binding_rejects_picker_before_session_render(self):
         from features.squad_plans import PlanBook
