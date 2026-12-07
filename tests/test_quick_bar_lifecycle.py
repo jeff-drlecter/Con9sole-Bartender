@@ -30,6 +30,10 @@ async def run():
         bot.http.bulk_upsert_global_commands = AsyncMock(return_value=[])
         bot.http.bulk_upsert_guild_commands = AsyncMock(return_value=[])
         await bot.setup_hook()
+        assert "cogs.activity_reminder" not in bot.extensions
+        assert bot.get_cog("ActivityReminder") is None
+        for scope in (None, discord.Object(config.GUILD_ID)):
+            assert not any(command.name.startswith("activity_") for command in bot.tree.get_commands(guild=scope))
         assert "cogs.gta_translation" in bot.extensions and bot.get_cog("GTATranslation") is None
         bot.http.bulk_upsert_global_commands.assert_awaited_once_with(101, payload=[])
         bot.http.bulk_upsert_guild_commands.assert_awaited_once()
@@ -99,6 +103,11 @@ async def run():
 asyncio.run(run())
 """
         with tempfile.TemporaryDirectory() as folder:
+            # A retired store may remain, even malformed; startup must not load,
+            # migrate, quarantine, recreate or delete it.
+            legacy_path = Path(folder) / "activity.json"
+            legacy_bytes = b'{archival legacy store, deliberately not JSON'
+            legacy_path.write_bytes(legacy_bytes)
             env = dict(os.environ)
             for name in (
                 "DISCORD_TOKEN",
@@ -133,14 +142,16 @@ asyncio.run(run())
                 text=True,
                 timeout=20,
             )
+            self.assertEqual(legacy_path.read_bytes(), legacy_bytes)
+            self.assertEqual(list(Path(folder).glob("activity.json*")), [legacy_path])
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout.strip().splitlines()[-1])
-        self.assertEqual(report["extensions"], 39, result.stderr)
+        self.assertEqual(report["extensions"], 38, result.stderr)
         self.assertEqual(report["missing"], [])
         self.assertTrue(report["plans_loaded"])
         self.assertTrue(report["sweeper_restarted"])
         self.assertTrue(report["maintenance_restarted"])
-        self.assertEqual(report["command_count"], 66)
+        self.assertEqual(report["command_count"], 60)
         self.assertTrue(report["daily_checkin_loaded"])
         self.assertTrue(report["daily_checkin_reloaded"])
         self.assertTrue(report["daily_checkin_registered"])
