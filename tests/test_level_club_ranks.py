@@ -19,7 +19,7 @@ from features.level_ranks import plan, apply
 class Role:
     def __init__(self, level):
         self.id = level * 10
-        self.name = f'Lv {level} {REWARD_NAMES[level]}'
+        self.name = REWARD_NAMES[level] if level>=50 and level!=75 else f'Lv {level} {REWARD_NAMES[level]}'
         self.position = level
         self.permissions = discord.Permissions.none()
         self.managed = False
@@ -35,8 +35,8 @@ class RankStoreTests(unittest.TestCase):
         self.ledger = Ledger(self.path)
         self.old = {str(level): level * 10 for level in LEGACY_REWARD_LEVELS}
         self.ledger.configure(1, mode='off', rewards=self.old)
-        self.roles = [dict(id=level*10, name=f'Lv {level} {name}', position=level)
-                      for level, name in REWARD_NAMES.items()]
+        self.roles = [dict(id=level*10, name=(name if level>=50 and level!=75 else f'Lv {level} {name}'), position=level)
+                      for level, name in REWARD_NAMES.items() if level not in (250,350)]
         self.members = [dict(user=1, roles=[50]), dict(user=2, roles=[150]),
                         dict(user=3, roles=[50]), dict(user=4, roles=[50]),
                         dict(user=5, roles=[50,150])]
@@ -55,7 +55,7 @@ class RankStoreTests(unittest.TestCase):
         self.assertEqual(rank_name(1654),'俱樂部新秀')
         self.assertEqual(rank_name(1655),'俱樂部熟客')
         self.assertEqual(rank_name(3954),'俱樂部熟客')
-        self.assertEqual(rank_name(3955),'活躍會員')
+        self.assertEqual(rank_name(3955),'俱樂部會員')
         self.assertEqual({level:threshold(level) for level in (5,15,30,50,75,100,150,200,300,400)},
             {5:355,15:3955,30:16855,50:48055,75:109555,100:196055,150:444055,200:792055,300:1788055,400:3184055})
 
@@ -66,11 +66,11 @@ class RankStoreTests(unittest.TestCase):
             db.execute('UPDATE settings SET value=? WHERE guild=1',
                 (json.dumps(dict(level_templates=stock)),))
         cfg = Ledger(self.path).settings(1)
-        self.assertEqual(cfg['level_templates'],{'5':LEVEL_TEMPLATES['5'],'15':'unchanged','10':'custom ten'})
+        self.assertEqual(cfg['level_templates'],{'5':LEVEL_TEMPLATES['5'],'15':'unchanged','10':'custom ten',**{k:LEVEL_TEMPLATES[k] for k in ('250','350')}})
         custom = LEGACY_LEVEL5_TEMPLATE + ' custom'
         self.ledger.configure(1,level_templates={'5':custom,'30':'keep'})
         templates = Ledger(self.path).settings(1)['level_templates']
-        self.assertEqual(templates,{'5':custom,'30':'keep','10':LEVEL_TEMPLATES['10']})
+        self.assertEqual(templates,{'5':custom,'30':'keep',**{k:LEVEL_TEMPLATES[k] for k in ('10','250','350')}})
         self.assertNotIn('註冊會員',LEVEL_TEMPLATES['5'])
 
     def test_legacy_and_new_role_discovery_preserve_same_id_reject_duplicate(self):
@@ -218,7 +218,7 @@ class RankEntryTests(unittest.IsolatedAsyncioTestCase):
         sent=self.channel.send.call_args.kwargs
         self.assertNotIn('silent',sent)
         self.assertEqual(sent['content'],'<@2>')
-        self.assertIn('活躍會員',sent['embed'].description)
+        self.assertIn('俱樂部會員',sent['embed'].description)
         self.assertEqual(sent['allowed_mentions'].to_dict(),{'users':[2],'parse':[]})
         self.channel.send.reset_mock()
         self.cog.cfg['announcement_mode']='off'
@@ -232,7 +232,7 @@ class RankEntryTests(unittest.IsolatedAsyncioTestCase):
         self.inter.user=self.member
         self.cog.bot.get_cog.return_value=None
         self.inter.response.defer=AsyncMock()
-        for total,title in ((354,None),(355,'俱樂部新秀'),(1655,'俱樂部熟客'),(3955,'活躍會員')):
+        for total,title in ((354,None),(355,'俱樂部新秀'),(1655,'俱樂部熟客'),(3955,'俱樂部會員')):
             self.cog.ledger.adjust(1,99,99,total-self.cog.ledger.profile(1,99)['total'],'fixture',100)
             with patch('features.collection_milestones.collection_snapshot',return_value=dict(names=[],awards=[],selected=None)):
                 for entry in (self.cog.menu_entry,self.cog.rank.callback):
