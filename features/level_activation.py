@@ -2,13 +2,14 @@
 import json
 import re
 from core.sqlite_storage import connect_sqlite
-from features.community_levels import REWARD_NAMES,level_for
+from features.community_levels import REWARD_NAMES,LEGACY_REWARD_LEVELS,level_for
 from features.level_migration import digest
 
 
 def readiness(ledger,guild,cfg,now):
     expected={str(k):int(v) for k,v in cfg['rewards'].items()}
-    if set(expected)!={str(k) for k in REWARD_NAMES}:raise ValueError('All ten reward mappings are required')
+    if set(expected) not in ({str(k) for k in REWARD_NAMES},{str(k) for k in LEGACY_REWARD_LEVELS}):
+        raise ValueError('All configured reward mappings are required')
     drill=cfg.get('role_drill',{})
     if not (drill.get('state')=='restored' and drill.get('remove_observed') and drill.get('remove_succeeded') and drill.get('mapping')==expected):
         raise ValueError('A verified actual role removal/restore drill is required')

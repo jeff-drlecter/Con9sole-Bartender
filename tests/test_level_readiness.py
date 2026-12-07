@@ -34,9 +34,9 @@ class ReadinessTests(unittest.IsolatedAsyncioTestCase):
     async def test_preflight_requires_all_roles_permission_and_announcement(self):
         roles=[Role(level*10,level) for level in REWARD_NAMES]
         me=types.SimpleNamespace(top_role=object(),guild_permissions=discord.Permissions(manage_roles=True))
-        guild=types.SimpleNamespace(roles=roles,me=me,get_role=lambda rid:next((r for r in roles if r.id==rid),None))
+        guild=types.SimpleNamespace(roles=roles,me=me,channels=[],get_role=lambda rid:next((r for r in roles if r.id==rid),None))
         mapping={str(level):level*10 for level in REWARD_NAMES}
-        self.assertEqual(len(replacement_preflight(guild,mapping)),10)
+        self.assertEqual(len(replacement_preflight(guild,mapping)),11)
         with self.assertRaises(ValueError):replacement_preflight(guild,{'5':50})
         channel=types.SimpleNamespace(permissions_for=lambda m:discord.Permissions(view_channel=True))
         with self.assertRaises(ValueError):replacement_preflight(guild,mapping,channel)

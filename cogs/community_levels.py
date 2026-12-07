@@ -18,7 +18,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from features.community_levels import Ledger, REWARD_NAMES, battle_identity, calendar, level_for, threshold, render_notice, build_level_notice_embed, compare_membership_joins
+from features.community_levels import Ledger, REWARD_NAMES, battle_identity, calendar, level_for, threshold, render_notice, build_level_notice_embed, compare_membership_joins, rank_name
 from features.level_history import HistoryAudit
 from features.level_activation import readiness as activation_readiness,commit as activation_commit,role_plan as activation_role_plan,pending_count as activation_pending
 from features.level_role_drill import restore as restore_role_drill
@@ -46,16 +46,28 @@ def reward_role_safe(role, me):
 
 
 
+def club_role_safe(guild, role):
+    """Lv10 is a dedicated decorative rank, never an access-bearing role."""
+    return (reward_role_safe(role, guild.me) and role.permissions.value == 0 and
+            not any(any(getattr(target, 'id', None) == role.id for target in channel.overwrites)
+                    for channel in guild.channels))
+
+
 def replacement_preflight(guild,rewards,announcement=None):
     """Require all verified roles and current Discord permissions before activation."""
-    expected=role_mapping([dict(id=r.id,name=r.name) for r in guild.roles])
     actual={int(level):int(rid) for level,rid in rewards.items()}
-    if actual!=expected:raise ValueError('獎勵需完整對應全部10個已核對等級角色。')
+    from features.community_levels import LEGACY_REWARD_LEVELS
+    if set(actual) not in (set(LEGACY_REWARD_LEVELS),set(REWARD_NAMES)):
+        raise ValueError('獎勵需完整對應已核對等級角色。')
+    expected=role_mapping([dict(id=r.id,name=r.name) for r in guild.roles],levels=set(actual))
+    if actual!=expected:raise ValueError('獎勵需完整對應已核對等級角色。')
     me=guild.me
     if not me or not me.guild_permissions.manage_roles:raise ValueError('Bot 缺少管理角色權限。')
     for rid in actual.values():
         role=guild.get_role(rid)
         if role is None or not reward_role_safe(role,me):raise ValueError('等級角色失效、權限不安全或高於 Bot。')
+    if 10 in actual and not club_role_safe(guild,guild.get_role(actual[10])):
+        raise ValueError('Lv10 需為空權限、沒有頻道覆寫的獨立等級角色。')
     if announcement is not None:
         perms=announcement.permissions_for(me)
         if not (perms.view_channel and perms.send_messages and perms.embed_links):raise ValueError('Bot 需要查看、發送訊息及嵌入連結權限先可發升級公告。')
@@ -328,12 +340,18 @@ class CommunityLevels(commands.Cog):
         if any(role is None for _,role in pairs):
             log.warning('Configured level role missing; reconciliation blocked without changing roles')
             return False
-        if isinstance(member,discord.Member) and any(not reward_role_safe(role,member.guild.me) for _,role in pairs):
-            log.warning('Configured level role became unsafe; reconciliation blocked')
-            return
-        notified=await asyncio.to_thread(self.ledger.notice_level,member.guild.id,member.id,old)
         due=[(level,role) for level,role in pairs if level<=new and role]
         highest=max(due,key=lambda p:p[0])[1] if due else None
+        if isinstance(member,discord.Member):
+            if any(not reward_role_safe(role,member.guild.me) for level,role in pairs
+                   if level!=10 or role==highest):
+                log.warning('Configured level role became unsafe; reconciliation blocked')
+                return False
+            if (highest and any(level==10 and role==highest for level,role in due) and
+                    highest not in member.roles and not club_role_safe(member.guild,highest)):
+                log.warning('Lv10 role gained permissions or channel overwrites; new grant blocked')
+                return False
+        notified=await asyncio.to_thread(self.ledger.notice_level,member.guild.id,member.id,old)
         if pairs:
             try:
                 if highest and highest not in member.roles:
@@ -357,7 +375,8 @@ class CommunityLevels(commands.Cog):
                         if not (perms.view_channel and perms.send_messages and (not major or perms.embed_links)):
                             log.warning('Level announcement permissions missing')
                             return False
-                    ping=bool(self.cfg['announcement_ping'] and major)
+                    silent_rank=max((level for level in REWARD_NAMES if notified<level<=new),default=0)==10
+                    ping=bool(self.cfg['announcement_ping'] and major and not silent_rank)
                     if major:
                         payload=dict(content=member.mention if ping else None,
                             embed=build_level_notice_embed(self.cfg,member,new,max(crossed)))
@@ -365,7 +384,7 @@ class CommunityLevels(commands.Cog):
                         name=discord.utils.escape_mentions(discord.utils.escape_markdown(member.display_name))
                         text=render_notice(self.cfg,member,new,max(crossed))
                         payload=dict(content=re.sub(r'<@!?'+str(member.id)+r'>',lambda _:name,text)[:1900])
-                    await channel.send(**payload,
+                    await channel.send(**payload,**({'silent':True} if silent_rank else {}),
                         allowed_mentions=discord.AllowedMentions(users=[member] if ping else False,roles=False,everyone=False,replied_user=False))
                     await asyncio.to_thread(self.ledger.mark_notice,member.guild.id,member.id,new)
                 except discord.HTTPException:
@@ -657,6 +676,9 @@ class CommunityLevels(commands.Cog):
         required=threshold(level+1)-threshold(level)
         filled=min(10,earned*10//required)
         e=discord.Embed(title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡') if target.id==inter.user.id else '🎖️ 會員卡',description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,}',color=0xe5b65b)
+        title=rank_name(p['total'])
+        if title:
+            e.add_field(name='等級稱號',value=title)
         e.add_field(name='總榜排名',value=str(position) if position else '未上榜')
         e.add_field(name='XP 來源',value=f"文字 {p['text']:,}｜互動 {p['activity']:,}｜語音 {p['voice']:,}\n匯入基準 {p['imported']:,}\n調整通知偏好不計 EXP",inline=False)
         # Never look up a private coin balance when viewing another member.
@@ -748,6 +770,8 @@ class CommunityLevels(commands.Cog):
     @app_commands.default_permissions(manage_guild=True)
     async def reward(self,inter:discord.Interaction,level:app_commands.Range[int,1,10000],role:discord.Role,remove:bool=False):
         if not await self.guard(inter): return
+        if level==10 and not remove:
+            await inter.followup.send('新增 Lv10 請用 rewards_sync 的 club_rank 私人預覽及摘要確認。');return
         me=inter.guild.me
         if not remove and not reward_role_safe(role,me):
             await inter.followup.send(wording_text(getattr(inter, "user", None), '角色唔適合自動派發；請檢查權限及角色排序。')); return
@@ -769,21 +793,70 @@ class CommunityLevels(commands.Cog):
                 self.cfg=await asyncio.to_thread(self.ledger.configure,inter.guild_id,rewards=rewards)
         await inter.followup.send('已更新獎勵；正式模式只保留最高合資格等級角色。')
 
-    @levels.command(name='rewards_sync',description='核對全部10個既有等級角色；只設定對應，不派角色')
+    @levels.command(name='rewards_sync',description='核對既有等級角色；可預覽並確認 Lv10 安全對應')
     @app_commands.default_permissions(manage_guild=True)
-    async def rewards_sync(self,inter:discord.Interaction,commit:bool=False):
+    async def rewards_sync(self,inter:discord.Interaction,commit:bool=False,club_rank:discord.Role|None=None,preview_digest:str|None=None):
         if not await self.guard(inter):return
+        if club_rank is not None:
+            await self.sync_club_rank(inter,club_rank,commit,preview_digest);return
         try:
             async with self.role_lock:
                 async with self.lock:
                     if self.cfg['mode']=='active':raise ValueError('請先暫停正式模式。')
                     mapping=role_mapping([dict(id=r.id,name=r.name) for r in inter.guild.roles])
                     replacement_preflight(inter.guild,mapping)
+                    if mapping.get(10)!=self.cfg['rewards'].get('10'):
+                        raise ValueError('新增或變更 Lv10 請明確指定 club_rank 並先核對預覽摘要。')
                     if commit:
                         self.cfg=await asyncio.to_thread(self.ledger.configure,inter.guild_id,rewards={str(k):v for k,v in mapping.items()})
             lines='\n'.join(f'Lv{level} → <@&{rid}>' for level,rid in sorted(mapping.items()))
-            await inter.followup.send(('已設定全部10個獎勵對應；未派角色。' if commit else '角色對應預覽；未改設定。')+'\n'+lines,allowed_mentions=discord.AllowedMentions.none())
+            await inter.followup.send(('已設定完整獎勵對應；未派角色。' if commit else '角色對應預覽；未改設定。')+'\n'+lines,allowed_mentions=discord.AllowedMentions.none())
         except ValueError as exc:await inter.followup.send(str(exc))
+
+    async def sync_club_rank(self,inter,club_rank,commit,preview_digest):
+        from features.level_ranks import plan as rank_plan, apply as apply_rank_plan
+        try:
+            async with self.role_lock:
+                async with self.lock:
+                    self.cfg=await asyncio.to_thread(self.ledger.settings,inter.guild_id)
+                    guild=inter.guild
+                    if guild.member_count and len(guild.members)<guild.member_count:
+                        raise ValueError('成員清單未齊，暫時不接管新角色。')
+                    if club_rank.id in config.VC_LIMIT_LEVEL_ROLE_IDS or club_rank.id==config.VERIFIED_ROLE_ID:
+                        raise ValueError('不能使用既有權限角色作為 Lv10。')
+                    if not club_role_safe(guild,club_rank):
+                        raise ValueError('Lv10 需為空權限、沒有頻道覆寫的獨立等級角色。')
+                    if '10' not in self.cfg['rewards'] and any(
+                            r.id==club_rank.id for member in guild.members for r in member.roles):
+                        raise ValueError('新 Lv10 角色已有持有人，不能當作新角色接管。')
+                    roles=[dict(id=r.id,name=r.name,position=r.position) for r in guild.roles]
+                    members=[dict(user=m.id,roles=sorted(r.id for r in m.roles),
+                        joined=m.joined_at.timestamp() if getattr(m,'joined_at',None) else None)
+                        for m in guild.members if not m.bot]
+                    reviewed=await asyncio.to_thread(rank_plan,self.ledger,inter.guild_id,roles,members,club_rank.id)
+                    replacement_preflight(guild,reviewed['mapping'])
+                    low=guild.get_role(reviewed['mapping']['5'])
+                    high=guild.get_role(reviewed['mapping']['15'])
+                    if not low.position<club_rank.position<high.position:
+                        raise ValueError('請先只把 Lv10 放在 Lv5 之上、Lv15 之下，再重新預覽。')
+                    result=None
+                    if commit:
+                        result=await asyncio.to_thread(apply_rank_plan,self.ledger,inter.guild_id,inter.user.id,
+                            roles,members,club_rank.id,preview_digest)
+                        self.cfg=await asyncio.to_thread(self.ledger.settings,inter.guild_id)
+            if result is not None:
+                text=('同一摘要已套用；沒有重複排程。' if result['already_applied'] else
+                      f'已保存角色 ID 對應；排入 {result["queued"]} 個靜默角色修復工作。')
+                text+=(' 正式計分保持運作。' if self.cfg['mode']=='active' else
+                       ' 原計分模式保持不變；正式啟動仍須完成既有驗收。')
+            else:
+                text=f'Lv5 原 ID：{reviewed["mapping"]["5"]}；Lv10：{club_rank.id}（1,655 EXP）。\n'
+                if reviewed['rename_required']:
+                    text+='請先把原 Lv5 角色改名為「Lv 5 俱樂部新秀」，保留 ID，再重新預覽。\n'
+                text+=f'可修復 {len(reviewed["queue"])} 人；暫緩 {len(reviewed["held"])} 人；不改 XP、Lv15+ 或其他角色；不補發公告。\n預覽摘要：{reviewed["digest"]}'
+            await inter.followup.send(text,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+        except (ValueError,sqlite3.Error) as exc:
+            await inter.followup.send(str(exc),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     @levels.command(name='role_drill',description='核對測試帳號既有等級角色；選填演練移除並立即還原')
     @app_commands.default_permissions(manage_guild=True)

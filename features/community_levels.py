@@ -12,15 +12,33 @@ from core.sqlite_storage import connect_sqlite, enable_wal
 from core.storage_paths import DATA_DIR
 
 TZ = ZoneInfo('Asia/Hong_Kong')
-LEVEL_TEMPLATES = {'5': '👋 {user} 升至 Lv.{level}，成為【註冊會員】！正式開展你嘅會員旅程啦～', '15': '✨ {user} 達到 Lv.{level}，升為【活躍會員】！繼續保持好表現！', '30': '💬 {user} 升到 Lv.{level}，晉升【常駐會員】，你已成為群內熟悉的存在～', '50': '📈 {user} 成功達成 Lv.{level}，晉身【高級會員】行列，邁向社群中層！', '75': '🛡️ {user} 獲得 Lv.{level} 成就，晉升為【資深會員】！長期守候有目共睹！', '100': '🎯 {user} 升至 Lv.{level}，正式踏入【核心會員】階層，歡迎加入主力陣線！', '150': '💎 {user} 現已晉升 Lv.{level}，榮獲【白金會員】稱號！高活躍代表！', '200': '🔥 {user} 升至 Lv.{level}，解鎖尊貴角色【黑金會員】！實至名歸！', '300': '🏅 {user} 成為 Lv.{level} 的《榮譽會員》！你嘅持續參與係社群中不可多得！', '400': '🎉 {user} 達成 Lv.{level}！正式晉升為【傳奇會員】👑 無人能及，傳奇由你創！'}
+LEGACY_LEVEL5_TEMPLATE = '👋 {user} 升至 Lv.{level}，成為【註冊會員】！正式開展你嘅會員旅程啦～'
+LEVEL_TEMPLATES = {'5': '🌱 {user} 升至 Lv.{level}，成為【俱樂部新秀】！歡迎展開你的俱樂部旅程！', '10': '🎮 {user} 升至 Lv.{level}，成為【俱樂部熟客】！', '15': '✨ {user} 達到 Lv.{level}，升為【活躍會員】！繼續保持好表現！', '30': '💬 {user} 升到 Lv.{level}，晉升【常駐會員】，你已成為群內熟悉的存在～', '50': '📈 {user} 成功達成 Lv.{level}，晉身【高級會員】行列，邁向社群中層！', '75': '🛡️ {user} 獲得 Lv.{level} 成就，晉升為【資深會員】！長期守候有目共睹！', '100': '🎯 {user} 升至 Lv.{level}，正式踏入【核心會員】階層，歡迎加入主力陣線！', '150': '💎 {user} 現已晉升 Lv.{level}，榮獲【白金會員】稱號！高活躍代表！', '200': '🔥 {user} 升至 Lv.{level}，解鎖尊貴角色【黑金會員】！實至名歸！', '300': '🏅 {user} 成為 Lv.{level} 的《榮譽會員》！你嘅持續參與係社群中不可多得！', '400': '🎉 {user} 達成 Lv.{level}！正式晉升為【傳奇會員】👑 無人能及，傳奇由你創！'}
 DEFAULTS = dict(mode='off', text_cooldown=60, activity_cooldown=60,
                 activity_daily_cap=0, voice_interval=300, voice_xp=25,
                 booster_multiplier=2, announcement_channel=0, announcement_ping=True,
                 excluded_channels=[], excluded_roles=[], sources=[], rewards={},
                 announcement_mode='all', announcement_template='恭喜 {user.ping} 升級! 依家你係 等級{level}',
                 level_templates=LEVEL_TEMPLATES,clear_on_leave=True)
-REWARD_NAMES = {5:'註冊會員',15:'活躍會員',30:'常駐會員',50:'高級會員',75:'資深會員',
+REWARD_NAMES = {5:'俱樂部新秀',10:'俱樂部熟客',15:'活躍會員',30:'常駐會員',50:'高級會員',75:'資深會員',
                 100:'核心會員',150:'白金會員',200:'黑金會員',300:'榮譽會員',400:'傳奇會員'}
+
+LEGACY_REWARD_LEVELS = frozenset(REWARD_NAMES) - {10}
+
+
+def settings_defaults(saved):
+    value = {**DEFAULTS, **saved}
+    templates = dict(value['level_templates'])
+    templates.setdefault('10', LEVEL_TEMPLATES['10'])
+    if templates.get('5') == LEGACY_LEVEL5_TEMPLATE:
+        templates['5'] = LEVEL_TEMPLATES['5']
+    value['level_templates'] = templates
+    return value
+
+
+def rank_name(total):
+    level = level_for(total)
+    return REWARD_NAMES.get(max((rank for rank in REWARD_NAMES if rank <= level), default=0))
 
 
 def threshold(level: int) -> int:
@@ -99,13 +117,13 @@ class Ledger:
     def settings(self, guild):
         with connect_sqlite(self.path) as db:
             row = db.execute('SELECT value FROM settings WHERE guild=?',(guild,)).fetchone()
-        return dict(DEFAULTS, **(json.loads(row[0]) if row else {}))
+        return settings_defaults(json.loads(row[0]) if row else {})
 
     def configure(self, guild, **changes):
         with connect_sqlite(self.path) as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT value FROM settings WHERE guild=?',(guild,)).fetchone()
-            value = {**DEFAULTS, **(json.loads(row[0]) if row else {}), **changes}
+            value = settings_defaults({**(json.loads(row[0]) if row else {}), **changes})
             db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(guild,json.dumps(value)))
         return value
 
