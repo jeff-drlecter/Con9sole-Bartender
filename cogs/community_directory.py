@@ -21,14 +21,8 @@ def safe_text(value: str) -> str:
     return discord.utils.escape_markdown(value.replace('@', '@\u200b'))
 
 
-def chinese_alias(group, command_name, command, **options):
-    alias = group.command(name=command_name, description=command.description)(command.callback)
-    return app_commands.rename(**options)(alias)
-
-
 class CommunityDirectory(commands.Cog):
     guild_cards = app_commands.Group(name='公會', description='公會目錄及聯絡卡', guild_ids=[config.GUILD_ID])
-    community = app_commands.Group(name='community', description='公會目錄及聯絡卡', guild_ids=[config.GUILD_ID])
 
     def __init__(self, bot):
         self.bot = bot
@@ -123,6 +117,7 @@ class CommunityDirectory(commands.Cog):
         view.button('返回目錄', partial(view.navigate, render=self.render_directory))
         await self.reply(interaction, content, view=view)
 
+    @app_commands.rename(page='頁數', archived='已封存')
     @app_commands.describe(page='頁數，預設第 1 頁', archived='查看已封存公會（只限管理員）')
     async def list_directory(self, interaction: discord.Interaction, page: app_commands.Range[int, 1, 50] = 1, archived: bool = False):
         await self.render_directory(interaction, page=page, archived=archived)
@@ -147,6 +142,7 @@ class CommunityDirectory(commands.Cog):
         view.list_controls(visible, page, pages, archived, member)
         await self.send_panel(interaction, embed=embed, view=view, replace=replace)
 
+    @app_commands.rename(key='代碼')
     @app_commands.describe(key='公會固定代碼，可從 /公會 列表 查看')
     async def show_card(self, interaction: discord.Interaction, key: str):
         await self.render_card(interaction, key=key)
@@ -184,6 +180,7 @@ class CommunityDirectory(commands.Cog):
         view.card_controls(card, viewer)
         await self.send_panel(interaction, embed=embed, view=view, replace=replace)
 
+    @app_commands.rename(key='代碼', name='名稱', game='遊戲', pic='聯絡人', notes='簡介', status='招募狀態')
     @app_commands.describe(key='固定代碼：小寫字母／數字／底線／連字號，最多 32 字', name='公會名稱（不可重複），最多 80 字', game='遊戲，最多 80 字', pic='目前在本伺服器的非 Bot 聯絡人', notes='公開簡介／備註，最多 700 字；勿填私人資料', status='招募狀態')
     @app_commands.choices(status=STATUS_CHOICES)
     async def create_card(self, interaction: discord.Interaction, key: str, name: str, game: str, pic: discord.User, notes: str = '', status: str = 'open'):
@@ -195,10 +192,10 @@ class CommunityDirectory(commands.Cog):
         card = self.directory.save(key, create=True, name=public_text(name, '公會名稱', 80), game=public_text(game, '遊戲', 80), pic_id=pic_id, notes=public_text(notes, '公開簡介', 700, empty=True), status=status)
         await self.saved_reply(interaction, key, f"已建立公會 `{card['key']}`，已驗證會員可查閱。")
 
-    @community.command(name='edit', description='管理員／Helper：修改有效公會或交接 PIC；封存公會只限管理員')
+    @app_commands.rename(key='代碼', name='名稱', game='遊戲', pic='聯絡人', notes='簡介', clear_notes='清空簡介', status='招募狀態')
     @app_commands.describe(key='公會固定代碼（不可更改）', name='新公會名稱，最多 80 字', game='新遊戲，最多 80 字', pic='新聯絡 PIC；不會授予管理權限', notes='新公開簡介／備註，最多 700 字', clear_notes='清空公開簡介；不可同時填 notes', status='新招募狀態')
     @app_commands.choices(status=STATUS_CHOICES)
-    async def edit(self, interaction: discord.Interaction, key: str, name: str | None = None, game: str | None = None, pic: discord.User | None = None, notes: str | None = None, clear_notes: bool = False, status: str | None = None):
+    async def edit_card(self, interaction: discord.Interaction, key: str, name: str | None = None, game: str | None = None, pic: discord.User | None = None, notes: str | None = None, clear_notes: bool = False, status: str | None = None):
         await self.update_card(interaction, key=key, name=name, game=game, pic=pic,
                                notes=notes, clear_notes=clear_notes, status=status)
 
@@ -235,6 +232,7 @@ class CommunityDirectory(commands.Cog):
         self.directory.save(key, **changes)
         await self.saved_reply(interaction, key, f'已更新公會 `{key}`。')
 
+    @app_commands.rename(key='代碼')
     @app_commands.describe(key='要封存的公會代碼')
     async def archive_card(self, interaction: discord.Interaction, key: str):
         if not await self.authorize(interaction, admin=True):
@@ -242,6 +240,7 @@ class CommunityDirectory(commands.Cog):
         self.directory.save(key, archived=True)
         await self.saved_reply(interaction, key, f'已封存公會 `{key}`，管理員可用 /公會 還原 恢復顯示。')
 
+    @app_commands.rename(key='代碼')
     @app_commands.describe(key='要還原的公會代碼')
     async def restore_card(self, interaction: discord.Interaction, key: str):
         if not await self.authorize(interaction, admin=True):
@@ -255,20 +254,12 @@ class CommunityDirectory(commands.Cog):
         self.directory.save(key, archived=False)
         await self.saved_reply(interaction, key, f'已還原公會 `{key}`，會員可再次查閱。')
 
-    list_cards = community.command(name='list', description='私人查看公會目錄及代碼，每頁 10 個')(list_directory)
-    show = community.command(name='show', description='私人開啟一張公會卡，查看聯絡 PIC')(show_card)
-    create = community.command(name='create', description='管理員／Helper：私人建立公會卡；公開資料供會員查閱')(create_card)
-    archive = community.command(name='archive', description='管理員：封存公會，從會員目錄移除並保留資料')(archive_card)
-    restore = community.command(name='restore', description='管理員：用原有代碼還原已封存公會')(restore_card)
-
-    list_zh = chinese_alias(guild_cards, '列表', list_cards, page='頁數', archived='已封存')
-    show_zh = chinese_alias(guild_cards, '查看', show, key='代碼')
-    create_zh = chinese_alias(guild_cards, '建立', create, key='代碼', name='名稱', game='遊戲',
-                              pic='聯絡人', notes='簡介', status='招募狀態')
-    edit_zh = chinese_alias(guild_cards, '編輯', edit, key='代碼', name='名稱', game='遊戲',
-                            pic='聯絡人', notes='簡介', clear_notes='清空簡介', status='招募狀態')
-    archive_zh = chinese_alias(guild_cards, '封存', archive, key='代碼')
-    restore_zh = chinese_alias(guild_cards, '還原', restore, key='代碼')
+    list_cards = guild_cards.command(name='列表', description='私人查看公會目錄及代碼，每頁 10 個')(list_directory)
+    show = guild_cards.command(name='查看', description='私人開啟一張公會卡，查看聯絡 PIC')(show_card)
+    create = guild_cards.command(name='建立', description='管理員／Helper：私人建立公會卡；公開資料供會員查閱')(create_card)
+    edit = guild_cards.command(name='編輯', description='管理員／Helper：修改有效公會或交接 PIC；封存公會只限管理員')(edit_card)
+    archive = guild_cards.command(name='封存', description='管理員：封存公會，從會員目錄移除並保留資料')(archive_card)
+    restore = guild_cards.command(name='還原', description='管理員：用原有代碼還原已封存公會')(restore_card)
 
 
 async def setup(bot):

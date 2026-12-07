@@ -226,11 +226,6 @@ class Menu(commands.Cog):
             return
         await run_open_quick_bar_menu(self, interaction, ephemeral=True)
 
-    @app_commands.command(name="community_hub", description="顯示 Con9sole Bartender 主頁")
-    @app_commands.guilds(discord.Object(id=config.GUILD_ID))
-    async def community_hub(self, interaction: discord.Interaction) -> None:
-        await self.open_main_menu(interaction)
-
     @app_commands.command(name="admin_stats", description="查看 Community Bot 使用數據")
     @app_commands.guilds(discord.Object(id=config.GUILD_ID))
     @app_commands.describe(scope="查看範圍：today / week / all")
