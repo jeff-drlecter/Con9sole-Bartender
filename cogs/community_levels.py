@@ -47,7 +47,7 @@ def reward_role_safe(role, me):
 
 
 def club_role_safe(guild, role):
-    """Lv10 is a dedicated decorative rank, never an access-bearing role."""
+    """A dedicated decorative rank, never an access-bearing role."""
     return (reward_role_safe(role, guild.me) and role.permissions.value == 0 and
             not any(any(getattr(target, 'id', None) == role.id for target in channel.overwrites)
                     for channel in guild.channels))
@@ -65,7 +65,7 @@ def replacement_preflight(guild,rewards,announcement=None):
     for rid in actual.values():
         role=guild.get_role(rid)
         if role is None or not reward_role_safe(role,me):raise ValueError('等級角色失效、權限不安全或高於 Bot。')
-    for level in (10,250,350):
+    for level in (1,10,250,350):
         if level in actual and not club_role_safe(guild,guild.get_role(actual[level])):
             raise ValueError(f'Lv{level} 需為空權限、沒有頻道覆寫的獨立等級角色。')
     if announcement is not None:
@@ -344,10 +344,10 @@ class CommunityLevels(commands.Cog):
         highest=max(due,key=lambda p:p[0])[1] if due else None
         if isinstance(member,discord.Member):
             if any(not reward_role_safe(role,member.guild.me) for level,role in pairs
-                   if level not in (10,250,350) or role==highest):
+                   if level not in (1,10,250,350) or role==highest):
                 log.warning('Configured level role became unsafe; reconciliation blocked')
                 return False
-            if (highest and any(level in (10,250,350) and role==highest for level,role in due) and
+            if (highest and any(level in (1,10,250,350) and role==highest for level,role in due) and
                     highest not in member.roles and not club_role_safe(member.guild,highest)):
                 log.warning('Decorative rank gained permissions or channel overwrites; new grant blocked')
                 return False
@@ -362,13 +362,17 @@ class CommunityLevels(commands.Cog):
             except discord.HTTPException:
                 log.warning('Level role update failed; check role hierarchy and Manage Roles')
                 return
+        # The entry rank never produces a public level-up post, including retries.
+        if new <= 1:
+            await asyncio.to_thread(self.ledger.mark_notice,member.guild.id,member.id,new)
+            return True
         if new>notified and self.cfg['announcement_mode']!='off':
             crossed=([new] if self.cfg['announcement_mode']=='all' else [level for level,_ in due if notified<level<=new])
             channel=member.guild.get_channel(self.cfg['announcement_channel'])
             if crossed and isinstance(channel,discord.TextChannel):
                 name=REWARD_NAMES.get(max(crossed),'會員')
                 try:
-                    major=any(notified < level <= new for level in REWARD_NAMES)
+                    major=any(notified < level <= new for level in REWARD_NAMES if level>1)
                     me=getattr(member.guild,'me',None)
                     if me is not None:
                         perms=channel.permissions_for(me)
@@ -770,8 +774,8 @@ class CommunityLevels(commands.Cog):
     @app_commands.default_permissions(manage_guild=True)
     async def reward(self,inter:discord.Interaction,level:app_commands.Range[int,1,10000],role:discord.Role,remove:bool=False):
         if not await self.guard(inter): return
-        if level in (10,250,350) and not remove:
-            await inter.followup.send('新增 Lv10 請用 rewards_sync 的 club_rank；Lv250／Lv350 請用 member_stars 私人預覽及摘要確認。');return
+        if level in (1,10,250,350) and not remove:
+            await inter.followup.send('新增 Lv1 請用 rewards_sync 的 entry_rank；Lv10 請用 club_rank；Lv250／Lv350 請用 member_stars 私人預覽及摘要確認。');return
         me=inter.guild.me
         if not remove and not reward_role_safe(role,me):
             await inter.followup.send(wording_text(getattr(inter, "user", None), '角色唔適合自動派發；請檢查權限及角色排序。')); return
@@ -793,13 +797,15 @@ class CommunityLevels(commands.Cog):
                 self.cfg=await asyncio.to_thread(self.ledger.configure,inter.guild_id,rewards=rewards)
         await inter.followup.send('已更新獎勵；正式模式只保留最高合資格等級角色。')
 
-    @levels.command(name='rewards_sync',description='核對等級角色；私人預覽並確認熟客或會員星階對應')
+    @levels.command(name='rewards_sync',description='核對等級角色；私人預覽並確認新朋友、熟客或會員星階對應')
     @app_commands.default_permissions(manage_guild=True)
-    async def rewards_sync(self,inter:discord.Interaction,commit:bool=False,club_rank:discord.Role|None=None,preview_digest:str|None=None,member_stars:bool=False):
+    async def rewards_sync(self,inter:discord.Interaction,commit:bool=False,club_rank:discord.Role|None=None,preview_digest:str|None=None,member_stars:bool=False,entry_rank:discord.Role|None=None):
         if not await self.guard(inter):return
+        if sum((entry_rank is not None,club_rank is not None,member_stars))>1:
+            await inter.followup.send('新朋友、熟客及會員星階請分開預覽確認。');return
+        if entry_rank is not None:
+            await self.sync_entry_rank(inter,entry_rank,commit,preview_digest);return
         if member_stars:
-            if club_rank is not None:
-                await inter.followup.send('Lv10 與會員星階請分開預覽確認。');return
             await self.sync_member_stars(inter,commit,preview_digest);return
         if club_rank is not None:
             await self.sync_club_rank(inter,club_rank,commit,preview_digest);return
@@ -809,6 +815,8 @@ class CommunityLevels(commands.Cog):
                     if self.cfg['mode']=='active':raise ValueError('請先暫停正式模式。')
                     mapping=role_mapping([dict(id=r.id,name=r.name) for r in inter.guild.roles])
                     replacement_preflight(inter.guild,mapping)
+                    if mapping.get(1)!=self.cfg['rewards'].get('1'):
+                        raise ValueError('新增或變更 Lv1 請明確指定 entry_rank 並先核對預覽摘要。')
                     if mapping.get(10)!=self.cfg['rewards'].get('10'):
                         raise ValueError('新增或變更 Lv10 請明確指定 club_rank 並先核對預覽摘要。')
                     if any(mapping.get(level)!=self.cfg['rewards'].get(str(level)) for level in (250,350)):
@@ -818,6 +826,52 @@ class CommunityLevels(commands.Cog):
             lines='\n'.join(f'Lv{level} → <@&{rid}>' for level,rid in sorted(mapping.items()))
             await inter.followup.send(('已設定完整獎勵對應；未派角色。' if commit else '角色對應預覽；未改設定。')+'\n'+lines,allowed_mentions=discord.AllowedMentions.none())
         except ValueError as exc:await inter.followup.send(str(exc))
+
+    def rank_cutover_snapshot(self,guild,role,level):
+        """Fresh read-only checks used on both private preview and confirmation."""
+        if guild.member_count and len(guild.members)<guild.member_count:
+            raise ValueError('成員清單未齊，暫時不接管新角色。')
+        protected={config.VERIFIED_ROLE_ID,*config.VC_LIMIT_LEVEL_ROLE_IDS}
+        if level==1:
+            protected.update({config.MOD_ROLE_ID,*config.ADMIN_ROLE_IDS,*config.HELPER_ROLE_IDS})
+        if role.id in protected or not club_role_safe(guild,role):
+            raise ValueError(f'Lv{level} 需為空權限、無頻道覆寫且不承擔既有權限的獨立角色。')
+        if str(level) not in self.cfg['rewards'] and any(
+                role.id==r.id for member in guild.members for r in member.roles):
+            raise ValueError(f'新 Lv{level} 角色已有持有人，不能當作新角色接管。')
+        roles=[dict(id=r.id,name=r.name,position=r.position) for r in guild.roles]
+        members=[dict(user=m.id,roles=sorted(r.id for r in m.roles),joined=self.member_joined(m))
+                 for m in guild.members if not m.bot]
+        return roles,members
+
+    async def sync_entry_rank(self,inter,entry_rank,commit,preview_digest):
+        from features.level_ranks import entry_plan, apply_entry
+        try:
+            async with self.role_lock:
+                async with self.lock:
+                    self.cfg=await asyncio.to_thread(self.ledger.settings,inter.guild_id)
+                    guild=inter.guild
+                    roles,members=self.rank_cutover_snapshot(guild,entry_rank,1)
+                    reviewed=await asyncio.to_thread(entry_plan,self.ledger,inter.guild_id,roles,members,entry_rank.id)
+                    replacement_preflight(guild,reviewed['mapping'])
+                    if entry_rank.position>=guild.get_role(reviewed['mapping']['5']).position:
+                        raise ValueError('請先把 Lv1 放在 Lv5 之下，再重新預覽。')
+                    result=None
+                    if commit:
+                        result=await asyncio.to_thread(apply_entry,self.ledger,inter.guild_id,inter.user.id,
+                            roles,members,entry_rank.id,preview_digest)
+                        self.cfg=await asyncio.to_thread(self.ledger.settings,inter.guild_id)
+            if result is None:
+                text=f'Lv1 → {entry_rank.id}（1 EXP，俱樂部新朋友）。\n'
+                text+=f'可靜默修復 {len(reviewed["queue"])} 人；暫緩 {len(reviewed["held"])} 人。\n'
+                text+='保留 XP、Lv2+ 門檻、Lv5+ 角色 ID、Verified、權限及計分模式；不補發公告。\n'
+                text+=f'預覽摘要：{reviewed["digest"]}'
+            else:
+                text=('同一摘要已套用；沒有重複排程。' if result['already_applied'] else
+                      f'已保存 Lv1 角色對應；排入 {result["queued"]} 個靜默角色修復工作，計分模式保持不變。')
+            await inter.followup.send(text,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+        except (ValueError,sqlite3.Error) as exc:
+            await inter.followup.send(str(exc),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     async def sync_member_stars(self,inter,commit,preview_digest):
         from features.level_ranks import star_plan, apply_stars
@@ -863,19 +917,7 @@ class CommunityLevels(commands.Cog):
                 async with self.lock:
                     self.cfg=await asyncio.to_thread(self.ledger.settings,inter.guild_id)
                     guild=inter.guild
-                    if guild.member_count and len(guild.members)<guild.member_count:
-                        raise ValueError('成員清單未齊，暫時不接管新角色。')
-                    if club_rank.id in config.VC_LIMIT_LEVEL_ROLE_IDS or club_rank.id==config.VERIFIED_ROLE_ID:
-                        raise ValueError('不能使用既有權限角色作為 Lv10。')
-                    if not club_role_safe(guild,club_rank):
-                        raise ValueError('Lv10 需為空權限、沒有頻道覆寫的獨立等級角色。')
-                    if '10' not in self.cfg['rewards'] and any(
-                            r.id==club_rank.id for member in guild.members for r in member.roles):
-                        raise ValueError('新 Lv10 角色已有持有人，不能當作新角色接管。')
-                    roles=[dict(id=r.id,name=r.name,position=r.position) for r in guild.roles]
-                    members=[dict(user=m.id,roles=sorted(r.id for r in m.roles),
-                        joined=m.joined_at.timestamp() if getattr(m,'joined_at',None) else None)
-                        for m in guild.members if not m.bot]
+                    roles,members=self.rank_cutover_snapshot(guild,club_rank,10)
                     reviewed=await asyncio.to_thread(rank_plan,self.ledger,inter.guild_id,roles,members,club_rank.id)
                     replacement_preflight(guild,reviewed['mapping'])
                     low=guild.get_role(reviewed['mapping']['5'])
