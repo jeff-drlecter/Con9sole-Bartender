@@ -370,7 +370,7 @@ class CommunityLevels(commands.Cog):
             crossed=([new] if self.cfg['announcement_mode']=='all' else [level for level,_ in due if notified<level<=new])
             channel=member.guild.get_channel(self.cfg['announcement_channel'])
             if crossed and isinstance(channel,discord.TextChannel):
-                name=REWARD_NAMES.get(max(crossed),'會員')
+                rank_promotion = any(level > 1 and level > notified for level, _ in due)
                 try:
                     major=any(notified < level <= new for level in REWARD_NAMES if level>1)
                     me=getattr(member.guild,'me',None)
@@ -383,12 +383,13 @@ class CommunityLevels(commands.Cog):
                     ping=bool(self.cfg['announcement_ping'] and major and not silent_rank)
                     if major:
                         payload=dict(content=member.mention if ping else None,
-                            embed=build_level_notice_embed(self.cfg,member,new,max(level for level in REWARD_NAMES if notified<level<=new)))
+                            embed=build_level_notice_embed(self.cfg,member,new,max(level for level in REWARD_NAMES if notified<level<=new),
+                                rank_promotion=rank_promotion))
                     else:
                         name=discord.utils.escape_mentions(discord.utils.escape_markdown(member.display_name))
                         text=render_notice(self.cfg,member,new,max(crossed))
                         body=re.sub(r'<@!?'+str(member.id)+r'>',lambda _:name,text)
-                        footer=f'\n-# {LEVEL_NOTICE_NOTE}'
+                        footer=f'\n-# {LEVEL_NOTICE_NOTE}' if rank_promotion else ''
                         payload=dict(content=body[:1900-len(footer)]+footer)
                     await channel.send(**payload,**({'silent':True} if silent_rank else {}),
                         allowed_mentions=discord.AllowedMentions(users=[member] if ping else False,roles=False,everyone=False,replied_user=False))
