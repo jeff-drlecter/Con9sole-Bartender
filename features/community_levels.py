@@ -27,16 +27,20 @@ LEVEL_TEMPLATES = {str(level):f'🎖️ {{user}} 達到 Lv.{{level}}，目前的
                    for level,name in REWARD_NAMES.items()}
 LEVEL_TEMPLATES.update({key:LEGACY_LEVEL_TEMPLATES[key] for key in ('5','10')})
 
+LEGACY_ANNOUNCEMENT_TEMPLATE = '恭喜 {user.ping} 升級! 依家你係 等級{level}'
+
 DEFAULTS = dict(mode='off', text_cooldown=60, activity_cooldown=60,
                 activity_daily_cap=0, voice_interval=300, voice_xp=25,
                 booster_multiplier=2, announcement_channel=0, announcement_ping=True,
                 excluded_channels=[], excluded_roles=[], sources=[], rewards={},
-                announcement_mode='all', announcement_template='恭喜 {user.ping} 升級! 依家你係 等級{level}',
+                announcement_mode='all', announcement_template='恭喜 {user.ping} 升到 Lv.{level}！',
                 level_templates=LEVEL_TEMPLATES,clear_on_leave=True)
 
 
 def settings_defaults(saved):
     value = {**DEFAULTS, **saved}
+    if value['announcement_template'] == LEGACY_ANNOUNCEMENT_TEMPLATE:
+        value['announcement_template'] = DEFAULTS['announcement_template']
     templates = dict(value['level_templates'])
     for key in ('10','250','350'):
         templates.setdefault(key, LEVEL_TEMPLATES[key])
@@ -477,14 +481,16 @@ def render_notice(cfg,member,level,milestone):
 
 
 
-def build_level_notice_embed(cfg, member, level, milestone):
+def build_level_notice_embed(cfg, member, level, milestone, *, rank_promotion):
     """Amari-style box; reuse the configured announcement template verbatim."""
     import discord
     name = getattr(member, 'global_name', None) or getattr(member, 'name', None) or member.display_name
     embed = discord.Embed(title=f'{name} leveled up!'[:256],
         description=render_notice(cfg, member, level, milestone), color=0xFFF0B3)
     guild = member.guild
-    footer = dict(text=f"{getattr(guild, 'name', 'Con9sole【家用夠】')} · {LEVEL_NOTICE_NOTE}")
+    footer = dict(text=getattr(guild, 'name', 'Con9sole【家用夠】'))
+    if rank_promotion:
+        footer['text'] += f' · {LEVEL_NOTICE_NOTE}'
     icon = getattr(guild, 'icon', None)
     if icon:
         footer['icon_url'] = str(icon.url)
