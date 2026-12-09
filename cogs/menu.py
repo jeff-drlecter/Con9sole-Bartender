@@ -122,6 +122,9 @@ class Menu(commands.Cog):
         embed, view = localize_menu(interaction.user, build_section_embed(section), SectionMenuView(self, section))
         await show_private_menu(interaction, embed=embed, view=view)
 
+    async def open_entertainment_menu(self, interaction: discord.Interaction) -> None:
+        await self._open_section(interaction, "entertainment")
+
     async def open_records_menu(self, interaction: discord.Interaction) -> None:
         await self._open_section(interaction, "records")
 
@@ -192,7 +195,7 @@ class Menu(commands.Cog):
         if self._views_registered:
             return
         self.bot.add_view(QuickBarView(self, include_admin=True))
-        for section in ("records", "rankings", "social", "info"):
+        for section in ("entertainment", "records", "rankings", "social", "info"):
             self.bot.add_view(SectionMenuView(self, section))
             self.bot.add_view(LegacyMenuView(self, section))
         self.bot.add_view(HomeMenuView(self, include_admin=True))

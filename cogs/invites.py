@@ -9,6 +9,7 @@ from discord.ext import commands, tasks
 import config
 from core.card_navigation import MainMenuButton
 from core.permissions import is_server_admin, is_verified_member
+from features.language_preferences import language
 from features.referrals import Referrals, source_invites, INVITE_XP, match_batch, month_start
 
 log=logging.getLogger(__name__)
@@ -230,7 +231,8 @@ class Invites(commands.Cog):
                     self.snapshots.setdefault(inter.guild_id,{}).setdefault(code,0)
             except discord.HTTPException:
                 await inter.followup.send('暫時無法取得邀請連結，請管理員核對 Bot 查看邀請及建立邀請權限。',ephemeral=True);return
-        await inter.followup.send(f'🔗 **你嘅專屬邀請連結**\nhttps://discord.gg/{code}\n新朋友完成驗證，你可獲 **{INVITE_XP} EXP**；同一人只計一次。\n手機長按連結即可複製。',view=InviteView(self),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+        title = '你嘅專屬邀請連結' if language(inter.user) == 'hk' else '你的專屬邀請連結'
+        await inter.followup.send(f'🔗 **{title}**\nhttps://discord.gg/{code}\n新朋友完成驗證，你可獲 **{INVITE_XP} EXP**；同一人只計一次。\n手機長按連結即可複製。',view=InviteView(self),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     async def mine_entry(self,inter):
         await inter.response.defer(ephemeral=True)

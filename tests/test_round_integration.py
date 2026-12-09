@@ -11,7 +11,7 @@ from features.drink_views import MemberCardView
 from features.language_preferences import localize_menu
 from features.menu_actions import open_quick_bar_menu
 from features.menu_embeds import build_quick_bar_embed
-from features.menu_views import HomeMenuView, LegacyMenuView, QuickBarView
+from features.menu_views import HomeMenuView, LegacyMenuView, QuickBarView, SectionMenuView
 from quick_bar_fakes import interaction, member
 
 
@@ -38,7 +38,7 @@ class RoundIntegrationTests(unittest.IsolatedAsyncioTestCase):
         ids = {c.custom_id for v in (current, legacy) for c in v.children}
         self.assertTrue({f'bartender:quick:{x.id}' for x in PREVIOUS_QUICK_MENU_ITEMS} <= ids)
         self.assertNotIn('tempvc_control', {c.item.id for c in current.children})
-        self.assertIn('daily_bar', {c.item.id for c in HomeMenuView(cog).children})
+        self.assertIn('daily_bar', {c.item.id for c in SectionMenuView(cog, 'entertainment').children})
         self.assertIn('DailyBar', {c.cog_name for c in MemberCardView().children})
         for key, target, method in [('tempvc_control', 'TempVC', 'open_control_panel_from_menu'),
                                     ('daily_bar', 'DailyBar', 'menu_entry'),
@@ -57,10 +57,10 @@ class RoundIntegrationTests(unittest.IsolatedAsyncioTestCase):
             user.roles = [] if code == 'neutral' else [S(name='語境偏好｜' + ('香港' if code == 'hk' else '台灣'),
                                                         managed=False, permissions=S(value=0))]
             embed, view = localize_menu(user, build_quick_bar_embed(user), QuickBarView(S()))
-            self.assertEqual(len(view.children), 12)
-            self.assertTrue(all(sum(c.row == row for c in view.children) == 3 for row in range(4)))
+            self.assertEqual(len(view.children), 9)
+            self.assertEqual([sum(c.row == row for c in view.children) for row in range(4)], [3, 2, 2, 2])
             self.assertIn('偏好與設定' if code != 'hk' else '偏好同設定', embed.description)
-            self.assertEqual(view.children[6].label, '飲一杯' if code == 'hk' else '喝一杯')
+            self.assertEqual(view.children[7].label, '搵 Helper' if code == 'hk' else '聯絡 Helper')
             self.assertTrue(view.is_persistent())
 
     async def test_rss_settings_are_access_checked_and_legacy_card_can_return(self):

@@ -8,10 +8,17 @@
 | 語音房、招募卡、足跡卡、舊按鈕重啟後註冊 | `cogs/squad_cards.py` 的 `add_view`、`features/squad_interest.py` 的訂閱及發送收據；歡迎選單另見 `cogs/member_entry.py` | `plans`；歡迎選單見 `tests/test_welcome_verification.py` |
 | 預約、加入／退出、發起人通知、Discord Event | `cogs/squad_plans.py` 接互動，`features/squad_plans.py` 的 `PlanBook` 寫 JSON，`features/plan_delivery_ui.py` 接收設定，`features/plan_delivery.py` 管理活動及通知狀態 | `plans` |
 | EXP、排行榜、回鍋、稱號角色 | `features/community_levels.py` 的 SQLite 帳本，`cogs/community_levels.py` 的升級公告，`features/title_roles.py` 及 `cogs/title_roles.py` 的稱號同步 | `growth` |
+| 每日簽到、俱樂部幣及靜音回條 | `cogs/daily_checkin.py` 核對簽到頻道及 Verified 身分，`features/daily_checkin.py` 保存每日入帳及買大細每局的結算，會員卡與私人遊戲選單共用餘額；骰局入口見 `features/club_games_ui.py`。21 點的扣注、派彩與恢復由 `features/club_blackjack.py` 處理，私人操作見 `features/club_blackjack_ui.py` | `growth` |
 | 香港／台灣語言及中性預設 | `features/language_preferences.py` 從 Discord 身份組讀取偏好，`features/notification_words.py` 管理通知文案 | `locale` |
 | 日誌私隱、備份、部署前檢查 | `core/audit_privacy.py`、`core/storage_paths.py`、`scripts/backup_runtime.py`、`scripts/inspect_round_readiness.py` | `runtime` |
 | 背景工作、外部 API 及啟動 | `bot.py` 建立 Bot 時傳入已設定嘅 intents，`setup_hook` 載入 cogs 及同步指令。RSS 的 429／退避分別見 `cogs/rss_delivery.py` 及 `core/rss_delivery.py`，直播通知另見 `cogs/stream_alerts.py` | `all`，可先搜尋對應 `tests/test_rss*` 或 `tests/test_stream*` |
 | 遊戲官方更新繁中回覆 | `cogs/gta_translation.py` 以原生回覆將公告譯文連回原帖。允許的頻道 ID、共用收據及每月額度見 `core/gta_translation.py`。[操作說明](GTA_TRANSLATION.md) | `python -m unittest discover -s tests -p test_gta_translation.py` |
+
+管理工具的「調整俱樂部幣」在 `features/admin_coin_ui.py` 核對操作者及所選會員，按簽到帳本的可用餘額作私人預覽。確認會重查權限、餘額及 21 點預留款，帳本保存操作者、對象、原因、加減額、時間、前後餘額及收據。重複確認取回同一筆收據。以 `growth` 測試組驗證。
+
+買大細與 21 點在開局交易記錄來源。只有指定伺服器的「每日簽到-俱樂部娛樂」會建立靜音旁觀卡。21 點在其他頻道續玩仍沿用開局時的公開或私人狀態。旁觀卡隱藏餘額及未揭的莊家暗牌，操作留在私人選單。收據及傳送恢復見 `features/club_spectators.py` 及 `tests/test_club_spectators.py`。
+
+買大細及 21 點結算後的「再玩一局」會重新開啟該遊戲，讓玩家自行選擇下一局注碼。鬥大點數由 `features/club_duel_ui.py` 處理邀請及應邀權限，`features/club_duels.py` 保存邀請與兩名玩家共用的結算收據。兩人各擲一顆六面骰，贏家從另一人取得約定注碼，平手維持原餘額。以 `python scripts/verify.py growth` 驗證重複點擊、逾期及錢包一致性。
 
 ## 本機與 CI
 

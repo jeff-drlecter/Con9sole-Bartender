@@ -12,33 +12,89 @@ from core.sqlite_storage import connect_sqlite, enable_wal
 from core.storage_paths import DATA_DIR
 
 TZ = ZoneInfo('Asia/Hong_Kong')
-LEVEL_TEMPLATES = {'5': '👋 {user} 升至 Lv.{level}，成為【註冊會員】！正式開展你嘅會員旅程啦～', '15': '✨ {user} 達到 Lv.{level}，升為【活躍會員】！繼續保持好表現！', '30': '💬 {user} 升到 Lv.{level}，晉升【常駐會員】，你已成為群內熟悉的存在～', '50': '📈 {user} 成功達成 Lv.{level}，晉身【高級會員】行列，邁向社群中層！', '75': '🛡️ {user} 獲得 Lv.{level} 成就，晉升為【資深會員】！長期守候有目共睹！', '100': '🎯 {user} 升至 Lv.{level}，正式踏入【核心會員】階層，歡迎加入主力陣線！', '150': '💎 {user} 現已晉升 Lv.{level}，榮獲【白金會員】稱號！高活躍代表！', '200': '🔥 {user} 升至 Lv.{level}，解鎖尊貴角色【黑金會員】！實至名歸！', '300': '🏅 {user} 成為 Lv.{level} 的《榮譽會員》！你嘅持續參與係社群中不可多得！', '400': '🎉 {user} 達成 Lv.{level}！正式晉升為【傳奇會員】👑 無人能及，傳奇由你創！'}
+LEGACY_LEVEL5_TEMPLATE = '👋 {user} 升至 Lv.{level}，成為【註冊會員】！正式開展你嘅會員旅程啦～'
+LEGACY_LEVEL_TEMPLATES = {'5': '🌱 {user} 升至 Lv.{level}，成為【俱樂部新秀】！歡迎展開你的俱樂部旅程！', '10': '🎮 {user} 升至 Lv.{level}，成為【俱樂部熟客】！', '15': '✨ {user} 達到 Lv.{level}，升為【活躍會員】！繼續保持好表現！', '30': '💬 {user} 升到 Lv.{level}，晉升【常駐會員】，你已成為群內熟悉的存在～', '50': '📈 {user} 成功達成 Lv.{level}，晉身【高級會員】行列，邁向社群中層！', '75': '🛡️ {user} 獲得 Lv.{level} 成就，晉升為【資深會員】！長期守候有目共睹！', '100': '🎯 {user} 升至 Lv.{level}，正式踏入【核心會員】階層，歡迎加入主力陣線！', '150': '💎 {user} 現已晉升 Lv.{level}，榮獲【白金會員】稱號！高活躍代表！', '200': '🔥 {user} 升至 Lv.{level}，解鎖尊貴角色【黑金會員】！實至名歸！', '300': '🏅 {user} 成為 Lv.{level} 的《榮譽會員》！你嘅持續參與係社群中不可多得！', '400': '🎉 {user} 達成 Lv.{level}！正式晉升為【傳奇會員】👑 無人能及，傳奇由你創！'}
+LEGACY_REWARD_NAMES = {5:'俱樂部新秀',10:'俱樂部熟客',15:'活躍會員',30:'常駐會員',50:'高級會員',75:'資深會員',
+                       100:'核心會員',150:'白金會員',200:'黑金會員',300:'榮譽會員',400:'傳奇會員'}
+REWARD_NAMES = {1:'俱樂部新朋友',5:'俱樂部新秀',10:'俱樂部熟客',15:'俱樂部會員',30:'俱樂部會員',
+                **{level:f'★{star}｜俱樂部會員' for star,level in enumerate(range(50,401,50),1)},
+                75:'★1｜俱樂部會員'}
+LEGACY_REWARD_LEVELS = frozenset(LEGACY_REWARD_NAMES) - {10}
+STAR_REWARD_LEVELS = frozenset(REWARD_NAMES) - {1,10}
+REWARD_LEVEL_SETS = tuple(levels | extra for levels in (LEGACY_REWARD_LEVELS,STAR_REWARD_LEVELS)
+                          for extra in (frozenset(),frozenset({10}),frozenset({1}),frozenset({1,10})))
+LEVEL_TEMPLATES = {str(level):f'🎖️ {{user}} 達到 Lv.{{level}}，目前的等級稱號為【{name}】！'
+                   for level,name in REWARD_NAMES.items()}
+LEVEL_TEMPLATES.update({key:LEGACY_LEVEL_TEMPLATES[key] for key in ('5','10')})
+
+LEGACY_ANNOUNCEMENT_TEMPLATE = '恭喜 {user.ping} 升級! 依家你係 等級{level}'
+
 DEFAULTS = dict(mode='off', text_cooldown=60, activity_cooldown=60,
                 activity_daily_cap=0, voice_interval=300, voice_xp=25,
                 booster_multiplier=2, announcement_channel=0, announcement_ping=True,
                 excluded_channels=[], excluded_roles=[], sources=[], rewards={},
-                announcement_mode='all', announcement_template='恭喜 {user.ping} 升級! 依家你係 等級{level}',
+                announcement_mode='all', announcement_template='恭喜 {user.ping} 升到 Lv.{level}！',
                 level_templates=LEVEL_TEMPLATES,clear_on_leave=True)
-REWARD_NAMES = {5:'註冊會員',15:'活躍會員',30:'常駐會員',50:'高級會員',75:'資深會員',
-                100:'核心會員',150:'白金會員',200:'黑金會員',300:'榮譽會員',400:'傳奇會員'}
 
 
-def threshold(level: int) -> int:
-    """Matches Amari current xp-info table; live runtime parity still requires validation."""
+def settings_defaults(saved):
+    value = {**DEFAULTS, **saved}
+    if value['announcement_template'] == LEGACY_ANNOUNCEMENT_TEMPLATE:
+        value['announcement_template'] = DEFAULTS['announcement_template']
+    templates = dict(value['level_templates'])
+    for key in ('10','250','350'):
+        templates.setdefault(key, LEVEL_TEMPLATES[key])
+    for key, stock in LEGACY_LEVEL_TEMPLATES.items():
+        if templates.get(key) == stock or (key == '5' and templates.get(key) == LEGACY_LEVEL5_TEMPLATE):
+            templates[key] = LEVEL_TEMPLATES[key]
+    value['level_templates'] = templates
+    return value
+
+
+def rank_name(total):
+    level = level_for(total)
+    return REWARD_NAMES.get(max((rank for rank in REWARD_NAMES if rank <= level), default=0))
+
+
+def legacy_threshold(level: int) -> int:
+    """Original Amari curve, retained for external historical input validation."""
     if level < 0:
         raise ValueError("Level cannot be negative")
     return 0 if level == 0 else 20 * (level - 1) ** 2 + 35
 
 
-def level_for(xp: int) -> int:
+def legacy_level_for(xp: int) -> int:
     from math import isqrt
     return 0 if xp < 35 else 1 + isqrt((xp - 35) // 20)
+
+
+def threshold(level: int) -> int:
+    """One earned XP starts Lv1; every Lv2+ threshold stays unchanged."""
+    return 1 if level == 1 else legacy_threshold(level)
+
+
+def level_for(xp: int) -> int:
+    return 1 if 1 <= xp < 55 else legacy_level_for(xp)
 
 
 def calendar(now: float) -> tuple[str, str]:
     dt = datetime.fromtimestamp(now, TZ)
     iso = dt.isocalendar()
     return dt.date().isoformat(), f'{iso.year}-W{iso.week:02}'
+
+
+def compare_membership_joins(left: float, right: float) -> int:
+    """Compare Discord join stamps at their available precision.
+
+    REST can truncate Gateway microseconds to milliseconds. Only consider the
+    same millisecond equivalent when at least one stamp is millisecond-aligned;
+    two distinct precise stamps still identify different memberships.
+    """
+    left_us, right_us = round(left * 1_000_000), round(right * 1_000_000)
+    if (left_us // 1000 == right_us // 1000 and
+            (left_us % 1000 == 0 or right_us % 1000 == 0)):
+        return 0
+    return (left_us > right_us) - (left_us < right_us)
 
 
 class Ledger:
@@ -85,13 +141,13 @@ class Ledger:
     def settings(self, guild):
         with connect_sqlite(self.path) as db:
             row = db.execute('SELECT value FROM settings WHERE guild=?',(guild,)).fetchone()
-        return dict(DEFAULTS, **(json.loads(row[0]) if row else {}))
+        return settings_defaults(json.loads(row[0]) if row else {})
 
     def configure(self, guild, **changes):
         with connect_sqlite(self.path) as db:
             db.execute('BEGIN IMMEDIATE')
             row = db.execute('SELECT value FROM settings WHERE guild=?',(guild,)).fetchone()
-            value = {**DEFAULTS, **(json.loads(row[0]) if row else {}), **changes}
+            value = settings_defaults({**(json.loads(row[0]) if row else {}), **changes})
             db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(guild,json.dumps(value)))
         return value
 
@@ -112,11 +168,18 @@ class Ledger:
             raw=db.execute('SELECT value FROM settings WHERE guild=?',(guild,)).fetchone()
             cfg={**DEFAULTS,**(json.loads(raw[0]) if raw else {})}
             records=dict(cfg.get('member_lifecycles',{}));key=str(user);prior=records.get(key)
-            if prior and joined<prior['joined']:return False
-            same=prior and prior['joined']==joined
+            comparison=compare_membership_joins(joined,prior['joined']) if prior else None
+            if comparison is not None and comparison<0:return False
+            same=comparison==0
             if same and prior.get('departed'):return False
-            if same:return True
-            returning=bool(prior or (previous_join is not None and previous_join!=joined) or
+            if same:
+                # Retain Gateway precision across REST refreshes and restarts.
+                if joined>prior['joined']:
+                    records[key]={**prior,'joined':joined}
+                    cfg['member_lifecycles']=records
+                    db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(guild,json.dumps(cfg)))
+                return True
+            returning=bool(prior or (previous_join is not None and compare_membership_joins(previous_join,joined)!=0) or
                 db.execute('SELECT 1 FROM departed_users WHERE guild=? AND user=? LIMIT 1',(guild,user)).fetchone())
             reset=cfg['mode']=='active' and cfg['clear_on_leave'] and returning
             if reset:
@@ -281,7 +344,9 @@ class Ledger:
             raw=db.execute('SELECT value FROM settings WHERE guild=?',(guild,)).fetchone()
             cfg={**DEFAULTS,**(json.loads(raw[0]) if raw else {})}
             records=dict(cfg.get('member_lifecycles',{}));key=str(user);prior=records.get(key)
-            if joined is not None and prior and prior['joined']!=joined:return False
+            if joined is not None and prior:
+                if compare_membership_joins(prior['joined'],joined)!=0:return False
+                joined=max(joined,prior['joined'])
             if prior and prior.get('departed'):return False
             self._clear_membership(db,guild,user,now)
             records[key]={**(prior or {}),'joined':joined if joined is not None else (prior or {}).get('joined',0),
@@ -372,7 +437,7 @@ class Ledger:
             if not commit:
                 return len(rows)
             for uid,level in rows:
-                amount=threshold(level)
+                amount=legacy_threshold(level)
                 db.execute('INSERT OR IGNORE INTO xp(guild,user) VALUES(?,?)',(guild,uid))
                 db.execute('UPDATE xp SET total=total+?,imported=? WHERE guild=? AND user=?',(amount,amount,guild,uid))
             db.execute('INSERT INTO imports VALUES(?,?,?)',(guild,digest,now))
@@ -406,6 +471,9 @@ def battle_identity(embeds):
     return None
 
 
+LEVEL_NOTICE_NOTE = "等級記錄你在這裡參與的點滴。每位玩家都同樣重要，祝你繼續玩得開心！"
+
+
 def render_notice(cfg,member,level,milestone):
     import discord
     template=cfg['level_templates'].get(str(milestone),cfg['announcement_template'])
@@ -413,7 +481,7 @@ def render_notice(cfg,member,level,milestone):
 
 
 
-def build_level_notice_embed(cfg, member, level, milestone):
+def build_level_notice_embed(cfg, member, level, milestone, *, rank_promotion):
     """Amari-style box; reuse the configured announcement template verbatim."""
     import discord
     name = getattr(member, 'global_name', None) or getattr(member, 'name', None) or member.display_name
@@ -421,6 +489,8 @@ def build_level_notice_embed(cfg, member, level, milestone):
         description=render_notice(cfg, member, level, milestone), color=0xFFF0B3)
     guild = member.guild
     footer = dict(text=getattr(guild, 'name', 'Con9sole【家用夠】'))
+    if rank_promotion:
+        footer['text'] += f' · {LEVEL_NOTICE_NOTE}'
     icon = getattr(guild, 'icon', None)
     if icon:
         footer['icon_url'] = str(icon.url)

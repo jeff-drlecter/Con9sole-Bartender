@@ -4,9 +4,11 @@ import logging
 from typing import Union
 
 import discord
+from discord import app_commands
 from discord.ext import commands
 
 import config
+from features import staff_welcome_ui
 
 log = logging.getLogger("con9sole-bartender.welcome")
 
@@ -15,10 +17,10 @@ def welcome_message(member, rules_mention: str, bot_mention: str) -> str:
     """Explain what the newcomer can already do and what the button grants."""
     return "\n".join((
         f"🎉 歡迎 {member.mention} 加入 **{member.guild.name}**！",
-        f"📜 喺 Discord 確認 {rules_mention} 嘅入群守則後，就可以同大家打招呼、搵隊友。",
-        "你可以喺任何人嘅歡迎訊息撳「我是人類」，為自己領取 Verified 身份，解鎖完整會員功能。",
-        "如果按鈕沒有回應，請等約 10 秒再試一次。仍然無法驗證的話，可以在本頻道找 Helper 幫忙。",
-        "想揀遊戲或開主選單，可以用下面嘅按鈕。有問題就按「搵 Helper」。",
+        f"📜 在 Discord 確認 {rules_mention} 的入群守則後，就可以和大家打招呼、找隊友。",
+        "按下任何一張歡迎卡上的「我是人類」，就能為自己取得 Verified 身分組，解鎖完整會員功能。",
+        "如果按鈕沒有回應，請等約 10 秒再試一次。如果仍無法驗證，可以在本頻道找 Helper 幫忙。",
+        "下方可按 📅 約一局、按 🎲 開啟俱樂部娛樂，或開啟主選單及「聯絡 Helper」。遊戲身分組可在主選單的「偏好與設定」選擇。",
     ))
 
 
@@ -49,6 +51,18 @@ async def mention_or_id(
 class WelcomeLog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self.verify_newcomer = app_commands.ContextMenu(
+            name=staff_welcome_ui.COMMAND, callback=staff_welcome_ui.preview,
+        )
+        # Helpers receive access via the guild's override for this command.
+        self.verify_newcomer.default_permissions = discord.Permissions(manage_guild=True)
+
+    async def cog_load(self):
+        self.bot.tree.add_command(self.verify_newcomer, guild=discord.Object(id=config.GUILD_ID))
+
+    async def cog_unload(self):
+        self.bot.tree.remove_command(self.verify_newcomer.name, guild=discord.Object(id=config.GUILD_ID),
+                                     type=self.verify_newcomer.type)
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):

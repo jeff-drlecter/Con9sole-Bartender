@@ -83,8 +83,8 @@ class ReferralUI(unittest.IsolatedAsyncioTestCase):
     async def test_menu_layout_and_persistent_ids(self):
         from features.menu_views import LegacyMenuView,HomeMenuView,SectionMenuView,AdminToolView
         from cogs.invites import InviteView
-        for view in [LegacyMenuView(MagicMock(),'quick'),HomeMenuView(MagicMock()),SectionMenuView(MagicMock(),'social')]:
-            invite=next(b for b in view.children if b.item.id=='invite')
+        for view in [LegacyMenuView(MagicMock(),'quick'),LegacyMenuView(MagicMock(),'home'),SectionMenuView(MagicMock(),'social')]:
+            invite=next(b for b in view.children if hasattr(b, 'item') and b.item.id=='invite')
             if not isinstance(view,LegacyMenuView):
                 self.assertEqual(invite.row,0)
             self.assertEqual(invite.label,'邀請朋友')
@@ -130,7 +130,13 @@ class ReferralUI(unittest.IsolatedAsyncioTestCase):
             def interaction():
                 return SimpleNamespace(guild_id=config.GUILD_ID,guild=guild,user=SimpleNamespace(id=10,bot=False),
                     response=SimpleNamespace(defer=AsyncMock()),followup=SimpleNamespace(send=AsyncMock()))
-            await asyncio.gather(cog.menu_entry(interaction()),cog.menu_entry(interaction()))
+            first, repeat = interaction(), interaction()
+            await asyncio.gather(cog.menu_entry(first), cog.menu_entry(repeat))
+            for inter in (first, repeat):
+                reply = inter.followup.send.await_args
+                self.assertIn('你的專屬邀請連結', reply.args[0])
+                self.assertIn('https://discord.gg/new-code', reply.args[0])
+                self.assertTrue(reply.kwargs['ephemeral'])
             channel.create_invite.assert_awaited_once()
             self.assertEqual(store.link(config.GUILD_ID,10),'new-code')
             self.assertEqual(cog.snapshots[config.GUILD_ID]['new-code'],0)

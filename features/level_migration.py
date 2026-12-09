@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from core.sqlite_storage import connect_sqlite
-from features.community_levels import DEFAULTS, Ledger, calendar, level_for, threshold
+from features.community_levels import DEFAULTS, Ledger, calendar, legacy_level_for, legacy_threshold
 
 MAX_INT = 2**63-1
 TABLES = ('xp','periods','cooldowns','receipts','bindings','notice_state','imports','xp_events','role_jobs','repair_attempts','weekly_notices')
@@ -74,7 +74,7 @@ def validate_snapshot(snapshot, *, guild, roster_ids, expected_count):
             raise ValueError('Snapshot must contain raw XP, exact level, within-level XP and weekly XP')
         uid=integer(row['user_id'],positive=True)
         xp=integer(row['total_xp']); level=integer(row['level']); within=integer(row['level_xp']); weekly=integer(row['weekly_xp'])
-        if level>10000 or level_for(xp)!=level or within!=xp-threshold(level):
+        if level>10000 or legacy_level_for(xp)!=level or within!=xp-legacy_threshold(level):
             raise ValueError('Raw XP/level/within-level mismatch')
         clean.append(dict(user_id=uid,total_xp=xp,level=level,level_xp=within,weekly_xp=weekly))
     ids=[r['user_id'] for r in clean]

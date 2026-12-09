@@ -6,7 +6,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import config
-from core.card_navigation import MainMenuButton, open_card_menu
+from core.card_navigation import open_card_menu
 from core.channel_names import plain_channel_name, is_squad_chat_name
 from core.permissions import is_server_admin
 from core.ui import SafeView
@@ -15,10 +15,11 @@ from core.storage_paths import DATA_DIR
 from features.welcome_verification import APPROVED_ROLE_ID, VERIFY_BUTTON, WelcomeVerification, remember
 
 ENTRY_COPY = (
-    f'🎮 **歡迎加入社群**\n請先閱讀 <#{config.RULES_CHANNEL_ID}>，再選擇想玩的遊戲。\n'
-    '想找隊友或調整設定，可開主選單。有問題可按「搵 Helper」查看求助方式。'
+    f'🎮 **歡迎加入社群**\n請先閱讀 <#{config.RULES_CHANNEL_ID}>；想選擇遊戲身分組，可到主選單的「偏好與設定」。\n'
+    '按 📅 約一局，或按 🎲 開啟俱樂部娛樂。主選單提供會員中心與偏好設定；有問題可按「聯絡 Helper」。'
 )
-ENTRY_BUTTONS = (('games', '選擇遊戲'), ('menu', '開主選單'), ('help', '搵 Helper'))
+PREVIOUS_ENTRY_BUTTONS = (('games', '選擇遊戲'), ('menu', '開啟主選單'), ('help', '向 Helper 求助'))
+ENTRY_BUTTONS = (('plan', ''), ('entertainment', ''), ('menu', '開啟主選單'), ('help', '聯絡 Helper'))
 LEGACY_BUTTONS = (
     ('games', '🎮 選擇遊戲'), ('menu', '🍸 開啟功能'), ('plan', '📅 約一局'),
     ('language', '🌐 語言設定'), ('help', '求助／建議'), ('observe', '先觀望'),
@@ -42,15 +43,19 @@ def game_entry_moves(guild):
 
 
 class MemberEntryView(SafeView):
-    def __init__(self, *, legacy=False, welcome=False):
+    def __init__(self, *, legacy=False, welcome=False, previous=False):
         super().__init__(timeout=None)
-        buttons = LEGACY_BUTTONS if legacy else ENTRY_BUTTONS
+        if legacy:
+            buttons = LEGACY_BUTTONS
+        elif previous:
+            # Current v2 controls already register shared IDs; retain only retired ones.
+            current = {action for action, _ in ENTRY_BUTTONS}
+            buttons = tuple(item for item in PREVIOUS_ENTRY_BUTTONS if item[0] not in current)
+        else:
+            buttons = ENTRY_BUTTONS
         version = 'v1' if legacy else 'v2'
         for index, (action, label) in enumerate(buttons):
-            if action == 'menu' and not legacy:
-                self.add_item(MainMenuButton(row=0))
-                continue
-            emoji = None if legacy else {'games': '🎮', 'help': '🛟'}[action]
+            emoji = None if legacy else {'games': '🎮', 'plan': '📅', 'entertainment': '🎲', 'menu': '🍸', 'help': '🛟'}[action]
             button = discord.ui.Button(label=label, emoji=emoji, custom_id=f'entry:{action}:{version}',
                                        row=index // 2 if legacy else 0)
             async def callback(interaction, action=action):
@@ -59,10 +64,17 @@ class MemberEntryView(SafeView):
             self.add_item(button)
 
         if welcome:
+            invite = discord.ui.Button(label='邀請朋友', emoji='🤝', style=discord.ButtonStyle.primary,
+                                       custom_id='entry:invite:v2', row=1)
+            invite.callback = self.invite
+            self.add_item(invite)
             button = discord.ui.Button(label='我是人類', style=discord.ButtonStyle.success,
-                                       custom_id=VERIFY_BUTTON, row=0)
+                                       custom_id=VERIFY_BUTTON, row=1)
             button.callback = self.verify
             self.add_item(button)
+
+    async def invite(self, interaction):
+        await self.open(interaction, 'invite')
 
     async def verify(self, interaction):
         cog = interaction.client.get_cog('MemberEntry')
@@ -83,12 +95,15 @@ class MemberEntryView(SafeView):
             from core.newcomer_routes import show_route
             await show_route(interaction, action)
             return
-        name = {'plan': 'SquadPlans', 'language': 'LanguagePreferences'}[action]
+        name = {'entertainment': 'Menu', 'plan': 'SquadPlans', 'language': 'LanguagePreferences', 'invite': 'Invites'}[action]
         cog = interaction.client.get_cog(name)
         if cog is None:
             await interaction.response.send_message('功能暫時無法使用，請稍後再試或通知 Helper。', ephemeral=True)
             return
-        await cog.menu_entry(interaction)
+        if action == 'entertainment':
+            await cog.open_entertainment_menu(interaction)
+        else:
+            await cog.menu_entry(interaction)
 
 
 class MemberEntry(commands.Cog):
@@ -106,6 +121,7 @@ class MemberEntry(commands.Cog):
 
     async def cog_load(self):
         self.bot.tree.add_command(self.message_menu, guild=discord.Object(id=config.GUILD_ID))
+        self.bot.add_view(MemberEntryView(previous=True))
         self.bot.add_view(MemberEntryView(welcome=True))
         self.bot.add_view(MemberEntryView(legacy=True))
 

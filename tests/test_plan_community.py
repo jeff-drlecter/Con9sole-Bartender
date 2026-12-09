@@ -9,11 +9,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import config
-from cogs.squad_plans import ManageView, PlanView, prepare_plan_voice
+from cogs.squad_plans import CommunityManageView, ManageView, PlanView, prepare_plan_voice
 from features.community_directory import Directory
 from features.plan_browse_ui import InstantDraft
 from features.plan_community import sync_community_rooms
 from features.plan_delivery_ui import Draft
+from features.plan_services import fresh_source as real_fresh_source
 from features.squad_plans import PlanBook
 
 
@@ -36,7 +37,8 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
                                         pic_id=98765, notes='PIC note', status='open')
         self.modules = {'TempVC': self.temp, 'SquadCards': N(state={'settings': {'routes': {'40': 200}}}),
                         'CommunityDirectory': N(directory=self.directory)}
-        bot = N(get_cog=self.modules.get, get_channel=lambda ident: {300: self.room, 200: self.channel}.get(ident))
+        bot = N(user=N(id=9), get_cog=self.modules.get, get_channel=lambda ident: {300: self.room, 200: self.channel}.get(ident))
+        self.channel.fetch_message = AsyncMock(return_value=N(id=222, author=bot.user))
         self.cog = N(book=self.book, bot=bot, lock=asyncio.Lock(), refresh=AsyncMock(return_value=True))
         self.data = dict(game='FC', mode='Clubs 球會', party=1, start=self.now + 3600, capacity=3)
         self.enterContext(patch('cogs.squad_plans.allowed', return_value=True))
@@ -128,9 +130,10 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         p = self.create()
         with patch('features.plan_community.choose_community', new=AsyncMock()) as picker:
             click = self.click(43)
-            await ManageView(self.cog, p['id'], False, True).community.callback(click)
+            with patch('features.plan_services.fresh_source', AsyncMock(return_value=(click.user, self.channel))):
+                await ManageView(self.cog, p['id'], False, True).community.callback(click)
         picker.assert_not_awaited()
-        click.response.send_message.assert_awaited_once()
+        click.followup.send.assert_awaited_once()
 
     async def test_change_game_releases_only_the_previous_binding(self):
         p = self.create()
@@ -140,3 +143,147 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edited['community_key'], 'team-a')
         await sync_community_rooms(self.cog, edited)
         self.temp.set_community_name.assert_awaited_once_with(self.room, None, owner_id=42, source=f"plan:{p['id']}", mode='')
+
+    def staff(self, *, admin=False, verified=True):
+        member = MagicMock(spec=discord.Member)
+        member.id, member.bot, member.voice = 43, False, None
+        member.guild_permissions = discord.Permissions(administrator=admin)
+        member.roles = ([] if admin else [N(id=8, name='helpers')])
+        if verified:
+            member.roles.append(N(id=config.VERIFIED_ROLE_ID, name='Verified'))
+        return member
+
+    def staff_click(self, member):
+        click = self.click()
+        click.user, click.message = member, N(id=222)
+        click.response.is_done = lambda: click.response.defer.await_count > 0
+        return click
+
+    def staff_transport(self, member):
+        self.guild.fetch_member.return_value = member
+        self.guild.fetch_roles = AsyncMock(return_value=member.roles)
+        self.guild.fetch_channel = AsyncMock(side_effect=lambda ident: {200: self.channel, 300: self.room}[ident])
+        self.channel.permissions_for.return_value = N(view_channel=True, read_message_history=True, send_messages=True)
+        self.room.permissions_for.return_value = N(view_channel=True, connect=True)
+        self.enterContext(patch('features.plan_services.fresh_source', real_fresh_source))
+        self.enterContext(patch('features.tempvc_storage.creator_id', return_value=42))
+        self.enterContext(patch('utils.is_temp_vc_id', return_value=True))
+
+    async def staff_picker(self, plan, member):
+        # Reconstruct persistent view from stored plan, like restart dispatch of the old card.
+        self.cog.book = PlanBook(self.book.path, clock=lambda: self.now)
+        plan = self.cog.book.get(plan['id'])
+        view = PlanView(self.cog, plan)
+        click = self.staff_click(member)
+        await next(b for b in view.children if b.custom_id == f"plan:{plan['id']}:manage").callback(click)
+        sent = click.followup.send if click.response.is_done() else click.response.send_message
+        panel = next(call.kwargs['view'] for call in sent.call_args_list if 'view' in call.kwargs)
+        with patch('features.plan_community.choose_community', AsyncMock()) as picker:
+            action = self.staff_click(member)
+            action.data = {'custom_id': panel.community.custom_id}
+            if isinstance(panel, ManageView):
+                self.assertTrue(await panel.interaction_check(action))
+            self.assertFalse(panel.community.disabled)
+            await panel.community.callback(action)
+            picker.assert_awaited_once()
+        return panel, picker.call_args.args[2], click
+
+    async def test_old_card_staff_outside_room_select_replace_remove_and_restart(self):
+        p = self.create(key=None)
+        self.book.link_voice(p['id'], 42, 300)
+        self.book.sync_session(p['id'], 300, 'live')
+        helper = self.staff()
+        self.staff_transport(helper)
+        panel, selected, _ = await self.staff_picker(p, helper)
+        self.assertIsInstance(panel, ManageView)
+        self.assertTrue(all(getattr(panel, name).disabled for name in ('edit', 'cancel', 'start', 'delivery')))
+        await selected(self.staff_click(helper), 'team-a')
+        self.assertEqual(self.cog.book.get(p['id'])['community_key'], 'team-a')
+        self.temp.set_community_name.assert_awaited_with(self.room, 'Entry Level', owner_id=42,
+                                                       source=f"plan:{p['id']}", mode='Clubs 球會')
+        self.directory.save('team-b', create=True, name='另一公會', game='FC', pic_id=98765, notes='', status='open')
+        admin = self.staff(admin=True)
+        self.guild.fetch_member.return_value = admin
+        panel, selected, _ = await self.staff_picker(p, admin)
+        self.assertFalse(panel.cancel.disabled)  # Existing Admin cancel stays available.
+        await selected(self.staff_click(admin), 'team-b')
+        self.assertEqual(self.cog.book.get(p['id'])['community_key'], 'team-b')
+        _, selected, _ = await self.staff_picker(p, admin)
+        await selected(self.staff_click(admin), None)
+        self.assertNotIn('community_key', self.cog.book.get(p['id']))
+        self.temp.set_community_name.assert_awaited_with(self.room, None, owner_id=42, source=f"plan:{p['id']}", mode='')
+        self.assertEqual(self.cog.book.get(p['id'])['status'], 'live')
+
+    async def test_unverified_helper_only_gets_community_no_roster_or_room_controls(self):
+        p = self.create()
+        self.book.link_voice(p['id'], 42, 300)
+        helper = self.staff(verified=False)
+        self.staff_transport(helper)
+        panel, selected, click = await self.staff_picker(p, helper)
+        self.assertIsInstance(panel, CommunityManageView)
+        self.assertEqual(len(panel.children), 1)
+        self.assertEqual(click.followup.send.await_count, 1)
+        self.assertNotIn('原有', click.followup.send.call_args.args[0])
+        await selected(self.staff_click(helper), None)
+        self.assertNotIn('community_key', self.cog.book.get(p['id']))
+
+    async def test_staff_selection_rechecks_revocation_room_source_and_stale_state(self):
+        p = self.create()
+        self.book.link_voice(p['id'], 42, 300)
+        helper = self.staff()
+        self.staff_transport(helper)
+        _, selected, _ = await self.staff_picker(p, helper)
+        revoked = self.staff(verified=False)
+        revoked.roles = []
+        self.guild.fetch_member.return_value = revoked
+        await selected(self.staff_click(helper), None)
+        self.assertEqual(self.cog.book.get(p['id'])['community_key'], 'team-a')
+        self.guild.fetch_member.return_value = helper
+        for permission, name in ((self.channel.permissions_for.return_value, 'view_channel'),
+                                 (self.channel.permissions_for.return_value, 'read_message_history'),
+                                 (self.room.permissions_for.return_value, 'connect')):
+            setattr(permission, name, False)
+            await selected(self.staff_click(helper), None)
+            self.assertEqual(self.cog.book.get(p['id'])['community_key'], 'team-a')
+            setattr(permission, name, True)
+        with patch('features.tempvc_storage.creator_id', return_value=99):
+            await selected(self.staff_click(helper), None)
+        self.channel.fetch_message.return_value.author = N(id=999)
+        await selected(self.staff_click(helper), None)
+        self.channel.fetch_message.return_value.author = self.cog.bot.user
+        self.cog.book.act(p['id'], 42, 'cancel')
+        await selected(self.staff_click(helper), None)
+        self.temp.set_community_name.assert_not_awaited()
+
+    async def test_staff_cannot_edit_unstarted_plan_or_forged_card(self):
+        helper = self.staff()
+        self.staff_transport(helper)
+        p = self.create()
+        with patch('features.plan_community.choose_community', AsyncMock()) as picker:
+            await ManageView(self.cog, p['id'], False, True, community_staff=True).community.callback(self.staff_click(helper))
+            picker.assert_not_awaited()
+        with self.assertRaises(ValueError):
+            self.book.set_community(p['id'], helper.id, None, expected=p, community_staff=True)
+        self.book.link_voice(p['id'], 42, 300)
+        click = self.staff_click(helper)
+        click.message.id = 999
+        await PlanView(self.cog, self.book.get(p['id'])).handle(click, 'manage')
+        self.assertNotIn('view', click.response.send_message.call_args.kwargs)
+
+    async def test_owner_and_ordinary_roster_do_not_fetch_staff_room(self):
+        p = self.create()
+        self.book.link_voice(p['id'], 42, 300)
+        owner = self.staff(admin=True)
+        owner.id = 42
+        self.staff_transport(owner)
+        self.guild.fetch_channel.side_effect = lambda ident: self.channel if ident == 200 else (_ for _ in ()).throw(AssertionError('owner room read'))
+        with patch('features.plan_community.choose_community', AsyncMock()) as picker:
+            await ManageView(self.cog, p['id'], True, True).community.callback(self.staff_click(owner))
+            picker.assert_awaited_once()
+        ordinary = self.staff()
+        ordinary.roles = [N(id=config.VERIFIED_ROLE_ID, name='Verified')]
+        self.guild.fetch_member.reset_mock()
+        click = self.staff_click(ordinary)
+        await PlanView(self.cog, self.book.get(p['id'])).handle(click, 'manage')
+        self.guild.fetch_member.assert_not_awaited()
+        self.assertTrue(click.response.send_message.call_args.kwargs['view'].community.disabled)

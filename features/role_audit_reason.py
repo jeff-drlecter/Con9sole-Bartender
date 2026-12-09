@@ -7,8 +7,8 @@ _PREFIX = 'con9sole:member-role:v1'
 _MAX_ID = (1 << 64) - 1
 _OPERATIONS = {
     'self': {'verification_grant', 'language_grant', 'language_revoke', 'news_grant', 'news_revoke'},
-    'helper': {'role_grant', 'role_revoke', 'verification_revoke'},
-    'admin': {'role_grant', 'role_revoke', 'bulk_role_grant', 'bulk_role_revoke', 'verification_revoke'},
+    'helper': {'role_grant', 'role_revoke', 'verification_grant', 'verification_revoke'},
+    'admin': {'role_grant', 'role_revoke', 'bulk_role_grant', 'bulk_role_revoke', 'verification_grant', 'verification_revoke'},
 }
 
 

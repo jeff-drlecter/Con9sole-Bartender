@@ -77,7 +77,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.inter = NS(guild_id=config.GUILD_ID, channel_id=10, id=1,
                         user=NS(id=20, bot=False, roles=[]))
         self.embed = discord.Embed(title='原有標題', description='原有內容')
-        self.embed.set_footer(text='稀有度／作者不可被取代')
+        self.embed.set_footer(text='稀有度／作者不可被取代', icon_url='https://example.com/icon.png')
         self.embed.add_field(name='重要資料', value='保留')
 
     async def test_public_neutral_private_hk_and_tw_and_no_footer_overwrite(self):
@@ -88,8 +88,9 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             embed = self.embed.copy()
             with patch.object(HintStore, 'reserve', return_value=TIPS[0]) as reserve:
                 await add_member_hint(self.bot, self.inter, embed, context='menu' if private else 'drink', private=private)
-            self.assertIn(expected + ' <@900>', embed.description)
-            self.assertEqual(embed.footer.text, self.embed.footer.text)
+            self.assertEqual(embed.description, '原有內容')
+            self.assertTrue(embed.footer.text.startswith(self.embed.footer.text + '\n💡 ' + expected + ' @Con9sole｜俱樂部助手'))
+            self.assertEqual(embed.footer.icon_url, self.embed.footer.icon_url)
             self.assertEqual(embed.fields, self.embed.fields)
             self.assertEqual(reserve.call_args.args[2], 20 if private else 10)
 
@@ -116,12 +117,34 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(keys, {'mention_open', 'mention_find', 'mention_shortcut', 'collection', 'gift'})
 
     async def test_full_embed_or_duplicate_hint_never_reserves_or_truncates(self):
-        for description in ('x' * 4096, '原有內容\n\n💡 已有提示'):
+        for description in ('原有內容\n\n💡 已有提示', '原有內容\n\n-# 💡 已有提示'):
             self.embed.description = description
             with patch.object(HintStore, 'reserve') as reserve:
                 await add_member_hint(self.bot, self.inter, self.embed, context='drink')
             reserve.assert_not_called()
             self.assertEqual(self.embed.description, description)
+
+    async def test_hint_only_footer_and_repeat_decoration(self):
+        embed = discord.Embed(description='選單')
+        with patch.object(HintStore, 'reserve', return_value=TIPS[0]) as reserve:
+            for _ in range(2):
+                await add_member_hint(self.bot, self.inter, embed, context='menu', private=True)
+        reserve.assert_called_once()
+        self.assertEqual(embed.to_dict()['footer'], {'text': '💡 單獨提及 @Con9sole｜俱樂部助手，再按「開主選單」。'})
+        self.assertEqual(embed.description, '選單')
+
+    async def test_full_footer_or_full_embed_skips_before_reserving(self):
+        for text, description in [('🎲' * 1024, '正文'), ('署名', '🎲' * 2000)]:
+            embed = discord.Embed(description=description)
+            embed.set_footer(text=text)
+            if text == '署名':
+                embed.add_field(name='A', value='x' * 1000)
+                embed.add_field(name='B', value='x' * 996)
+            before = embed.to_dict()
+            with patch.object(HintStore, 'reserve') as reserve:
+                await add_member_hint(self.bot, self.inter, embed, context='drink')
+            reserve.assert_not_called()
+            self.assertEqual(embed.to_dict(), before)
 
     async def test_storage_failure_does_not_break_primary_action(self):
         with patch.object(HintStore, 'reserve', side_effect=OSError('fixture')):
@@ -147,13 +170,13 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         with patch('cogs.cheers.require_public_send', AsyncMock(return_value=True)), \
              patch('cogs.cheers.credit_success', AsyncMock(return_value=None)), \
              patch('cogs.cheers.touch_cheers_cooldown'), \
-             patch('cogs.cheers.pick_quote', return_value=NS(english='Keep going', chinese='繼續努力', author='Author')), \
+             patch('cogs.cheers.pick_quote', return_value=NS(english='Keep going', chinese='繼續努力', author='Vincent van Gogh')), \
              patch.object(HintStore, 'reserve', return_value=TIPS[0]):
             self.assertTrue(await cog.do_cheers(self.inter))
         self.inter.edit_original_response.assert_awaited_once()
         kwargs = self.inter.edit_original_response.call_args.kwargs
-        self.assertIn('💡', kwargs['embed'].description)
-        self.assertEqual(kwargs['embed'].footer.text, 'Author')
+        self.assertNotIn('💡', kwargs['embed'].description)
+        self.assertEqual(kwargs['embed'].footer.text, 'Vincent van Gogh\n💡 單獨提及 @Con9sole｜俱樂部助手，再按「開主選單」。')
         self.assertGreater(len(kwargs['view'].children), 0)
         self.assertFalse(kwargs['allowed_mentions'].users)
         self.assertFalse(kwargs['allowed_mentions'].everyone)

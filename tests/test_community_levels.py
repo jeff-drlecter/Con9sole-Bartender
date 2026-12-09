@@ -195,6 +195,64 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.config_patch.stop(); self.tmp.cleanup()
 
+    async def test_self_menu_and_explicit_rank_share_balance_after_settlement(self):
+        from datetime import datetime, timezone
+        from features.daily_checkin import CheckinStore
+        from features.drink_views import MemberCardView
+        store=CheckinStore(Path(self.tmp.name)/'checkin.sqlite3')
+        store.claim(1,10,100,datetime(2026,12,2,tzinfo=timezone.utc))
+        with patch('features.daily_checkin.secrets.randbelow',return_value=0):
+            store.play_dice(1,10,101,'big',5)
+        self.cog.bot.get_cog=lambda name:types.SimpleNamespace(store=store) if name=='DailyCheckin' else None
+        self.member.mention='<@10>'
+        cards=[]
+        with patch('features.collection_milestones.collection_snapshot',return_value={
+                'names':[],'awards':[],'selected':None}):
+            for target in (None,self.member):
+                inter=types.SimpleNamespace(guild_id=1,guild=self.guild,user=self.member,
+                    response=types.SimpleNamespace(defer=AsyncMock()),followup=types.SimpleNamespace(send=AsyncMock()))
+                if target is None:await self.cog.menu_entry(inter)
+                else:await self.cog.rank.callback(self.cog,inter,target)
+                inter.response.defer.assert_awaited_once_with(ephemeral=True,thinking=True)
+                sent=inter.followup.send.call_args.kwargs
+                self.assertTrue(sent['ephemeral'])
+                self.assertIsInstance(sent['view'],MemberCardView)
+                self.assertEqual(sent['allowed_mentions'].to_dict()['parse'],[])
+                fields={field.name:field.value for field in sent['embed'].fields}
+                self.assertEqual(fields['🪙 俱樂部幣餘額'],'5 俱樂部幣')
+                cards.append(sent['embed'].to_dict())
+        self.assertEqual(cards[0],cards[1])
+
+    async def test_other_member_rank_never_reads_or_exposes_checkin_earnings(self):
+        store=types.SimpleNamespace(balance=MagicMock(side_effect=AssertionError('private balance queried')))
+        self.cog.bot.get_cog=MagicMock(return_value=types.SimpleNamespace(store=store))
+        target=types.SimpleNamespace(id=11,mention='<@11>')
+        inter=types.SimpleNamespace(guild_id=1,guild=self.guild,user=self.member,
+            response=types.SimpleNamespace(defer=AsyncMock()),followup=types.SimpleNamespace(send=AsyncMock()))
+        with patch('features.collection_milestones.collection_snapshot',return_value={
+                'names':[],'awards':[],'selected':None}):
+            await self.cog.rank.callback(self.cog,inter,target)
+        store.balance.assert_not_called()
+        self.cog.bot.get_cog.assert_not_called()
+        sent=inter.followup.send.call_args.kwargs
+        self.assertTrue(sent['ephemeral'])
+        self.assertNotIn('俱樂部幣',str(sent['embed'].to_dict()))
+        self.assertNotIn('簽到',str(sent['embed'].to_dict()))
+
+    async def test_unavailable_own_coin_and_collection_data_keep_existing_rank_card(self):
+        self.member.mention='<@10>'
+        self.cog.bot.get_cog=lambda name:None
+        inter=types.SimpleNamespace(guild_id=1,guild=self.guild,user=self.member,
+            response=types.SimpleNamespace(defer=AsyncMock()),followup=types.SimpleNamespace(send=AsyncMock()))
+        with patch('features.collection_milestones.collection_snapshot',side_effect=OSError('offline')):
+            with self.assertLogs('cogs.community_levels',level='ERROR'):
+                await self.cog.menu_entry(inter)
+        card=inter.followup.send.call_args.kwargs['embed']
+        self.assertIn('0 XP',card.description)
+        fields={field.name:field.value for field in card.fields}
+        self.assertIn('稍後再試',fields['🪙 俱樂部幣餘額'])
+        self.assertIn('稍後再試',fields['🍾 酒吧收藏'])
+
     async def test_untrusted_bot_cannot_award_and_preview_never_changes_roles(self):
         embeds=[discord.Embed.from_dict({'author':{'name':'example'},'description':'<@10>'}),
                 discord.Embed(title='Enemy attack!',description='Damage Taken: 10')]

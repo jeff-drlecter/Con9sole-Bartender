@@ -52,6 +52,8 @@ class MemberRoleLogTests(unittest.IsolatedAsyncioTestCase):
     async def test_welcome_self_and_staff_actions_name_the_initiator_and_bot(self):
         for key, (actor, kind, op, label) in enumerate([
             (self.target, 'self', 'verification_grant', '會員自助（我是人類）'),
+            (self.staff, 'helper', 'verification_grant', 'Helper 經 Bot（代新人驗證）'),
+            (self.staff, 'admin', 'verification_grant', '管理員經 Bot（代新人驗證）'),
             (self.staff, 'helper', 'verification_revoke', 'Helper 經 Bot'),
             (self.staff, 'admin', 'role_grant', '管理員經 Bot'),
         ], 1):
@@ -59,8 +61,10 @@ class MemberRoleLogTests(unittest.IsolatedAsyncioTestCase):
                              key=key, remove=op.endswith('revoke'))
             card = self.cards()[f'member-role-audit:{key}']
             for expected in (label, f'**發起人**　{actor.name.title()}', '**執行帳戶**　Bartender',
-                             '**受影響會員**　Player', '移除身份組' if op.endswith('revoke') else '新增身份組'):
+                             '**受影響會員**　Player', f'審核編號：`{key}`', '移除身份組' if op.endswith('revoke') else '新增身份組'):
                 self.assertIn(expected, card)
+
+        self.assertEqual(self.cards('server'), {})
 
     async def test_native_admin_and_other_bot_cannot_spoof_our_reason(self):
         reason = encode_role_audit_reason(self.target.id, 'self', 'verification_grant')
@@ -71,11 +75,11 @@ class MemberRoleLogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('其他 Bot 執行', self.cards()['member-role-audit:101'])
         self.assertNotIn('會員自助', self.cards()['member-role-audit:101'])
 
-    async def test_missing_context_stays_unknown_and_private_reasons_stay_in_server_log(self):
+    async def test_missing_context_stays_unknown_and_private_reasons_are_not_forwarded(self):
         await self.audit(self.bot, 'Private staff reconciliation')
         self.assertIn('未有可核實的發起人紀錄', self.cards()['member-role-audit:100'])
         self.assertNotIn('Private staff', self.cards()['member-role-audit:100'])
-        self.assertIn('Private staff', self.cards('server')['audit:100'])
+        self.assertEqual(self.cards('server'), {})
         await self.audit(self.bot, encode_role_audit_reason(99, 'self', 'verification_grant'), key=101)
         self.assertNotIn('會員自助', self.cards()['member-role-audit:101'])
         await self.audit(None, key=102)
@@ -137,7 +141,7 @@ class MemberRoleLogTests(unittest.IsolatedAsyncioTestCase):
         await self.audit(self.staff, key=101, remove=True)
         await self.observe(remove=True)
         self.assertEqual(set(self.cards(later=True)), {'member-role-audit:100','member-role-audit:101'})
-        self.assertEqual(set(self.cards('server')), {'audit:100','audit:101'})
+        self.assertEqual(self.cards('server'), {})
 
     async def test_missing_or_different_audit_preserves_unattributed_observation(self):
         await self.observe()

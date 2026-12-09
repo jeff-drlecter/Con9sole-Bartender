@@ -10,7 +10,7 @@ from features.level_role_drill import restore
 class RoleDrillTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.temp=tempfile.TemporaryDirectory();self.ledger=Ledger(Path(self.temp.name)/'live')
-        self.roles=[types.SimpleNamespace(id=level*10,name=f'Lv {level} {name}') for level,name in REWARD_NAMES.items()]
+        self.roles=[types.SimpleNamespace(id=level*10,name=(name if level>=50 and level!=75 else f'Lv {level} {name}')) for level,name in REWARD_NAMES.items()]
         self.member=types.SimpleNamespace(id=10,roles=[],joined_at=datetime.fromtimestamp(1000,timezone.utc),add_roles=AsyncMock())
         async def add(*roles,**kwargs):self.member.roles.extend(r for r in roles if r not in self.member.roles)
         self.member.add_roles.side_effect=add

@@ -39,6 +39,8 @@ The first boot syncs the empty global registry and the configured guild's comman
 
 Admin `/reload` always syncs the guild. If Discord's command list was changed externally, the volume was restored, or a release predating these receipts ran in between, set `FORCE_COMMAND_SYNC=1` for one startup to reconcile both scopes, then clear it. A receipt that cannot be removed blocks the overwrite for that scope; restore write access before retrying. The bot can still connect to the gateway.
 
+After syncing the Welcome verification message command, grant the configured Helper role access to that single command in Discord Integrations. [Setup and acceptance](WELCOME_VERIFICATION.md)
+
 ## Rollback decision
 
 Rollback when a new release repeatedly crashes, cannot log in to Discord, loses a core command, or produces data-write errors. Do not roll back merely for a cosmetic issue that can be fixed forward safely.
@@ -67,6 +69,8 @@ Then run `/ping`, `/menu`, and the feature affected by the incident.
 - `/data/community_stats.sqlite3`: drink events, menu usage, and daily bar data.
 - `/data/game_announcements.json`: newly created games awaiting a manual Update Publisher post.
 - `*.corrupt.<timestamp>`: preserved malformed JSON awaiting manual inspection.
+
+The deployment backup uses `--prune-if-needed` after the idle check. When free space falls below twice the size of eligible live files plus 1 MiB, it checks the three newest completed release backups against their manifests and protects them. It verifies older completed backups oldest first and removes only as many as needed. Live stores and incomplete backups are excluded. A failed integrity check or insufficient reclaimable space stops the release before restart. The workflow logs each removed backup ID and the new backup's restore check. Running the backup script without the flag preserves all backups.
 
 Never delete or replace a `/data` file without first making a backup. SQLite is the correct store for event history and statistics at the current single-machine scale; a network database is unnecessary unless multiple writers or substantially higher traffic are introduced.
 

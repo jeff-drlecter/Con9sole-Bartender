@@ -1,5 +1,8 @@
 """One self-grant per member, including across rejoins and process restarts."""
 import asyncio
+from contextlib import closing
+from datetime import datetime
+from pathlib import Path
 import re
 import sqlite3
 from weakref import WeakValueDictionary
@@ -14,6 +17,7 @@ from features.role_audit_reason import encode_role_audit_reason
 VERIFY_BUTTON = 'entry:verify:v1'
 APPROVED_ROLE_ID = 1279040517451022419
 REVIEW = '請搵 Helper 覆核你嘅會員驗證。'
+STAFF_REVIEW = '這位成員已有驗證紀錄，請交由管理員覆核。'
 UNAVAILABLE = '暫時確認唔到驗證設定或權限，請搵 Helper。'
 RULES = '請先完成 Discord 入群守則確認，再按「我是人類」。'
 WELCOME_ONLY = '請撳歡迎頻道入面 Bot 歡迎訊息上嘅驗證按鈕。'
@@ -40,6 +44,33 @@ def remember(member_id):
                    '(member_id INTEGER PRIMARY KEY)')
         return db.execute('INSERT OR IGNORE INTO welcome_verification_used VALUES (?)',
                           (member_id,)).rowcount == 1
+
+
+def remembered(member_id):
+    """Inspect the durable hold without creating a database or changing its schema."""
+    path = Path(STATS_DB)
+    if not path.exists():
+        return False
+    with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=5)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                          "AND name='welcome_verification_used'").fetchone():
+            return False
+        return db.execute('SELECT 1 FROM welcome_verification_used WHERE member_id=?',
+                          (member_id,)).fetchone() is not None
+
+
+async def safe_grant_channels(guild, channel, role):
+    # Raw overwrites retain permissions on channel types unknown to discord.py.
+    channels = await guild._state.http.get_all_guild_channels(guild.id)
+    if not any(int(row['id']) == channel.id for row in channels):
+        raise CheckFailed(UNAVAILABLE)
+    for row in channels:
+        if int(row.get('guild_id', guild.id)) != guild.id:
+            raise CheckFailed(UNAVAILABLE)
+        for overwrite in row.get('permission_overwrites', []):
+            if (int(overwrite['id']) == role.id and
+                    (overwrite['type'] != 0 or int(overwrite['allow']) & ~MEMBER_PERMISSIONS.value)):
+                raise CheckFailed(UNAVAILABLE)
 
 
 def staff_role(role):
@@ -86,6 +117,81 @@ class WelcomeVerification:
     def __init__(self):
         self.locks = WeakValueDictionary()
 
+    async def staff_candidate(self, interaction, message_id: int) -> discord.Member:
+        """Read-only preview of the exact newcomer named by a genuine welcome."""
+        target, _, _ = await self._staff_check(interaction, message_id)
+        return target
+
+    async def staff_grant(self, interaction, message_id: int, expected_target_id: int) -> discord.Member:
+        """Fresh confirmation, serialized with self-grants and revocations."""
+        if type(expected_target_id) is not int or expected_target_id <= 0:
+            raise CheckFailed(WELCOME_ONLY)
+        async with self.locks.setdefault(expected_target_id, asyncio.Lock()):
+            target, role, actor_kind = await self._staff_check(interaction, message_id)
+            if target.id != expected_target_id:
+                raise CheckFailed(WELCOME_ONLY)
+            reason = encode_role_audit_reason(interaction.user.id, actor_kind, 'verification_grant')
+            if not await asyncio.to_thread(remember, target.id):
+                raise CheckFailed(STAFF_REVIEW)
+            await target.add_roles(role, reason=reason, atomic=True)
+            return target
+
+    async def _staff_check(self, interaction, message_id):
+        if (interaction.guild_id != config.GUILD_ID or not interaction.guild
+                or interaction.guild.id != config.GUILD_ID or interaction.user.bot):
+            raise CheckFailed(UNAVAILABLE)
+        if (interaction.channel_id != config.WELCOME_CHANNEL_ID
+                or type(message_id) is not int or message_id <= 0):
+            raise CheckFailed(WELCOME_ONLY)
+        guild = await interaction.client.fetch_guild(config.GUILD_ID, with_counts=False)
+        if (guild.id != config.GUILD_ID or not guild.owner_id or guild.unavailable
+                or 'MEMBER_VERIFICATION_GATE_ENABLED' not in guild.features):
+            raise CheckFailed(UNAVAILABLE)
+        role = safe_role(guild)
+        channel = await guild.fetch_channel(config.WELCOME_CHANNEL_ID)
+        if (not isinstance(channel, discord.TextChannel) or channel.guild.id != guild.id
+                or channel.id != config.WELCOME_CHANNEL_ID):
+            raise CheckFailed(WELCOME_ONLY)
+        actor = await guild.fetch_member(interaction.user.id)
+        require_resolved_roles(actor)
+        if actor.id != interaction.user.id or actor.bot or actor.pending or actor.is_timed_out():
+            raise CheckFailed(UNAVAILABLE)
+        p = channel.permissions_for(actor)
+        helper_roles = [r for r in actor.roles if r.id in config.HELPER_ROLE_IDS]
+        admin = actor.guild_permissions.administrator or actor.guild_permissions.manage_guild
+        if not (admin or helper_roles) or not p.view_channel or not p.read_message_history:
+            raise CheckFailed('只限可以查看歡迎訊息的社群 Helper 或管理員確認會員驗證。')
+        message = await channel.fetch_message(message_id)
+        header = re.match(r'🎉 歡迎 <@([1-9][0-9]*)> 加入 \*\*', message.content)
+        has_button = any(
+            isinstance(item, discord.Button) and item.custom_id == VERIFY_BUTTON and not item.disabled
+            for row in message.components for item in getattr(row, 'children', ())
+        )
+        if (message.id != message_id or message.author.id != interaction.client.user.id
+                or message.webhook_id is not None or not header or not has_button):
+            raise CheckFailed(WELCOME_ONLY)
+        target = await screening_member(guild, int(header[1]))
+        require_resolved_roles(target)
+        authority = actor.top_role if admin else max(helper_roles)
+        if (target.id in {guild.owner_id, actor.id} or staff_member(target)
+                or target.is_timed_out() or (actor.id != guild.owner_id and
+                    any(r >= authority for r in target.roles if r != role))):
+            raise CheckFailed('這位成員不適用於 Helper 歡迎驗證。')
+        if (target.joined_at is None or not isinstance(message.created_at, datetime)
+                or message.created_at.tzinfo is None or message.created_at < target.joined_at):
+            raise CheckFailed('請使用這位成員今次加入社群的歡迎訊息。')
+        bot = await guild.fetch_member(interaction.client.user.id)
+        require_resolved_roles(bot)
+        if (bot.id != interaction.client.user.id or not bot.bot or not bot.guild_permissions.manage_roles
+                or role >= bot.top_role or target.top_role >= bot.top_role):
+            raise CheckFailed(UNAVAILABLE)
+        await safe_grant_channels(guild, channel, role)
+        if role in target.roles:
+            raise CheckFailed('這位成員已經有會員驗證。')
+        if await asyncio.to_thread(remembered, target.id):
+            raise CheckFailed(STAFF_REVIEW)
+        return target, role, 'admin' if admin else 'helper'
+
     async def respond(self, interaction, target_id=None):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
@@ -128,18 +234,7 @@ class WelcomeVerification:
             if (message.author.id != interaction.client.user.id or message.webhook_id is not None
                     or not has_button or not re.match(r'🎉 歡迎 <@[0-9]+> 加入 \*\*', message.content)):
                 raise CheckFailed(WELCOME_ONLY)
-            # Discord can return new channel types this library cannot construct.
-            # Inspect their raw role overwrites too, retaining unknown permission bits.
-            channels = await guild._state.http.get_all_guild_channels(guild.id)
-            if not any(int(row['id']) == channel.id for row in channels):
-                raise CheckFailed(UNAVAILABLE)
-            for row in channels:
-                if int(row.get('guild_id', guild.id)) != guild.id:
-                    raise CheckFailed(UNAVAILABLE)
-                for overwrite in row.get('permission_overwrites', []):
-                    if (int(overwrite['id']) == role.id and
-                            (overwrite['type'] != 0 or int(overwrite['allow']) & ~MEMBER_PERMISSIONS.value)):
-                        raise CheckFailed(UNAVAILABLE)
+            await safe_grant_channels(guild, channel, role)
 
         bot = await guild.fetch_member(interaction.client.user.id)
         require_resolved_roles(bot)

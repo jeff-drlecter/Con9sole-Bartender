@@ -3,6 +3,7 @@ from __future__ import annotations
 from features.wording import text as wording_text, view_copy as wording_view, modal_copy as wording_modal
 
 import asyncio
+from copy import copy
 from contextlib import AsyncExitStack
 import logging
 import os
@@ -449,6 +450,14 @@ class CardView(FootprintView):
                                    custom_id=f"squad:{session['id']}", row=0)
         button.callback = self.edit
         self.add_item(button)
+        from features.squad_notify_confirm import requires_confirmation, open_confirmation
+        if requires_confirmation(cog.bot.get_channel(int(key)), session):
+            notify = discord.ui.Button(label='📣 通知隊友', style=discord.ButtonStyle.primary,
+                                       custom_id=f"squad-notify:{session['id']}", row=2)
+            async def preview(interaction):
+                await open_confirmation(cog, key, session, interaction)
+            notify.callback = preview
+            self.add_item(notify)
         if session.get('community_key'):
             from features.squad_community import add_community_details
             add_community_details(self, cog.bot, session['community_key'],
@@ -515,6 +524,8 @@ class SquadCards(commands.Cog):
             return None
         try:
             channel = await interaction.guild.fetch_channel(int(key))
+            if not isinstance(channel, discord.VoiceChannel) or channel.guild.id != config.GUILD_ID:
+                return None
             destination = await interaction.guild.fetch_channel(source[1])
             if not isinstance(destination, discord.TextChannel) or destination.guild.id != config.GUILD_ID:
                 return None
@@ -522,16 +533,23 @@ class SquadCards(commands.Cog):
                 message = await destination.fetch_message(source[2])
                 if message.id != source[2] or message.author.id != self.bot.user.id:
                     return None
-            member = await interaction.guild.fetch_member(interaction.user.id)
-        except discord.HTTPException:
+            member = copy(await interaction.guild.fetch_member(interaction.user.id))
+            guild = copy(interaction.guild)
+            guild._roles = {role.id: role for role in await interaction.guild.fetch_roles()}
+            member.guild = guild
+            channel.guild = guild
+            destination.guild = guild
+        except (discord.HTTPException, OSError):
             return None
         owner = tempvc_storage.creator_id(int(key))
         voice = getattr(getattr(member, 'voice', None), 'channel', None)
         from utils import is_temp_vc_id
         if (not current() or not isinstance(channel, discord.VoiceChannel)
                 or channel.guild.id != config.GUILD_ID or not is_temp_vc_id(channel.id)
-                or not owner or member.bot or voice is None or voice.id != channel.id
-                or (member.id != owner and not user_can_admin_teardown(member))):
+                or not owner or member.bot
+                or not (is_admin_or_helper(member) or (
+                    voice is not None and voice.id == channel.id
+                    and (member.id == owner or user_can_admin_teardown(member))))):
             return None
         permissions = channel.permissions_for(member)
         destination_permissions = destination.permissions_for(member)
@@ -551,7 +569,7 @@ class SquadCards(commands.Cog):
         async with self.lock:
             context = await self.community_room(interaction, key, expected, source)
         if context is None:
-            await interaction.followup.send('只限原小隊房的現行房主或獲授權房控管理者；約局請從原約局卡設定。', ephemeral=True)
+            await interaction.followup.send('只限原小隊房內的現行房主、獲授權房控管理者，或 Admin／Helper；約局請從原約局卡設定。', ephemeral=True)
             return
 
         async def selected(component, community_key):
@@ -882,6 +900,9 @@ class SquadCards(commands.Cog):
             check()
         members = humans(channel) if channel else []
         names = session["participants"] if ended else {str(m.id): m.display_name for m in members}
+        from features.squad_notify_confirm import requires_confirmation
+        if requires_confirmation(channel, session):
+            session['fc_notification_gate'] = True
         profile = game_profile(channel, session)
         game_label=session.get("game") or GAME_LABELS.get(profile, "") or (session.get('last_game_label','') if channel is None else '')
         if channel is not None:session['last_game_label']=game_label
@@ -974,7 +995,8 @@ class SquadCards(commands.Cog):
                     return  # Do not repost a deliberately deleted card as a footprint.
         # Notify only on the original card, never on edits or replacement cards.
         first_id = session.get("first_member")
-        if not ended and not session.get("message") and first_id in {m.id for m in members}:
+        if (not ended and not session.get("message") and not requires_confirmation(channel, session)
+                and first_id in {m.id for m in members}):
             kwargs["content"] = f"<@{first_id}> 想找隊友？按「招募設定」選擇模式及人數；全部選填。"
             kwargs["allowed_mentions"] = discord.AllowedMentions(
                 users=[discord.Object(id=first_id)], roles=False, everyone=False, replied_user=False)
@@ -997,6 +1019,8 @@ class SquadCards(commands.Cog):
             if attempt:
                 await run_stats(squad_interest.finish_card_post, attempt, rejected=True)
             return
+        if requires_confirmation(channel, session):
+            kwargs['silent'] = True
         try:
             message = await destination.send(**kwargs)
         except discord.HTTPException as exc:
@@ -1159,18 +1183,27 @@ class SquadCards(commands.Cog):
         except Exception:
             log.exception('Could not start subscription delivery: session=%s',session.get('id'))
 
-    async def _notify_interested_locked(self, channel, session, retry_batch=None):
+    async def _notify_interested_locked(self, channel, session, retry_batch=None, *, fc_confirmation=None):
+        from features.squad_notify_confirm import requires_confirmation
+        gated = requires_confirmation(channel, session)
+        # No persisted flag, background poll, recovered card or staff retry is intent.
+        if gated and (fc_confirmation is None or not fc_confirmation.active or not fc_confirmation.valid()):
+            return False
         if session.get('missing_card'):
             return
+        sent_count, uncertain = 0, False
         try:
-            if session['id'] in self.interest_baseline and retry_batch is None:
+            if session['id'] in self.interest_baseline and retry_batch is None and not gated:
                 return  # Deployments never tag people for a game already in progress.
             value = interest_topic(channel, session)
             if value is None:
                 return
             destination = self.bot.get_channel(session['destination'])
             guild = channel.guild
-            ids = await run_stats(squad_interest.members, value['id'])
+            permission_voice = fc_confirmation.voice if gated else channel
+            permission_destination = fc_confirmation.destination if gated else destination
+            ids = (await run_stats(squad_interest.unreserved_members, session['id'], value['id'])
+                   if gated else await run_stats(squad_interest.members, value['id']))
             from features.squad_plans import reminder_recipients
             plans = getattr(self.bot, 'get_cog', lambda _: None)('SquadPlans')
             plan = plans.book.get(session['plan_id']) if plans and session.get('plan_id') else None
@@ -1184,6 +1217,7 @@ class SquadCards(commands.Cog):
                 return
             present = {m.id for m in humans(channel)}
             eligible = []
+            recipient_members = {}
             for uid in ids:
                 try:
                     member = await guild.fetch_member(uid)
@@ -1191,13 +1225,24 @@ class SquadCards(commands.Cog):
                     continue
                 if member is None or member.bot or uid in present:
                     continue
-                voice_perms = channel.permissions_for(member)
-                text_perms = destination.permissions_for(member)
+                voice_perms = permission_voice.permissions_for(member)
+                text_perms = permission_destination.permissions_for(member)
                 if voice_perms.view_channel and voice_perms.connect and text_perms.view_channel:
                     eligible.append(uid)
+                    recipient_members[uid] = member
+            if gated and (not fc_confirmation.valid() or set(eligible) != set(fc_confirmation.recipients)):
+                return False
             await run_stats(squad_interest.remember, value)
+            if gated:
+                if (not await fc_confirmation.refresh_permissions()
+                        or not all(fc_confirmation.member_allowed(recipient_members[uid]) for uid in eligible)):
+                    return False
             if retry_batch is None:
-                await run_stats(squad_interest.reserve, session['id'], value['id'], eligible, plan_users=plan_users)
+                reserved = await run_stats(squad_interest.reserve, session['id'], value['id'], eligible,
+                                           plan_users=plan_users, session_once=gated,
+                                           expected_members=ids if gated else None)
+                if gated and not reserved:
+                    return False
             await run_stats(squad_interest.delivery_context,session['id'],value['id'],
                             dict(guild=guild.id,channel=destination.id,card=session['message'],voice=channel.id))
             batches = await run_stats(squad_interest.pending_deliveries, session['id'], value['id'])
@@ -1207,6 +1252,8 @@ class SquadCards(commands.Cog):
             label = discord.utils.escape_markdown(value['label'])
             url = f"https://discord.com/channels/{guild.id}/{destination.id}/{session['message']}"
             for batch_id, batch in batches:
+                if gated and not fc_confirmation.valid():
+                    return dict(status='stopped', sent=sent_count)
                 async with shared_async_lock('subscription-consent',guild.id,value['id']):
                     revision=await run_stats(squad_interest.claim_delivery,session['id'],value['id'],batch_id,
                                              require_origins=True)
@@ -1220,15 +1267,17 @@ class SquadCards(commands.Cog):
                                           plan_users=current_plan_users)
                     present={m.id for m in humans(channel)}
                     allowed=[]
+                    batch_members = {}
                     for uid in batch:
                         try:
                             member = await guild.fetch_member(uid)
                         except discord.HTTPException:
                             continue
                         if member and not member.bot and uid not in present:
-                            vp=channel.permissions_for(member)
-                            if vp.view_channel and vp.connect and destination.permissions_for(member).view_channel:
+                            vp=permission_voice.permissions_for(member)
+                            if vp.view_channel and vp.connect and permission_destination.permissions_for(member).view_channel:
                                 allowed.append(uid)
+                                batch_members[uid] = member
                     batch=allowed
                     if not batch:
                         await run_stats(squad_interest.finish_delivery,session['id'],value['id'],batch_id,expected_revision=revision)
@@ -1237,8 +1286,14 @@ class SquadCards(commands.Cog):
                     ready=getattr(self.bot,'is_ready',None)
                     if callable(ready) and not ready():
                         await run_stats(squad_interest.finish_delivery,session['id'],value['id'],batch_id,retry=True,expected_revision=revision)
-                        return
+                        return dict(status='stopped', sent=sent_count) if gated else None
+                    if gated and (not await fc_confirmation.refresh_permissions()
+                                  or not all(fc_confirmation.member_allowed(batch_members[uid]) for uid in batch)):
+                        await run_stats(squad_interest.finish_delivery,session['id'],value['id'],batch_id,
+                                        retry=True,expected_revision=revision)
+                        return dict(status='stopped', sent=sent_count)
                     try:
+                        uncertain = True
                         message=await destination.send(
                             f"{mentions}｜🎮 **{label}** 開局了！[查看召人卡]({url})",
                             suppress_embeds=True, view=MainMenuView(),
@@ -1247,12 +1302,18 @@ class SquadCards(commands.Cog):
                                 everyone=False, replied_user=False))
                     except discord.HTTPException as exc:
                         if 400<=exc.status<500 and exc.status!=408:
+                            uncertain = False
                             await run_stats(squad_interest.finish_delivery,session['id'],value['id'],batch_id,retry=True,expected_revision=revision)
                         raise
+                    uncertain = False
+                    sent_count += len(batch)
                     await run_stats(squad_interest.finish_delivery,session['id'],value['id'],batch_id,message_id=message.id,expected_revision=revision)
             await self.refresh_interest_cards(value)
+            return dict(status='sent', sent=sent_count) if gated else None
         except Exception:
             log.exception("Next-session notification failed: session=%s", session.get('id'))
+            if gated:
+                return dict(status='uncertain' if uncertain else 'failed', sent=sent_count)
 
     async def reconcile(self):
         ready = getattr(self.bot,'is_ready',None)

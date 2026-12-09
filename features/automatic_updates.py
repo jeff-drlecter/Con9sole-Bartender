@@ -9,17 +9,19 @@ import aiohttp
 import discord
 
 import config
+from core import fc_news
 from core.automatic_updates import (
-    APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
+    ea_notices, APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
 )
 from core.fc27_publication import BOT_ID, ReviewError
-from core.gta_translation import HONG_KONG, OFFICIAL_UPDATE_CHANNELS
+from core.gta_translation import HONG_KONG, OFFICIAL_UPDATE_CHANNELS, LOCAL_LINK, english_prose, source_text
 from features.fc27_publisher import message_text
 
 
 async def fetch(session, name, store):
-    url = HMT_URL if name == HMT else STEAM_NEWS
-    params = None if name == HMT else {"appid": str(APPS[name]), "count": "50",
+    ea = name == fc_news.RSS
+    url = fc_news.RSS if ea else HMT_URL if name == HMT else STEAM_NEWS
+    params = None if ea or name == HMT else {"appid": str(APPS[name]), "count": "50",
                                        "feeds": "steam_community_announcements", "maxlength": "0"}
     async with session.get(url, params=params, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=20)) as response:
         if response.status != 200:
@@ -29,11 +31,17 @@ async def fetch(session, name, store):
             body.extend(block)
             if len(body) > 2_000_000:
                 raise ValueError("Oversized publisher index")
+    if ea:
+        return [item for item in ea_notices(body) if item.published > store.fc_started
+                and not await asyncio.to_thread(store.seen, item.channel,
+                                               "fc27:hub:" + item.url.rsplit("/", 1)[1])]
     if name == HMT:
         return hmt_notices(body)
     items = steam_notices(name, body)
     fresh = []
     for item in items:
+        if name == fc_news.GAME and fc_news.eligible(item.title) and item.published <= store.fc_started:
+            continue
         identity = next(k for k in item.keys if k.startswith("steam:feed:"))
         if await asyncio.to_thread(store.seen, item.channel, identity):
             continue
@@ -57,42 +65,92 @@ def native(msg):
     return bool(msg.webhook_id and msg.flags.is_crossposted and msg.type == discord.MessageType.default)
 
 
+def visible_links(text):
+    """Non-historical links from the already normalised visible payload."""
+    links = []
+    for line in text.splitlines():
+        label = LOCAL_LINK.sub("", line)
+        if re.search(r"\b(?:previous|older?|earlier|historical|comparison|archive|introduced in)\b|先前|舊版|歷史|比較", label, re.I):
+            continue
+        links.extend(match[1] for match in LOCAL_LINK.finditer(line))
+    return links
+
+
+def message_links(msg):
+    links = [e.url for e in msg.embeds if e.url]
+    links.extend(visible_links(source_text(msg)))
+    # Pure-link source_text is deliberately empty (not translatable).
+    links.extend(line.strip(" <>") for line in (msg.content or "").splitlines()
+                 if re.fullmatch(r"<?https://[^\s<>]+>?", line.strip()))
+    return links
+
+
+def canonical_links(name, links):
+    return {source for link in links if (source := current_article(name, "", link))}
+
+
 def describe(msg, name):
     text = message_text(msg)
     titles = [e.title for e in msg.embeds if e.title]
-    first_line = next((line.strip(" #*") for line in (msg.content or "").splitlines() if line.strip(" #*")), "")
+    first_line = next((line.strip(" #*") for line in source_text(msg).splitlines()
+                       if line.strip(" #*") and not re.fullmatch(r"<?https?://[^\s<>]+>?|@(?:everyone|here)", line.strip())), "")
     title = next((t for t in titles if t and "://" not in t), first_line)
-    links = [e.url for e in msg.embeds if e.url]
-    if not links:
-        # A standalone link line is a source; inline historical citations are not.
-        links = [line.strip(" <>") for line in (msg.content or "").splitlines()
-                 if re.fullmatch(r"<?https://[^\s<>]+>?", line.strip())]
-    link = links[0] if len(set(links)) == 1 else ""
+    # A unique official article is evidence regardless of its label language.
+    # Keep all non-historical links in the conflict set, including unknown URLs.
+    links = {current_article(name, title, link) or link for link in message_links(msg)}
+    link = next(iter(links)) if len(links) == 1 else ""
     source = current_article(name, title, link)
-    keys = dated_keys(identities(name, title, source), msg.created_at.timestamp())
+    stamp = msg.created_at.timestamp()
+    original = getattr(msg.reference, "message_id", None)
+    if native(msg) and type(original) is int and original > 0:
+        stamp = discord.utils.snowflake_time(original).timestamp()
+    keys = dated_keys(identities(name, title, source), stamp)
+    if native(msg):
+        # A headline/date is not an origin identity: recurring announcements can
+        # share both. Associate websites only through article or release evidence.
+        keys = {key for key in keys if not key.startswith("auto:")}
     return text, [title] if title else [], set(keys), source
 
 
 def from_follow(msg, now):
-    if not native(msg):
+    if not native(msg) or msg.channel.id not in OFFICIAL_UPDATE_CHANNELS:
         return None
     name = OFFICIAL_UPDATE_CHANNELS[msg.channel.id]
     text, titles, keys, source = describe(msg, name)
-    strong = any(not k.startswith("auto:") for k in keys)
-    # Unidentified Follow messages can still match a publisher headline in history.
-    if not strong or (all(k.startswith(("auto:", "steam:", "wilds:article:")) for k in keys)
-                      and not any(UPDATE.search(t) for t in titles[:2])):
+    original = getattr(msg.reference, "message_id", None)
+    if type(original) is not int or original <= 0:
         return None
-    if not titles or not keys:
-        return None
-    original = getattr(msg.reference, "message_id", None) or msg.id
     published = discord.utils.snowflake_time(original).timestamp()
     if published > now + 60:
         return None
-    title = next((t for t in titles if "://" not in t and len(t) <= 180), None)
-    if not title:
-        return None
-    return Notice(msg.channel.id, tuple(sorted(keys)), title, excerpt(text), source or msg.jump_url, published)
+    # Every native announcement gets an origin receipt, including promotional
+    # English prose without a recognised patch URL. No historical article fetch.
+    keys.add("follow:" + str(original))
+    body = source_text(msg)
+    kind = "english" if english_prose(body) else "chinese" if re.search(r"[\u3400-\u9fff]", body) else "source_only"
+    if kind != "english":
+        body = ""
+    title = next((t for t in titles if "://" not in t and len(t) <= 180), name + " official notice")
+    return Notice(msg.channel.id, tuple(sorted(keys)), title, "", source or msg.jump_url,
+                  published, body, original, kind)
+
+
+PROMOTION = re.compile(r"teaser|preview|sneak peek|steam awards|vote for|giveaway|contest|"
+                       r"tournament|soundtrack|fan art|livestream|coming soon|trailer|showcase|player stories|meetup|party|前瞻|預告|倒數|抽獎|活動預覽", re.I)
+HMT_RELEASE = re.compile(r"\b(?:patch|hotfix|update|fix(?:es|ed)?|maintenance|downtime|resolved?|issues?)\b|修復|修正|維護|更新", re.I)
+
+
+def unrelated_promotion(titles):
+    return any(PROMOTION.search(t) for t in titles) and not any(UPDATE.search(t) for t in titles)
+
+
+def hmt_release_candidate(titles, text):
+    # A reveal trailer can discuss the next "update" without being patch notes.
+    # Do not turn a clear promotional headline into a release based on its body.
+    heading = " ".join(titles)
+    if PROMOTION.search(heading) and not re.search(r"patch notes|hotfix|fixes|maintenance|修復|修正|維護|更新公告", heading, re.I):
+        return False
+    return bool(HMT_RELEASE.search(text))
 
 
 def comparable_editions(left, right):
@@ -106,36 +164,66 @@ def comparable_editions(left, right):
 
 async def destination(channel, item, aliases, parent, since):
     """Read visible current history, including other writers' recaps, before choosing the send shape."""
-    originals = set()
+    originals = {}
     references = set()
+    related = set()
     uncertain = False
+    uncertain_recap = False
     name = OFFICIAL_UPDATE_CHANNELS[item.channel]
+    unidentified_hmt_release = (name == HMT and item.follow_kind == "english"
+                                and hmt_release_candidate([item.title], item.body)
+                                and not any(not k.startswith(("auto:", "follow:")) for k in aliases))
+    item_articles = canonical_links(name, [item.url, *visible_links(item.body)])
     count = 0
     async for msg in channel.history(limit=1001, after=since):
         count += 1
         if count > 1000:
             raise ReviewError("Incomplete history")
-        text, titles, keys, _ = describe(msg, name)
+        text, titles, keys, article = describe(msg, name)
         if msg.reference and msg.type == discord.MessageType.reply and re.search(r"[\u3400-\u9fff]", text):
             references.add(msg.reference.message_id)
-        if msg.id != parent and not aliases.intersection(keys) and item.url not in text:
+        if native(msg):
+            original = getattr(msg.reference, "message_id", None) or msg.id
+            keys.add("follow:" + str(original))
+        if msg.id != parent and not aliases.intersection(keys):
+            # A shared canonical article with conflicting/multiple source evidence
+            # is not proof of a distinct item, in either arrival order or game.
+            if item_articles & canonical_links(name, message_links(msg)):
+                raise ReviewError("shared article without a unique current source")
             # A relay may use a short link or a different title. Do not infer that an
             # unmatched nearby announcement lacking a comparable edition is a different release.
-            if native(msg) and abs(msg.created_at.timestamp() - item.published) < 2 * 86400:
-                if not any(not k.startswith("auto:") for k in keys):
+            # The reverse arrival order needs the same conservative guard: an
+            # unidentifiable English fix cannot prove it differs from a recent
+            # regional recap merely because it already has a native parent.
+            if (unidentified_hmt_release and not native(msg) and "Con9sole 繁中整理" in text
+                    and abs(msg.created_at.timestamp() - item.published) < 2 * 86400):
+                uncertain_recap = True
+            relevant = (hmt_release_candidate(titles, text) if name == HMT else not unrelated_promotion(titles))
+            separate_hmt_article = (name == HMT and article and article != item.url
+                                    and current_article(name, item.title, item.url))
+            if (native(msg) and relevant and not separate_hmt_article
+                    and abs(msg.created_at.timestamp() - item.published) < 2 * 86400):
+                if not any(not k.startswith(("auto:", "follow:")) for k in keys):
                     uncertain = True
                 elif any(UPDATE.search(t) for t in titles[:2]) and not comparable_editions(aliases, keys):
                     uncertain = True
             continue
         if native(msg):
-            if msg.flags.has_thread or re.search(r"[\u3400-\u9fff]{5}", text):
+            if msg.flags.has_thread or (re.search(r"[\u3400-\u9fff]{5}", text) and not english_prose(source_text(msg))):
                 raise ReviewError("existing local content")
-            originals.add(msg.id)
+            related.add(msg.id)
+            # A source-only alias does not compete with the full English parent.
+            # Still check its threads and Chinese replies before allowing a send.
+            if parent and msg.id != parent and (item.follow_source == original or not source_text(msg)):
+                continue
+            if item.follow_kind == "english" and msg.id == parent and source_text(msg) != item.body:
+                raise ReviewError("original changed after intake")
+            originals[msg.id] = msg
         elif re.search(r"[\u3400-\u9fff]", text):
             raise ReviewError("existing recap")
-    if (uncertain and not originals) or len(originals) > 1 or originals & references or (parent and parent not in originals):
+    if uncertain_recap or (uncertain and not originals) or len(originals) > 1 or related & references or (parent and parent not in originals):
         raise ReviewError("ambiguous or missing original")
-    return next(iter(originals), None)
+    return next(iter(originals.values()), None)
 
 
 async def deliver(cog, job):
@@ -152,35 +240,85 @@ async def deliver(cog, job):
     since = datetime.fromtimestamp(item.published - 7 * 86400, HONG_KONG)
     async def locate():
         return await destination(channel, item, aliases, parent, since)
+    async def attach_original(found):
+        if found is None or item.follow_source:
+            return False
+        follow = from_follow(found, time.time())
+        if follow is None:
+            raise ReviewError("unverified native origin")
+        # History already established the article match; retain that evidence.
+        follow = replace(follow, keys=tuple(sorted(set(follow.keys) | aliases)))
+        await asyncio.to_thread(store.observe, follow, found.id, now=time.time())
+        return True
     try:
-        await locate()
+        if await attach_original(await locate()):
+            return
     except ReviewError:
         await asyncio.to_thread(store.finish, key, "held", from_stage="pending")
         return
-    text = re.sub(r"@\S+|https?://\S+", "", item.title + "\n" + item.excerpt).strip()
-    if OFFICIAL_UPDATE_CHANNELS[item.channel] != HMT:
-        translated, ticket = await asyncio.to_thread(store.translation, item.url, text, time.time(),
-                                                     provider_available=True, channel_id=item.channel)
-        if ticket:
-            translated = await cog.translate_reviewed(text, channel_id=item.channel)
+    follow_job = None
+    if item.follow_kind == "english":
+        follow_job = await asyncio.to_thread(store.follow_job, key, item, parent, time.time())
+        if follow_job is None:
+            return
+        queue = store.follow_queue
+        if follow_job.stage == "translate":
+            from core.gta_translation import TranslationLimit
+            try:
+                translated = await cog.translate_reviewed(follow_job.text, channel_id=item.channel)
+            except TranslationLimit as exc:
+                await asyncio.to_thread(queue.defer_quota, follow_job, str(exc), time.time())
+                return
             if not re.search(r"[\u3400-\u9fff]", translated):
                 raise ValueError("Translation has no Chinese text")
-            await asyncio.to_thread(store.cache_result, ticket, translated)
-        text = translated
-    day = datetime.fromtimestamp(item.published, HONG_KONG).strftime("%d/%m/%Y")
-    content = f"**{OFFICIAL_UPDATE_CHANNELS[item.channel]}｜Con9sole 繁中整理**\n{day} · 來源發布日期\n{text}\n\n官方來源：<{item.url}>"
-    if len(content.encode("utf-16-le")) > 4000:
-        raise ValueError("Recap exceeds Discord limit")
-    # Recheck after translation/network waits. A gateway callback can also attach a parent until the claim.
+            if not await asyncio.to_thread(queue.advance, follow_job, "deliver", translated):
+                return
+            follow_job = await asyncio.to_thread(queue.claim, time.time(), message_id=parent)
+            if follow_job is None:
+                return
+        content = follow_job.text
+        if item.url not in content:
+            content += f"\n\n官方來源：<{item.url}>"
+    else:
+        text = re.sub(r"@\S+|https?://\S+", "", item.title + "\n" + item.excerpt).strip()
+        # Only the verified HMT website copy is already Chinese; channel alone
+        # never determines the language of a Discord Follow payload.
+        if OFFICIAL_UPDATE_CHANNELS[item.channel] != HMT:
+            translated, ticket = await asyncio.to_thread(store.translation, item.url, text, time.time(),
+                                                         provider_available=True, channel_id=item.channel)
+            if ticket:
+                translated = await cog.translate_reviewed(text, channel_id=item.channel)
+                if not re.search(r"[\u3400-\u9fff]", translated):
+                    raise ValueError("Translation has no Chinese text")
+                await asyncio.to_thread(store.cache_result, ticket, translated)
+            text = translated
+        day = datetime.fromtimestamp(item.published, HONG_KONG).strftime("%d/%m/%Y")
+        content = f"**{OFFICIAL_UPDATE_CHANNELS[item.channel]}｜Con9sole 繁中整理**\n{day} · 來源發布日期\n{text}\n\n官方來源：<{item.url}>"
+        if len(content.encode("utf-16-le")) > 4000:
+            raise ValueError("Recap exceeds Discord limit")
+    # Packet and parent are checked atomically with both queue send claims.
     try:
         found = await locate()
+        if await attach_original(found):
+            return
     except ReviewError:
         await asyncio.to_thread(store.finish, key, "held", from_stage="pending")
         return
-    if not await asyncio.to_thread(store.claim_send, key, parent):
+    if not await asyncio.to_thread(store.claim_send, key, parent, item=item, follow_job=follow_job):
         return
-    reference = discord.MessageReference(message_id=found, guild_id=channel.guild.id,
-                                         channel_id=channel.id, fail_if_not_exists=True) if found else None
-    sent = await channel.send(content, reference=reference, mention_author=False, silent=True,
-                              allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+    if follow_job:
+        from cogs.gta_translation import reply_with_translation
+        try:
+            sent = await reply_with_translation(channel, replace(follow_job, text=content))
+        except discord.HTTPException as exc:
+            # 429 is a definitive rejection. Network failures and server errors
+            # may have accepted the send and must retain both posting claims.
+            if exc.status == 429:
+                await asyncio.to_thread(store.rejected_follow, key, follow_job, time.time())
+            raise
+    else:
+        reference = discord.MessageReference(message_id=found.id, guild_id=channel.guild.id,
+                                             channel_id=channel.id, fail_if_not_exists=True) if found else None
+        sent = await channel.send(content, reference=reference, mention_author=False, silent=True,
+                                  allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
     await asyncio.to_thread(store.finish, key, "sent", from_stage="posting", message=sent.id)

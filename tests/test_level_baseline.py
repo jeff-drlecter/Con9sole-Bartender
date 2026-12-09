@@ -13,7 +13,7 @@ class BaselineTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
         self.ledger=Ledger(self.root/'live.sqlite3');self.ledger.configure(1,mode='preview')
-        self.roles=[{'id':level,'name':f'Lv {level} {name}'} for level,name in REWARD_NAMES.items()]
+        self.roles=[{'id':level,'name':(name if level>=50 and level!=75 else f'Lv {level} {name}')} for level,name in REWARD_NAMES.items()]
         self.members=[dict(id=10,aliases=['alpha','nickname'],roles=[5]),dict(id=11,aliases=['beta'],roles=[5,15]),
                       dict(id=12,aliases=['no-proof'],roles=[])]
         self.public=[[1,'alpha',threshold(15)+20,15],[2,'Unknown',55,2]]

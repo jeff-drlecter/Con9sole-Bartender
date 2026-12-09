@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import cogs.community_levels as levels
-from features.community_levels import Ledger, threshold
+from features.community_levels import Ledger, threshold, legacy_threshold
 
 
 class Role:
@@ -233,6 +233,7 @@ class LevelAuditTests(unittest.IsolatedAsyncioTestCase):
         sent=channel.send.call_args.kwargs
         self.assertIsNone(sent['content'])
         self.assertIsInstance(sent['embed'],discord.Embed)
+        self.assertEqual(sent['embed'].footer.text.count(levels.LEVEL_NOTICE_NOTE), 1)
         self.assertIn('等級15',sent['embed'].description)
         self.assertEqual(sent['allowed_mentions'].to_dict(),{'parse':[]})
 
@@ -267,7 +268,28 @@ class LevelAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('embed',sent)
         self.assertNotIn('<@10>',sent['content'])
         self.assertEqual(sent['allowed_mentions'].to_dict(),{'parse':[]})
-        self.assertIn('Lv.16',sent['content'])
+        self.assertEqual(sent['content'], '恭喜 player Lv.16')
+
+    async def test_saved_generic_template_at_level_three(self):
+        import json
+        import sqlite3
+        channel = self.announcement_channel()
+        with sqlite3.connect(self.cog.ledger.path) as db:
+            saved = dict(self.cog.cfg, announcement_template='恭喜 {user.ping} 升級! 依家你係 等級{level}')
+            db.execute('UPDATE settings SET value=? WHERE guild=1', (json.dumps(saved),))
+        self.cog.cfg = self.cog.ledger.settings(1)
+        self.member.display_name = 'Kamijou Touma'
+        self.total(threshold(3))
+        await self.cog.apply_rewards(self.member, (threshold(2), threshold(3)))
+        sent = channel.send.call_args.kwargs
+        self.assertEqual(sent['content'], '恭喜 Kamijou Touma 升到 Lv.3！')
+        self.assertEqual(sent['allowed_mentions'].to_dict(), {'parse': []})
+
+    async def test_unmapped_milestone_keeps_card_without_rank_note(self):
+        channel = self.announcement_channel()
+        self.total(threshold(10))
+        await self.cog.apply_rewards(self.member, (threshold(9), threshold(10)))
+        self.assertNotIn(levels.LEVEL_NOTICE_NOTE, channel.send.call_args.kwargs['embed'].footer.text)
 
     async def test_ordinary_notice_caps_final_text_after_name_expansion(self):
         channel=self.announcement_channel()
@@ -277,6 +299,7 @@ class LevelAuditTests(unittest.IsolatedAsyncioTestCase):
         await self.cog.apply_rewards(self.member,(threshold(15),threshold(16)))
         text=channel.send.call_args.kwargs['content']
         self.assertLessEqual(len(text),1900)
+        self.assertNotIn(levels.LEVEL_NOTICE_NOTE,text)
         self.assertNotIn('<@10>',text)
 
     async def test_ordinary_notice_does_not_require_embed_links(self):
@@ -342,13 +365,14 @@ class LevelAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.cfg['mode'], 'preview')
         self.assertIn('未通過驗收', inter.followup.send.call_args.args[0])
 
-    def test_curve_matches_independent_official_table_examples(self):
+    def test_historical_curve_and_unchanged_level_two_plus_match_official_table(self):
         # Values transcribed from current Amari XP Info during the audit.
         examples = {0: 0, 1: 35, 2: 55, 3: 115, 5: 355,
                     15: 3955, 50: 48055, 75: 109555, 100: 196055}
         for level, xp in examples.items():
             with self.subTest(level=level):
-                self.assertEqual(threshold(level), xp)
+                self.assertEqual(threshold(level), 1 if level==1 else xp)
+                self.assertEqual(legacy_threshold(level), xp)
 
     def test_moderation_roles_cannot_be_automatic_level_rewards(self):
         me = types.SimpleNamespace(top_role=Role(999, 100))

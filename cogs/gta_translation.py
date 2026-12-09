@@ -21,6 +21,7 @@ from core.gta_translation import (
 from core import apex_updates, reviewed_games
 from core.automatic_receipts import AutomaticReceipts
 from core.automatic_updates import DESTINATIONS
+from core import fc_news
 from features import automatic_updates
 from core.fc27_publication import VERSION, mentioned_versions
 from core.storage_paths import DATA_DIR
@@ -64,7 +65,7 @@ async def translate(session: aiohttp.ClientSession, url: str, token: str, text: 
     return translated
 
 
-async def reply_with_translation(channel, job: Job) -> None:
+async def reply_with_translation(channel, job: Job):
     heading = "**繁體中文｜自動翻譯** · [Google Translate](https://translate.google.com/)"
     content = f"{heading}\n{job.text}"
     reference = discord.MessageReference(message_id=job.message_id, channel_id=job.channel_id,
@@ -72,11 +73,11 @@ async def reply_with_translation(channel, job: Job) -> None:
     options = dict(reference=reference, mention_author=False, allowed_mentions=discord.AllowedMentions.none(), silent=True,
                    suppress_embeds=True, nonce=job.message_id)
     if len(content.encode("utf-16-le")) <= 4000:
-        await channel.send(content, **options)
+        return await channel.send(content, **options)
     else:
         with io.BytesIO(job.text.encode("utf-8")) as data:
             game = OFFICIAL_UPDATE_CHANNELS[job.channel_id]
-            await channel.send(heading, file=discord.File(data, filename=f"{game}-繁中翻譯.txt"), **options)
+            return await channel.send(heading, file=discord.File(data, filename=f"{game}-繁中翻譯.txt"), **options)
 
 
 class GTATranslation(commands.Cog):
@@ -169,7 +170,7 @@ class GTATranslation(commands.Cog):
 
     @tasks.loop(hours=1)
     async def poll_publishers(self):
-        for name in DESTINATIONS:
+        for name in (*DESTINATIONS, fc_news.RSS):
             try:
                 items = await automatic_updates.fetch(self.session, name, self.automatic)
                 now = time.time()

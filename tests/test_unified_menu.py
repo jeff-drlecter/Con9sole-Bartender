@@ -42,7 +42,7 @@ class UnifiedMenuTests(unittest.IsolatedAsyncioTestCase):
         cog = MagicMock()
         view = QuickBarView(cog, include_admin=True)
         admin = next(b for b in view.children if b.item.id == 'admin_tool')
-        self.assertEqual(admin.row, 4)
+        self.assertEqual(admin.row, 3)
         self.assertFalse(any(b.item.admin_only for b in QuickBarView(cog).children))
         inter = interaction()
         cog.open_admin_tool_from_button = AsyncMock()
@@ -88,3 +88,71 @@ class UnifiedMenuTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(send.call_args.kwargs['view'], QuickBarView)
             self.assertTrue(send.call_args.kwargs['ephemeral'])
         view.stop()
+
+    async def test_entertainment_order_and_member_records_are_reachable(self):
+        menu = MagicMock()
+        entertainment = SectionMenuView(menu, 'entertainment')
+        self.assertEqual([(b.item.id, b.row) for b in entertainment.children], [
+            ('daily_bar', 0), ('club_games', 1), ('blackjack', 1), ('dice_duel', 1), ('drink', 2), ('drink_gift', 2),
+            ('cheers', 3), ('cheers_target', 3), ('confession', 4), ('quick_bar', 4),
+        ])
+        self.assertEqual({b.item.id for b in SectionMenuView(menu, 'records').children}, {
+            'community_rank', 'rankings', 'drink_collection', 'drink_stats', 'titles', 'quick_bar',
+        })
+        self.assertTrue({'invite', 'instagram', 'threads', 'help'} <= {
+            b.item.id for b in SectionMenuView(menu, 'social').children if hasattr(b, 'item')})
+
+    async def test_real_menu_entry_to_entertainment_member_rankings_and_back(self):
+        from types import SimpleNamespace as N
+        from features.language_preferences import ROLE_NAMES
+        import discord
+        for code in ('hk', 'tw', 'neutral', 'conflict'):
+            with self.subTest(code=code), patch('cogs.menu.init_stats_db'):
+                cog = Menu(MagicMock())
+                cog.record_usage = AsyncMock()
+                inter = interaction()
+                codes = ('hk', 'tw') if code == 'conflict' else () if code == 'neutral' else (code,)
+                inter.user.roles = [N(id=123, name=ROLE_NAMES[c], managed=False, permissions=discord.Permissions.none()) for c in codes]
+                with patch('features.menu_actions.record_usage', new=AsyncMock()), patch('features.menu_actions.add_member_hint', new=AsyncMock()):
+                    await cog.open_main_menu(inter)
+                    home = inter.response.send_message.call_args.kwargs['view']
+                    inter.response.is_done.return_value = False
+                    await next(b for b in home.children if b.item.id == 'entertainment').callback(inter)
+                    panel = inter.response.send_message.call_args.kwargs
+                    self.assertTrue(panel['ephemeral'])
+                    self.assertEqual(panel['embed'].title, '🎲 俱樂部娛樂')
+                    expected_copy = ('買大細／圍骰、21 點、鬥大點數、飲一杯、請人飲' if code == 'hk'
+                                     else '猜大小／圍骰、21 點、鬥大點數、喝一杯、請客喝一杯')
+                    self.assertIn(expected_copy, panel['embed'].description)
+                    games = panel['view']
+                    self.assertEqual(next(b.label for b in games.children if b.item.id == 'club_games'),
+                                     '買大細／圍骰' if code == 'hk' else '猜大小／圍骰')
+                    self.assertEqual(next(b.label for b in games.children if b.item.id == 'cheers_target'),
+                                     '幫人加油' if code == 'hk' else '幫別人加油')
+                    inter.response.is_done.return_value = False
+                    await next(b for b in games.children if b.item.id == 'quick_bar').callback(inter)
+                    self.assertIsInstance(inter.response.send_message.call_args.kwargs['view'], QuickBarView)
+                    inter.response.is_done.return_value = False
+                    await next(b for b in home.children if b.item.id == 'records').callback(inter)
+                    records = inter.response.send_message.call_args.kwargs['view']
+                    inter.response.is_done.return_value = False
+                    await next(b for b in records.children if b.item.id == 'rankings').callback(inter)
+                    self.assertEqual(inter.response.send_message.call_args.kwargs['view'].layer, 'rankings')
+                inter.user.add_roles.assert_not_called()
+                inter.user.remove_roles.assert_not_called()
+
+    async def test_restart_registers_removed_actions_and_latest_invite_route(self):
+        with patch('cogs.menu.init_stats_db'):
+            cog = Menu(MagicMock())
+        await cog.cog_load()
+        registered = {b.custom_id: b for call in cog.bot.add_view.call_args_list for b in call.args[0].children}
+        for custom_id in ('bartender:quick:club_games', 'bartender:home:invite',
+                          'bartender:social:cheers', 'bartender:social:cheers_target', 'bartender:social:confession',
+                          'bartender:entertainment:club_games'):
+            self.assertIn(custom_id, registered)
+        self.assertEqual(registered['bartender:home:invite'].item.cog, 'Invites')
+        inter = interaction()
+        dice = MagicMock(games_entry=AsyncMock())
+        inter.client.get_cog.return_value = dice
+        await registered['bartender:quick:club_games'].callback(inter)
+        dice.games_entry.assert_awaited_once_with(inter)

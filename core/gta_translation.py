@@ -113,7 +113,7 @@ def source_text(message) -> str:
     """Only visible text on the post. Do not retrieve linked articles or media."""
     parts = [message.content]
     for embed in message.embeds:
-        parts.extend((embed.title, embed.description))
+        parts.extend((embed.title, embed.description, getattr(embed, "url", None)))
         for field in embed.fields:
             parts.extend((field.name, field.value))
     distinct = {}
@@ -125,6 +125,20 @@ def source_text(message) -> str:
                 distinct[cleaned] = None
     text = "\n\n".join(distinct)
     return text if any(ch.isalnum() for ch in LOCAL_LINK.sub("", text)) else ""
+
+
+def english_prose(text: str) -> bool:
+    """Translate English prose, not links, media-only cards or Chinese with brand names."""
+    prose = LOCAL_LINK.sub("", text)
+    # Product names are labels, not evidence of an English sentence in Chinese.
+    if re.search(r"[\u3400-\u9fff]", prose):
+        brands = sorted((*OFFICIAL_UPDATE_CHANNELS.values(), "Monster Hunter Wilds", "NBA 2K27",
+                         "EA SPORTS FC 27", "FC27", "PC", "Steam", "PS5", "Xbox"), key=len, reverse=True)
+        prose = re.sub(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(name) for name in brands) + r")(?![A-Za-z0-9])", "", prose, flags=re.I)
+    words = re.findall(r"[A-Za-z]+", prose)
+    letters = sum(map(len, words))
+    chinese = len(re.findall(r"[\u3400-\u9fff]", prose))
+    return len(words) >= 2 and letters >= max(6, chinese * 2)
 
 
 @dataclass(frozen=True)
@@ -182,12 +196,15 @@ class TranslationQueue:
             db.execute("INSERT OR IGNORE INTO posts(message_id,source_id,stage,body,channel_id) "
                        "SELECT ?,?,'translate',?,? WHERE ?", (message_id, source_id, body, channel_id, bool(body)))
 
-    def claim(self, now: float) -> Job | None:
+    def claim(self, now: float, *, message_id: int | None = None) -> Job | None:
         # Single transaction across processes: check the budget and debit BEFORE HTTP.
         with connect_sqlite(self.path) as db:
             db.execute("BEGIN IMMEDIATE")
             channels = tuple(OFFICIAL_UPDATE_CHANNELS.keys() - self.paused_follow_channels)
             eligible = "channel_id IN (" + ",".join("?" for _ in channels) + ")"
+            if message_id is not None:
+                eligible += " AND message_id=?"
+                channels = (*channels, message_id)
             db.execute("UPDATE posts SET stage='failed',body='' WHERE stage IN ('translate','deliver') "
                        f"AND attempt>=? AND available<=? AND {eligible}", (MAX_ATTEMPTS, now, *channels))
             row = db.execute("SELECT message_id,stage,attempt,body,channel_id FROM posts "

@@ -3,15 +3,28 @@ import tempfile
 import unittest
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 from quick_bar_fakes import interaction
 
+import config
 import utils
-from cogs.tempvc import TempVC
+from cogs.tempvc import TempVC, user_can_change_vc_limit
 from core.action_guard import shared_async_lock
 from features import tempvc_storage
+
+
+class TempVCLevelRolesTests(unittest.TestCase):
+    def test_new_star_roles_keep_level_15_room_access(self):
+        member = SimpleNamespace(guild_permissions=discord.Permissions.none(), roles=[])
+        for role_id in config.MEMBER_STAR_ADDITIONS.values():
+            with self.subTest(role_id=role_id):
+                member.roles = [SimpleNamespace(id=role_id)]
+                self.assertTrue(user_can_change_vc_limit(member))
+        member.roles = [SimpleNamespace(id=config.VERIFIED_ROLE_ID)]
+        self.assertFalse(user_can_change_vc_limit(member))
 
 
 class TempVCFlowTests(unittest.IsolatedAsyncioTestCase):

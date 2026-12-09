@@ -7,20 +7,29 @@ import uuid
 from pathlib import Path
 
 from core.sqlite_storage import connect_sqlite
-from features.community_levels import REWARD_NAMES,level_for,threshold
+from features.community_levels import REWARD_NAMES,LEGACY_REWARD_NAMES,LEGACY_REWARD_LEVELS,legacy_level_for,level_for,threshold
 from features.level_migration import create_backup,digest,integer,strict_json
 
 
-def role_mapping(roles):
+def role_mapping(roles, *, levels=None):
     result={}
     for role in roles:
         match=re.fullmatch(r'Lv\s*(\d+)\s*(.+)',role['name'],re.I)
-        if not match:continue
-        level=int(match[1])
-        if level not in REWARD_NAMES or match[2]!=REWARD_NAMES[level]:continue
+        if match:
+            level=int(match[1]); name=match[2]
+        else:
+            star=re.fullmatch(r'★([1-8])｜俱樂部會員',role['name'])
+            if not star:continue
+            level=int(star[1])*50; name=role['name']
+        if level not in REWARD_NAMES or (levels is not None and level not in levels):continue
+        names={LEGACY_REWARD_NAMES.get(level)} | ({'註冊會員'} if level==5 else set())
+        if not match or level in (1,5,10,15,30,75):names.add(REWARD_NAMES[level])
+        if name not in names:continue
         if level in result:raise ValueError('Duplicate level-role names; map actual role IDs before migration')
         result[level]=integer(role['id'],positive=True)
-    if set(result)!=set(REWARD_NAMES):raise ValueError('The full ten level-role IDs must be verified before migration')
+    required=set(levels) if levels is not None else LEGACY_REWARD_LEVELS
+    if not required<=set(result) or len(set(result.values()))!=len(result):
+        raise ValueError('The complete level-role IDs must be verified before migration')
     return result
 
 
@@ -43,7 +52,7 @@ def stage_public(ledger,guild,raw,now,*,expected_count=120):
     for row in rows:
         if type(row) is not list or len(row)!=4:raise ValueError('Expected rank/name/XP/level')
         rank,name,xp,level=row;rank=integer(rank,positive=True);xp=integer(xp);level=integer(level)
-        if not isinstance(name,str) or not name.strip() or len(name)>200 or level_for(xp)!=level or level>10000:
+        if not isinstance(name,str) or not name.strip() or len(name)>200 or legacy_level_for(xp)!=level or level>10000:
             raise ValueError('Invalid public-board name/XP/level')
         clean.append([rank,name,xp,level])
     encoded=json.dumps(dict(rows=clean,observed_at=observed,expected_count=expected_count),ensure_ascii=False,separators=(',',':'))
