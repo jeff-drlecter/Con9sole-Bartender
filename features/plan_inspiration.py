@@ -73,6 +73,11 @@ class Ideas(SafeView):
         if not channel or (destination is not None and self.target != destination):
             self.remove_item(self.draft)
         self.more.label = words(i, '換一款', '換隻遊戲')
+        self.choose.placeholder = words(i, '直接選擇遊戲', '直接揀遊戲')
+        self.choose.options = [
+            discord.SelectOption(label=GAMES[app][0], value=str(app), default=app == self.app)
+            for app in self.order
+        ]
         self.add_item(discord.ui.Button(label='Steam', url=f'https://store.steampowered.com/app/{self.app}/'))
 
     def card(self, i):
@@ -97,8 +102,21 @@ class Ideas(SafeView):
 
     @discord.ui.button(label='換一款', style=discord.ButtonStyle.primary)
     async def more(self, i, button):
+        await self.show_game(i, (self.index + 1) % len(self.order))
+
+    @discord.ui.select(row=1)
+    async def choose(self, i, select):
+        if not await self.interaction_check(i):
+            return
+        values = select.values
+        if len(values) != 1 or values[0] not in {str(app) for app in self.order}:
+            await i.response.send_message(words(i, '請重新選擇遊戲。', '請重新揀遊戲。'), ephemeral=True)
+            return
+        await self.show_game(i, self.order.index(int(values[0])))
+
+    async def show_game(self, i, index):
         # Bind each button to the game actually shown, even during rapid clicks.
-        page = Ideas(self.cog, i, self.ranks, (self.index + 1) % len(self.order), self.target)
+        page = Ideas(self.cog, i, self.ranks, index, self.target)
         await i.response.edit_message(embed=page.card(i), view=page, allowed_mentions=discord.AllowedMentions.none())
 
     @discord.ui.button(label='公海約局草稿', style=discord.ButtonStyle.success)

@@ -79,6 +79,46 @@ class Inspiration(unittest.IsolatedAsyncioTestCase):
         await deck.back.callback(self.i)
         self.cog.menu_entry.assert_awaited_once()
 
+    async def test_direct_choice_preserves_rank_order_and_binds_draft_to_visible_game(self):
+        i = self.i
+        original = Ideas(self.cog, i, {570: (2, '08/12')})
+        rows = original.to_components()
+        self.assertEqual([len(row['components']) for row in rows], [4, 1])
+        self.assertEqual([o.value for o in original.choose.options], [str(app) for app in original.order])
+        self.assertEqual([o.value for o in original.choose.options if o.default], ['570'])
+        with patch.object(discord.ui.Select, 'values', new=['230410']):
+            await original.choose.callback(i)
+        result = i.response.edit_message.await_args.kwargs
+        deck = result['view']
+        self.assertEqual(result['embed'].title, 'Warframe')
+        self.assertEqual([o.value for o in deck.choose.options if o.default], ['230410'])
+        self.assertIn('/230410/header.jpg', result['embed'].image.url)
+        self.assertEqual(result['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertEqual(original.app, 570)
+        self.rss.preferences.get_chart.assert_not_called()
+        i.response.send_modal.assert_not_awaited()
+        await deck.draft.callback(i)
+        self.assertEqual(i.response.send_modal.await_args.args[0].game.default, 'Warframe')
+        self.channel.send.assert_not_called()
+
+    async def test_direct_choice_rejects_bad_values_and_revoked_access(self):
+        i = self.i
+        deck = Ideas(self.cog, i, {})
+        for values in ([], ['123'], ['570', '730'], ['@everyone']):
+            with patch.object(discord.ui.Select, 'values', new=values):
+                await deck.choose.callback(i)
+                self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+        with patch.object(discord.ui.Select, 'values', new=['570']):
+            i.user.id = 99
+            await deck.choose.callback(i)
+            i.user.id = 42
+            self.channel.permissions_for.return_value = discord.Permissions.none()
+            await deck.choose.callback(i)
+        self.assertEqual(i.response.send_message.await_count, 6)
+        i.response.edit_message.assert_not_awaited()
+        i.response.send_modal.assert_not_awaited()
+        self.channel.send.assert_not_called()
+
     async def test_permissions_and_target_drift(self):
         deck = Ideas(self.cog, self.i, {})
         self.i.user.id = 4
