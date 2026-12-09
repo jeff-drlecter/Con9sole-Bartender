@@ -124,7 +124,7 @@ class VoiceShareTests(unittest.IsolatedAsyncioTestCase):
         await self.sweep()
         self.voice.create_invite.assert_awaited_once(); self.destination.send.assert_awaited_once()
 
-    async def test_end_grace_revoke_retry_reload_and_public_entry_removed(self):
+    async def test_end_grace_revoke_retry_reload_keeps_only_personal_menu(self):
         session = await self.ready()
         self.voice.members = []
         await self.sweep(); self.now += 29; await self.sweep()
@@ -133,7 +133,7 @@ class VoiceShareTests(unittest.IsolatedAsyncioTestCase):
         self.now += 1; await self.sweep()
         self.assertIn('10',self.cog.state['sessions'])
         self.assertNotIn('discord.gg',self.message.content)
-        self.assertIsNone(self.message.edit.call_args.kwargs['view'])
+        self.assertEqual([b.custom_id for b in self.message.edit.call_args.kwargs['view'].children], ['entry:menu:v2'])
         self.revoked.delete.assert_awaited_once()
         self.cog.state = json.loads(Path(self.cog.path).read_text())
         await self.sweep(); self.revoked.delete.assert_awaited_once()

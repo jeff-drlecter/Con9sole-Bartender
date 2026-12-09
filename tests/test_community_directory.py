@@ -403,7 +403,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         created = await self.submit(form, **fields)
         card = await self.click(created.followup.send.call_args.kwargs['view'], '查看公會卡')
         view = card.followup.send.call_args.kwargs['view']
-        self.assertEqual([item.label for item in view.children], ['返回目錄', '編輯公會／交接 PIC'])
+        self.assertEqual([item.label for item in view.children], ['開主選單', '返回目錄', '編輯公會／交接 PIC'])
         launch = await self.click(view, '編輯公會／交接 PIC')
         edit = launch.response.send_modal.call_args.args[0]
         self.assertEqual(len(edit.to_dict()['components']), 5)

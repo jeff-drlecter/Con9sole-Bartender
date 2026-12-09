@@ -85,11 +85,13 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
             cog = N(book=book, lock=asyncio.Lock())
             i = interaction(channel(2, 'fc-吹水組隊', writable=False))
             i.message = N(id=9)
+            i.guild = N(id=config.GUILD_ID, get_member=lambda _: None)
             view = PlanView(cog, book.get(p['id']))
-            self.assertEqual([b.disabled for b in view.children], [True, True, False, True, False])
+            self.assertEqual([b.disabled for b in view.children], [True, True, False, True, False, False])
             with patch('cogs.squad_plans.is_verified_member', return_value=True):
                 await view.handle(i, 'manage')
-            self.assertNotIn('view', i.response.send_message.await_args.kwargs)
+            roster_view = i.response.send_message.await_args.kwargs['view']
+            self.assertEqual([b.custom_id for b in roster_view.children], ['entry:menu:v2'])
             self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
             self.assertEqual(book.get(p['id'])['status'], 'expired')
             i.response.send_message.reset_mock()
@@ -121,7 +123,7 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(view.is_persistent())
         self.assertEqual([b.label for b in view.children], ['', '', '開啟主選單', '聯絡 Helper'])
         self.assertIn(f'<#{config.RULES_CHANNEL_ID}>', ENTRY_COPY)
-        bot = N(add_view=MagicMock())
+        bot = N(add_view=MagicMock(), tree=MagicMock())
         await MemberEntry(bot).cog_load()
         registered = [call.args[0] for call in bot.add_view.call_args_list]
         self.assertTrue(all(v.is_persistent() for v in registered))

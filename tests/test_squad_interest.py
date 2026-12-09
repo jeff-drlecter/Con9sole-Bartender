@@ -91,7 +91,7 @@ class InterestTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('embeds', call.kwargs)
         self.assertNotIn('\n', call.args[0])
         self.assertIn('[查看召人卡]', call.args[0])
-        self.assertNotIn('view', call.kwargs)
+        self.assertEqual([b.custom_id for b in call.kwargs['view'].children], ['entry:menu:v2'])
         self.assertNotIn(10, storage.members(self.topic['id']))
         await cog.notify_interested(channel,session)
         self.assertEqual(destination.send.await_count,1)
@@ -267,7 +267,7 @@ class InterestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(storage.preferences(self.topic['id']), {})
         view.stop()
 
-    async def test_startup_refresh_adds_menu_only_to_tracked_ended_footprints(self):
+    async def test_startup_refresh_adds_menu_to_all_tracked_public_cards_without_sending(self):
         from cogs.squad_cards import CardView, SessionNoticeView
 
         i, footprint = self.roster_interaction()
@@ -297,7 +297,7 @@ class InterestTests(unittest.IsolatedAsyncioTestCase):
         for mid, view_type in ((600, CardView), (601, SessionNoticeView)):
             view = messages[mid].edit.call_args.kwargs['view']
             self.assertIsInstance(view, view_type)
-            self.assertFalse(any(b.label == '開主選單' for b in view.children))
+            self.assertEqual([b.custom_id for b in view.children].count('entry:menu:v2'), 1)
         self.assertEqual(set(call.args[0] for call in channel.fetch_message.await_args_list), set(messages))
         self.assertEqual(footprint.edit.call_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
         channel.send.assert_not_awaited()
@@ -335,7 +335,7 @@ class InterestTests(unittest.IsolatedAsyncioTestCase):
         session={'id':'ended','destination':30,'message':99,'participants':{'10':'Jeff','11':'Player B'},'started':1000,'ended':2000,'game':'NBA 2K27','mode':'REC'}
         await cog.render(None,session,ended=True)
         view=bot.get_channel.return_value.send.call_args.kwargs['view']
-        self.assertIsNone(message.edit.call_args.kwargs['view'])
+        self.assertEqual([b.custom_id for b in message.edit.call_args.kwargs['view'].children], ['entry:menu:v2'])
         self.assertIn('/100)',message.edit.call_args.kwargs['content'])
         self.assertIsInstance(view,FootprintView)
         self.assertTrue(view.is_persistent())

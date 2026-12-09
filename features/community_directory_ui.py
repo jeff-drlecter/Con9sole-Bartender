@@ -5,6 +5,7 @@ from functools import partial
 
 import discord
 
+from core.card_navigation import MainMenuButton
 from core.permissions import is_admin_or_helper, is_server_admin
 from features.community_directory import DirectoryError, STATUSES
 
@@ -74,6 +75,7 @@ class DirectoryView(discord.ui.View):
 
     def card_controls(self, card, member):
         key = card['key']
+        self.add_item(MainMenuButton())
         self.button('返回目錄', partial(self.navigate, render=self.cog.render_directory, archived=card['archived']))
         if is_admin_or_helper(member):
             self.button('編輯公會／交接 PIC', partial(self.cog.open_form, card=card),

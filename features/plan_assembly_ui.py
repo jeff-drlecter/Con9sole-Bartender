@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import discord
 
+from core.card_navigation import MainMenuButton
 from core.ui import SafeView
 from features.plan_services import AccessError, source
 from features.squad_plans import ACTIVE, confirmed, deadline
@@ -127,3 +128,4 @@ class AssemblyView(SafeView):
             self.add_item(voice_link(plan, row=0))
         else:
             add_assembly_buttons(self, cog, plan, surface='notice')
+        self.add_item(MainMenuButton(row=1))

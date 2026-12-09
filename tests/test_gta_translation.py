@@ -360,6 +360,32 @@ class PilotTest(unittest.IsolatedAsyncioTestCase):
                 self.store.advance(resumed, "failed")
                 self.channel.send.assert_not_awaited()
 
+    async def test_fc_terms_survive_reordering_and_count_towards_the_shared_budget(self):
+        from core.gta_translation import FC_CHANNEL_ID, translation_input
+        raw = "Season 3: Premier League Barclaysmen\nThe Grounds and Party Finder <https://ea.com/Photofit>"
+        source, restore = translation_input(raw, FC_CHANNEL_ID)
+        self.assertEqual(source, "GTALINK1Z: GTALINK2Z\nGTALINK3Z and GTALINK4Z GTALINK0Z")
+        self.assertEqual(restore["GTALINK0Z"], "<https://ea.com/Photofit>")
+        self.response.json.return_value = {"translation": "GTALINK2Z（GTALINK1Z）\nGTALINK3Z 和 GTALINK4Z GTALINK0Z"}
+        result = await pilot.translate(self.http, TEST_URL, TEST_TOKEN, raw, channel_id=FC_CHANNEL_ID)
+        self.assertEqual(result, "Premier League Barclaysmen（第 3 季）\nThe Grounds 和 Party Finder <https://ea.com/Photofit>")
+        self.assertEqual(self.http.post.call_args.kwargs["json"]["text"], source)
+        self.store.add(123, 456, raw, channel_id=FC_CHANNEL_ID)
+        self.store.claim(NOW)
+        with connect_sqlite(self.store.path) as db:
+            self.assertEqual(db.execute("SELECT characters FROM usage").fetchone(), (len(source),))
+        self.response.json.return_value = {"translation": "第三位"}
+        with self.assertRaisesRegex(ValueError, "protected translation marker"):
+            await pilot.translate(self.http, TEST_URL, TEST_TOKEN, raw, channel_id=FC_CHANNEL_ID)
+
+    def test_fc_terms_are_channel_scoped_and_keep_literal_marker_text(self):
+        from core.gta_translation import FC_CHANNEL_ID, translation_input
+        text = "GTALINK0Z Season 3. Season 3.5 Season 300 The Groundskeeper PlayStyle+"
+        self.assertEqual(translation_input(text, GTA_CHANNEL_ID), (text, {}))
+        protected, restore = translation_input(text, FC_CHANNEL_ID)
+        self.assertEqual(protected, "GTALINK0Z GTALINKX0Z. Season 3.5 Season 300 The Groundskeeper GTALINKX1Z")
+        self.assertEqual(restore, {"GTALINKX0Z": "第 3 季", "GTALINKX1Z": "PlayStyle+"})
+
     async def test_generic_vehicle_reward_does_not_acquire_a_racing_class(self):
         source = "Win a vehicle and 2 prizes. Visit a vehicle warehouse or buy a race car."
         self.response.json.return_value = {"translation": "贏得GTA0V和2份獎品。可前往載具倉庫或購買賽車。"}

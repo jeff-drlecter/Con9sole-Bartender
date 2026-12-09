@@ -1,0 +1,287 @@
+"""Private browse shortcuts through the existing menu and fresh query entry points."""
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as N
+from unittest.mock import AsyncMock, patch
+
+import config
+import discord
+from cogs.squad_plans import PlanMenu
+from features.plan_browse_ui import browse
+from features.plan_services import AccessError
+from features.squad_plans import PlanBook
+
+
+class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.now = 10000
+        self.book = PlanBook(Path(tmp.name) / 'plans.json', clock=lambda: self.now)
+        self.cog = N(book=self.book, bot=N(get_cog=lambda _: None), choose_destination=AsyncMock())
+        self.guild = N(id=config.GUILD_ID)
+        self.source_patch = patch('features.plan_services.source', new=AsyncMock())
+        self.source = self.source_patch.start()
+        self.addCleanup(self.source_patch.stop)
+        self.user = N(id=2, roles=[])
+
+    def interaction(self, *, owner=2, guild=None):
+        return N(user=self.user if owner == 2 else N(id=owner, roles=[]), guild=self.guild,
+                 guild_id=self.guild.id if guild is None else guild, channel_id=30,
+                 response=N(is_done=lambda: False, defer=AsyncMock(), send_message=AsyncMock(),
+                            send_modal=AsyncMock()), edit_original_response=AsyncMock())
+
+    def plan(self, *, game='FC', capacity=3, status='open', mode='PC', start=10100):
+        p = self.book.create(guild=self.guild.id, channel=30, owner=100+len(self.book.all()),
+                             game=game, mode=mode, start=start, party=1, capacity=capacity)
+        self.book.publish(p['id'], 900+len(self.book.all()))
+        self.book.state['plans'][p['id']]['status'] = status
+        return p['id']
+
+    async def show(self, **kwargs):
+        i = self.interaction()
+        await browse(self.cog, i, **kwargs)
+        return i.edit_original_response.await_args.kwargs
+
+    @staticmethod
+    def button(result, label):
+        return next(b for b in result['view'].children if b.label == label)
+
+    async def test_existing_menu_then_one_click_space_checks_latest_cards(self):
+        available = self.plan(game='有位')
+        self.plan(game='不限', capacity=None)
+        full = self.plan(game='滿額', capacity=2)
+        self.book.act(full, 3, 'join')
+        self.plan(game='進行中房間', status='live')
+        self.plan(game='結束', status='ended')
+        self.plan(game='待開局', status='due')
+        self.plan(game='集合中', status='gathering')
+        i = self.interaction()
+        await PlanMenu(self.cog, 2).discover.callback(i)
+        result = i.edit_original_response.await_args.kwargs
+        self.source.reset_mock()
+        j = self.interaction()
+        await self.button(result, '尚有空位').callback(j)
+        result = j.edit_original_response.await_args.kwargs
+        names = '\n'.join(f.name for f in result['embed'].fields)
+        for title in ('有位', '不限', '待開局', '集合中'):
+            self.assertIn(title, names)
+        for title in ('滿額', '進行中房間', '結束'):
+            self.assertNotIn(title, names)
+        self.assertEqual(self.source.await_count, 6)
+        self.assertTrue(result['view'].space)
+        self.assertIn('招募人數不限', '\n'.join(f.value for f in result['embed'].fields))
+        # A new signup after the last screen is reflected by the very next refresh.
+        self.book.act(available, 3, 'join')
+        self.book.act(available, 4, 'join')
+        j = self.interaction()
+        await self.button(result, '刷新').callback(j)
+        self.assertNotIn('有位', '\n'.join(f.name for f in j.edit_original_response.await_args.kwargs['embed'].fields))
+        self.assertEqual(self.book.get(available)['members'], [3, 4])
+
+    async def test_full_ended_and_unknown_legacy_never_offer_signup(self):
+        full = self.plan(game='滿額', capacity=2)
+        self.book.act(full, 2, 'join')
+        ended = self.plan(game='結束', status='ended')
+        self.book.state['plans'][ended]['owner'] = 2
+        self.cog.bot.user = N(id=9)
+        self.cog.bot.get_cog = lambda _: N(states={55: N(guild_id=self.guild.id, leader_id=2,
+            join_now=[], join_later=[], channel_id=30, message_id=55, mode='舊卡', cancelled=False)},
+            is_state_expired=lambda _: False)
+        with patch('features.plan_services.fresh_source', new=AsyncMock(return_value=(N(), N(fetch_message=AsyncMock(return_value=N(author=N(id=9))))))):
+            result = await self.show(mine=True)
+            details = '\n'.join(f.value for f in result['embed'].fields)
+            self.assertIn('報名已滿額', details)
+            self.assertNotIn('前往原卡報名', details)
+            self.assertNotIn('尚欠', details)
+            self.assertNotIn('不限', details)
+            self.assertEqual(details.count('查看原卡'), 3)
+            self.assertFalse((await self.show(mine=True, space=True))['embed'].fields)
+
+    async def test_deadline_and_revoked_access_are_rechecked(self):
+        key = self.plan()
+        self.book.state['plans'][key]['owner'] = 2
+        result = await self.show(mine=True, space=True)
+        self.now = 10100 + 2*3600 + 1
+        j = self.interaction()
+        await self.button(result, '刷新').callback(j)
+        self.assertFalse(j.edit_original_response.await_args.kwargs['embed'].fields)
+        details = '\n'.join(f.value for f in (await self.show(mine=True))['embed'].fields)
+        self.assertNotIn('前往原卡報名', details)
+        self.assertIn('報名狀態待核對', details)
+        self.now = 10000
+        self.source.side_effect = AccessError('denied')
+        result = await self.show(space=True)
+        self.assertFalse(result['embed'].fields)
+
+    async def test_filter_pagination_clear_and_empty_creation(self):
+        for n in range(12):
+            self.plan(game=f'FC {n}')
+        self.plan(game='Apex')
+        result = await self.show(space=True, game='FC')
+        i = self.interaction()
+        await self.button(result, '下一頁').callback(i)
+        second = i.edit_original_response.await_args.kwargs
+        self.assertEqual(len(second['embed'].fields), 2)
+        self.assertEqual((second['view'].game, second['view'].space, second['view'].page), ('FC', True, 1))
+        i = self.interaction()
+        await self.button(second, '清除篩選').callback(i)
+        reset = i.edit_original_response.await_args.kwargs
+        self.assertEqual((reset['view'].game, reset['view'].space, reset['view'].page), ('', False, 0))
+        result = await self.show(game='不存在', space=True)
+        self.assertIn('清除篩選或發起約局', result['embed'].description)
+        i = self.interaction()
+        await self.button(result, '發起約局').callback(i)
+        self.cog.choose_destination.assert_awaited_once_with(i)
+        self.assertEqual(len(self.book.all()), 13)  # Selection opens, no plan is published.
+
+    async def test_random_pick_requeries_current_game_and_has_no_signup_side_effect(self):
+        first = self.plan(game='FC one')
+        self.plan(game='FC two')
+        self.plan(game='Apex')
+        self.plan(game='FC live', status='live')
+        result = await self.show(game='FC')
+        before = self.book.all()
+        self.source.reset_mock()
+        i = self.interaction()
+        with patch('random.choice', side_effect=lambda choices: choices[0]) as pick:
+            await self.button(result, '🎲 隨機挑一局').callback(i)
+        candidates = pick.call_args.args[0]
+        self.assertEqual({r['game'] for r in candidates}, {'FC one', 'FC two'})
+        self.assertEqual(self.source.await_count, 3)
+        chosen = i.edit_original_response.await_args.kwargs
+        self.assertIn('https://discord.com/channels/', chosen['embed'].description)
+        self.assertIn('<t:10100:f>', chosen['embed'].description)
+        self.assertIn('PC', chosen['embed'].description)
+        self.assertIn('尚有 2 個名額', chosen['embed'].description)
+        self.assertIn('未代你報名', chosen['embed'].footer.text)
+        self.assertFalse(chosen['allowed_mentions'].everyone)
+        self.assertEqual(self.book.all(), before)
+        # Full cards reduce the suitable count; only show the shortcut for two or more.
+        self.book.act(first, 3, 'join')
+        self.book.act(first, 4, 'join')
+        self.assertNotIn('🎲 隨機挑一局', [b.label for b in (await self.show(game='FC'))['view'].children])
+
+    async def test_random_pick_excludes_owner_and_confirmed_members(self):
+        self.plan(game='可加入一')
+        self.plan(game='可加入二')
+        own = self.plan(game='自己發起')
+        self.book.state['plans'][own]['owner'] = 2
+        joined = self.plan(game='已報名', capacity=5)
+        self.book.act(joined, 2, 'join')
+        result = await self.show()
+        i = self.interaction()
+        with patch('random.choice', side_effect=lambda choices: choices[0]) as pick:
+            await self.button(result, '🎲 隨機挑一局').callback(i)
+        self.assertEqual({r['game'] for r in pick.call_args.args[0]}, {'可加入一', '可加入二'})
+
+    async def test_rows_changed_during_query_are_not_claimed_as_available(self):
+        first = self.plan(game='已變動')
+        second = self.plan(game='仍可加入')
+        async def authorize(cog, guild, actor, plan):
+            if plan['id'] == second:
+                self.book.act(first, 3, 'join')
+                self.book.act(first, 4, 'join')
+        self.source.side_effect = authorize
+        result = await self.show(space=True)
+        self.assertEqual(len(result['embed'].fields), 1)
+        self.assertIn('仍可加入', result['embed'].fields[0].name)
+
+    async def test_random_pick_rejects_wrong_actor_guild_revocation_and_failure(self):
+        self.plan(game='FC one')
+        self.plan(game='FC two')
+        result = await self.show()
+        button = self.button(result, '🎲 隨機挑一局')
+        self.source.reset_mock()
+        for actor in (self.interaction(owner=99), self.interaction(guild=self.guild.id+1)):
+            await button.callback(actor)
+            actor.response.defer.assert_not_awaited()
+        self.source.assert_not_awaited()
+        for reason, expected in [('denied', '目前沒有可核對'), ('temporary_failure', '暫時無法核對')]:
+            self.source.side_effect = AccessError(reason)
+            i = self.interaction()
+            with patch('random.choice') as pick:
+                await button.callback(i)
+                pick.assert_not_called()
+            reply = i.edit_original_response.await_args.kwargs
+            self.assertIsNone(reply['embed'])
+            self.assertIn(expected, reply['content'])
+            self.assertNotIn('https://', reply['content'])
+        self.cog.choose_destination.assert_not_awaited()
+
+    async def test_modal_keeps_space_and_all_shortcuts_check_owner_and_guild(self):
+        result = await self.show(space=True, game='FC')
+        i = self.interaction()
+        await self.button(result, '篩選遊戲').callback(i)
+        modal = i.response.send_modal.await_args.args[0]
+        modal.game._value = 'Apex'
+        with patch('features.plan_browse_ui.browse', new=AsyncMock()) as render:
+            await modal.on_submit(self.interaction())
+            self.assertEqual(render.await_args.kwargs, dict(mine=False, game='Apex', space=True))
+            for actor in (self.interaction(owner=99), self.interaction(guild=self.guild.id+1)):
+                for button in result['view'].children:
+                    await button.callback(actor)
+                await modal.on_submit(actor)
+                self.assertTrue(actor.response.send_message.await_count)
+                actor.response.send_modal.assert_not_awaited()
+            self.assertEqual(render.await_count, 1)
+        self.cog.choose_destination.assert_not_awaited()
+
+    async def test_legacy_fetch_outage_does_not_suggest_creating_a_duplicate(self):
+        old = N(guild_id=self.guild.id, leader_id=2, join_now=[], join_later=[],
+                channel_id=30, message_id=55)
+        self.cog.bot.get_cog = lambda _: N(states={55: old})
+        with patch('features.plan_services.fresh_source', new=AsyncMock()) as fetch:
+            fetch.side_effect = AccessError('temporary_failure')
+            for error in (None, TimeoutError(), discord.HTTPException(N(status=503, reason='down'), '')):
+                if error:
+                    fetch.side_effect = None
+                    fetch.return_value = (N(), N(fetch_message=AsyncMock(side_effect=error)))
+                result = await self.show(mine=True)
+                self.assertIn('暫時無法核對', result['embed'].description)
+                self.assertNotIn('發起約局', [b.label for b in result['view'].children])
+            for error in (discord.NotFound(N(status=404, reason='gone'), ''),
+                          discord.Forbidden(N(status=403, reason='hidden'), '')):
+                fetch.return_value = (N(), N(fetch_message=AsyncMock(side_effect=error)))
+                result = await self.show(mine=True)
+                self.assertIn('目前沒有可顯示', result['embed'].description)
+
+    async def test_query_failure_is_not_empty_success_and_does_not_offer_creation(self):
+        self.plan()
+        self.source.side_effect = AccessError('temporary_failure')
+        result = await self.show(space=True)
+        self.assertIn('這不代表沒有約局', result['embed'].description)
+        self.assertNotIn('發起約局', [b.label for b in result['view'].children])
+        self.assertIn('刷新', [b.label for b in result['view'].children])
+
+    async def test_live_rooms_never_claim_available_slots(self):
+        self.plan(status='live', capacity=None)
+        result = await self.show()
+        detail = result['embed'].fields[0].value
+        self.assertIn('房間空位未核對', detail)
+        self.assertNotIn('不限', detail)
+        self.assertNotIn('前往原卡報名', detail)
+        self.assertFalse((await self.show(space=True))['embed'].fields)
+
+    async def test_long_content_is_bounded_and_language_and_mentions_are_safe(self):
+        for _ in range(10):
+            self.plan(game='@everyone **' * 100, mode='@here **' * 300)
+        result = await self.show(game='@everyone')
+        self.assertEqual(len(result['embed'].fields), 10)
+        self.assertLessEqual(len(result['embed']), 6000)
+        for f in result['embed'].fields:
+            self.assertLessEqual(len(f.name), 120)
+            self.assertLessEqual(len(f.value), 440)
+            self.assertIn('[前往原卡報名](https://discord.com/channels/', f.value)
+            self.assertTrue(f.value.endswith(')'))
+            self.assertNotIn('@everyone', f.name)
+            self.assertNotIn('@here', f.value)
+        self.assertFalse(result['allowed_mentions'].everyone)
+        self.assertEqual(result['embed'].title, '看看現有約局')
+        self.user.roles = [N(name='語境偏好｜香港', managed=False, permissions=N(value=0))]
+        result = await self.show(game='空白')
+        self.assertEqual(result['embed'].title, '睇吓現有約局')
+        self.assertIn('暫時冇', result['embed'].description)
+        self.assertIn('揀遊戲篩選', [b.label for b in result['view'].children])
+        self.assertTrue(all(sum(b.row == row for b in result['view'].children) <= 3 for row in range(3)))

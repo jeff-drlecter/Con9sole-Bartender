@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 
 import discord
 
+from core.card_navigation import MainMenuView
 from features.squad_plans import confirmed
 
 _DEFAULT_MINIMUM = object()
@@ -391,7 +392,7 @@ class PlanDelivery:
                 try:
                     message = await channel.send(text, allowed_mentions=discord.AllowedMentions(
                         users=[discord.Object(id=p['owner'])], roles=False, everyone=False, replied_user=False),
-                        suppress_embeds=True)
+                        suppress_embeds=True, view=MainMenuView())
                 except (discord.HTTPException, OSError, asyncio.TimeoutError) as exc:
                     definite = isinstance(exc, discord.HTTPException) and 400 <= exc.status < 500 and exc.status != 429
                     set_state('failed' if definite else 'unknown'); continue

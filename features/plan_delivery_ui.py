@@ -45,6 +45,7 @@ class Draft(SafeView):
 
     def summary(self):
         preview = summary(self.owner, self.data, self.settings) + draft_line(self.cog, self.data)
+        preview += f'\n確認後發布至 <#{self.channel.id}>'
         if self.assembly_host is None:
             return preview
         enabled = '開啟' if self.assembly_host else '關閉'
