@@ -6,7 +6,7 @@ import unittest
 
 from core import fc_news as fc
 from core.automatic_receipts import AutomaticReceipts
-from core.automatic_updates import DESTINATIONS, fc_excerpt, ea_notices, steam_notices, identities
+from core.automatic_updates import DESTINATIONS, excerpt, ea_notices, steam_notices, identities
 from core.fc27_publication import NEWS
 from features.automatic_updates import fetch
 import test_automatic_updates as common
@@ -42,7 +42,7 @@ def http(body):
 class Feed(unittest.TestCase):
     def test_only_official_fc_editorial_updates(self):
         item, = ea_notices(rss())
-        self.assertIn("70", item.excerpt)
+        self.assertIn("Season begins.", item.excerpt)
         self.assertIn("fc27:hub:1234", item.keys)
         self.assertEqual(list(ea_notices(rss().replace(b"EA_Editor", b"member"))), [])
         self.assertEqual(list(ea_notices(rss().replace(b"/ba-p/", b"/td-p/"))), [])
@@ -54,11 +54,17 @@ class Feed(unittest.TestCase):
         self.assertFalse(steam_notices("Apex Legends", json.dumps(common.payload("Apex Legends", NOTES))))
 
     def test_keep_conditions_and_do_not_claim_season_for_promotions(self):
-        summary = fc_excerpt("[p]PC only. Only while offline.[/p][p]The level cap is now 70.[/p]")
+        summary = excerpt("[p]PC only. Only while offline.[/p][p]The level cap is now 70.[/p]")
         self.assertIn("PC only", summary)
         self.assertIn("Only while offline", summary)
         self.assertNotIn("fc27:season:3", identities(fc.GAME, "Season 3: Store Offer"))
-        self.assertIn("70", fc_excerpt("[p]Intro. Opening.[/p][h3]Progression & New Archetypes[/h3][p]Level cap 70.[/p]"))
+        self.assertNotIn("fc27:season:3", identities(fc.GAME, "FC 27 Season 3: Store Offer",
+                                                     NEWS + "fc-27-season-3-store-offer"))
+        self.assertNotIn("fc27:season:3", identities(fc.GAME, "", NEWS + "fc-27-season-3-store-offer"))
+        body = "[p]PC only. Only while offline.[/p][h2]The Grounds[/h2][p]Level cap 70.[/p]"
+        raw = common.payload(fc.GAME, SEASON)
+        raw["appnews"]["newsitems"][0]["contents"] = body
+        self.assertIn("PC only", steam_notices(fc.GAME, json.dumps(raw))[0].excerpt)
 
     def test_editorial_identities(self):
         for title, slug, expected in [(SEASON, "fc-27-season-3-winter", "fc27:season:3"),

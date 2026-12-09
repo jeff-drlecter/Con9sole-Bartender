@@ -12,10 +12,14 @@ BOARD = "https://forums.ea.com/t5/EA-SPORTS-FC-27-Game-Info-Hub/"
 MONTHS = "|".join(month_name[1:])
 
 
+def promotion(text):
+    return bool(re.search(r"\b(?:store|offers?|sale|discount|giveaway|rewards?|trailer|preview|teaser|reminder|ends?|recap|Q&A)\b", text, re.I))
+
+
 def topic(title):
     """Only launch announcements, not e.g. a mid-season store offer or Q&A."""
     text = re.sub(r"^(?:ea sports )?fc[™®]?\s*27\s*[|:–—-]?\s*", "", title.strip(), flags=re.I)
-    if re.search(r"\b(?:store|offers?|sale|discount|giveaway|rewards?|trailer|preview|teaser|reminder|ends?|recap|Q&A)\b", text, re.I):
+    if promotion(text):
         return ""
     if match := re.match(r"Season\s+(\d{1,2})\s*(?::|[–—-]|Update\b|$)", text, re.I):
         return "fc27:season:" + str(int(match[1]))
@@ -34,6 +38,8 @@ def eligible(title):
 
 
 def article(url):
+    if promotion(url.rsplit("/", 2)[-2] if url.startswith(HUB) else url.split("/ba-p/")[0].rsplit("/", 1)[-1]):
+        return ""
     if url.startswith(NEWS) and re.fullmatch(
             r"fc-?27-(?:season-\d{1,2}(?:-[a-z0-9-]+)?|[a-z0-9-]+-developer-notes)", url[len(NEWS):]):
         return url
@@ -49,7 +55,7 @@ def aliases(title, url):
     keys = set()
     if key := topic(title):
         keys.add(key)
-    if article(url):
+    if article(url) and not promotion(title):
         if url.startswith(NEWS):
             keys.add(url)
             if key := topic(url[len(NEWS):].replace("-", " ")):

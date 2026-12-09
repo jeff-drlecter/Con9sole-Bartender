@@ -185,22 +185,10 @@ def excerpt(text):
     return "\n".join(picked) if statements or len(picked) > 1 else ""
 
 
-def fc_excerpt(body):
-    # Start at a complete section, never pick isolated sentences out of context.
-    heading = re.search(r"(?:\[h[1-3]\]|<h[1-3]>)\s*(?:\[b\]|<strong>)?\s*"
-                        r"(?:The Grounds|Progression &(?:amp;)? New Archetypes)\s*(?:\[/b\]|</strong>)?"
-                        r"\s*(?:\[/h[1-3]\]|</h[1-3]>)", body, re.I)
-    if heading:
-        section = excerpt(body[heading.start():])
-        if re.search(r"level cap|masteries|party finder", section, re.I):
-            return section
-    return excerpt(body)
-
-
 def ea_notices(raw):
     for title, url, stamp, body in fc_news.entries(raw):
         keys = dated_keys(identities(fc_news.GAME, title, url), stamp)
-        yield Notice(DESTINATIONS[fc_news.GAME], keys, title, fc_excerpt(body), url, stamp)
+        yield Notice(DESTINATIONS[fc_news.GAME], keys, title, excerpt(body), url, stamp)
 
 
 def steam_notices(name, raw):
@@ -228,7 +216,7 @@ def steam_notices(name, raw):
         keys = set(dated_keys(identities(name, title, steam=True), int(row["date"])))
         keys.add(f"steam:feed:{app}:{gid}")
         result.append(Notice(DESTINATIONS[name], tuple(sorted(keys)),
-                             title, fc_excerpt(body) if name == fc_news.GAME and fc_news.eligible(title) else excerpt(body), url, int(row["date"])))
+                             title, excerpt(body), url, int(row["date"])))
     return result
 
 
