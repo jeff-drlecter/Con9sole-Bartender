@@ -216,6 +216,37 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('Example', view.embed().description)
             self.assertFalse(any('Example' in option.label for option in view.children[0].options))
 
+    async def test_same_game_reminders_show_local_date_and_state_before_selection(self):
+        self.api.rows = [dict(self.plan(), id='late', start=1798732800, status='open'),
+                         dict(self.plan(), id='early', start=1798729200, status='due', enabled=False)]
+        i = self.panel_click()
+        await show_center(self.cog, i, section='plans')
+        select = i.followup.send.await_args.kwargs['view'].children[0]
+        first, second = select.options
+        self.assertEqual(first.label, second.label)
+        self.assertIn('01/01 00:00', first.description)
+        self.assertIn('UTC+8', first.description)
+        self.assertIn('已開啟', first.description)
+        self.assertIn('31/12 23:00', second.description)
+        self.assertIn('未開啟', second.description)
+        self.assertLessEqual(len(first.description), 100)
+        with patch.object(type(select), 'values', new=property(lambda _: ['early'])):
+            await select.callback(i)
+        self.assertEqual(i.edit_original_response.await_args.kwargs['view'].selected['id'], 'early')
+        self.assertEqual(self.api.writes, [])
+
+    async def test_reminder_picker_keeps_unknown_time_and_status_safe(self):
+        self.api.rows = [dict(self.plan(), start=None, status='history'),
+                         dict(self.plan(), id='other', start=1e30, status='page')]
+        i = self.i()
+        await show_center(self.cog, i, section='plans')
+        panel = i.followup.send.await_args.kwargs['view']
+        history, other = panel.children[0].options
+        self.assertIn('歷史', history.description)
+        self.assertIn('狀態未能確認', other.description)
+        self.assertNotIn('<t:', panel.embed().description)
+        self.assertNotIn('1970', history.description)
+
     async def test_plan_detail_toggle_and_back_keep_page_and_reload_current_rows(self):
         self.api.rows = [dict(self.plan(), id=f'p{n}') for n in range(25)]
         i = self.panel_click()

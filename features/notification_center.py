@@ -1,15 +1,30 @@
 """Two independent consent categories; owner-bound, fresh, private UI."""
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import sqlite3
 import discord
 from core.private_source import Source, SourceUnavailable, fresh_access
 from core.ui import SafeView
-from features.notification_words import text, COPY
+from features.notification_words import text
 from features import plan_reminder_client as reminders
 from features.menu_stats import run_stats
 from features import squad_interest
 
 NONE=discord.AllowedMentions.none()
 PAGE_SIZE = 20
+LOCAL_TIME = ZoneInfo('Asia/Hong_Kong')
+PLAN_STATES = {'open', 'due', 'gathering', 'live', 'ended', 'cancelled', 'expired',
+               'history', 'unconfirmed', 'withdrawn'}
+
+
+def plan_start(row):
+    stamp = row.get('start')
+    if not stamp or stamp < 0:
+        return None
+    try:
+        return datetime.fromtimestamp(stamp, LOCAL_TIME)
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 async def game_rows(i, member, rows):
@@ -42,7 +57,7 @@ class CenterView(SafeView):
         elif section in ('plans','games'):
             if visible:
                 pick=discord.ui.Select(placeholder=text(member,'manage_plan' if section=='plans' else 'manage_game'),
-                    options=[discord.SelectOption(label=r['game' if section=='plans' else 'label'][:100],value=r['id']) for r in visible])
+                    options=[self.option(r) for r in visible])
                 async def choose(i):
                     if section=='plans': await self.open(i,'detail',page=self.page,key=pick.values[0])
                     else: await self.cancel_game(i,pick.values[0])
@@ -156,11 +171,25 @@ class CenterView(SafeView):
             status+=' · '+text(self.member,'pending')
         return f"• {label} · {status}"
 
-    def line(self,r):
-        game=discord.utils.escape_mentions(discord.utils.escape_markdown(r['game']))[:140]
-        state=r['status'] if r['status'] in COPY else 'unknown'
-        start=f" · <t:{int(r['start'])}:f>" if isinstance(r.get('start'),(int,float)) else ''
-        return f"• {game}{start} · {text(self.member,state)} · {text(self.member,'on' if r['enabled'] else 'off')}"
+    def plan_status(self, row):
+        state = row['status'] if row['status'] in PLAN_STATES else 'unknown'
+        consent = text(self.member, 'on' if row['enabled'] else 'off')
+        return f"{text(self.member, state)} · {consent}"
+
+    def option(self, row):
+        if self.section == 'games':
+            return discord.SelectOption(label=row['label'][:100], value=row['id'])
+        # Discord select descriptions are plain text, so include the timezone.
+        start = plan_start(row)
+        when = start.strftime('%d/%m %H:%M UTC+8 · ') if start else ''
+        return discord.SelectOption(label=row['game'][:100], value=row['id'],
+                                    description=when + self.plan_status(row))
+
+    def line(self, r):
+        game = discord.utils.escape_mentions(discord.utils.escape_markdown(r['game']))[:140]
+        start = plan_start(r)
+        when = ' · ' + discord.utils.format_dt(start, style='f') if start else ''
+        return f"• {game}{when} · {self.plan_status(r)}"
 
 
 async def show_center(cog,i,*,replace=False,section='home',page=0,key=None,source=None,note=None):
