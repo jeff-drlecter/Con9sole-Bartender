@@ -59,18 +59,28 @@ class PersonalReminders:
     version = 1
     def __init__(self,cog): self.cog=cog
 
-    async def read_for_member(self,guild,actor,key):
-        p=self.cog.book.get(key)
+    def _read_checked(self,guild,actor,checked):
+        """Build a current row without yielding, bound to the source just authorized."""
         try:
-            await source(self.cog,guild,actor,p)
-            p=self.cog.book.get(key)
-            if actor not in p['members']: raise AccessError('not_registered')
+            p=self.cog.book.get(checked['id'])
+            if not p or p['guild']!=guild.id:raise AccessError('not_found')
+            if (p['guild'],p['channel'],p.get('message')) != (checked['guild'],checked['channel'],checked.get('message')):
+                raise AccessError('source_mismatch')
+            if actor not in p['members']:raise AccessError('not_registered')
             active=p['status'] in {'open','due','gathering'} and self.cog.book.clock() <= deadline(p)
             enabled=actor in p.get('reminders',[])
-            return dict(status='ok',row=dict(id=key,game=p['game'],start=p['start'],
+            return dict(status='ok',row=dict(id=p['id'],game=p['game'],start=p['start'],
                 status='unconfirmed' if actor in p.get('unconfirmed',[]) else p['status'],
                 enabled=enabled,can_enable=active and actor in confirmed(p),can_disable=enabled,
                 version=str(p.get('revision',0)),url=f"https://discord.com/channels/{guild.id}/{p['channel']}/{p['message']}"))
+        except AccessError as e:return dict(status='denied' if e.reason in {'not_registered','not_found'} else 'unavailable',reason=e.reason)
+
+    async def read_for_member(self,guild,actor,key):
+        p=self.cog.book.get(key)
+        if not p:return dict(status='denied',reason='not_found')
+        try:
+            await source(self.cog,guild,actor,p)
+            return self._read_checked(guild,actor,p)
         except AccessError as e:return dict(status='denied' if e.reason in {'denied','wrong_guild','not_registered','not_found'} else 'unavailable',reason=e.reason)
         except (discord.HTTPException,OSError):return dict(status='unavailable',reason='temporary_failure')
 
@@ -80,10 +90,21 @@ class PersonalReminders:
             member=await guild.fetch_member(actor)
             if member.bot:return dict(complete=False,rows=[],reason='denied')
         except (discord.HTTPException,OSError):return dict(complete=False,rows=[],reason='unavailable')
-        rows=[]
+        checked=[]
         for p in self.cog.book.all():
             if p['guild']!=guild.id or actor not in p['members']:continue
-            result=await self.read_for_member(guild,actor,p['id'])
+            try:
+                await source(self.cog,guild,actor,p)
+            except AccessError as e:
+                if e.reason in {'denied','wrong_guild','not_registered','not_found'}:continue
+                return dict(complete=False,rows=[],reason=e.reason)
+            except (discord.HTTPException,OSError):return dict(complete=False,rows=[],reason='temporary_failure')
+            checked.append(p)
+        # No await below: later card checks may have changed an earlier membership,
+        # consent, lifecycle or source. Replacement cards require a new source check.
+        rows=[]
+        for p in checked:
+            result=self._read_checked(guild,actor,p)
             if result['status']=='ok':rows.append(result['row'])
             elif result['status']=='unavailable':
                 return dict(complete=False,rows=[],reason=result.get('reason','unknown_result'))

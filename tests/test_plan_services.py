@@ -35,6 +35,131 @@ class Services(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.api.set_for_member(self.guild,2,k,enabled=True,expected_version=r['version']))['status'],'conflict')
         self.source.side_effect=AccessError('denied')
         self.assertEqual((await self.api.list_for_member(self.guild,2))['rows'],[])
+    async def test_reminder_list_removes_withdrawal_during_later_source_check(self):
+        key = self.create()
+        other = self.create(3)
+        for k in (key, other):
+            self.book.act(k, 2, 'join')
+        async def withdraw(cog, guild, actor, plan):
+            if plan['id'] == other:
+                self.book.act(key, actor, 'leave')
+        self.source.side_effect = withdraw
+        result = await self.api.list_for_member(self.guild, 2)
+        self.assertTrue(result['complete'])
+        self.assertEqual([row['id'] for row in result['rows']], [other])
+
+    async def test_reminder_read_rejects_replaced_source_during_check(self):
+        key = self.create()
+        self.book.act(key, 2, 'join')
+        async def replace(*args):
+            self.book.state['plans'][key]['message'] = 101
+        self.source.side_effect = replace
+        result = await self.api.read_for_member(self.guild, 2, key)
+        self.assertEqual(result, dict(status='unavailable', reason='source_mismatch'))
+
+    async def test_reminder_read_handles_plan_removed_during_check(self):
+        key = self.create()
+        self.book.act(key, 2, 'join')
+        async def remove(*args):
+            self.book.state['plans'].pop(key)
+        self.source.side_effect = remove
+        result = await self.api.read_for_member(self.guild, 2, key)
+        self.assertEqual(result, dict(status='denied', reason='not_found'))
+
+    async def test_reminder_set_rejects_replaced_source_without_write(self):
+        key = self.create()
+        self.book.act(key, 2, 'join')
+        version = str(self.book.get(key)['revision'])
+        async def replace(*args):
+            self.book.state['plans'][key]['message'] = 101
+        self.source.side_effect = replace
+        result = await self.api.set_for_member(self.guild, 2, key, enabled=True, expected_version=version)
+        self.assertEqual(result, dict(status='unavailable', reason='source_mismatch'))
+        self.assertNotIn(2, self.book.get(key)['reminders'])
+        self.assertEqual(str(self.book.get(key)['revision']), version)
+
+    async def test_reminder_missing_plan_is_denied_without_fetch(self):
+        self.assertEqual(await self.api.read_for_member(self.guild, 2, 'missing'),
+                         dict(status='denied', reason='not_found'))
+        self.source.assert_not_awaited()
+
+    async def test_reminder_list_rejects_earlier_source_replacement(self):
+        for field, replacement in [('message', 101), ('channel', 31)]:
+            with self.subTest(field=field):
+                self.book.state['plans'].clear()
+                key, other = self.create(), self.create(3)
+                for k in (key, other):
+                    self.book.act(k, 2, 'join')
+                async def replace(cog, guild, actor, plan):
+                    if plan['id'] == other:
+                        self.book.state['plans'][key][field] = replacement
+                self.source.side_effect = replace
+                self.assertEqual(await self.api.list_for_member(self.guild, 2),
+                                 dict(complete=False, rows=[], reason='source_mismatch'))
+
+    async def test_reminder_list_omits_plan_removed_during_later_check(self):
+        key, other = self.create(), self.create(3)
+        for k in (key, other):
+            self.book.act(k, 2, 'join')
+        async def remove(cog, guild, actor, plan):
+            if plan['id'] == other:
+                self.book.state['plans'].pop(key)
+        self.source.side_effect = remove
+        result = await self.api.list_for_member(self.guild, 2)
+        self.assertTrue(result['complete'])
+        self.assertEqual([row['id'] for row in result['rows']], [other])
+
+    async def test_reminder_list_uses_final_consent_lifecycle_and_revision(self):
+        key, other = self.create(), self.create(3)
+        for k in (key, other):
+            self.book.act(k, 2, 'join')
+        async def enable_and_start(cog, guild, actor, plan):
+            if plan['id'] == other:
+                self.book.set_reminder(key, actor, True, expected_revision=self.book.get(key)['revision'])
+                self.book.state['plans'][key]['status'] = 'live'
+        self.source.side_effect = enable_and_start
+        result = await self.api.list_for_member(self.guild, 2)
+        row = next(r for r in result['rows'] if r['id'] == key)
+        self.assertEqual((row['status'], row['enabled'], row['can_enable'], row['can_disable']),
+                         ('live', True, False, True))
+        self.assertEqual(row['version'], str(self.book.get(key)['revision']))
+        self.source.side_effect = None
+        before = self.book.get(key)
+        denied = await self.api.set_for_member(self.guild, 2, key, enabled=True, expected_version='1')
+        self.assertEqual(denied['status'], 'conflict')
+        self.assertEqual(self.book.get(key), before)
+        disabled = await self.api.set_for_member(self.guild, 2, key, enabled=False, expected_version=row['version'])
+        self.assertEqual(disabled['status'], 'updated')
+        self.assertNotIn(2, self.book.get(key)['reminders'])
+        denied = await self.api.set_for_member(self.guild, 2, key, enabled=True, expected_version=disabled['version'])
+        self.assertEqual(denied, dict(status='denied', reason='state_changed'))
+
+    async def test_reminder_list_refreshes_edited_content_and_reconfirmation(self):
+        key, other = self.create(), self.create(3)
+        for k in (key, other):
+            self.book.act(k, 2, 'join')
+        async def edit(cog, guild, actor, plan):
+            if plan['id'] == other:
+                self.book.act(key, 1, 'edit', changes=dict(game='Apex', mode='PC', start=10200, party=1, capacity=2))
+        self.source.side_effect = edit
+        result = await self.api.list_for_member(self.guild, 2)
+        row = next(r for r in result['rows'] if r['id'] == key)
+        self.assertEqual((row['game'], row['start'], row['status'], row['can_enable']),
+                         ('Apex', 10200, 'unconfirmed', False))
+        self.assertEqual(row['version'], str(self.book.get(key)['revision']))
+
+    async def test_reminder_later_source_failure_discards_checked_rows(self):
+        key, other = self.create(), self.create(3)
+        for k in (key, other):
+            self.book.act(k, 2, 'join')
+        for error in (AccessError('temporary_failure'), OSError('offline fixture')):
+            async def fail(cog, guild, actor, plan):
+                if plan['id'] == other:
+                    raise error
+            self.source.side_effect = fail
+            self.assertEqual(await self.api.list_for_member(self.guild, 2),
+                             dict(complete=False, rows=[], reason='temporary_failure'))
+
     async def test_pages_over_twenty_full_and_revoked(self):
         # Tied start times sort by random plan ID; no row may be owned by joiner 2.
         for uid in range(100,125):self.create(uid)
