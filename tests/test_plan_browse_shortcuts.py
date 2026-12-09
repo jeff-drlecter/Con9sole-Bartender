@@ -6,6 +6,7 @@ from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, patch
 
 import config
+import discord
 from cogs.squad_plans import PlanMenu
 from features.plan_browse_ui import browse
 from features.plan_services import AccessError
@@ -226,6 +227,25 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
                 actor.response.send_modal.assert_not_awaited()
             self.assertEqual(render.await_count, 1)
         self.cog.choose_destination.assert_not_awaited()
+
+    async def test_legacy_fetch_outage_does_not_suggest_creating_a_duplicate(self):
+        old = N(guild_id=self.guild.id, leader_id=2, join_now=[], join_later=[],
+                channel_id=30, message_id=55)
+        self.cog.bot.get_cog = lambda _: N(states={55: old})
+        with patch('features.plan_services.fresh_source', new=AsyncMock()) as fetch:
+            fetch.side_effect = AccessError('temporary_failure')
+            for error in (None, TimeoutError(), discord.HTTPException(N(status=503, reason='down'), '')):
+                if error:
+                    fetch.side_effect = None
+                    fetch.return_value = (N(), N(fetch_message=AsyncMock(side_effect=error)))
+                result = await self.show(mine=True)
+                self.assertIn('暫時無法核對', result['embed'].description)
+                self.assertNotIn('發起約局', [b.label for b in result['view'].children])
+            for error in (discord.NotFound(N(status=404, reason='gone'), ''),
+                          discord.Forbidden(N(status=403, reason='hidden'), '')):
+                fetch.return_value = (N(), N(fetch_message=AsyncMock(side_effect=error)))
+                result = await self.show(mine=True)
+                self.assertIn('目前沒有可顯示', result['embed'].description)
 
     async def test_query_failure_is_not_empty_success_and_does_not_offer_creation(self):
         self.plan()

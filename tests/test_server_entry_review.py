@@ -85,6 +85,7 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
             cog = N(book=book, lock=asyncio.Lock())
             i = interaction(channel(2, 'fc-吹水組隊', writable=False))
             i.message = N(id=9)
+            i.guild = N(id=config.GUILD_ID, get_member=lambda _: None)
             view = PlanView(cog, book.get(p['id']))
             self.assertEqual([b.disabled for b in view.children], [True, True, False, True, False, False])
             with patch('cogs.squad_plans.is_verified_member', return_value=True):

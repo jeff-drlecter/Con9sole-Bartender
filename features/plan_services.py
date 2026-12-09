@@ -142,8 +142,14 @@ async def query(cog, guild, actor, *, mine=False, game=''):
             try:
                 _, channel = await fresh_source(guild, actor, channel_id)
                 message = await channel.fetch_message(message_id)
-            except (AccessError, discord.HTTPException, OSError):
+            except AccessError as error:
+                if error.reason == 'temporary_failure':
+                    raise
                 continue
+            except (discord.NotFound, discord.Forbidden):
+                continue
+            except (discord.HTTPException, OSError) as error:
+                raise AccessError('temporary_failure') from error
             if message.author.id == cog.bot.user.id:
                 legacy.append((message_id, channel_id, old))
 
