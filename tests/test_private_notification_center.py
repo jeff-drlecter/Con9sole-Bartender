@@ -112,6 +112,57 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
         i=self.i();await show_center(self.cog,i)
         self.assertIn('不代表',i.followup.send.call_args.kwargs['embed'].fields[0].value)
 
+    def panel_click(self):
+        i = self.i()
+        i.type = discord.InteractionType.component
+        i.message.flags = discord.MessageFlags(ephemeral=True)
+        i.response.is_done = lambda: i.response.edit_message.called or i.response.defer.called
+        return i
+
+    async def test_private_navigation_acknowledges_first_and_checks_source_twice(self):
+        i = self.panel_click()
+        events = []
+        i.response.edit_message.side_effect = lambda **kwargs: events.append('loading')
+        async def fetch(channel_id):
+            events.append('source')
+            return self.channel
+        self.guild.fetch_channel.side_effect = fetch
+        home = CenterView(self.cog, Source(10, self.guild.id, 100), i.user)
+        await home.children[0].callback(i)
+        self.assertEqual(events, ['loading', 'source', 'source'])
+        ack = i.response.edit_message.await_args.kwargs
+        self.assertIsNone(ack['view'])
+        self.assertIsNone(ack['embed'])
+        self.assertIn('正在', ack['content'])
+        self.assertEqual(ack['allowed_mentions'].to_dict(), {'parse': []})
+        i.response.defer.assert_not_awaited()
+        i.followup.send.assert_not_awaited()
+        result = i.edit_original_response.await_args.kwargs
+        self.assertEqual(result['view'].section, 'plans')
+        self.assertIsNone(result['content'])
+
+    async def test_navigation_drops_revoked_results_and_never_edits_a_public_card(self):
+        i = self.panel_click()
+        self.api.rows = [self.plan()]
+        home = CenterView(self.cog, Source(10, self.guild.id, 100), i.user)
+        self.guild.fetch_channel.side_effect = [self.channel, OSError('lost access')]
+        await home.open(i, 'plans')
+        result = i.edit_original_response.await_args.kwargs
+        self.assertIsNone(result['view'])
+        self.assertIsNone(result['embed'])
+        self.assertNotIn('Game 03', result['content'])
+        self.guild.fetch_channel.reset_mock(side_effect=True)
+        for owner, private in [(11, True), (10, False)]:
+            i = self.i()
+            i.user = self.members[owner]
+            i.type = discord.InteractionType.component
+            i.message.flags = discord.MessageFlags(ephemeral=private)
+            await home.open(i, 'games')
+            i.response.edit_message.assert_not_awaited()
+            i.edit_original_response.assert_not_awaited()
+            self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+        self.guild.fetch_channel.assert_not_awaited()
+
     async def test_home_counts_own_subscriptions_without_looking_up_cards(self):
         for index, label in enumerate(('Synthetic game A', 'Synthetic game B', 'Another member only')):
             topic = interest.topic(self.guild.id, label)
@@ -140,7 +191,7 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
             interest.track_card(topic['id'], 100, 1200 + n)
             interest.toggle(topic['id'], self.guild.id, 10)
             keys.append(topic['id'])
-        i = self.i()
+        i = self.panel_click()
         with patch.object(interest, 'cards', wraps=interest.cards) as cards:
             await show_center(self.cog, i)
             home = i.followup.send.await_args.kwargs['embed']
@@ -167,7 +218,7 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_plan_detail_toggle_and_back_keep_page_and_reload_current_rows(self):
         self.api.rows = [dict(self.plan(), id=f'p{n}') for n in range(25)]
-        i = self.i()
+        i = self.panel_click()
         await show_center(self.cog, i, section='plans', page=1)
         listing = i.followup.send.await_args.kwargs['view']
         pick = listing.children[0]

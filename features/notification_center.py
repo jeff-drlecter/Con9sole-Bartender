@@ -77,7 +77,17 @@ class CenterView(SafeView):
             await i.edit_original_response(content=text(i.user,'denied'),embed=None,view=None);return None
 
     async def open(self,i,section,*,page=0,key=None):
-        if await self.begin(i) is None:return
+        from features.menu_actions import is_private_component
+        if not await self.interaction_check(i):
+            return
+        if not is_private_component(i):
+            await i.response.send_message(text(i.user, 'denied'), ephemeral=True)
+            return
+        # Only acknowledge navigation here. show_center resolves the source both
+        # before loading data and immediately before rendering the private panel.
+        if not i.response.is_done():
+            await i.response.edit_message(content=text(i.user, 'loading'), embed=None, view=None,
+                                          allowed_mentions=NONE)
         await show_center(self.cog,i,replace=True,section=section,page=page,key=key,source=self.source)
 
     async def set_plan(self,i,enabled):
