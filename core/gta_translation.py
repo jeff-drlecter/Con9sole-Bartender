@@ -52,6 +52,12 @@ GENERIC_VEHICLE = re.compile(
     r"\ba vehicle(?=\s+and\s+\d+\s+(?:bonus\s+)?(?:prizes?|rewards?)\b)", re.I
 )
 VEHICLE_MARKER = "GTA0V"
+# Keep FC mode and event names recognisable in the game UI. Links are already masked.
+FC_TERMS = re.compile(
+    r"(?<![\w/])(?:Season[ \t]+(?P<number>[1-9]\d?)(?!\.\d)|"
+    r"(?:Premier League )?Barclaysmen|The Grounds|Party Finder|Pitch Pong|"
+    r"Signature\+ AMPs?|PlayStyle\+|Photofit|EA Connect)(?!\w)", re.I
+)
 
 
 def _local_token(match: re.Match) -> str:
@@ -86,6 +92,13 @@ def translation_input(text: str, channel_id: int = GTA_CHANNEL_ID) -> tuple[str,
         return marker
 
     source = LINK_ACTION.sub(mark, text)
+    if channel_id == FC_CHANNEL_ID:
+        def fc_term(match: re.Match) -> str:
+            marker = f"{prefix}{len(replacements)}Z"
+            number = match["number"]
+            replacements[marker] = f"第 {number} 季" if number else match[0]
+            return marker
+        source = FC_TERMS.sub(fc_term, source)
     if channel_id == GTA_CHANNEL_ID and VEHICLE_MARKER.casefold() not in source.casefold():
         source, protected = GENERIC_VEHICLE.subn(VEHICLE_MARKER, source)
         if protected:
