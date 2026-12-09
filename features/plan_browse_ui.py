@@ -82,7 +82,7 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,replace=False):
             else:detail+='空位待核對\n'
         elif r['status'] in {'open','due','gathering'} and r.get('url'):
             detail+='報名狀態待核對\n'
-        link_label='前往原卡報名' if has_space(cog,r) else '查看原卡'
+        link_label='前往原卡報名' if can_pick(cog,r,i.user.id) else '查看原卡'
         detail+=f"[{link_label}]({r['url']})" if r['url'] else states.get(r['availability'],'來源目前無法使用')
         # Ten bounded fields plus title/filter/footer stay below Discord's 6,000 total.
         embed.add_field(name=clipped(f"{labels[r['group']]} · {r['game']}",120),value=detail[:440],inline=False)
@@ -141,8 +141,10 @@ class BrowsePages(SafeView):
             return
         from random import choice
         row=choice(choices)
+        mode = ' · ' + clipped(row['mode'], 120) if row['mode'] else ''
+        slots = '招募人數不限' if row['remaining'] is None else f"尚有 {row['remaining']} 個名額"
         embed=discord.Embed(title=words(i,'🎲 不如玩這一局？','🎲 不如玩呢一局？'),
-            description=f"{clipped(row['game'],120)}\n<t:{int(row['start'])}:f>\n[前往原卡查看及報名]({row['url']})")
+            description=f"{clipped(row['game'],120)}{mode}\n<t:{int(row['start'])}:f> · {slots}\n[前往原卡查看及報名]({row['url']})")
         embed.set_footer(text=words(i,'未代你報名 · 名額以原卡最新狀態為準','未幫你報名 · 名額以原卡最新狀態為準'))
         await i.edit_original_response(content=None,embed=embed,view=self,allowed_mentions=discord.AllowedMentions.none())
 

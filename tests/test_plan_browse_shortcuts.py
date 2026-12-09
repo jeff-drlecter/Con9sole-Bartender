@@ -84,10 +84,11 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         self.book.act(full, 2, 'join')
         ended = self.plan(game='結束', status='ended')
         self.book.state['plans'][ended]['owner'] = 2
-        self.cog.bot.get_cog = lambda _: N(states={1: N(guild_id=self.guild.id, leader_id=2,
+        self.cog.bot.user = N(id=9)
+        self.cog.bot.get_cog = lambda _: N(states={55: N(guild_id=self.guild.id, leader_id=2,
             join_now=[], join_later=[], channel_id=30, message_id=55, mode='舊卡', cancelled=False)},
             is_state_expired=lambda _: False)
-        with patch('features.plan_services.fresh_source', new=AsyncMock(return_value=(N(), N(fetch_message=AsyncMock())))):
+        with patch('features.plan_services.fresh_source', new=AsyncMock(return_value=(N(), N(fetch_message=AsyncMock(return_value=N(author=N(id=9))))))):
             result = await self.show(mine=True)
             details = '\n'.join(f.value for f in result['embed'].fields)
             self.assertIn('報名已滿額', details)
@@ -151,6 +152,8 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         chosen = i.edit_original_response.await_args.kwargs
         self.assertIn('https://discord.com/channels/', chosen['embed'].description)
         self.assertIn('<t:10100:f>', chosen['embed'].description)
+        self.assertIn('PC', chosen['embed'].description)
+        self.assertIn('尚有 2 個名額', chosen['embed'].description)
         self.assertIn('未代你報名', chosen['embed'].footer.text)
         self.assertFalse(chosen['allowed_mentions'].everyone)
         self.assertEqual(self.book.all(), before)
