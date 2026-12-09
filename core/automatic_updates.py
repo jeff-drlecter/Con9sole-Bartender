@@ -8,7 +8,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from core import apex_updates, reviewed_games
+from core import apex_updates, reviewed_games, fc_news
 from core.fc27_publication import VERSION, mentioned_versions, normalized, source_version
 from core.gta_translation import HONG_KONG, OFFICIAL_UPDATE_CHANNELS
 
@@ -56,6 +56,8 @@ def current_article(name, title, url):
             and ((parsed.netloc == "store.steampowered.com") == parsed.path.startswith("/news/app/"))):
         return f"https://store.steampowered.com/news/app/{app}/view/{steam[1]}"
     if name == "EA SPORTS FC":
+        if fc_news.article(url):
+            return url
         edition = source_version(url)
         versions = fc_editions(title)
         return url if edition and (not versions or versions == {edition}) else ""
@@ -82,7 +84,7 @@ def identities(name, title, article="", *, steam=False):
     if name == "Apex Legends":
         keys = apex_updates.relay_keys(combined, VERSION)
     elif name == "EA SPORTS FC":
-        keys = fc_editions(title) | mentioned_versions(article)
+        keys = fc_editions(title) | mentioned_versions(article) | fc_news.aliases(title, article)
     else:
         keys = reviewed_games.relay_keys(game, combined, combined.splitlines())
         if name == "GTA":
@@ -179,6 +181,24 @@ def excerpt(text):
     return "\n".join(picked) if statements or len(picked) > 1 else ""
 
 
+def fc_excerpt(body):
+    # Keep progression changes even when the opening is all campaign branding.
+    parts = re.split(r"\[/p\]|</p>", body, flags=re.I)
+    highlights = [excerpt(p) for p in parts if re.search(r"level cap|improved masteries|party finder", p, re.I)]
+    picked = []
+    for paragraph in dict.fromkeys(filter(None, highlights)):
+        if sum(map(len, picked)) + len(paragraph) > 850:
+            break
+        picked.append(paragraph)
+    return "\n".join(picked) or excerpt(body)
+
+
+def ea_notices(raw):
+    for title, url, stamp, body in fc_news.entries(raw):
+        keys = dated_keys(identities(fc_news.GAME, title, url), stamp)
+        yield Notice(DESTINATIONS[fc_news.GAME], keys, title, fc_excerpt(body), url, stamp)
+
+
 def steam_notices(name, raw):
     app = APPS[name]
     feed = json.loads(raw)["appnews"]
@@ -192,6 +212,8 @@ def steam_notices(name, raw):
         if not re.fullmatch(r"[1-9]\d{5,20}", gid) or not 1 <= len(title) <= 200:
             continue
         eligible = UPDATE.search(title) or "patchnotes" in row.get("tags", [])
+        if name == fc_news.GAME and fc_news.eligible(title):
+            eligible = True
         if name == "GTA":
             eligible = eligible or ("GTA Online" in body and re.search(r"this week|weekly|heist event", body, re.I))
         if not eligible:
@@ -202,7 +224,7 @@ def steam_notices(name, raw):
         keys = set(dated_keys(identities(name, title, steam=True), int(row["date"])))
         keys.add(f"steam:feed:{app}:{gid}")
         result.append(Notice(DESTINATIONS[name], tuple(sorted(keys)),
-                             title, excerpt(body), url, int(row["date"])))
+                             title, fc_excerpt(body) if name == fc_news.GAME and fc_news.eligible(title) else excerpt(body), url, int(row["date"])))
     return result
 
 

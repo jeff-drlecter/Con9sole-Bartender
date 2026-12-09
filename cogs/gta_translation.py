@@ -21,6 +21,7 @@ from core.gta_translation import (
 from core import apex_updates, reviewed_games
 from core.automatic_receipts import AutomaticReceipts
 from core.automatic_updates import DESTINATIONS
+from core import fc_news
 from features import automatic_updates
 from core.fc27_publication import VERSION, mentioned_versions
 from core.storage_paths import DATA_DIR
@@ -169,7 +170,7 @@ class GTATranslation(commands.Cog):
 
     @tasks.loop(hours=1)
     async def poll_publishers(self):
-        for name in DESTINATIONS:
+        for name in (*DESTINATIONS, fc_news.RSS):
             try:
                 items = await automatic_updates.fetch(self.session, name, self.automatic)
                 now = time.time()

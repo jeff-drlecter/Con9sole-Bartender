@@ -106,3 +106,9 @@ Follow 發送明確收到 Discord HTTP 429 時，兩份 posting 收據以同一�
 **回退相容性**：本版 Notice packet 新增 body、follow_source、follow_kind，舊程式不能直接讀取。降版前必須停用自動處理並完成或隔離 pending 工作，核對 posting 未知結果，保留 SQLite 備份及全部去重收據；不可直接以舊程式讀取新 packet，亦不可清除收據重播。隔離後仍須由相容版本處理或明確遷移 packet，不能把 baseline 當待發項目。
 
 原生 Follow 的唯一非歷史官方文章可從正規化正文識別，不依賴固定 CTA 或語言（例如 More info、Learn more、公告正文詳見，或句中網址）；Steam 同一 app／announcement ID 的商店、community 及尾斜線／追蹤參數形式會歸為相同文章。歷史／舊版引用不作目前來源，多個不同目前來源或與 embed 衝突時不猜測。同一 canonical 文章已出現但無法唯一確認來源時，兩個抵達次序、所有遊戲均暫停供核對，不另發第二帖；不恢復只按標題合併的別名。
+
+### FC27 賽季及開發者消息
+
+共用每小時輪詢另讀 [EA 官方 Game Info Hub 的 RSS](https://forums.ea.com/t5/s/tghpe58374/rss/board?board.id=ea-sports-fc-game-info-hub-en)，限英文 FC27 公告板的 EA 署名文章。Steam 的 FC27 發行商公告同時接受賽季開幕及 Developer Notes。兩站獨立檢查，不抓取 EA 主站 HTML。RSS 沒有刊登或晚到時仍可由 Steam 或 Discord Follow 接收。只在主站刊登、沒有進入任何訂閱的文章仍需人工核對。
+
+新增範圍以第一次啟動保存的 fc_news_start 為界，不重播舊賽季。賽季編號、開發者手記的模式及月份、官方文章識別碼與 Steam／Follow 收據共用原有查重。相同模式與月份的多篇同名手記可能合併，沒有共同識別資訊的改標題轉發仍需人工核對。摘要優先保留等級上限、精通及組隊功能。原有 45 萬字元共用額度、私人管理入口、靜音及不提及設定不變。檢查使用 python -m unittest discover -s tests -p test_fc_news.py，回退保留收據及啟用時間。
