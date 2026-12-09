@@ -205,7 +205,11 @@ async def show_center(cog,i,*,replace=False,section='home',page=0,key=None,sourc
         if section in ('home', 'games'):
             rows = await run_stats(squad_interest.own_preferences, i.guild_id, member.id)
         selected=next((r for r in plan_rows if r['id']==key),None) if section=='detail' else None
-        if section=='detail' and selected is None:section='plans';note=text(member,'changed') if plan_state=='ready' else text(member,'plan_unavailable')
+        if section == 'detail' and selected is None:
+            section = 'plans'
+            # Withdrawing the last reminder for an ended plan removes its row.
+            # Preserve a confirmed write result, but never hide a failed reload.
+            note = (note or text(member, 'changed')) if plan_state == 'ready' else text(member, 'plan_unavailable')
         if section=='home':plan_state=str(len(plan_rows)) if plan_state=='ready' else text(member,'plan_unavailable')
         # Each click reloads the list. Only resolve and retain labels for this page.
         page = max(0, min(page, (len(rows) - 1) // PAGE_SIZE))

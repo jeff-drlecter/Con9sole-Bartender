@@ -247,6 +247,23 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('<t:', panel.embed().description)
         self.assertNotIn('1970', history.description)
 
+    async def test_last_finished_reminder_withdrawal_retains_success_on_empty_list(self):
+        self.api.rows = [dict(self.plan(), status='ended')]
+        i = self.panel_click()
+        await show_center(self.cog, i, section='detail', key='p')
+        detail = i.followup.send.await_args.kwargs['view']
+        async def disable(*args, **kwargs):
+            self.api.rows.clear()
+            return {'status': 'updated'}
+        with patch.object(self.api, 'set_for_member', side_effect=disable) as write:
+            await detail.set_plan(i, False)
+            write.assert_awaited_once()
+        result = i.edit_original_response.await_args.kwargs
+        self.assertEqual(result['content'], text(i.user, 'saved'))
+        self.assertEqual(result['view'].section, 'plans')
+        self.assertIn('我的約局', result['embed'].description)
+        self.assertIsNone(result['view'].selected)
+
     async def test_plan_detail_toggle_and_back_keep_page_and_reload_current_rows(self):
         self.api.rows = [dict(self.plan(), id=f'p{n}') for n in range(25)]
         i = self.panel_click()

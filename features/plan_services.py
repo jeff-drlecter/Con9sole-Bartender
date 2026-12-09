@@ -97,6 +97,7 @@ class PersonalReminders:
 
         checked=[]
         for p in self.cog.book.all():
+            if not relevant(p):continue
             # Earlier source requests may have ended this plan or withdrawn consent.
             p=self.cog.book.get(p['id'])
             if not relevant(p):continue
