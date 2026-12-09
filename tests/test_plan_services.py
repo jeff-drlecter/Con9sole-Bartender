@@ -49,6 +49,43 @@ class Services(unittest.IsolatedAsyncioTestCase):
         self.source.side_effect=AccessError('denied')
         await view.children[0].callback(i)
         self.assertEqual(len(i.edit_original_response.await_args.kwargs['embed'].fields),0)
+    async def test_withdrawal_while_checking_another_card_removes_my_row(self):
+        key = self.create()
+        self.book.act(key, 2, 'join')
+        other = self.create(2)
+        async def withdraw(cog, guild, actor, plan):
+            if plan['id'] == other:
+                self.book.act(key, actor, 'leave')
+        self.source.side_effect = withdraw
+        self.assertEqual([row['id'] for row in await query(self.cog, self.guild, 2, mine=True)], [other])
+
+    async def test_cancel_or_replace_while_loading_is_not_an_open_listing(self):
+        key = self.create()
+        async def cancel(*args):
+            self.book.act(key, 1, 'cancel')
+        self.source.side_effect = cancel
+        self.assertEqual(await query(self.cog, self.guild, 2), [])
+        other = self.create()
+        async def replace(*args):
+            self.book.state['plans'][other]['message'] = 88
+        self.source.side_effect = replace
+        self.assertEqual(await query(self.cog, self.guild, 2), [])
+
+    async def test_legacy_card_removed_during_fetch_and_foreign_author_are_excluded(self):
+        def old(mid):
+            return N(guild_id=self.guild.id, leader_id=2, join_now=[], join_later=[], mode='PC',
+                     message_id=mid, channel_id=30, cancelled=False)
+        teams = N(states={n: old(n) for n in (11, 12, 13)}, is_state_expired=lambda obj: False)
+        self.cog.bot.get_cog = lambda _: teams
+        async def fetch(mid):
+            if mid == 11:
+                teams.states.pop(mid)
+            return N(author=N(id=8 if mid == 12 else 9))
+        with patch('features.plan_services.fresh_source', return_value=(None, N(fetch_message=fetch))):
+            rows = await query(self.cog, self.guild, 2, mine=True)
+            self.assertEqual([row['id'] for row in rows], ['legacy:13'])
+            self.assertEqual(await query(self.cog, self.guild, 2, mine=True, game='FC'), [])
+
     async def test_cancel_draft_no_write(self):
         draft=InstantDraft(self.cog,N(id=30),2,dict(game='FC',mode='',party=1,missing=2))
         i=N(user=N(id=2),response=N(edit_message=AsyncMock(),send_message=AsyncMock()))
