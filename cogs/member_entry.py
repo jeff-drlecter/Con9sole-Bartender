@@ -6,6 +6,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import config
+from core.card_navigation import open_card_menu
 from core.channel_names import plain_channel_name, is_squad_chat_name
 from core.permissions import is_server_admin
 from core.ui import SafeView
@@ -83,6 +84,9 @@ class MemberEntryView(SafeView):
         await cog.verification.respond(interaction)
 
     async def open(self, interaction, action):
+        if action == 'menu':
+            await open_card_menu(interaction)
+            return
         if (interaction.guild_id != config.GUILD_ID or interaction.channel is None
                 or not interaction.channel.permissions_for(interaction.user).view_channel):
             await interaction.response.send_message('請在可查看的社群頻道使用。', ephemeral=True)
@@ -91,15 +95,13 @@ class MemberEntryView(SafeView):
             from core.newcomer_routes import show_route
             await show_route(interaction, action)
             return
-        name = {'entertainment': 'Menu', 'menu': 'Menu', 'plan': 'SquadPlans', 'language': 'LanguagePreferences', 'invite': 'Invites'}[action]
+        name = {'entertainment': 'Menu', 'plan': 'SquadPlans', 'language': 'LanguagePreferences', 'invite': 'Invites'}[action]
         cog = interaction.client.get_cog(name)
         if cog is None:
             await interaction.response.send_message('功能暫時無法使用，請稍後再試或通知 Helper。', ephemeral=True)
             return
         if action == 'entertainment':
             await cog.open_entertainment_menu(interaction)
-        elif action == 'menu':
-            await cog.open_main_menu(interaction)
         else:
             await cog.menu_entry(interaction)
 
@@ -108,11 +110,24 @@ class MemberEntry(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.verification = WelcomeVerification()
+        self.message_menu = app_commands.ContextMenu(name='開主選單', callback=self.menu_from_message)
+
+    async def menu_from_message(self, interaction: discord.Interaction, message: discord.Message):
+        if (self.bot.user is None or message.author.id != self.bot.user.id
+                or message.channel.id != interaction.channel_id):
+            await interaction.response.send_message('請選擇本助手在此頻道的訊息。', ephemeral=True)
+            return
+        await open_card_menu(interaction)
 
     async def cog_load(self):
+        self.bot.tree.add_command(self.message_menu, guild=discord.Object(id=config.GUILD_ID))
         self.bot.add_view(MemberEntryView(previous=True))
         self.bot.add_view(MemberEntryView(welcome=True))
         self.bot.add_view(MemberEntryView(legacy=True))
+
+    async def cog_unload(self):
+        self.bot.tree.remove_command(self.message_menu.name, guild=discord.Object(id=config.GUILD_ID),
+                                     type=self.message_menu.type)
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member):

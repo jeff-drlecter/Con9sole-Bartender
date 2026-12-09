@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 from cogs.squad_cards import FootprintView, SquadCards
+from core.card_navigation import MainMenuView
 from features import squad_interest as store, squad_participants
 from features.squad_subscription_views import SubscriptionView
 from quick_bar_fakes import interaction
@@ -100,7 +101,7 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await cog.close_finished_notices()
         sent=message.edit.call_args.kwargs
         self.assertEqual(sent['allowed_mentions'].to_dict(),{'parse':[]})
-        self.assertIsNone(sent['view'])
+        self.assertIsInstance(sent['view'], MainMenuView)
         self.assertEqual(sent['content'], '本局已結束 · [查看足跡](https://discord.com/channels/1/30/99)')
         self.assertEqual(store.closing_notices(),[])
         self.assertEqual(store.card_session(500),'')
@@ -119,10 +120,28 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         channel=types.SimpleNamespace(id=30,fetch_message=AsyncMock(return_value=message))
         cog=self.cog();cog.bot.user.id=42;cog.bot.get_channel.return_value=channel
         await cog.close_finished_notices()
-        self.assertIsNone(message.edit.call_args.kwargs['view'])
+        self.assertIsInstance(message.edit.call_args.kwargs['view'], MainMenuView)
         self.assertEqual([c['message_id'] for c in store.cards(self.scope)],[99])
         await cog.close_finished_notices()
         message.edit.assert_awaited_once()
+
+    async def test_menu_upgrade_does_not_edit_notice_with_wrong_author_or_source(self):
+        self.reserve(); revision = store.claim_delivery('s', self.scope, 0)
+        store.finish_delivery('s', self.scope, 0, message_id=500, expected_revision=revision)
+        store.end_session('s')
+        row = store.closing_notices()[0]
+        for author, content in ((999, '[查看召人卡](https://discord.com/channels/1/30/99)'),
+                                (42, '[另一張卡](https://discord.com/channels/1/30/100)')):
+            with self.subTest(author=author, content=content):
+                message = types.SimpleNamespace(id=500, author=types.SimpleNamespace(id=author),
+                                                content=content, edit=AsyncMock())
+                cog = self.cog(); cog.bot.user.id = 42
+                cog.bot.get_channel.return_value = types.SimpleNamespace(
+                    fetch_message=AsyncMock(return_value=message))
+                with patch.object(store, 'closing_notices', return_value=[row]), \
+                        self.assertLogs('cogs.squad_cards', level='WARNING'):
+                    await cog.close_finished_notices()
+                message.edit.assert_not_awaited()
 
     async def test_close_failure_backoff_retains_evidence_then_retries(self):
         self.reserve();r=store.claim_delivery('s',self.scope,0)
@@ -295,7 +314,7 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(squad_participants.get(501, 1, 30)['names'], session['participants'])
         self.assertEqual(original.edit.call_args.kwargs['content'],
                          '本局已結束 · [查看足跡](https://discord.com/channels/1/30/501)')
-        self.assertIsNone(original.edit.call_args.kwargs['view'])
+        self.assertIsInstance(original.edit.call_args.kwargs['view'], MainMenuView)
         self.assertEqual(destination.send.call_args.kwargs['allowed_mentions'].to_dict(),{'parse':[]})
         self.assertEqual([r['message_id'] for r in store.cards(self.scope)],[501])
         notice=types.SimpleNamespace(id=500,author=types.SimpleNamespace(id=42),
@@ -304,7 +323,7 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         cog.bot.get_channel.return_value=types.SimpleNamespace(id=30,fetch_message=AsyncMock(return_value=notice))
         await cog.close_finished_notices()
         self.assertIn('/501)',notice.edit.call_args.kwargs['content'])
-        self.assertIsNone(notice.edit.call_args.kwargs['view'])
+        self.assertIsInstance(notice.edit.call_args.kwargs['view'], MainMenuView)
         view.stop()
 
     async def test_uncertain_footprint_send_is_not_replayed(self):
@@ -316,13 +335,14 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
             await cog.finish_footprint(destination,original,session,discord.Embed(),None,None)
         destination.send.assert_awaited_once()
         self.assertIsNotNone(store.uncertain_card('s:footprint'))
-        self.assertIsNone(original.edit.call_args.kwargs['view'])
+        self.assertIsInstance(original.edit.call_args.kwargs['view'], MainMenuView)
 
     async def test_solo_or_brief_visit_does_not_post_footprint(self):
         cog,original,destination,session=self.footprint_fixture()
         session['participants']={'10':'A'}
         await cog.finish_footprint(destination,original,session,discord.Embed(),None,None)
         destination.send.assert_not_awaited()
+        self.assertIsInstance(original.edit.call_args.kwargs['view'], MainMenuView)
         session['participants']['11']='B';session['ended']=120
         await cog.finish_footprint(destination,original,session,discord.Embed(),None,None)
         destination.send.assert_not_awaited()
@@ -412,7 +432,8 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         for guild_id, is_bot, visible in ((2, False, True), (1, True, True), (1, False, False)):
             with self.subTest(guild=guild_id, bot=is_bot, visible=visible):
                 inter = interaction()
-                inter.guild_id, inter.user.bot, inter.permissions.view_channel = guild_id, is_bot, visible
+                inter.guild_id, inter.user.bot = guild_id, is_bot
+                inter.channel.permissions_for.return_value = discord.Permissions(view_channel=visible)
                 await button.callback(inter)
                 inter.client.get_cog.assert_not_called()
                 self.assertTrue(inter.response.send_message.call_args.kwargs['ephemeral'])
@@ -436,7 +457,8 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         registered = restarted.bot.add_view.call_args.args[0]
         self.assertTrue(registered.is_persistent())
         self.assertEqual([button.custom_id for button in registered.children],
-                         [view.children[0].custom_id])
+                         ['squad-main-menu'])
+        self.assertEqual(view.children[0].custom_id, 'entry:menu:v2')
         inter = interaction()
         menu = types.SimpleNamespace(open_main_menu=AsyncMock())
         inter.client.get_cog.return_value = menu

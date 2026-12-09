@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from core.card_navigation import MainMenuButton, MainMenuView
 from core.channel_names import plain_channel_name, is_squad_chat_name
 from features.wording import modal_copy as wording_modal, view_copy as wording_view
 from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
@@ -304,6 +305,8 @@ class PlanView(SafeView):
             again = discord.ui.Button(label='再約一局', custom_id=f'plan:{self.key}:again', row=1)
             again.callback = lambda interaction: self.handle(interaction, 'again')
             self.add_item(again)
+        # Navigation belongs to the viewer, independent of this plan's lifecycle.
+        self.add_item(MainMenuButton(row=3))
 
     async def handle(self, interaction, action, *, generation=None):
         p = self.cog.book.get(self.key)
@@ -340,7 +343,7 @@ class PlanView(SafeView):
             active = p['status'] in ACTIVE
             roster = '\n'.join(f"<@{uid}> · {'待重新確認' if uid in p.get('unconfirmed', []) else '稍後到' if uid in p.get('late', []) else '已確認'}" for uid in p['members']) or '暫無成員按卡加入。'
             # Chunk into private messages without ever pinging the listed members.
-            controls = {'view': ManageView(self.cog, self.key, interaction.user.id == p['owner'], is_server_admin(interaction.user), community_staff=community_staff)} if active else {}
+            controls = {'view': ManageView(self.cog, self.key, interaction.user.id == p['owner'], is_server_admin(interaction.user), community_staff=community_staff)} if active else {"view": MainMenuView()}
             await reply(f"原有 {p['party']} 人（包括發起人）；按卡加入 {len(p['members'])} 人。",
                 **controls, ephemeral=True, allowed_mentions=NONE)
             if active and interaction.user.id in p['members']:
@@ -512,6 +515,7 @@ class PlanEntry(SafeView):
     def __init__(self, cog):
         super().__init__(timeout=None)
         self.cog = cog
+        self.add_item(MainMenuButton())
 
     @discord.ui.button(label='📅 約一局', style=discord.ButtonStyle.primary, custom_id='plan:new:v1')
     async def create(self, interaction, button):
@@ -688,7 +692,7 @@ class SquadPlans(commands.Cog):
             if p['message']:
                 self.bot.add_view(PlanView(self, p), message_id=p['message'])
             notice = p.get('assembly', {}).get('due', {}).get('message')
-            if notice and p['status'] in ACTIVE:
+            if notice:
                 self.bot.add_view(AssemblyView(self, p), message_id=notice)
         self.tick.start()
 

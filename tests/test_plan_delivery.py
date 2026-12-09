@@ -69,6 +69,8 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         call=self.channel.send.await_args
         self.assertIn('新增 2 人',call.args[0]); self.assertIn('1 人稍後到',call.args[0])
         self.assertIn('活動已建立',call.args[0])
+        self.assertEqual([b.custom_id for b in call.kwargs['view'].children], ['entry:menu:v2'])
+        self.assertTrue(call.kwargs['view'].is_persistent())
         self.assertEqual(call.kwargs['allowed_mentions'].to_dict()['users'],[1])
         self.assertEqual(call.kwargs['allowed_mentions'].to_dict()['parse'],[])
 

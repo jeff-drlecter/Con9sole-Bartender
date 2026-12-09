@@ -3,6 +3,7 @@ from features.wording import text as wording_text, view_copy as wording_view
 
 import discord
 
+from core.card_navigation import MAIN_MENU_ID
 from core.ui import SafeView
 from features.menu_stats import run_stats
 from data.drink_data import RARITY_STYLE
@@ -304,6 +305,8 @@ class FeatureButton(discord.ui.Button):
         row: int,
         custom_id: str | None = None,
     ) -> None:
+        if custom_id is None and (cog, method) == ("Menu", "open_main_menu"):
+            custom_id = MAIN_MENU_ID
         super().__init__(
             label=label,
             emoji=emoji,

@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 import discord
 from discord.ext import commands
 
+from core.card_navigation import MAIN_MENU_ID, MainMenuButton, MainMenuView, open_card_menu
 from core.action_guard import claim_action
 from core.discord_interactions import require_public_send
 from core.safe_send import send_or_followup
@@ -234,7 +235,7 @@ class Teams(commands.Cog):
                 team_storage.save_team(message.id, state.payload())
             except Exception:
                 view.stop()
-                await message.edit(content="招募暫時未能保存，請稍後再試。", view=None)
+                await message.edit(content="招募暫時未能保存，請稍後再試。", view=MainMenuView())
                 log.exception("Could not persist team card")
                 return False
             self.states[message.id] = state
@@ -293,6 +294,7 @@ class TeamCountView(SafeView):
         self.message: discord.InteractionMessage | None = None
         for count in (1, 2, 3):
             self.add_item(TeamCountButton(count))
+        self.add_item(MainMenuButton(row=1))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id == self.owner_id:
@@ -315,13 +317,13 @@ class TeamCountView(SafeView):
         self, interaction: discord.Interaction, _: discord.ui.Button
     ) -> None:
         self.stop()
-        await interaction.response.edit_message(content="已取消招募。", view=None)
+        await interaction.response.edit_message(content="已取消招募。", view=MainMenuView())
 
     async def finish_prompt(self) -> None:
         self.stop()
         if self.message is not None:
             try:
-                await self.message.edit(content="✅ 招募已開好。", view=None)
+                await self.message.edit(content="✅ 招募已開好。", view=MainMenuView())
             except discord.HTTPException:
                 pass
 
@@ -329,7 +331,7 @@ class TeamCountView(SafeView):
         if self.message is not None:
             try:
                 await self.message.edit(
-                    content="選單已過期，請用 `/menu` 重新開啟。", view=None
+                    content="選單已過期，可從主選單再開。", view=MainMenuView()
                 )
             except discord.HTTPException:
                 pass
@@ -374,26 +376,23 @@ class CancelledTeamView(SafeView):
     ) -> None:
         await self.cog.open_team_menu(interaction)
 
-    @discord.ui.button(label="返回吧枱", emoji="🍸", custom_id="teams:cancelled:menu")
+    @discord.ui.button(label="開主選單", emoji="🍸", custom_id="teams:cancelled:menu")
     async def menu_button(
         self, interaction: discord.Interaction, _: discord.ui.Button
     ) -> None:
-        menu = interaction.client.get_cog("Menu")
-        if menu:
-            await menu.open_main_menu(interaction)
-        else:
-            await send_or_followup(
-                interaction, content="請用 `/menu` 重新開啟。", ephemeral=True
-            )
+        await open_card_menu(interaction)
 
 
 class TeamView(SafeView):
     def __init__(self, cog: Teams, state: TeamState) -> None:
         super().__init__(timeout=None)
+        self.add_item(MainMenuButton(row=1))
         self.cog, self.state = cog, state
         self.lock = asyncio.Lock()
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if (getattr(interaction, "data", None) or {}).get("custom_id") == MAIN_MENU_ID:
+            return True
         if self.state.cancelled or self.cog.is_state_expired(self.state):
             await send_or_followup(
                 interaction,
