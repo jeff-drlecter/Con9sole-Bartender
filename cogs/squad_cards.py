@@ -1150,6 +1150,8 @@ class SquadCards(commands.Cog):
         voice_invites.observe_connection(self, connected=True)
 
     async def refresh_interest_cards(self, value):
+        # An old mode button can also trigger a refresh outside startup.
+        value = dict(value, id=await run_stats(squad_interest.canonical_scope, value['id']))
         unchanged = updated = 0
         for record in await run_stats(squad_interest.cards, value['id']):
             destination = self.bot.get_channel(record['channel_id'])
@@ -1448,7 +1450,7 @@ class SquadCards(commands.Cog):
     @tick.before_loop
     async def before_tick(self):
         await self.bot.wait_until_ready()
-        for value in await run_stats(squad_interest.topics):
+        for value in await run_stats(squad_interest.topics, canonical_only=True):
             try:
                 await self.refresh_interest_cards(value)
             except Exception:
