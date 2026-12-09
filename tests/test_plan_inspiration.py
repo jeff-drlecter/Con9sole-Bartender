@@ -59,6 +59,10 @@ class Inspiration(unittest.IsolatedAsyncioTestCase):
         preview = i.edit_original_response.await_args.kwargs
         self.assertIsInstance(preview['view'], Draft)
         self.assertIn('<#30>', preview['content'])
+        self.assertIn('招募人數不限', preview['content'])
+        self.assertNotIn('最高 不限', preview['content'])
+        preview['view'].data['capacity'] = 4
+        self.assertIn('最高 4 人', preview['view'].summary())
         self.channel.send.assert_not_called()
 
     async def test_private_deck_wraps_without_reusing_other_game_or_contacting_steam(self):

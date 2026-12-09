@@ -14,7 +14,7 @@ def text(member, neutral, hk):
 def summary(member, data, settings):
     safe = lambda s: discord.utils.escape_mentions(discord.utils.escape_markdown(str(s)))
     when = text(member, '現在玩', '而家玩') if data.get('instant') else f"<t:{int(data['start'])}:F>"
-    cap = '不限' if data['capacity'] is None else str(data['capacity'])
+    cap = '招募人數不限' if data['capacity'] is None else f"最高 {data['capacity']} 人"
     event = (f"{settings['minimum']} 人成局，達標後自動建立活動（需保持原頻道可見範圍）。"
              if settings['auto_event'] else '不自動建立活動。')
     if language(member) == 'hk':
@@ -22,7 +22,7 @@ def summary(member, data, settings):
                  if settings['auto_event'] else '唔自動建立活動。')
     notice = text(member, '開啟', '開啟') if settings['host_notices'] else text(member, '關閉', '關閉')
     return (f"🎮 **{safe(data['game'])}** · {when}\n{safe(data['mode']) or '平台／模式未填'}\n"
-            f"原有 {data['party']} 人 · 最高 {cap} 人\n{event}\n"
+            f"原有 {data['party']} 人 · {cap}\n{event}\n"
             + text(member, f"有人報名時提醒我：{notice}（原頻道短訊息，其他有權限成員可見）。\n",
                    f"有人報名時提我：{notice}（原頻道短訊息，其他有權限成員睇到）。\n")
             + text(member, '原有隊友不用重複報名；報名不等於到場。', '原有隊友唔使重複報名；報名唔等於到場。'))
