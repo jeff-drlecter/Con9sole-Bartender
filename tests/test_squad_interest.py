@@ -308,6 +308,37 @@ class InterestTests(unittest.IsolatedAsyncioTestCase):
             msg.edit.reset_mock()
         self.assertEqual(squad_participants.get(msg.id, 1, i.channel.id)['legacy'], ['private'])
 
+    async def test_old_modes_keep_handlers_but_refresh_each_game_once_with_stable_buttons(self):
+        import sqlite3
+        from discord.components import ActionRow
+        old = dict(id='old-rec', guild_id=1, label='NBA 2K27 · REC')
+        with sqlite3.connect(storage.STATS_DB) as db:
+            for key in ('old-rec', 'old-park'):
+                db.execute('INSERT INTO squad_interest_topics VALUES (?,?,?)', (key, 1, old['label']))
+                db.execute('INSERT INTO squad_interest_aliases VALUES (?,?)', (key, self.topic['id']))
+        i, msg = self.roster_interaction()
+        cog = object.__new__(SquadCards)
+        cog.lock, cog.state, cog.bot = asyncio.Lock(), {'sessions': {}}, MagicMock()
+        cog.save = MagicMock()
+        cog.bot.wait_until_ready = AsyncMock()
+        cog.bot.user.id = msg.author.id
+        cog.bot.get_channel.return_value = i.channel
+        cog.bot.get_guild.return_value = i.guild
+        storage.track_card(old['id'], i.channel.id, msg.id)
+        msg.embeds = [discord.Embed(title='足跡')]
+        canonical = FootprintView(cog, self.topic).to_components()
+        msg.components = [ActionRow(row) for row in canonical]
+        self.assertEqual({t['id'] for t in storage.topics()}, {self.topic['id'], 'old-rec', 'old-park'})
+        await cog.before_tick()
+        i.channel.fetch_message.assert_awaited_once_with(msg.id)
+        await cog.refresh_interest_cards(old)
+        msg.edit.assert_not_awaited()
+        msg.components = [ActionRow(row) for row in FootprintView(cog, old).to_components()]
+        await cog.refresh_interest_cards(old)
+        msg.edit.assert_awaited_once()
+        self.assertEqual(msg.edit.await_args.kwargs['view'].to_components(), canonical)
+        self.assertEqual(old['id'], 'old-rec')
+
     async def test_startup_refresh_adds_menu_to_all_tracked_public_cards_without_sending(self):
         from cogs.squad_cards import CardView, SessionNoticeView
 
