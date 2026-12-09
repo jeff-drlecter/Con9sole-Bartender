@@ -132,6 +132,41 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
             [(interaction.channel_id,), (interaction.channel_id,)],
         )
 
+    async def test_plan_detail_toggle_and_back_keep_page_and_reload_current_rows(self):
+        self.api.rows = [dict(self.plan(), id=f'p{n}') for n in range(25)]
+        i = self.i()
+        await show_center(self.cog, i, section='plans', page=1)
+        listing = i.followup.send.await_args.kwargs['view']
+        pick = listing.children[0]
+        with patch.object(type(pick), 'values', new=property(lambda _: ['p23'])):
+            await pick.callback(i)
+        detail = i.edit_original_response.await_args.kwargs['view']
+        self.assertEqual(detail.selected['id'], 'p23')
+        self.assertEqual(detail.page, 1)
+        await detail.set_plan(i, False)
+        changed = i.edit_original_response.await_args.kwargs['view']
+        self.assertFalse(changed.selected['enabled'])
+        self.api.rows.pop()
+        await next(b for b in changed.children if b.label == '返回').callback(i)
+        listing = i.edit_original_response.await_args.kwargs['view']
+        self.assertEqual([o.value for o in listing.children[0].options], ['p20','p21','p22','p23'])
+        self.assertEqual(len(self.api.writes), 1)
+
+    async def test_game_cancel_stays_on_page_until_last_item_removed(self):
+        for n in range(22):
+            topic = interest.topic(self.guild.id, f'Game {n}')
+            interest.remember(topic)
+            interest.toggle(topic['id'], self.guild.id, 10)
+        i = self.i()
+        await show_center(self.cog, i, section='games', page=1)
+        view = i.followup.send.await_args.kwargs['view']
+        for page, count in [(1, 1), (0, 20)]:
+            await view.cancel_game(i, view.children[0].options[0].value)
+            view = i.edit_original_response.await_args.kwargs['view']
+            self.assertEqual(view.page, page)
+            self.assertEqual(len(view.children[0].options), count)
+        self.assertEqual(len(interest.own_preferences(self.guild.id, 10)), 20)
+
     async def test_mutations_are_separate_and_stale_03_version_is_forwarded_unchanged(self):
         self.api.rows=[self.plan()];interest.toggle(self.topic['id'],self.guild.id,10,'always')
         i=self.i();await show_center(self.cog,i,section='detail',key='p')

@@ -10,17 +10,35 @@ from weakref import WeakValueDictionary
 import discord
 
 import config
+from core.card_navigation import open_card_menu
 from core.sqlite_storage import connect_sqlite
+from core.ui import SafeView
+from features.language_preferences import language
+from features.notification_words import text
 from core.storage_paths import STATS_DB
 from features.role_audit_reason import encode_role_audit_reason
 
 VERIFY_BUTTON = 'entry:verify:v1'
 APPROVED_ROLE_ID = 1279040517451022419
-REVIEW = '請搵 Helper 覆核你嘅會員驗證。'
+REVIEW = '請找 Helper 覆核你的會員驗證。'
 STAFF_REVIEW = '這位成員已有驗證紀錄，請交由管理員覆核。'
-UNAVAILABLE = '暫時確認唔到驗證設定或權限，請搵 Helper。'
+UNAVAILABLE = '暫時無法確認驗證設定或權限，請找 Helper。'
 RULES = '請先完成 Discord 入群守則確認，再按「我是人類」。'
-WELCOME_ONLY = '請撳歡迎頻道入面 Bot 歡迎訊息上嘅驗證按鈕。'
+WELCOME_ONLY = '請在新人頻道的歡迎卡按「我是人類」。'
+NO_SCREENING = '社群的入群守則確認暫時無法使用，請找 Helper。'
+NO_CHANNEL = '請在可查看的社群文字頻道使用。'
+GRANTED = '已完成會員驗證，你可以使用完整會員功能。'
+ALREADY = '你已經有會員驗證，可以使用完整會員功能。'
+HK_COPY = {
+    REVIEW: '請搵 Helper 覆核你嘅會員驗證。',
+    UNAVAILABLE: '暫時確認唔到驗證設定或權限，請搵 Helper。',
+    RULES: '請先確認 Discord 入群守則，再撳「我是人類」。',
+    WELCOME_ONLY: '請喺新人頻道嘅歡迎卡撳「我是人類」。',
+    NO_SCREENING: '社群嘅入群守則確認暫時未能使用，請搵 Helper。',
+    NO_CHANNEL: '請喺你睇到嘅社群文字頻道使用。',
+    GRANTED: '已完成會員驗證，可以用齊會員功能。',
+    ALREADY: '你已經有會員驗證，可以用齊會員功能。',
+}
 # Treat future/unknown bits as unsafe by default, including channel overwrites.
 MEMBER_PERMISSIONS = discord.Permissions(
     view_channel=True, read_message_history=True, send_messages=True,
@@ -113,6 +131,36 @@ def require_resolved_roles(member):
         raise CheckFailed(UNAVAILABLE)
 
 
+class VerifiedSteps(SafeView):
+    """Private shortcuts only. The destination still checks the current interaction."""
+    def __init__(self, owner, hk):
+        super().__init__(timeout=180)
+        self.owner = owner
+        if hk:
+            self.play.label = '搵隊友'
+
+    async def interaction_check(self, i):
+        if (i.user.id == self.owner and not i.user.bot and i.guild_id == config.GUILD_ID
+                and i.channel_id == config.WELCOME_CHANNEL_ID and i.channel is not None):
+            permissions = i.channel.permissions_for(i.user)
+            if permissions.view_channel and permissions.read_message_history:
+                return True
+        await i.response.send_message(text(i.user, 'denied'), ephemeral=True)
+        return False
+
+    @discord.ui.button(label='找隊友', emoji='🎮', style=discord.ButtonStyle.primary)
+    async def play(self, i, button):
+        plans = i.client.get_cog('SquadPlans')
+        if plans is None:
+            await i.response.send_message(text(i.user, 'unavailable'), ephemeral=True)
+            return
+        await plans.menu_entry(i)
+
+    @discord.ui.button(label='主選單', emoji='🍸')
+    async def menu(self, i, button):
+        await open_card_menu(i)
+
+
 class WelcomeVerification:
     def __init__(self):
         self.locks = WeakValueDictionary()
@@ -194,6 +242,8 @@ class WelcomeVerification:
 
     async def respond(self, interaction, target_id=None):
         await interaction.response.defer(ephemeral=True, thinking=True)
+        view = None
+        hk = language(interaction.user) == "hk"
         try:
             if (interaction.guild_id != config.GUILD_ID or not interaction.guild
                     or interaction.guild.id != config.GUILD_ID or interaction.user.bot):
@@ -205,7 +255,15 @@ class WelcomeVerification:
             content = str(exc)
         except (discord.DiscordException, OSError, sqlite3.Error, KeyError, ValueError, TypeError):
             content = UNAVAILABLE
-        await interaction.edit_original_response(content=content, allowed_mentions=discord.AllowedMentions.none())
+        else:
+            if target_id is None:
+                view = VerifiedSteps(interaction.user.id, hk)
+        if hk:
+            content = HK_COPY.get(content, content)
+        if view is not None:
+            content += ('\n去 <id:customize> 揀遊戲，或者直接搵隊友。' if hk else
+                        '\n到 <id:customize> 選擇遊戲，或直接找隊友。')
+        await interaction.edit_original_response(content=content, view=view, allowed_mentions=discord.AllowedMentions.none())
 
     async def change(self, interaction, target_id):
         grant = target_id is None
@@ -215,7 +273,7 @@ class WelcomeVerification:
         if guild.id != config.GUILD_ID or not guild.owner_id or guild.unavailable:
             raise CheckFailed(UNAVAILABLE)
         if grant and 'MEMBER_VERIFICATION_GATE_ENABLED' not in guild.features:
-            raise CheckFailed('社群嘅入群守則確認暫時未能使用，請搵 Helper。')
+            raise CheckFailed(NO_SCREENING)
 
         # The REST guild already contains fresh roles. Channels and members fetched
         # from this object therefore also resolve permissions against those roles.
@@ -223,7 +281,7 @@ class WelcomeVerification:
         channel = await guild.fetch_channel(interaction.channel_id)
         if (not isinstance(channel, discord.TextChannel) or channel.guild.id != guild.id
                 or channel.id != interaction.channel_id):
-            raise CheckFailed('請喺你睇到嘅社群文字頻道使用。')
+            raise CheckFailed(NO_CHANNEL)
 
         if grant:
             message = await channel.fetch_message(interaction.message.id)
@@ -258,7 +316,7 @@ class WelcomeVerification:
                 raise CheckFailed(UNAVAILABLE)
             if role in target.roles:
                 await asyncio.to_thread(remember, target.id)
-                return '你已經有會員驗證，可以使用完整會員功能。'
+                return ALREADY
         else:
             helper_roles = [r for r in actor.roles if r.id in config.HELPER_ROLE_IDS]
             admin = actor.guild_permissions.administrator or actor.guild_permissions.manage_guild
@@ -279,7 +337,7 @@ class WelcomeVerification:
                 raise CheckFailed(REVIEW)
             reason = encode_role_audit_reason(actor.id, 'self', 'verification_grant')
             await target.add_roles(role, reason=reason, atomic=True)
-            return '已完成會員驗證，你可以使用完整會員功能。'
+            return GRANTED
 
         # Persist the hold even if the role was already manually removed or the
         # subsequent Discord response is lost. Staff can still restore it natively.

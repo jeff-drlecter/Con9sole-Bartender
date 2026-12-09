@@ -2,6 +2,12 @@
 
 新人可在任何一張真正的 Welcome 卡按「我是人類」為自己驗證。Helper 代驗則從該新人本次入會的 Welcome 訊息選「應用程式 → 幫呢位新人驗證」，核對私下顯示的暱稱、帳號及會員 ID，再確認派發 Verified。取消或確認逾時，可重新從原卡開啟。代驗只適用於已通過 Discord 入群守則的成員。曾經驗證而現時沒有 Verified 的成員須交管理員覆核。
 
+## 自助驗證後的私人入口
+
+首次成功或已持有 Verified 時，助手在同一則私人回覆提供「頻道與身分組」連結，以及「找隊友」和「主選單」按鈕。香港語境顯示「搵隊友」。按鈕有效三分鐘，逾時可再按原卡的「我是人類」。已驗證的會員不會重複獲派角色。驗證失敗、代驗或撤回時不顯示這組入口。
+
+離線驗收執行 `python -m unittest discover -s tests -p 'test_*welcome*.py'`。在 Discord 驗收時，使用已驗證的測試帳戶確認私人入口和選單，毋須撤回角色或代替新人操作。
+
 ## 部署後一次性設定
 
 指令同步後，由管理員進入「伺服器設定 → 整合 → Con9sole 助手」，選取單一訊息指令「幫呢位新人驗證」，為指定 Helper 身份組開啟使用權限。沿用指令的管理伺服器預設權限，勿把指令開放給 @everyone 或改整個應用程式的權限。Helper 只需使用此指令；派發 Verified 由助手執行。Discord 的指令顯示範圍以伺服器整合設定為準。[Discord 指令權限](https://docs.discord.com/developers/interactions/application-commands#permissions)

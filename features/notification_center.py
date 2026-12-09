@@ -45,7 +45,7 @@ class CenterView(SafeView):
                 pick=discord.ui.Select(placeholder=text(member,'manage_plan' if section=='plans' else 'manage_game'),
                     options=[discord.SelectOption(label=r['game' if section=='plans' else 'label'][:100],value=r['id']) for r in visible])
                 async def choose(i):
-                    if section=='plans': await self.open(i,'detail',key=pick.values[0])
+                    if section=='plans': await self.open(i,'detail',page=self.page,key=pick.values[0])
                     else: await self.cancel_game(i,pick.values[0])
                 pick.callback=choose;self.add_item(pick)
             if page>0:self.button(text(member,'previous'),lambda i:self.open(i,section,page=page-1),1)
@@ -56,7 +56,10 @@ class CenterView(SafeView):
             url=reminders.card_url(selected.get('url'),source.guild)
             if url:self.add_item(discord.ui.Button(label=text(member,'original'),url=url,row=1))
         self.button(text(member,'refresh'),lambda i:self.open(i,section,page=page,key=selected['id'] if selected else None),2)
-        if section!='home':self.button(text(member,'back'),lambda i:self.open(i,'plans' if section=='detail' else 'home'),2)
+        if section == 'detail':
+            self.button(text(member, 'back'), lambda i: self.open(i, 'plans', page=self.page), 2)
+        elif section != 'home':
+            self.button(text(member, 'back'), lambda i: self.open(i, 'home'), 2)
         self.button(text(member,'menu'),self.back,2)
         self.button(text(member,'choose_game'),self.guide,3)
 
@@ -88,7 +91,7 @@ class CenterView(SafeView):
             # Never replay an uncertain write or restore a cached enabled value.
             await i.edit_original_response(content=text(i.user,'uncertain'),embed=None,view=CenterView(self.cog,self.source,i.user))
             return
-        await show_center(self.cog,i,replace=True,section='detail',key=self.selected['id'],source=self.source,note=note)
+        await show_center(self.cog,i,replace=True,section='detail',page=self.page,key=self.selected['id'],source=self.source,note=note)
 
     async def cancel_game(self,i,key):
         member=await self.begin(i)
@@ -104,7 +107,7 @@ class CenterView(SafeView):
                     await run_stats(squad_interest.cancel,key,i.guild_id,member.id)
             note=text(member,'game_cancelled')
         except (SourceUnavailable,OSError,ValueError,sqlite3.Error):note=text(member,'changed')
-        await show_center(self.cog,i,replace=True,section='games',source=self.source,note=note)
+        await show_center(self.cog,i,replace=True,section='games',page=self.page,source=self.source,note=note)
 
     async def back(self,i):
         if await self.begin(i) is None:return
