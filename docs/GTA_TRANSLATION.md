@@ -111,4 +111,4 @@ Follow 發送明確收到 Discord HTTP 429 時，兩份 posting 收據以同一�
 
 共用每小時輪詢另讀 [EA 官方 Game Info Hub 的 RSS](https://forums.ea.com/t5/s/tghpe58374/rss/board?board.id=ea-sports-fc-game-info-hub-en)，限英文 FC27 公告板的 EA 署名文章。Steam 的 FC27 發行商公告同時接受賽季開幕及 Developer Notes。兩站獨立檢查，不抓取 EA 主站 HTML。RSS 沒有刊登或晚到時仍可由 Steam 或 Discord Follow 接收。只在主站刊登、沒有進入任何訂閱的文章仍需人工核對。
 
-新增範圍以第一次啟動保存的 fc_news_start 為界，不重播舊賽季。賽季編號、開發者手記的模式及月份、官方文章識別碼與 Steam／Follow 收據共用原有查重。相同模式與月份的多篇同名手記可能合併，沒有共同識別資訊的改標題轉發仍需人工核對。摘要優先保留等級上限、精通及組隊功能。原有 45 萬字元共用額度、私人管理入口、靜音及不提及設定不變。檢查使用 python -m unittest discover -s tests -p test_fc_news.py，回退保留收據及啟用時間。
+新增範圍以第一次啟動保存的 fc_news_start 為界，不重播舊賽季。賽季編號、開發者手記的模式及月份、官方文章識別碼與 Steam／Follow 收據共用原有查重。相同模式與月份的多篇同名手記可能合併，沒有共同識別資訊的改標題轉發仍需人工核對。摘要從完整段落或 The Grounds、成長系統章節開始，避免抽走適用條件。原有 45 萬字元共用額度、私人管理入口、靜音及不提及設定不變。檢查使用 python -m unittest discover -s tests -p test_fc_news.py，回退保留收據及啟用時間。

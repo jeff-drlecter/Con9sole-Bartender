@@ -15,6 +15,8 @@ MONTHS = "|".join(month_name[1:])
 def topic(title):
     """Only launch announcements, not e.g. a mid-season store offer or Q&A."""
     text = re.sub(r"^(?:ea sports )?fc[™®]?\s*27\s*[|:–—-]?\s*", "", title.strip(), flags=re.I)
+    if re.search(r"\b(?:store|offers?|sale|discount|giveaway|rewards?|trailer|preview|teaser|reminder|ends?|recap|Q&A)\b", text, re.I):
+        return ""
     if match := re.match(r"Season\s+(\d{1,2})\s*(?::|[–—-]|Update\b|$)", text, re.I):
         return "fc27:season:" + str(int(match[1]))
     if re.search(r"\bdeveloper notes\b", text, re.I):
@@ -56,6 +58,8 @@ def aliases(title, url):
                 keys.add("fc27:season:" + match[1])
         else:
             keys.add("fc27:hub:" + url.rsplit("/", 1)[1])
+            if match := re.search(r"-season-(\d{1,2})(?:-|/)", url, re.I):
+                keys.add("fc27:season:" + match[1])
     return keys
 
 

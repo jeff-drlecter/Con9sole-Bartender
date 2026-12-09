@@ -6,7 +6,7 @@ import unittest
 
 from core import fc_news as fc
 from core.automatic_receipts import AutomaticReceipts
-from core.automatic_updates import DESTINATIONS, ea_notices, steam_notices, identities
+from core.automatic_updates import DESTINATIONS, fc_excerpt, ea_notices, steam_notices, identities
 from core.fc27_publication import NEWS
 from features.automatic_updates import fetch
 import test_automatic_updates as common
@@ -21,7 +21,7 @@ def rss(title=SEASON, date=NOW):
     <link>{fc.BOARD}bg-p/ea-sports-fc-game-info-hub-en</link>
     <item><title>{title}</title><link>{fc.BOARD}News/ba-p/1234</link>
     <dc:creator>EA_Editor</dc:creator><pubDate>{formatdate(date, usegmt=True)}</pubDate>
-    <description>Season begins. More events.&lt;/p&gt;The level cap is now 70.</description>
+    <description>Season begins. More events.&lt;/p&gt;&lt;h1&gt;THE GROUNDS&lt;/h1&gt;The level cap is now 70.</description>
     </item></channel></rss>""".encode()
 
 
@@ -49,9 +49,16 @@ class Feed(unittest.TestCase):
         for bad in (b"<html>", rss().replace(b"forums.ea.com", b"forums.ea.com.bad"), b"<!DOCTYPE x>" + rss()):
             with self.assertRaises(ValueError):
                 list(ea_notices(bad))
-        for title in ("Save 60% this season", "FC 27 Gameplay Developer Q&A", "EA SPORTS FC 26 Season 3: Winter"):
+        for title in ("FC 27 Season 3: Store Offer", "Save 60% this season", "FC 27 Gameplay Developer Q&A", "EA SPORTS FC 26 Season 3: Winter"):
             self.assertFalse(steam(title))
         self.assertFalse(steam_notices("Apex Legends", json.dumps(common.payload("Apex Legends", NOTES))))
+
+    def test_keep_conditions_and_do_not_claim_season_for_promotions(self):
+        summary = fc_excerpt("[p]PC only. Only while offline.[/p][p]The level cap is now 70.[/p]")
+        self.assertIn("PC only", summary)
+        self.assertIn("Only while offline", summary)
+        self.assertNotIn("fc27:season:3", identities(fc.GAME, "Season 3: Store Offer"))
+        self.assertIn("70", fc_excerpt("[p]Intro. Opening.[/p][h3]Progression & New Archetypes[/h3][p]Level cap 70.[/p]"))
 
     def test_editorial_identities(self):
         for title, slug, expected in [(SEASON, "fc-27-season-3-winter", "fc27:season:3"),
@@ -59,6 +66,9 @@ class Feed(unittest.TestCase):
             self.assertIn(expected, steam(title)[0].keys)
             self.assertIn(expected, identities(fc.GAME, "", NEWS + slug))
             self.assertIn(expected, next(ea_notices(rss(title))).keys)
+        keys = identities(fc.GAME, "FC 27 Season 4: Spring", NEWS + "fc-27-season-3-winter")
+        self.assertIn("fc27:season:4", keys)
+        self.assertNotIn("fc27:season:3", keys)
         self.assertNotEqual(fc.topic(NOTES), fc.topic(NOTES.replace("The Grounds", "FUT")))
         self.assertNotEqual(fc.topic(NOTES), fc.topic(NOTES.replace("December", "November")))
 

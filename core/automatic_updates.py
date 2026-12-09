@@ -57,6 +57,10 @@ def current_article(name, title, url):
         return f"https://store.steampowered.com/news/app/{app}/view/{steam[1]}"
     if name == "EA SPORTS FC":
         if fc_news.article(url):
+            declared = fc_news.topic(title)
+            linked = {k for k in fc_news.aliases("", url) if k.startswith(("fc27:season:", "fc27:notes:"))}
+            if (declared and linked and declared not in linked) or fc_editions(title):
+                return ""
             return url
         edition = source_version(url)
         versions = fc_editions(title)
@@ -182,15 +186,15 @@ def excerpt(text):
 
 
 def fc_excerpt(body):
-    # Keep progression changes even when the opening is all campaign branding.
-    parts = re.split(r"\[/p\]|</p>", body, flags=re.I)
-    highlights = [excerpt(p) for p in parts if re.search(r"level cap|improved masteries|party finder", p, re.I)]
-    picked = []
-    for paragraph in dict.fromkeys(filter(None, highlights)):
-        if sum(map(len, picked)) + len(paragraph) > 850:
-            break
-        picked.append(paragraph)
-    return "\n".join(picked) or excerpt(body)
+    # Start at a complete section, never pick isolated sentences out of context.
+    heading = re.search(r"(?:\[h[1-3]\]|<h[1-3]>)\s*(?:\[b\]|<strong>)?\s*"
+                        r"(?:The Grounds|Progression &(?:amp;)? New Archetypes)\s*(?:\[/b\]|</strong>)?"
+                        r"\s*(?:\[/h[1-3]\]|</h[1-3]>)", body, re.I)
+    if heading:
+        section = excerpt(body[heading.start():])
+        if re.search(r"level cap|masteries|party finder", section, re.I):
+            return section
+    return excerpt(body)
 
 
 def ea_notices(raw):
