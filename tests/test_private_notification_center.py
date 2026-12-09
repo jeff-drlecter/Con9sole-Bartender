@@ -132,6 +132,34 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
             [(interaction.channel_id,), (interaction.channel_id,)],
         )
 
+    async def test_game_visibility_lookup_is_page_local_and_rechecked_when_returning(self):
+        keys = []
+        for n in range(42):
+            topic = interest.topic(self.guild.id, f'Example {n:02d}')
+            interest.remember(topic)
+            interest.track_card(topic['id'], 100, 1200 + n)
+            interest.toggle(topic['id'], self.guild.id, 10)
+            keys.append(topic['id'])
+        i = self.i()
+        with patch.object(interest, 'cards', wraps=interest.cards) as cards:
+            await show_center(self.cog, i, section='games', page=99)
+            view = i.followup.send.await_args.kwargs['view']
+            self.assertEqual([c.args[0] for c in cards.call_args_list], keys[40:])
+            self.assertEqual([r['id'] for r in view.rows], keys[40:])
+            self.assertIn('3/3', view.embed().footer.text)
+            self.assertIn('Example 40', view.embed().description)
+            cards.reset_mock()
+            await next(b for b in view.children if getattr(b, 'label', '') == '上一頁').callback(i)
+            view = i.edit_original_response.await_args.kwargs['view']
+            self.assertEqual([c.args[0] for c in cards.call_args_list], keys[20:40])
+            cards.reset_mock()
+            with patch('features.notification_center.fresh_access', side_effect=SourceUnavailable):
+                await next(b for b in view.children if getattr(b, 'label', '') == '下一頁').callback(i)
+            view = i.edit_original_response.await_args.kwargs['view']
+            self.assertEqual([c.args[0] for c in cards.call_args_list], keys[40:])
+            self.assertNotIn('Example', view.embed().description)
+            self.assertFalse(any('Example' in option.label for option in view.children[0].options))
+
     async def test_plan_detail_toggle_and_back_keep_page_and_reload_current_rows(self):
         self.api.rows = [dict(self.plan(), id=f'p{n}') for n in range(25)]
         i = self.i()
