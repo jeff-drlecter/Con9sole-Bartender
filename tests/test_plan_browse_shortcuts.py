@@ -136,6 +136,83 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         self.cog.choose_destination.assert_awaited_once_with(i)
         self.assertEqual(len(self.book.all()), 13)  # Selection opens, no plan is published.
 
+    async def test_empty_public_browse_opens_existing_private_ideas_without_draft(self):
+        from features.plan_inspiration import Ideas
+        for filters in ({}, dict(game='沒有此遊戲', space=True)):
+            with self.subTest(filters=filters):
+                i = self.interaction()
+                if filters:
+                    self.plan(game='Apex')  # Real plans exist, but none match this filter.
+                    await browse(self.cog, i, **filters)
+                else:
+                    await PlanMenu(self.cog, 2).discover.callback(i)
+                result = i.edit_original_response.await_args.kwargs
+                button = self.button(result, '✨ 今晚玩什麼？')
+                before = self.book.all()
+                click = self.interaction()
+                with patch('cogs.squad_plans.can_read', return_value=True), \
+                     patch('features.plan_inspiration.lobby', return_value=None):
+                    await button.callback(click)
+                click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+                reply = click.edit_original_response.await_args.kwargs
+                self.assertIsInstance(reply['view'], Ideas)
+                self.assertIn('組隊靈感，並非正在招募', reply['embed'].footer.text)
+                self.assertFalse(reply['allowed_mentions'].everyone)
+                click.response.send_message.assert_not_awaited()
+                click.response.send_modal.assert_not_awaited()
+                self.cog.choose_destination.assert_not_awaited()
+                self.assertEqual(self.book.all(), before)
+
+    async def test_empty_ideas_localization_and_three_button_rows(self):
+        for hk, label in ((False, '✨ 今晚玩什麼？'), (True, '✨ 今晚玩咩好？')):
+            with self.subTest(hk=hk):
+                self.user.roles = [N(name='語境偏好｜香港', managed=False, permissions=N(value=0))] if hk else []
+                result = await self.show(game='沒有此遊戲', space=True)
+                labels = [b.label for b in result['view'].children]
+                self.assertEqual(labels.count(label), 1)
+                for existing in ('發起約局', '清除篩選', '返回主選單'):
+                    self.assertIn(existing, labels)
+                self.assertFalse(self.button(result, '清除篩選').disabled)
+                self.assertEqual([b.label for b in result['view'].children if b.row == 2],
+                                 ['發起約局', label, '返回主選單'])
+                components = result['view'].to_components()
+                self.assertEqual(len(components), 3)
+                self.assertTrue(all(len(row['components']) <= 3 for row in components))
+                self.assertTrue(all(len(b.label) <= 80 for b in result['view'].children))
+                self.assertLessEqual(len(result['embed']), 6000)
+
+    async def test_ideas_shortcut_denies_wrong_owner_guild_or_lost_access(self):
+        result = await self.show()
+        button = self.button(result, '✨ 今晚玩什麼？')
+        with patch('features.plan_inspiration.inspire', new=AsyncMock()) as inspire:
+            with patch('cogs.squad_plans.can_read', return_value=True) as can_read:
+                for click in (self.interaction(owner=99), self.interaction(guild=self.guild.id+1)):
+                    await button.callback(click)
+                    click.response.send_message.assert_awaited_once()
+                    self.assertTrue(click.response.send_message.await_args.kwargs['ephemeral'])
+                    click.response.defer.assert_not_awaited()
+                can_read.assert_not_called()
+            with patch('cogs.squad_plans.can_read', return_value=False) as can_read:
+                click = self.interaction()
+                await button.callback(click)
+                can_read.assert_called_once_with(click)
+                click.response.send_message.assert_awaited_once()
+                click.response.defer.assert_not_awaited()
+            inspire.assert_not_awaited()
+        self.cog.choose_destination.assert_not_awaited()
+
+    async def test_ideas_shortcut_absent_for_mine_results_and_lookup_failure(self):
+        self.assertFalse((await self.show(mine=True))['view'].ideas_button)
+        self.plan()
+        self.assertFalse((await self.show())['view'].ideas_button)
+        for error in (AccessError('temporary_failure'), OSError('offline fixture'),
+                      discord.HTTPException(N(status=503, reason='down'), '')):
+            with patch('features.plan_browse_ui.query', new=AsyncMock(side_effect=error)):
+                result = await self.show(game='沒有此遊戲', space=True)
+            self.assertIsNone(result['view'].ideas_button)
+            self.assertNotIn('發起約局', [b.label for b in result['view'].children])
+            self.assertIn('這不代表沒有約局', result['embed'].description)
+
     async def test_random_pick_requeries_current_game_and_has_no_signup_side_effect(self):
         first = self.plan(game='FC one')
         self.plan(game='FC two')

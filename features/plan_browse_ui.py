@@ -94,6 +94,8 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,replace=False):
     view=BrowsePages(cog,i.user.id,i.guild_id,mine,page,game,len(rows),space=space,empty=not rows and not unavailable,random_pick=sum(can_pick(cog,r,i.user.id) for r in rows)>=2)
     if language(i.user)=='hk':
         view.children[3].label='揀遊戲篩選'
+    if view.ideas_button is not None:
+        view.ideas_button.label=words(i,'✨ 今晚玩什麼？','✨ 今晚玩咩好？')
     await i.edit_original_response(content=None,embed=embed,view=view,allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -102,6 +104,7 @@ class BrowsePages(SafeView):
         super().__init__(timeout=180)
         self.cog,self.owner,self.guild,self.mine,self.page,self.game=cog,owner,guild,mine,page,game
         self.space=space
+        self.ideas_button=None
         for label,offset in [('上一頁',-1),('刷新',0),('下一頁',1)]:
             b=discord.ui.Button(label=label,disabled=(offset<0 and page==0) or (offset>0 and (page+1)*10>=total),row=0)
             async def callback(i,offset=offset):
@@ -115,6 +118,9 @@ class BrowsePages(SafeView):
             b=discord.ui.Button(label='🎲 隨機挑一局',row=2);b.callback=self.pick;self.add_item(b)
         if empty:
             b=discord.ui.Button(label='發起約局',style=discord.ButtonStyle.success,row=2);b.callback=self.create;self.add_item(b)
+            if not mine:
+                self.ideas_button=discord.ui.Button(label='✨ 今晚玩什麼？',row=2)
+                self.ideas_button.callback=self.ideas;self.add_item(self.ideas_button)
         b=discord.ui.Button(label='返回主選單',row=2);b.callback=self.back;self.add_item(b)
     async def interaction_check(self,i):
         if i.user.id==self.owner and i.guild_id==self.guild:return True
@@ -155,6 +161,15 @@ class BrowsePages(SafeView):
     async def create(self,i):
         if not await self.interaction_check(i):return
         await self.cog.choose_destination(i)
+
+    async def ideas(self,i):
+        if not await self.interaction_check(i):return
+        from cogs.squad_plans import can_read
+        if not can_read(i):
+            await i.response.send_message(words(i,'請重新開啟自己的約局選單。','請重新開啟自己嘅約局選單。'),ephemeral=True)
+            return
+        from features.plan_inspiration import inspire
+        await inspire(self.cog,i)
 
     async def back(self,i):
         if not await self.interaction_check(i):return

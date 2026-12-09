@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import datetime, timezone
+import asyncio
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -37,6 +38,22 @@ def notice():
 
 
 class FeedTests(unittest.TestCase):
+    def test_broken_rows_do_not_hide_a_valid_update_in_the_same_feed(self):
+        data = payload()
+        rows = data["appnews"]["newsitems"]
+        bad = [None, {}, *(dict(rows[0], **change) for change in (
+            {"title": None}, {"contents": 4}, {"date": 10**40}, {"date": False},
+            {"tags": "notpatchnotes", "title": "Fan art"}, {"feed_type": True},
+            {"contents": "private-fixture-text", "title": []}))]
+        rows[:0] = bad
+        with self.assertLogs("core.automatic_updates", level="WARNING") as log:
+            self.assertEqual(steam_notices(GAME, json.dumps(data)), [notice()])
+        self.assertEqual(len(log.output), 1)
+        self.assertNotIn("private-fixture", log.output[0])
+        self.assertIn(GAME, log.output[0])
+        with self.assertRaises(ValueError):
+            steam_notices(GAME, json.dumps({"appnews": {"appid": APPS[GAME], "newsitems": bad}}))
+
     def test_hmt_mixed_index_only_queues_one_new_official_update_after_restart(self):
         site = "https://www.wherewindsmeetgame.com"
         paths = ("/hmt/news/official/1126update.html", "/hmt/news/official/1127patchnotes.html",
@@ -126,6 +143,33 @@ class AutomaticFlow(unittest.IsolatedAsyncioTestCase):
     async def send(self):
         with patch("cogs.gta_translation.time.time", return_value=NOW + 610):
             await self.cog.publish_notices.coro(self.cog)
+
+    async def test_poll_isolates_bad_sources_and_still_observes_later_game_once(self):
+        calls = []
+        async def read(session, name, store):
+            calls.append(name)
+            if name == GAME:
+                return [notice()]
+            if name == "EA SPORTS FC":
+                raise OverflowError("never log raw input")
+            if name == HMT:
+                raise ValueError("never log raw input")
+            return []
+        sources = [*DESTINATIONS, pilot.fc_news.RSS]
+        with patch.object(pilot.automatic_updates, "fetch", side_effect=read), patch.object(
+                pilot.time, "time", return_value=NOW), self.assertLogs(pilot.log, level="INFO") as log:
+            for _ in range(2):
+                await self.cog.poll_publishers.coro(self.cog)
+        self.assertEqual(calls, sources * 2)
+        self.assertNotIn("never log raw input", str(log.output))
+        self.assertIn(f"sources={len(sources)} failed=2", str(log.output))
+        await self.send()
+        self.channel.send.assert_awaited_once()
+
+    async def test_poll_honours_shutdown(self):
+        with patch.object(pilot.automatic_updates, "fetch", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.cog.poll_publishers.coro(self.cog)
 
     async def test_previous_version_in_patch_body_does_not_claim_the_new_version(self):
         for history in ("baseline", "sent"):
