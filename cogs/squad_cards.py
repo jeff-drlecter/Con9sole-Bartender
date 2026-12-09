@@ -3,7 +3,7 @@ from __future__ import annotations
 from features.wording import text as wording_text, view_copy as wording_view, modal_copy as wording_modal
 
 import asyncio
-from copy import copy
+from copy import copy, deepcopy
 from contextlib import AsyncExitStack
 import logging
 import os
@@ -278,11 +278,27 @@ def interest_summary(roster):
 from features.private_roster_views import InterestRosterPages, ParticipantPages
 
 
-def add_interest_fields(embed, roster, preferences):
-    """Remove legacy public subscription fields; rosters are button-only."""
+def remove_public_interest_fields(embed):
+    """Never require a subscriber lookup to remove legacy public fields."""
     for index in reversed(range(len(embed.fields))):
         if embed.fields[index].name.startswith((INTEREST_FIELD, RECURRING_FIELD, "🙋 下次想玩")):
             embed.remove_field(index)
+
+
+def same_footprint(message, embed, view):
+    """Discord assigns layout IDs, but custom IDs, labels, order and emoji must match."""
+    if len(message.embeds) != 1 or message.embeds[0].to_dict() != embed.to_dict():
+        return False
+    rows = []
+    for component in getattr(message, 'components', ()):
+        if not isinstance(component, discord.ActionRow):
+            return False
+        row = component.to_dict()
+        row.pop('id', None)
+        for button in row['components']:
+            button.pop('id', None)
+        rows.append(row)
+    return rows == view.to_components()
 
 
 class FootprintView(SafeView):
@@ -370,8 +386,6 @@ class FootprintView(SafeView):
         source_message = source_message if source_message is not None else interaction.message
         await run_stats(squad_interest.track_card, self.topic['id'], interaction.channel_id,
                         source_message.id, self.source_session(source_message.id))
-        preferences = await run_stats(squad_interest.preferences, self.topic['id'])
-        roster = interest_roster(interaction.guild, interaction.channel, preferences)
         if self.cog is not None:
             await self.cog.refresh_interest_cards(self.topic)
         else:
@@ -382,10 +396,8 @@ class FootprintView(SafeView):
             legacy = squad_participants.compact_legacy(embed)
             if legacy:
                 await run_stats(squad_participants.preserve_legacy, message.id, self.topic['guild_id'], interaction.channel_id, legacy)
-            add_interest_fields(embed, roster, preferences)
+            remove_public_interest_fields(embed)
             await message.edit(embed=embed, view=self, allowed_mentions=discord.AllowedMentions.none())
-        return [(uid, f"{name}（{'下次通知' if preferences[uid] == 'once' else '每次通知'}）")
-                for uid, name in roster]
 
     async def show_roster(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -413,7 +425,7 @@ class FootprintView(SafeView):
                                          interaction.user.id, kind, self.source_session(source_message.id))
             refreshed = True
             try:
-                roster = await self.refresh(interaction, source_message=source_message)
+                await self.refresh(interaction, source_message=source_message)
             except (discord.HTTPException, ValueError):
                 refreshed = False
                 log.exception("Card roster refresh failed: message=%s", interaction.message.id)
@@ -939,9 +951,6 @@ class SquadCards(commands.Cog):
             if ended:
                 session["interest_topic"] = value
             await checked(run_stats(squad_interest.remember, value))
-            preferences = await checked(run_stats(squad_interest.preferences, value['id']))
-            roster = interest_roster(self.bot.get_guild(value['guild_id']), destination, preferences)
-            add_interest_fields(embed, roster, preferences)
         view = FootprintView(self, value) if ended else CardView(self, str(channel.id), session)
         if plan and not ended:
             from cogs.squad_plans import PlanView, card
@@ -1141,8 +1150,7 @@ class SquadCards(commands.Cog):
         voice_invites.observe_connection(self, connected=True)
 
     async def refresh_interest_cards(self, value):
-        preferences = await run_stats(squad_interest.preferences, value['id'])
-        guild = self.bot.get_guild(value['guild_id'])
+        unchanged = updated = 0
         for record in await run_stats(squad_interest.cards, value['id']):
             destination = self.bot.get_channel(record['channel_id'])
             if destination is None:
@@ -1152,12 +1160,11 @@ class SquadCards(commands.Cog):
                 if message.author.id != self.bot.user.id or not message.embeds:
                     await run_stats(squad_interest.forget_card, record['message_id'])
                     continue
-                embed = message.embeds[0].copy()
+                embed = deepcopy(message.embeds[0])
                 legacy = squad_participants.compact_legacy(embed)
                 if legacy:
                     await run_stats(squad_participants.preserve_legacy, message.id, value['guild_id'], destination.id, legacy)
-                roster = interest_roster(guild, destination, preferences)
-                add_interest_fields(embed, roster, preferences)
+                remove_public_interest_fields(embed)
                 view = FootprintView(self, value)
                 for key, session in self.state['sessions'].items():
                     if session.get('message') == message.id:
@@ -1166,11 +1173,19 @@ class SquadCards(commands.Cog):
                     if session['id'] == record['session_id']:
                         view = SessionNoticeView(self, value, key)
                         break
+                if type(view) is FootprintView and same_footprint(message, embed, view):
+                    # Restore callbacks after restart without rewriting the public message.
+                    self.bot.add_view(view, message_id=message.id)
+                    unchanged += 1
+                    continue
                 await message.edit(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+                updated += 1
             except discord.NotFound:
                 await run_stats(squad_interest.forget_card, record['message_id'])
             except discord.HTTPException:
                 log.exception("Could not refresh interest roster: message=%s", record['message_id'])
+        if unchanged or updated:
+            log.info("Tracked card refresh: unchanged=%d updated=%d", unchanged, updated)
 
     async def notify_interested(self, channel, session):
         try:

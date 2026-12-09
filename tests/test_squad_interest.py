@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
-from cogs.squad_cards import add_interest_fields, SquadCards, FootprintView, InterestRosterPages, interest_topic, interest_summary, interest_roster
+from cogs.squad_cards import remove_public_interest_fields, SquadCards, FootprintView, InterestRosterPages, interest_topic, interest_summary, interest_roster
 from features import squad_interest as storage, squad_participants
 from quick_bar_fakes import interaction
 
@@ -267,6 +267,47 @@ class InterestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(storage.preferences(self.topic['id']), {})
         view.stop()
 
+    async def test_unchanged_footprint_rebinds_without_patch_but_repairs_drift_and_private_fields(self):
+        from discord.components import ActionRow
+        i, msg = self.roster_interaction()
+        cog = object.__new__(SquadCards)
+        cog.lock, cog.state, cog.bot = asyncio.Lock(), {'sessions': {}}, MagicMock()
+        cog.bot.user.id = msg.author.id
+        cog.bot.get_channel.return_value = i.channel
+        cog.bot.get_guild.return_value = i.guild
+        storage.track_card(self.topic['id'], i.channel.id, msg.id)
+        expected = FootprintView(cog, self.topic).to_components()
+        # Discord assigns numeric IDs on receipt, including to each nested button.
+        for index, row in enumerate(expected):
+            row['id'] = index * 10 + 1
+            for offset, button in enumerate(row['components']):
+                button['id'] = row['id'] + offset + 1
+        msg.components = [ActionRow(row) for row in expected]
+        msg.embeds = [discord.Embed(title='足跡', description='保存原文')]
+        with patch.object(storage, 'preferences', side_effect=AssertionError('no private roster read')):
+            await cog.refresh_interest_cards(self.topic)
+        msg.edit.assert_not_awaited()
+        self.assertEqual(cog.bot.add_view.call_args.kwargs['message_id'], msg.id)
+        self.assertTrue(cog.bot.add_view.call_args.args[0].is_persistent())
+        for key, wrong in [('custom_id', 'old'), ('disabled', True), ('label', 'old'), ('style', 4)]:
+            with self.subTest(key=key):
+                first = expected[0]['components'][0]
+                value, first[key] = first[key], wrong
+                msg.components = [ActionRow(row) for row in expected]
+                await cog.refresh_interest_cards(self.topic)
+                msg.edit.assert_awaited_once()
+                msg.edit.reset_mock()
+                first[key] = value
+        msg.components = [ActionRow(row) for row in expected]
+        for label in ('一齊玩過', '🙋 下次叫埋', '🔔 每次都叫'):
+            msg.embeds = [discord.Embed(title='足跡').add_field(name=label, value='private')]
+            await cog.refresh_interest_cards(self.topic)
+            msg.edit.assert_awaited_once()
+            self.assertFalse(msg.edit.await_args.kwargs['embed'].fields)
+            self.assertEqual(msg.edit.await_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+            msg.edit.reset_mock()
+        self.assertEqual(squad_participants.get(msg.id, 1, i.channel.id)['legacy'], ['private'])
+
     async def test_startup_refresh_adds_menu_to_all_tracked_public_cards_without_sending(self):
         from cogs.squad_cards import CardView, SessionNoticeView
 
@@ -380,7 +421,7 @@ class HiddenRosterTests(unittest.TestCase):
         embed.add_field(name="一齊玩過", value="Jeff")
         for name in ("🙋 下次叫埋 · 1 人", "🔔 每次都叫 · 1 人", "🙋 下次想玩"):
             embed.add_field(name=name, value="<@123>")
-        add_interest_fields(embed, [(123, "Player")], {123: "once"})
+        remove_public_interest_fields(embed)
         self.assertEqual([(field.name, field.value) for field in embed.fields], [("一齊玩過", "Jeff")])
-        add_interest_fields(embed, [(123, "Player")], {123: "always"})
+        remove_public_interest_fields(embed)
         self.assertEqual(len(embed.fields), 1)
