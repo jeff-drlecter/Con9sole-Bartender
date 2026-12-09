@@ -2,6 +2,7 @@ import asyncio
 import copy
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -367,6 +368,42 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.book.path.write_text(json.dumps(data));bad=self.book.path.read_bytes()
         with self.assertRaises(ValueError):PlanBook(self.book.path)
         self.assertEqual(self.book.path.read_bytes(),bad)
+
+    async def test_plan_modal_serializes_labels_and_distinguishes_drafts_from_edits(self):
+        from cogs.squad_plans import PlanForm
+        from features.wording import modal_copy
+        channel = N(id=20, category=None)
+        plan = dict(id='old', game='FC', start=1800000000, mode='Clubs', party=2, capacity=5)
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', DeprecationWarning)
+            for old, instant in ((None, False), (None, True), (plan, False)):
+                form = PlanForm(self.cog, channel, plan=old, instant=instant, seed={'game': 'Warframe'})
+                modal_copy(N(id=1, roles=[]), form)
+                rows = form.to_dict()['components']
+                self.assertEqual(len(rows), 4 if instant else 5)
+                self.assertTrue(all(row['type'] == 18 and row['component']['type'] == 4 for row in rows))
+                self.assertEqual(rows[0]['component']['value'], 'FC' if old else 'Warframe')
+                self.assertIn('更新原卡' if old else '私人預覽', rows[0]['description'])
+                if not instant:
+                    self.assertIn('UTC+8', rows[1]['description'])
+                    self.assertIn('14', rows[1]['description'])
+                self.assertFalse(rows[-1]['component']['required'])
+                self.assertEqual(rows[-1]['component']['custom_id'], form.missing.custom_id)
+                self.assertEqual(len({row['component']['custom_id'] for row in rows}), len(rows))
+                # Feed back the same nested shape Discord sends to the pinned SDK.
+                submitted = [dict(type=18, component=dict(type=4,
+                    custom_id=form.game.custom_id, value='Another game'))]
+                form._refresh(N(), submitted, {})
+                self.assertEqual(form.game.value, 'Another game')
+
+    async def test_bad_time_example_is_always_valid_across_new_year(self):
+        from datetime import datetime
+        from features.squad_plans import parse_start, HK
+        now = datetime(2026, 12, 31, 23, 55, tzinfo=HK)
+        with self.assertRaises(ValueError) as error:
+            parse_start('tonight', now)
+        self.assertIn('2027-01-01 22:00', str(error.exception))
+        self.assertEqual(parse_start('2027-01-01 22:00', now), parse_start('明天 22:00', now))
 
     async def test_sdk_form_defaults_keep_custom_game_mode_and_start(self):
         from cogs.squad_plans import PlanForm

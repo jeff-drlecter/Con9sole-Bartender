@@ -171,17 +171,23 @@ class PlanForm(SafeModal):
         self.confirmed, self.delivery_options = confirmed, delivery_options
         self.assembly_host = assembly_host
         self.community_key = community_key
-        self.game = discord.ui.TextInput(label='遊戲', default=plan['game'] if plan else (seed or {}).get('game', game_hint(channel)), max_length=80)
-        self.start = discord.ui.TextInput(label='開始時間（24小時制）', placeholder='今晚22:00／明天22:00',
+        self.game = discord.ui.TextInput(default=plan['game'] if plan else (seed or {}).get('game', game_hint(channel)), max_length=80)
+        self.start = discord.ui.TextInput(placeholder='今晚22:00／明天22:00',
             default=datetime.fromtimestamp(plan['start'], HK).strftime('%Y-%m-%d %H:%M') if plan else (seed or {}).get('start'), max_length=30)
-        self.mode = discord.ui.TextInput(label='平台／模式（選填）', placeholder='例如 PS5／Clubs、PC／征服、跨平台／REC',
+        self.mode = discord.ui.TextInput(placeholder='例如 PS5／Clubs、PC／征服、跨平台／REC',
             default=plan['mode'] if plan else (seed or {}).get('mode', ''), required=False, max_length=80)
-        self.party = discord.ui.TextInput(label='已有人數（包括自己）', default=str(plan['party']) if plan else str((seed or {}).get('party', 1)), max_length=2)
-        self.missing = discord.ui.TextInput(label='尚欠人數（選填，留空不限）', required=False, max_length=2,
+        self.party = discord.ui.TextInput(default=str(plan['party']) if plan else str((seed or {}).get('party', 1)), max_length=2)
+        self.missing = discord.ui.TextInput(required=False, max_length=2,
             default=str(plan['capacity'] - plan['party']) if plan and plan['capacity'] else str((seed or {}).get('missing', '')))
-        items = (self.game, self.mode, self.party, self.missing) if instant and not plan else (self.game, self.start, self.mode, self.party, self.missing)
-        for item in items:
-            self.add_item(item)
+        action = ('送出後會更新原卡。' if plan else
+                  '送出後會先顯示私人預覽，確認後才會發布。' if not confirmed else None)
+        self.add_item(discord.ui.Label(text='遊戲', component=self.game, description=action))
+        if not instant or plan:
+            self.add_item(discord.ui.Label(text='開始時間（24 小時制）', component=self.start,
+                                           description='香港／台灣時間（UTC+8），可預約未來 14 天。'))
+        self.add_item(discord.ui.Label(text='平台／模式（選填）', component=self.mode))
+        self.add_item(discord.ui.Label(text='已有人數（包括自己）', component=self.party))
+        self.add_item(discord.ui.Label(text='尚欠人數（選填，留空不限）', component=self.missing))
 
     async def on_submit(self, interaction):
         from features.plan_services import fresh_source, AccessError

@@ -45,7 +45,8 @@ def parse_start(value, now=None):
     value = value.strip().replace('：', ':')
     match = re.fullmatch(r'(?:(今晚|今天|今日|明晚|明天|聽日|\d{4}-\d{2}-\d{2})\s*)?(\d{1,2}):(\d{2})', value)
     if not match:
-        raise ValueError('請填「22:00」、「明天 22:00」或「2026-11-15 22:00」。')
+        tomorrow = now.date() + timedelta(days=1)
+        raise ValueError(f'請填「明天 22:00」或「{tomorrow} 22:00」（香港／台灣時間）。')
     day, hour, minute = match.groups()
     try:
         date = now.date()

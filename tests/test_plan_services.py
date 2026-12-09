@@ -160,6 +160,125 @@ class Services(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.api.list_for_member(self.guild, 2),
                              dict(complete=False, rows=[], reason='temporary_failure'))
 
+    async def test_reminder_list_skips_many_terminal_records_before_source_checks(self):
+        historical = []
+        for number in range(60):
+            key = self.create(100 + number)
+            self.book.act(key, 2, 'join')
+            self.book.state['plans'][key]['status'] = ('ended', 'expired', 'cancelled', 'history')[number % 4]
+            historical.append(key)
+        current = self.create(200)
+        self.book.act(current, 2, 'join')
+        before = self.book.all()
+        async def only_current(cog, guild, actor, plan):
+            if plan['id'] in historical:
+                raise AccessError('temporary_failure')
+        self.source.side_effect = only_current
+        result = await self.api.list_for_member(self.guild, 2)
+        self.assertTrue(result['complete'])
+        self.assertEqual([row['id'] for row in result['rows']], [current])
+        self.assertEqual(self.source.await_count, 1)
+        self.assertEqual(self.book.all(), before)
+
+    async def test_reminder_terminal_enabled_rows_stay_revocable_and_history_unchanged(self):
+        keys = []
+        for number, status in enumerate(('ended', 'expired', 'cancelled', 'history')):
+            key = self.create(100 + number)
+            self.book.act(key, 2, 'join')
+            self.book.set_reminder(key, 2, True, expected_revision=self.book.get(key)['revision'])
+            self.book.state['plans'][key]['status'] = status
+            keys.append(key)
+        result = await self.api.list_for_member(self.guild, 2)
+        self.assertEqual([row['id'] for row in result['rows']], keys)
+        self.assertEqual(self.source.await_count, 4)
+        for row in result['rows']:
+            self.assertTrue(row['enabled'])
+            self.assertTrue(row['can_disable'])
+            self.assertFalse(row['can_enable'])
+        cancelled = result['rows'][2]
+        result = await self.api.set_for_member(self.guild, 2, cancelled['id'], enabled=False,
+                                               expected_version=cancelled['version'])
+        self.assertEqual(result['status'], 'updated')
+        self.assertEqual(len((await self.api.list_for_member(self.guild, 2))['rows']), 3)
+        # Direct API reads and My Plans retain history; only the center list is narrowed.
+        self.assertEqual((await self.api.read_for_member(self.guild, 2, cancelled['id']))['status'], 'ok')
+        self.assertEqual({row['id'] for row in await query(self.cog, self.guild, 2, mine=True)}, set(keys))
+
+    async def test_reminder_list_keeps_current_live_and_unconfirmed_without_reminders(self):
+        keys = []
+        for number, status in enumerate(('open', 'due', 'gathering', 'live', 'open')):
+            key = self.create(100 + number)
+            self.book.act(key, 2, 'join')
+            self.book.state['plans'][key]['status'] = status
+            if number == 4:
+                self.book.state['plans'][key]['unconfirmed'] = [2]
+            keys.append(key)
+        result = await self.api.list_for_member(self.guild, 2)
+        self.assertEqual([row['id'] for row in result['rows']], keys)
+        self.assertEqual(self.source.await_count, 5)
+        self.assertEqual([row['status'] for row in result['rows']], ['open', 'due', 'gathering', 'live', 'unconfirmed'])
+        self.assertTrue(all(not row['enabled'] for row in result['rows']))
+
+    async def test_reminder_list_rechecks_terminal_and_withdrawn_after_later_await(self):
+        ended, retained, withdrawn, other = [self.create(100 + n) for n in range(4)]
+        for key in (ended, retained, withdrawn, other):
+            self.book.act(key, 2, 'join')
+        for key in (retained, withdrawn):
+            self.book.set_reminder(key, 2, True, expected_revision=self.book.get(key)['revision'])
+        self.book.state['plans'][withdrawn]['status'] = 'ended'
+        async def drift(cog, guild, actor, plan):
+            if plan['id'] == other:
+                self.book.state['plans'][ended]['status'] = 'ended'
+                self.book.state['plans'][retained]['status'] = 'cancelled'
+                self.book.set_reminder(withdrawn, actor, False, expected_revision=self.book.get(withdrawn)['revision'])
+        self.source.side_effect = drift
+        result = await self.api.list_for_member(self.guild, 2)
+        self.assertTrue(result['complete'])
+        self.assertEqual([row['id'] for row in result['rows']], [retained, other])
+        self.assertTrue(result['rows'][0]['can_disable'])
+        self.assertEqual(self.source.await_count, 4)
+
+    async def test_reminder_list_rechecks_later_plan_before_its_source_fetch(self):
+        first, later = self.create(), self.create(3)
+        for key in (first, later):
+            self.book.act(key, 2, 'join')
+        async def end_later(cog, guild, actor, plan):
+            if plan['id'] == first:
+                self.book.state['plans'][later]['status'] = 'expired'
+            else:
+                raise AssertionError('Terminal plan no longer needs a source lookup')
+        self.source.side_effect = end_later
+        result = await self.api.list_for_member(self.guild, 2)
+        self.assertEqual([row['id'] for row in result['rows']], [first])
+        self.assertEqual(self.source.await_count, 1)
+
+    async def test_reminder_scope_uses_actor_consent_and_not_elapsed_time(self):
+        terminal = self.create()
+        self.book.state['plans'][terminal]['capacity'] = 3
+        for actor in (2, 3):
+            self.book.act(terminal, actor, 'join')
+        self.book.set_reminder(terminal, 3, True, expected_revision=self.book.get(terminal)['revision'])
+        self.book.state['plans'][terminal]['status'] = 'ended'
+        self.assertEqual(await self.api.list_for_member(self.guild, 2), dict(complete=True, rows=[]))
+        self.source.assert_not_awaited()
+        self.assertEqual([row['id'] for row in (await self.api.list_for_member(self.guild, 3))['rows']], [terminal])
+        # A date/deadline alone is not a definitive terminal state.
+        current = self.create(4)
+        self.book.act(current, 2, 'join')
+        self.book.clock = lambda: 30000
+        result = await self.api.list_for_member(self.guild, 2)
+        self.assertEqual([row['id'] for row in result['rows']], [current])
+        self.assertFalse(result['rows'][0]['can_enable'])
+
+    async def test_reminder_terminal_with_enabled_consent_still_reports_source_failure(self):
+        key = self.create()
+        self.book.act(key, 2, 'join')
+        self.book.set_reminder(key, 2, True, expected_revision=self.book.get(key)['revision'])
+        self.book.state['plans'][key]['status'] = 'ended'
+        self.source.side_effect = AccessError('temporary_failure')
+        self.assertEqual(await self.api.list_for_member(self.guild, 2),
+                         dict(complete=False, rows=[], reason='temporary_failure'))
+
     async def test_pages_over_twenty_full_and_revoked(self):
         # Tied start times sort by random plan ID; no row may be owned by joiner 2.
         for uid in range(100,125):self.create(uid)

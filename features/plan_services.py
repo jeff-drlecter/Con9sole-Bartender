@@ -90,9 +90,17 @@ class PersonalReminders:
             member=await guild.fetch_member(actor)
             if member.bot:return dict(complete=False,rows=[],reason='denied')
         except (discord.HTTPException,OSError):return dict(complete=False,rows=[],reason='unavailable')
+        def relevant(plan):
+            return (plan and plan['guild']==guild.id and actor in plan['members']
+                    and (plan['status'] not in {'ended','expired','cancelled','history'}
+                         or actor in plan.get('reminders',[])))
+
         checked=[]
         for p in self.cog.book.all():
-            if p['guild']!=guild.id or actor not in p['members']:continue
+            if not relevant(p):continue
+            # Earlier source requests may have ended this plan or withdrawn consent.
+            p=self.cog.book.get(p['id'])
+            if not relevant(p):continue
             try:
                 await source(self.cog,guild,actor,p)
             except AccessError as e:
@@ -104,6 +112,7 @@ class PersonalReminders:
         # consent, lifecycle or source. Replacement cards require a new source check.
         rows=[]
         for p in checked:
+            if not relevant(self.cog.book.get(p['id'])):continue
             result=self._read_checked(guild,actor,p)
             if result['status']=='ok':rows.append(result['row'])
             elif result['status']=='unavailable':
