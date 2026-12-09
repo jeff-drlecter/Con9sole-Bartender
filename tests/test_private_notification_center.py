@@ -142,6 +142,11 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
             keys.append(topic['id'])
         i = self.i()
         with patch.object(interest, 'cards', wraps=interest.cards) as cards:
+            await show_center(self.cog, i)
+            home = i.followup.send.await_args.kwargs['embed']
+            self.assertIn('1/1', home.footer.text)
+            self.assertEqual(home.fields[1].value, '42')
+            cards.assert_not_called()
             await show_center(self.cog, i, section='games', page=99)
             view = i.followup.send.await_args.kwargs['view']
             self.assertEqual([c.args[0] for c in cards.call_args_list], keys[40:])

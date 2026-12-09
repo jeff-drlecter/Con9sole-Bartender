@@ -133,7 +133,8 @@ class CenterView(SafeView):
         else:e.description=self.line(self.selected) if self.selected else text(self.member,'changed')
         if self.unattributed:
             e.add_field(name=text(self.member,'unknown'),value=text(self.member,'unattributed'),inline=False)
-        e.set_footer(text=text(self.member,'page',page=self.page+1,total=max(1,(self.row_count+PAGE_SIZE-1)//PAGE_SIZE)))
+        total = max(1, (self.row_count + PAGE_SIZE - 1) // PAGE_SIZE) if self.section != 'home' else 1
+        e.set_footer(text=text(self.member, 'page', page=self.page + 1, total=total))
         return e
 
     def game_line(self,r):
