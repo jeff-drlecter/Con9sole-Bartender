@@ -1,0 +1,318 @@
+"""Synthetic Gateway -> public buttons -> existing private form/preview, no network."""
+import asyncio
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace as N
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import config
+import discord
+from cogs.squad_plans import PlanForm, SquadPlans
+from features.plan_delivery_ui import Draft
+from features.plan_services import AccessError
+from features.squad_chat_prompt import Prompts, configured_game, intent
+from features.squad_plans import HK, PlanBook, tonight_end
+
+
+class Intent(unittest.TestCase):
+    def test_questions_only(self):
+        for text in ('今晚有冇', '今晚有冇人踢', '今晚有冇位？', '今晚有人玩嗎',
+                     '今晚有冇人一齊玩？', '現在有人組隊嗎？', '而家有冇人打機', '今晚 有冇 人踢？'):
+            with self.subTest(text=text):
+                self.assertTrue(intent(text))
+        for text in ('今晚有冇更新', '今晚有冇人睇波', '今晚有冇人打完', '今晚唔玩',
+                     '噚日有人問今晚有冇', '有人話今晚有人玩嗎', '> 今晚有冇人踢',
+                     '「今晚有冇」', '今晚有冇人踢，我唔玩', '今晚有冇\n更新',
+                     '今晚有冇人返工', '今晚有冇人踢波', '今晚有冇人玩？唔玩',
+                     'https://example.test/今晚有冇', '`今晚有冇`', '<@9> 今晚有冇', '/約局', '',
+                     '今晚有冇錢', '欠0人', '欠100人', '欠-1人', '欠2.5人', '欠2人但唔玩', '缺2人睇戲', '昨天欠2人', '佢話欠2人', '今晚有人玩', '今晚有人玩完', '明晚有冇人踢', '今晚有冇人睇直播'):
+            with self.subTest(text=text):
+                self.assertFalse(intent(text))
+
+
+    def test_intent_action_mapping(self):
+        for text, kind, missing in (('今晚有冇','ask',None), ('今晚有冇位','join',None),
+                ('我想加入','join',None), ('今晚我想跟局','join',None), ('欠2人','recruit',2),
+                ('今晚尚欠3人！','recruit',3), ('缺99人','recruit',99)):
+            with self.subTest(text=text):
+                request = intent(text)
+                self.assertEqual((request.kind, request.missing), (kind, missing))
+
+class ChatFlow(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.now = 10000.0
+        self.book = PlanBook(Path(tmp.name) / 'plans.json', clock=lambda: self.now)
+        self.guild = N(id=config.GUILD_ID, me=N(id=9))
+        self.user = N(id=2, roles=[], bot=False)
+        self.channel = MagicMock(spec=discord.TextChannel)
+        self.channel.id, self.channel.guild = 30, self.guild
+        self.channel.category_id, self.channel.category = 50, N(name='EA SPORTS FC')
+        self.channel.name = 'fc-吹水組隊💬'
+        self.channel.permissions_for.return_value = N(view_channel=True, read_message_history=True, send_messages=True)
+        self.routes = {'50': 30}
+        self.cog = N(book=self.book, bot=N(user=N(id=9), get_cog=lambda name:
+            N(state={'settings': {'routes': self.routes}}) if name == 'SquadCards' else None),
+            chat_prompts=Prompts(clock=lambda: self.now))
+        for target in ('cogs.squad_plans.can_read', 'cogs.squad_plans.allowed'):
+            p = patch(target, return_value=True)
+            p.start()
+            self.addCleanup(p.stop)
+        p = patch('features.squad_chat_prompt.fresh_source', new=AsyncMock(return_value=(self.user, self.channel)))
+        self.fresh = p.start()
+        self.addCleanup(p.stop)
+        p = patch('features.plan_services.source', new=AsyncMock())
+        self.source = p.start()
+        self.addCleanup(p.stop)
+
+    def message(self, **changes):
+        fields = dict(id=100, guild=self.guild, author=self.user, channel=self.channel,
+            type=discord.MessageType.default, created_at=datetime.fromtimestamp(self.now, timezone.utc),
+            content='今晚有冇人踢', reference=None, edited_at=None, mentions=[], role_mentions=[],
+            mention_everyone=False, webhook_id=None, reply=AsyncMock())
+        fields.update(changes)
+        return N(**fields)
+
+    def interaction(self, **changes):
+        fields = dict(user=self.user, guild=self.guild, guild_id=self.guild.id,
+            channel=self.channel, channel_id=30, response=N(send_message=AsyncMock(), send_modal=AsyncMock(),
+            defer=AsyncMock(), is_done=lambda: False), edit_original_response=AsyncMock())
+        fields.update(changes)
+        return N(**fields)
+
+    async def prompt(self):
+        m = self.message()
+        await SquadPlans.on_message(self.cog, m)
+        m.reply.assert_awaited_once()
+        return m, m.reply.await_args.kwargs['view']
+
+    def plan(self, *, game='EA SPORTS FC', channel=30, status='open', capacity=3, start=None, owner=None):
+        p = self.book.create(guild=self.guild.id, channel=channel, owner=owner or 20+len(self.book.all()), game=game,
+            mode='PS5 / Clubs', start=start or self.now+100, party=1, capacity=capacity)
+        self.book.publish(p['id'], 900+len(self.book.all()))
+        self.book.state['plans'][p['id']]['status'] = status
+        return p['id']
+
+    async def test_listener_to_form_to_private_preview_no_public_plan(self):
+        m, view = await self.prompt()
+        sent = m.reply.await_args.kwargs
+        self.assertTrue(sent['silent'])
+        self.assertFalse(sent['mention_author'])
+        self.assertEqual(sent['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertIn('想約一局找隊友嗎？', m.reply.await_args.args[0])
+        self.assertEqual([b.label for b in view.children], ['是，幫我約一局', '查看今晚約局'])
+        click = self.interaction()
+        await view.draft.callback(click)
+        modal = click.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, PlanForm)
+        self.assertEqual(modal.game.default, 'EA SPORTS FC')
+        self.assertFalse(modal.confirmed)
+        self.assertIsNone(modal.start.default)  # No invented start time from "tonight".
+        when = (datetime.now(HK) + timedelta(hours=2)).strftime('%Y-%m-%d %H:%M')
+        modal.start._value, modal.mode._value = when, 'PS5 / Clubs'
+        modal.game._value, modal.party._value, modal.missing._value = 'EA SPORTS FC', '1', '2'
+        submit = self.interaction()
+        with patch('features.plan_services.fresh_source', new=AsyncMock(return_value=(self.user,self.channel))):
+            await modal.on_submit(submit)
+        submit.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        result = submit.edit_original_response.await_args.kwargs
+        self.assertIsInstance(result['view'], Draft)
+        self.assertEqual(result['view'].data['mode'], 'PS5 / Clubs')
+        self.assertEqual(result['view'].data['start'], int(datetime.strptime(when, '%Y-%m-%d %H:%M').replace(tzinfo=HK).timestamp()))
+        self.assertIn('確認發起', [b.label for b in result['view'].children if hasattr(b, 'label')])
+        self.assertEqual(self.book.all(), [])
+        m.reply.assert_awaited_once()
+
+    async def test_join_prioritizes_browse_and_recruit_prefills_only_missing(self):
+        for text, first, missing in (('今晚有冇位','查看今晚約局',None),
+                                   ('我想加入','查看今晚約局',None),
+                                   ('今晚欠3人','是，幫我約一局','3')):
+            with self.subTest(text=text):
+                self.cog.chat_prompts = Prompts(clock=lambda:self.now)
+                message = self.message(content=text)
+                await SquadPlans.on_message(self.cog,message)
+                view = message.reply.await_args.kwargs['view']
+                self.assertEqual(view.children[0].label,first)
+                click = self.interaction()
+                await view.draft.callback(click)
+                modal = click.response.send_modal.await_args.args[0]
+                self.assertEqual(modal.missing.default, missing or '')
+                self.assertEqual(modal.game.default,'EA SPORTS FC')
+                self.assertEqual(modal.mode.default,'')
+                self.assertIsNone(modal.start.default)
+                self.assertEqual(modal.party.default,'1')
+                self.assertEqual(self.book.all(),[])
+
+    async def test_only_configured_game_destinations(self):
+        self.assertEqual(configured_game(self.cog,self.channel), 'EA SPORTS FC')
+        for attr, value in (('name','公海吹水'), ('id',31), ('category_id',config.TEMPLATE_CATEGORY_ID),
+                            ('category',N(name='unknown'))):
+            previous = getattr(self.channel, attr)
+            setattr(self.channel, attr, value)
+            m = self.message()
+            await SquadPlans.on_message(self.cog,m)
+            m.reply.assert_not_awaited()
+            setattr(self.channel, attr, previous)
+        self.routes.clear()
+        m = self.message()
+        await SquadPlans.on_message(self.cog,m)
+        m.reply.assert_not_awaited()
+
+    async def test_message_negatives_never_reply(self):
+        for changes in (dict(guild=None), dict(guild=N(id=42)), dict(author=N(id=3,bot=True)),
+                dict(reference=N(message_id=99)), dict(edited_at=datetime.now(timezone.utc)),
+                dict(mentions=[N(id=9)]), dict(role_mentions=[N(id=1)]), dict(mention_everyone=True),
+                dict(webhook_id=9), dict(type=discord.MessageType.reply),
+                dict(created_at=datetime.fromtimestamp(self.now-1,timezone.utc)),
+                dict(created_at=datetime.fromtimestamp(self.now+60,timezone.utc)),
+                dict(content='今晚有冇更新')):
+            with self.subTest(changes=changes):
+                m=self.message(**changes)
+                await SquadPlans.on_message(self.cog,m)
+                m.reply.assert_not_awaited()
+        self.now += 121
+        m=self.message(created_at=datetime.fromtimestamp(10000,timezone.utc))
+        await SquadPlans.on_message(self.cog,m)
+        m.reply.assert_not_awaited()
+        with patch('cogs.squad_plans.can_read',return_value=False):
+            m=self.message()
+            await SquadPlans.on_message(self.cog,m)
+            m.reply.assert_not_awaited()
+
+    async def test_concurrent_channel_and_user_cooldown(self):
+        a,b=self.message(),self.message(author=N(id=3,bot=False))
+        await asyncio.gather(SquadPlans.on_message(self.cog,a),SquadPlans.on_message(self.cog,b))
+        self.assertEqual(a.reply.await_count+b.reply.await_count,1)
+        self.now += 600
+        m=self.message()
+        await SquadPlans.on_message(self.cog,m)
+        m.reply.assert_not_awaited()  # Same user still in 30 minute cooldown.
+        m=self.message(author=N(id=3,bot=False))
+        await SquadPlans.on_message(self.cog,m)
+        m.reply.assert_awaited_once()
+        self.now += 1200
+        m=self.message()
+        await SquadPlans.on_message(self.cog,m)
+        m.reply.assert_awaited_once()
+
+    async def test_uncertain_send_not_retried_and_restart_does_not_replay(self):
+        m=self.message(reply=AsyncMock(side_effect=OSError('synthetic transport failure')))
+        await SquadPlans.on_message(self.cog,m)
+        await SquadPlans.on_message(self.cog,m)
+        m.reply.assert_awaited_once()
+        self.now += 1
+        self.cog.chat_prompts=Prompts(clock=lambda:self.now)
+        await SquadPlans.on_message(self.cog,m)
+        m.reply.assert_awaited_once()
+
+    async def test_button_permission_and_identity_rechecked(self):
+        _,view=await self.prompt()
+        for click in (self.interaction(user=N(id=3,roles=[])),self.interaction(guild_id=42),
+                      self.interaction(channel_id=31)):
+            await view.draft.callback(click)
+            click.response.send_modal.assert_not_awaited()
+            self.assertTrue(click.response.send_message.await_args.kwargs['ephemeral'])
+        self.fresh.assert_not_awaited()
+        self.fresh.side_effect=AccessError('denied')
+        click=self.interaction()
+        await view.draft.callback(click)
+        click.response.send_modal.assert_not_awaited()
+        self.fresh.side_effect=None
+        self.routes.clear()
+        click=self.interaction()
+        await view.draft.callback(click)
+        click.response.send_modal.assert_not_awaited()
+
+    async def test_slow_checks_and_revoked_access_fail_closed(self):
+        _, view = await self.prompt()
+        self.fresh.side_effect = TimeoutError()
+        click = self.interaction()
+        await view.draft.callback(click)
+        click.response.send_modal.assert_not_awaited()
+        self.assertTrue(click.response.send_message.await_args.kwargs['ephemeral'])
+        self.fresh.side_effect = None
+        with patch('cogs.squad_plans.allowed', return_value=False):
+            click = self.interaction()
+            await view.draft.callback(click)
+            click.response.send_modal.assert_not_awaited()
+        # Permission or lifetime can change while the original card is checked.
+        self.plan()
+        async def revoke(*args):
+            self.routes.clear()
+        self.source.side_effect = revoke
+        click = self.interaction()
+        await view.browse.callback(click)
+        self.assertIsNone(click.edit_original_response.await_args.kwargs['embed'])
+
+    async def test_expiry_during_fresh_lookup_does_not_open_modal(self):
+        _, view = await self.prompt()
+        async def expire(*args):
+            self.now += 600
+            return self.user, self.channel
+        self.fresh.side_effect = expire
+        click = self.interaction()
+        await view.draft.callback(click)
+        click.response.send_modal.assert_not_awaited()
+        self.assertEqual(self.book.all(), [])
+
+    async def test_ten_minute_boundary_and_no_follow_up(self):
+        message,view=await self.prompt()
+        self.assertEqual(view.timeout,600)
+        self.now += 599
+        click=self.interaction()
+        await view.draft.callback(click)
+        click.response.send_modal.assert_awaited_once()
+        self.now += 1
+        for button in (view.draft,view.browse):
+            click=self.interaction()
+            await button.callback(click)
+            click.response.send_modal.assert_not_awaited()
+        await view.on_timeout()
+        message.reply.assert_awaited_once()
+        self.assertEqual(self.book.all(),[])
+
+    async def test_browse_only_joinable_same_channel_before_next_four_am(self):
+        self.plan(game='有位')
+        self.plan(game='其他頻道',channel=31)
+        self.plan(game='進行中',status='live')
+        full=self.plan(game='已滿',capacity=2)
+        self.book.act(full,3,'join')
+        self.plan(game='自己的局',owner=2)
+        self.plan(game='截止後',start=tonight_end(self.now))
+        _,view=await self.prompt()
+        click=self.interaction()
+        await view.browse.callback(click)
+        click.response.defer.assert_awaited_once_with(ephemeral=True)
+        result=click.edit_original_response.await_args.kwargs
+        self.assertEqual([f.name for f in result['embed'].fields],['有位'])
+        self.assertIn('尚有 2 個名額',result['embed'].fields[0].value)
+        self.assertEqual(self.source.await_count,5)  # No fetch of another channel.
+        self.assertEqual(result['view'].expires,view.expires)
+        self.assertTrue(all(2 not in p['members'] for p in self.book.all()))
+        self.now += 600
+        click=self.interaction()
+        await result['view'].draft.callback(click)
+        click.response.send_modal.assert_not_awaited()
+
+    async def test_empty_and_unavailable_are_distinct(self):
+        _,view=await self.prompt()
+        click=self.interaction()
+        await view.browse.callback(click)
+        result=click.edit_original_response.await_args.kwargs
+        self.assertIn('私人草稿',result['embed'].description)
+        self.assertEqual(len(result['view'].children),2)
+        self.plan()
+        self.source.side_effect=AccessError('temporary_failure')
+        click=self.interaction()
+        await view.browse.callback(click)
+        result=click.edit_original_response.await_args.kwargs
+        self.assertIn('無法核對',result['content'])
+        self.assertIsNone(result['embed'])
+        self.assertEqual(len(self.book.all()),1)
+
+
+if __name__ == '__main__':
+    unittest.main()

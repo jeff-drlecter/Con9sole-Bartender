@@ -430,12 +430,12 @@ class ReminderView(SafeView):
             self.add_item(button)
 
 
-async def open_creation(interaction, cog, channel, *, instant=False):
+async def open_creation(interaction, cog, channel, *, instant=False, seed=None):
     if instant:
         await interaction.response.send_message(private_copy(interaction.user, '選擇尚欠人數；下一步可修改遊戲、平台／模式及原有人數。'),
             view=InstantChoices(cog, channel, interaction.user.id), ephemeral=True)
     else:
-        await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(cog, channel)))
+        await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(cog, channel, seed=seed)))
 
 
 class InstantChoices(SafeView):
@@ -653,12 +653,18 @@ class SquadPlans(commands.Cog):
     def __init__(self, bot):
         self.bot, self.lock = bot, asyncio.Lock()
         self.book = PlanBook(DATA_DIR / 'squad_plans.json')
+        from features.squad_chat_prompt import Prompts
+        self.chat_prompts = Prompts()
         from features.plan_services import PersonalReminders
         self.personal_reminders_v1 = PersonalReminders(self)
         from features.plan_delivery import PlanDelivery
         self.delivery = PlanDelivery(self)
         from features.plan_assembly_delivery import AssemblyDelivery
         self.assembly_delivery = AssemblyDelivery(self)
+
+    @commands.Cog.listener()
+    async def on_message(self, message):
+        await self.chat_prompts.receive(self, message)
 
     async def member_status(self, guild, user_id, key):
         """02 integration: freshly authorized, read-only and roster-free."""

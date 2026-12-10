@@ -134,11 +134,12 @@ class PersonalReminders:
             return dict(status='updated',reason='saved',version=str(p['revision']))
 
 
-async def query(cog, guild, actor, *, mine=False, game=''):
+async def query(cog, guild, actor, *, mine=False, game='', channel_id=None):
     needle = (game or "").casefold()
 
     def matches(plan):
-        if not plan or plan['guild'] != guild.id or needle not in plan['game'].casefold():
+        if (not plan or plan['guild'] != guild.id or needle not in plan['game'].casefold()
+                or channel_id is not None and plan['channel'] != channel_id):
             return False
         if mine:
             return actor == plan['owner'] or actor in plan['members']
