@@ -158,6 +158,33 @@ class ClubGameTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([self.store.balance(1, uid) for uid in users], [13, 7])
         channel.send.assert_not_called()
 
+    async def test_private_dice_example_from_empty_wallet(self):
+        view = (await self.open())["view"]
+        self.assertTrue(view.enter.disabled)
+        button = next(child for child in view.children if child.label == "骰面示範")
+        self.assertFalse(button.disabled)
+        with patch.object(self.store, "play_dice") as settle, patch("features.club_games_ui.publish_dice") as public:
+            for attach in (True, False):
+                click = self.interaction()
+                click.app_permissions = discord.Permissions(attach_files=attach)
+                await button.callback(click)
+                click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+                reply = click.edit_original_response.call_args.kwargs
+                self.assertIn("3 + 4 + 5", reply["content"])
+                self.assertIn("4 + 4 + 4", reply["content"])
+                self.assertEqual([f.description for f in reply["attachments"]],
+                                 ["骰子點數（從左至右）：4、4、4"] if attach else [])
+                self.assertEqual(reply["allowed_mentions"].to_dict()["parse"], [])
+                self.assertIn(MAIN_MENU_ID, [item.custom_id for item in reply["view"].children])
+            for attribute, value in (("id", 8), ("roles", [])):
+                with patch.object(self.member, attribute, value):
+                    click = self.interaction()
+                    await button.callback(click)
+                    click.response.send_message.assert_awaited_once()
+                    click.edit_original_response.assert_not_awaited()
+            settle.assert_not_called()
+            public.assert_not_called()
+
     async def test_no_funds_and_revoked_or_wrong_account(self):
         self.member.roles.append(NS(id=22, name="語境偏好｜香港", managed=False, permissions=discord.Permissions.none()))
         panel = await self.open()
