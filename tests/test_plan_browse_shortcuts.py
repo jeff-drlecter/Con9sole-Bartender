@@ -271,6 +271,25 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
             await self.button(result, '🎲 隨機挑一局').callback(i)
         self.assertEqual({r['game'] for r in pick.call_args.args[0]}, {'可加入一', '可加入二'})
 
+    async def test_plan_styles_are_visible_in_private_browse_and_random_pick(self):
+        from features.squad_plans import PLAY_STYLES
+        for index, style in enumerate(PLAY_STYLES):
+            plan = self.book.create(guild=self.guild.id, channel=30, owner=100+index,
+                                    game='FC', mode='PC', start=10100, party=1, capacity=3, play_style=style)
+            self.book.publish(plan['id'], 900+index)
+        before = self.book.path.read_bytes()
+        result = await self.show(space=True)
+        self.assertEqual(len(result['embed'].fields), 3)
+        for label in PLAY_STYLES.values():
+            self.assertIn(label, '\n'.join(field.value for field in result['embed'].fields))
+        i = self.interaction()
+        with patch('random.choice', side_effect=lambda choices: choices[0]):
+            await self.button(result, '🎲 隨機挑一局').callback(i)
+        picked = i.edit_original_response.await_args.kwargs
+        self.assertTrue(any(label in picked['embed'].description for label in PLAY_STYLES.values()))
+        self.assertEqual(self.book.path.read_bytes(), before)
+        self.assertFalse(picked['allowed_mentions'].everyone)
+
     async def test_rows_changed_during_query_are_not_claimed_as_available(self):
         first = self.plan(game='已變動')
         second = self.plan(game='仍可加入')

@@ -5,6 +5,7 @@ from core.ui import SafeView, SafeModal
 from features.language_preferences import language
 from features.plan_delivery import options
 from features.plan_community import add_draft_picker, draft_line
+from features.squad_plans import PLAY_STYLES, validate_play_style
 
 
 def text(member, neutral, hk):
@@ -33,6 +34,7 @@ class Draft(SafeView):
         super().__init__(timeout=180)
         self.cog, self.channel, self.owner = cog, channel, owner
         self.data = dict(data)
+        validate_play_style(self.data.get('play_style'))
         self.assembly_host = None if data.get('instant') else True
         if self.assembly_host is None:
             self.remove_item(self.assembly)
@@ -42,9 +44,13 @@ class Draft(SafeView):
         self.publish.label = text(owner, '確認發起', '確認發起')
         self.notice.label = text(owner, '切換報名提醒', '切換報名提醒')
         add_draft_picker(self, self.data, owner.id)
+        if not data.get('instant'):
+            self.add_item(PlayStyle(self.data.get('play_style')))
 
     def summary(self):
         preview = summary(self.owner, self.data, self.settings) + draft_line(self.cog, self.data)
+        if not self.data.get('instant'):
+            preview += '\n約局風格（選填）：'+PLAY_STYLES.get(self.data.get('play_style'), '未指定')
         preview += f'\n確認後發布至 <#{self.channel.id}>'
         if self.assembly_host is None:
             return preview
@@ -62,7 +68,7 @@ class Draft(SafeView):
     async def interaction_check(self, i):
         # Discord calls this before the callback. Do not perform REST reads here:
         # modal buttons need their initial response, and cancel only closes a draft.
-        if (i.user.id != self.owner.id or self.used
+        if (i.user.id != self.owner.id or self.used or self.is_finished()
                 or i.guild is None or i.guild.id != config.GUILD_ID):
             await i.response.send_message(text(i.user, '草稿已關閉或不屬於你。', '草稿已關閉或者唔屬於你。'), ephemeral=True)
             return False
@@ -75,7 +81,7 @@ class Draft(SafeView):
         await i.response.defer(ephemeral=True)
         try:
             member, _ = await fresh_source(i.guild, i.user.id, self.channel.id)
-            if self.used:
+            if self.used or self.is_finished():
                 await i.followup.send('草稿已關閉。', ephemeral=True)
                 return False
             self.owner = member
@@ -93,7 +99,8 @@ class Draft(SafeView):
         from datetime import datetime
         from features.squad_plans import HK
         seed = dict(game=self.data['game'], mode=self.data['mode'], party=self.data['party'],
-                    missing='' if self.data['capacity'] is None else self.data['capacity'] - self.data['party'])
+                    missing='' if self.data['capacity'] is None else self.data['capacity'] - self.data['party'],
+                    play_style=self.data.get('play_style'))
         if not self.data.get('instant'):
             seed['start'] = datetime.fromtimestamp(self.data['start'], HK).strftime('%Y-%m-%d %H:%M')
         form = PlanForm(self.cog, self.channel, instant=self.data.get('instant', False), seed=seed,
@@ -127,6 +134,28 @@ class Draft(SafeView):
             return
         self.used = True
         await i.response.edit_message(content='草稿已取消。', view=None)
+
+
+class PlayStyle(discord.ui.Select):
+    def __init__(self, current=None):
+        choices = [(None, '不指定（清除風格）'), *PLAY_STYLES.items()]
+        super().__init__(placeholder='約局風格（選填）', row=2,
+                         options=[discord.SelectOption(label=label, value=key or 'none', default=key == current)
+                                  for key, label in choices])
+
+    async def callback(self, i):
+        selected = self.values[0] if len(self.values) == 1 else ''
+        if selected not in {'none', *PLAY_STYLES}:
+            await i.response.send_message('約局風格無效，請重新選擇。', ephemeral=True)
+            return
+        view = self.view
+        if not await view.authorize_update(i):
+            return
+        value = None if selected == 'none' else selected
+        view.data['play_style'] = value
+        for option in self.options:
+            option.default = option.value == selected
+        await i.edit_original_response(content=view.summary(), view=view, allowed_mentions=discord.AllowedMentions.none())
 
 
 class Numbers(SafeModal):

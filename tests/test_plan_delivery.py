@@ -445,6 +445,183 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(view.publish.callback(inter()),view.publish.callback(inter()))
             submit.assert_awaited_once()
 
+    def style_interaction(self, owner):
+        return N(user=owner, guild=self.guild, guild_id=self.guild.id, channel_id=20,
+                 response=N(is_done=lambda: False, defer=AsyncMock(), send_message=AsyncMock(),
+                            send_modal=AsyncMock(), edit_message=AsyncMock()),
+                 followup=N(send=AsyncMock()), edit_original_response=AsyncMock())
+
+    async def test_play_style_real_form_preview_publish_reload_and_public_card(self):
+        from datetime import datetime, timedelta
+        from cogs.squad_plans import PlanForm, card
+        from features.plan_delivery_ui import PlayStyle
+        from features.squad_plans import HK, PLAY_STYLES, public_status
+        self.now = int(datetime.now(HK).timestamp())
+        start = (datetime.now(HK)+timedelta(days=1)).replace(second=0, microsecond=0)
+        self.channel.guild = self.guild
+        self.channel.category = None
+        self.channel.mention = '<#20>'
+        self.channel.permissions_for = lambda _: discord.Permissions.all()
+        self.guild.me = N(id=9)
+        self.guild.fetch_member = AsyncMock(return_value=N(id=9))
+        self.cog.bot.get_cog = lambda _: None
+        for index, style in enumerate([None, *PLAY_STYLES]):
+            with self.subTest(style=style):
+                owner = N(id=100+index, display_name='Host', roles=[])
+                i = self.style_interaction(owner)
+                seed = dict(game='FC', mode='PC／Clubs', party=1, missing=2,
+                            start=start.strftime('%Y-%m-%d %H:%M'))
+                form = PlanForm(self.cog, self.channel, seed=seed)
+                self.assertEqual(len(form.to_dict()['components']), 5)
+                with patch('features.plan_services.fresh_source', new=AsyncMock(return_value=(owner, self.channel))), \
+                     patch('cogs.squad_plans.allowed', return_value=True), \
+                     patch('cogs.squad_plans.test_channel', return_value=False), \
+                     patch('features.member_activity.complete_task', new=AsyncMock()):
+                    before = len(self.book.all())
+                    await form.on_submit(i)
+                    draft = i.edit_original_response.await_args.kwargs['view']
+                    self.assertEqual(len(self.book.all()), before)
+                    self.assertIn('約局風格（選填）：未指定', draft.summary())
+                    picker = next(item for item in draft.children if isinstance(item, PlayStyle))
+                    self.assertEqual([o.label for o in picker.options][1:], list(PLAY_STYLES.values()))
+                    if style:
+                        picker._values = [style]
+                        await picker.callback(self.style_interaction(owner))
+                        self.assertIn(PLAY_STYLES[style], draft.summary())
+                    settings = copy.deepcopy(draft.settings)
+                    await draft.publish.callback(self.style_interaction(owner))
+                    await draft.publish.callback(self.style_interaction(owner))
+                self.assertEqual(len(self.book.all()), before+1)
+                plan = next(p for p in self.book.all() if p['owner'] == owner.id)
+                reloaded = PlanBook(self.book.path, clock=lambda: self.now).get(plan['id'])
+                self.assertEqual(reloaded.get('play_style'), style)
+                self.assertEqual(public_status(reloaded)['play_style'], style)
+                self.assertEqual(reloaded['mode'], 'PC／Clubs')
+                self.assertEqual(reloaded['delivery']['settings'], settings)
+                fields = [f.value for f in card(reloaded).fields if f.name == '約局風格']
+                self.assertEqual(fields, [PLAY_STYLES[style]] if style else [])
+                if style is None:
+                    self.assertNotIn('play_style', reloaded)
+                self.assertEqual(self.channel.send.await_count, index+1)
+                self.assertEqual(self.channel.send.await_args.kwargs['allowed_mentions'].to_dict()['parse'], [])
+                self.assertLess(len(self.channel.send.await_args.kwargs['embed']), 6000)
+
+    async def test_play_style_clear_and_existing_numbers_preserve_other_settings(self):
+        from features.plan_delivery_ui import Draft, Numbers, PlayStyle
+        owner = N(id=1)
+        draft = Draft(self.cog, self.channel, owner,
+                      dict(game='FC', mode='PC', start=11000, party=1, capacity=3))
+        picker = next(item for item in draft.children if isinstance(item, PlayStyle))
+        before = copy.deepcopy(draft.settings)
+        with patch('features.plan_services.fresh_source', new=AsyncMock(return_value=(owner, self.channel))):
+            picker._values = ['competitive']
+            await picker.callback(self.style_interaction(owner))
+            numbers = Numbers(draft, owner)
+            numbers.capacity._value = '4'
+            await numbers.on_submit(self.style_interaction(owner))
+            self.assertEqual(draft.data['play_style'], 'competitive')
+            self.assertIn('🏆 認真競技', draft.summary())
+            picker._values = ['none']
+            await picker.callback(self.style_interaction(owner))
+        self.assertIsNone(draft.data['play_style'])
+        self.assertIn('約局風格（選填）：未指定', draft.summary())
+        self.assertEqual(draft.settings, before)
+        self.assertEqual(draft.data['mode'], 'PC')
+        self.assertEqual(self.book.all(), [])
+        self.channel.send.assert_not_awaited()
+        self.guild.create_scheduled_event.assert_not_awaited()
+        rows = draft.to_components()
+        self.assertLessEqual(len(rows), 5)
+        self.assertTrue(all(len(row['components']) <= 5 for row in rows))
+        self.assertEqual(sum(item['type'] == 3 for row in rows for item in row['components']), 1)
+        self.assertLess(len(draft.summary()), 2000)
+        instant = Draft(self.cog, self.channel, owner,
+                        dict(game='FC', mode='PC', start=10000, party=1, capacity=3, instant=True))
+        self.assertFalse(any(isinstance(item, PlayStyle) for item in instant.children))
+
+    async def test_play_style_rejects_non_owner_stale_cancelled_or_revoked_preview(self):
+        from features.plan_delivery_ui import Draft, PlayStyle
+        for reason in ('other_member', 'other_guild', 'finished', 'cancelled', 'revoked', 'closed_during_check'):
+            with self.subTest(reason=reason):
+                owner = N(id=1)
+                draft = Draft(self.cog, self.channel, owner,
+                              dict(game='FC', mode='PC', start=11000, party=1, capacity=3))
+                picker = next(item for item in draft.children if isinstance(item, PlayStyle))
+                picker._values = ['beginner']
+                i = self.style_interaction(N(id=2) if reason == 'other_member' else owner)
+                if reason == 'other_guild':
+                    i.guild = N(id=self.guild.id+1)
+                if reason == 'finished':
+                    draft.stop()
+                if reason == 'cancelled':
+                    await draft.cancel.callback(self.style_interaction(owner))
+                async def source(*args):
+                    if reason == 'revoked':
+                        raise AccessError('denied')
+                    if reason == 'closed_during_check':
+                        draft.used = True
+                    return owner, self.channel
+                with patch('features.plan_services.fresh_source', new=AsyncMock(side_effect=source)):
+                    await picker.callback(i)
+                self.assertIsNone(draft.data.get('play_style'))
+                i.edit_original_response.assert_not_awaited()
+                self.assertEqual(self.book.all(), [])
+
+    async def test_play_style_pending_selection_cannot_change_confirmed_payload(self):
+        from cogs.squad_plans import PlanForm
+        from features.plan_delivery_ui import Draft, PlayStyle
+        owner = N(id=1)
+        draft = Draft(self.cog, self.channel, owner,
+                      dict(game='FC', mode='PC', start=11000, party=1, capacity=3, play_style='casual'))
+        picker = next(item for item in draft.children if isinstance(item, PlayStyle))
+        picker._values = ['competitive']
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def source(*args):
+            entered.set()
+            await release.wait()
+            return owner, self.channel
+        captured = []
+        async def submit(form, interaction):
+            captured.append(form.play_style)
+        with patch('features.plan_services.fresh_source', new=AsyncMock(side_effect=source)), \
+             patch.object(PlanForm, 'on_submit', new=submit):
+            pending = asyncio.create_task(picker.callback(self.style_interaction(owner)))
+            await entered.wait()
+            await draft.publish.callback(self.style_interaction(owner))
+            release.set()
+            await pending
+        self.assertEqual(captured, ['casual'])
+        self.assertEqual(draft.data['play_style'], 'casual')
+
+    def test_play_style_persistence_validation_and_legacy_edits_are_compatible(self):
+        import json
+        key = self.make(legacy=True)
+        self.assertNotIn('play_style', PlanBook(self.book.path, clock=lambda: self.now).get(key))
+        for invalid in ('@everyone', '', [], 1):
+            before = self.book.path.read_bytes()
+            with self.assertRaises(ValueError):
+                self.book.create(guild=self.guild.id, channel=20, owner=4, game='FC', mode='PC',
+                                 start=11000, party=1, capacity=2, play_style=invalid)
+            self.assertEqual(self.book.path.read_bytes(), before)
+        new = self.book.create(guild=self.guild.id, channel=20, owner=4, game='FC', mode='PC',
+                               start=11000, party=1, capacity=3, play_style='beginner')
+        self.book.publish(new['id'], 100)
+        self.book.act(new['id'], 5, 'join')
+        changes = {k: new[k] for k in ('game', 'mode', 'start', 'party', 'capacity')}
+        with self.assertRaises(ValueError):
+            self.book.act(new['id'], 5, 'edit', changes=changes)
+        changed = self.book.act(new['id'], 4, 'edit', changes=changes)
+        self.assertEqual(changed['play_style'], 'beginner')
+        self.assertEqual(changed['members'], [5])
+        self.assertEqual(changed['unconfirmed'], [])
+        raw = json.loads(self.book.path.read_bytes())
+        raw['plans'][new['id']]['play_style'] = 'unknown'
+        self.book.path.write_text(json.dumps(raw))
+        before = self.book.path.read_bytes()
+        with self.assertRaises(ValueError):
+            PlanBook(self.book.path, clock=lambda: self.now)
+        self.assertEqual(self.book.path.read_bytes(), before)
+
     async def test_member_http_failures_are_unknown_not_zero_and_bots_excluded(self):
         k=self.make();self.book.act(k,2,'join');self.book.act(k,3,'join')
         snapshot=N(id=config.GUILD_ID)
