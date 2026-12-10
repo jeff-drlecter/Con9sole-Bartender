@@ -125,6 +125,10 @@ class Menu(commands.Cog):
     async def open_entertainment_menu(self, interaction: discord.Interaction) -> None:
         await self._open_section(interaction, "entertainment")
 
+    async def weekly_recap_entry(self, interaction):
+        from features.club_weekly_recap import open_weekly_recap
+        await open_weekly_recap(interaction)
+
     async def open_records_menu(self, interaction: discord.Interaction) -> None:
         await self._open_section(interaction, "records")
 

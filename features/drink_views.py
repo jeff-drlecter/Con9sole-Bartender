@@ -371,8 +371,11 @@ class MemberNavigationView(SafeView):
 
 
 class MemberCardView(MemberNavigationView):
-    def __init__(self):
+    def __init__(self, *, own=True):
         super().__init__(current='card')
+        if own:
+            self.add_item(FeatureButton(label='會員卡風格', emoji='🎨', cog='CommunityLevels', method='card_style_entry', row=3))
+            self.add_item(FeatureButton(label='分享用名片', emoji='📸', cog='CommunityLevels', method='share_card_entry', row=3))
         self.add_item(FeatureButton(label='酒吧紀錄',emoji='📊',cog='Drink',method='stats_entry',row=0))
         self.add_item(FeatureButton(label='管理稱號',emoji='🏅',cog='TitleRoles',method='menu_entry',row=0))
 

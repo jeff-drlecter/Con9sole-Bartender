@@ -89,7 +89,7 @@ NO_COOLDOWN_ITEM_IDS = {
     "invite_leaderboard", "invite_mine", "platform_invites",
     "community_rank", "club_games", "blackjack", "dice_duel",
     "community_leaderboard",
-    "community_weekly",
+    "community_weekly", "weekly_recap",
     "guild_cards", "support",
     "team",
     "tempvc",

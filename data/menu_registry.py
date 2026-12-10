@@ -405,6 +405,7 @@ SECTION_MENU_ITEMS: dict[str, list[MenuItem]] = {
     "records": [
         MenuItem("community_rank", "我的會員卡", "🎖️", "secondary", "records", 0, "CommunityLevels"),
         MenuItem("rankings", "排行榜", "🏆", "secondary", "records", 0, "Menu", "open_rankings_menu"),
+        MenuItem("weekly_recap", "每週俱樂部回顧", "📸", "secondary", "records", 0, "Menu", "weekly_recap_entry"),
         MenuItem("drink_collection", "我的收藏", "🍾", "primary", "records", 1, "Drink", "collection_entry"),
         MenuItem("drink_stats", "酒吧紀錄", "📊", "secondary", "records", 1, "Drink", "stats_entry"),
         MenuItem("titles", "我的稱號", "🏅", "secondary", "records", 2, "TitleRoles"),
