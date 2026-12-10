@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
-from features.community_levels import Ledger, battle_identity, calendar, level_for, threshold
+from features.community_levels import Ledger, battle_identity, calendar, level_for, next_rank, threshold
 from cogs.community_levels import CommunityLevels, eligible, voice_members
 
 
@@ -68,6 +68,19 @@ class LedgerTests(unittest.TestCase):
         self.store.import_levels(1,[(10,15)],100,commit=True)
         self.assertEqual(self.store.profile(1,10)['total'],threshold(15)+1)
         with self.assertRaises(ValueError): self.store.import_levels(1,[(10,15)],100,commit=True)
+
+    def test_next_different_title_skips_repeated_names_and_has_exact_xp(self):
+        for level, target, title in (
+                (0,1,'俱樂部新朋友'), (1,5,'俱樂部新秀'), (5,10,'俱樂部熟客'),
+                (10,15,'俱樂部會員'), (15,50,'★1｜俱樂部會員'),
+                (30,50,'★1｜俱樂部會員'), (50,100,'★2｜俱樂部會員'),
+                (75,100,'★2｜俱樂部會員'), (399,400,'★8｜俱樂部會員')):
+            with self.subTest(level=level):
+                total=threshold(level)
+                self.assertEqual(next_rank(total),(target,title,threshold(target)-total))
+                self.assertEqual(next_rank(threshold(target)-1),(target,title,1))
+        for level in (400,401,10000):
+            self.assertIsNone(next_rank(threshold(level)))
 
     def test_import_validation_is_atomic_and_bindings_are_scoped(self):
         for rows in [[],[(10,5),(10,6)],[(10,-1)]]:
@@ -205,6 +218,8 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
             store.play_dice(1,10,101,'big',5)
         self.cog.bot.get_cog=lambda name:types.SimpleNamespace(store=store) if name=='DailyCheckin' else None
         self.member.mention='<@10>'
+        self.member.display_avatar=discord.Asset(state=None,
+            url='https://cdn.discordapp.com/avatars/10/synthetic.png',key='synthetic',animated=False)
         cards=[]
         with patch('features.collection_milestones.collection_snapshot',return_value={
                 'names':[],'awards':[],'selected':None}):
@@ -220,8 +235,103 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sent['allowed_mentions'].to_dict()['parse'],[])
                 fields={field.name:field.value for field in sent['embed'].fields}
                 self.assertEqual(fields['🪙 俱樂部幣餘額'],'5 俱樂部幣')
+                self.assertEqual(sent['embed'].thumbnail.url,self.member.display_avatar.url)
+                self.assertIn('距離 Lv.1 還差 **1 XP**',sent['embed'].description)
+                self.assertEqual(fields['下一個不同稱號'],'Lv.1 · 俱樂部新朋友\n還差 1 XP')
                 cards.append(sent['embed'].to_dict())
         self.assertEqual(cards[0],cards[1])
+
+    async def test_card_level_boundaries_last_title_and_member_facing_mode_notes(self):
+        self.member.mention='<@10>'
+        self.cog.bot.get_cog=lambda name:None
+        inter=types.SimpleNamespace(guild_id=1,guild=self.guild,user=self.member)
+        with patch('features.collection_milestones.collection_snapshot',return_value={
+                'names':['合成收藏'],'awards':[],'selected':None}):
+            for level in (0,1,2,15,30,50,75,399,400,401):
+                for total in {threshold(level),threshold(level+1)-1}:
+                    with self.subTest(level=level,total=total):
+                        profile=dict(total=total,text=0,activity=0,voice=0,imported=0)
+                        with patch.object(self.cog.ledger,'profile',return_value=profile):
+                            card=await self.cog.member_card(inter)
+                        embed=card['embed']
+                        self.assertIn(f'距離 Lv.{level+1} 還差 **{threshold(level+1)-total:,} XP**',embed.description)
+                        fields={f.name:f.value for f in embed.fields}
+                        if level>=400:
+                            self.assertNotIn('下一個不同稱號',fields)
+                            self.assertIn('仍可繼續累積 XP 及升級',fields['等級稱號進度'])
+                        self.assertEqual(fields['🍾 酒吧收藏'],'已收藏 1 款酒')
+                        self.assertNotIn('解鎖',str(embed.to_dict()))
+                        self.assertIn('試行／暫停資料',embed.footer.text)
+                        self.assertNotIn('模式：',embed.footer.text)
+            self.cog.cfg['mode']='active'
+            card=await self.cog.member_card(inter)
+            self.assertIn('依自己的步調參與',card['embed'].footer.text)
+            self.assertNotIn('正式接管',card['embed'].footer.text)
+            self.assertNotIn('試行',card['embed'].footer.text)
+            from features.drink_views import MemberCardView
+            from features.wording import view_copy
+            expected=view_copy(self.member,MemberCardView())
+            self.assertEqual([(child.label,child.cog_name,child.method,child.row) for child in card['view'].children],
+                             [(child.label,child.cog_name,child.method,child.row) for child in expected.children])
+
+    async def test_avatar_uses_existing_asset_or_default_without_lookup(self):
+        self.member.mention='<@10>'
+        self.cog.bot.get_cog=lambda name:None
+        inter=types.SimpleNamespace(guild_id=1,guild=self.guild,user=self.member)
+        assets=(None,'https://example.invalid/not-discord.png',discord.Asset(state=None,
+            url='https://cdn.discordapp.com/embed/avatars/0.png',key='0',animated=False))
+        with patch('features.collection_milestones.collection_snapshot',return_value={
+                'names':[],'awards':[],'selected':None}):
+            # Missing display_avatar is supported by existing synthetic members.
+            self.assertNotIn('thumbnail',(await self.cog.member_card(inter))['embed'].to_dict())
+            for avatar in assets:
+                self.member.display_avatar=avatar
+                card=await self.cog.member_card(inter)
+                if isinstance(avatar,discord.Asset):
+                    self.assertEqual(card['embed'].thumbnail.url,avatar.url)
+                else:
+                    self.assertNotIn('thumbnail',card['embed'].to_dict())
+        self.cog.bot.fetch_user.assert_not_called()
+        self.cog.bot.fetch_guild.assert_not_called()
+
+    async def test_checkin_duplicate_entry_keeps_shared_card_private_without_new_send_or_xp(self):
+        from datetime import datetime, timezone
+        from cogs.daily_checkin import DailyCheckin
+        from features.daily_checkin import CheckinStore
+        when=datetime(2026,12,10,tzinfo=timezone.utc)
+        checkin=object.__new__(DailyCheckin)
+        checkin.store=CheckinStore(Path(self.tmp.name)/'checkin.sqlite3')
+        checkin.store.claim(1,10,100,when)
+        checkin.store.delivered(1,10,when,55)
+        checkin.bot=self.cog.bot
+        self.cog.bot.get_cog=lambda name:checkin if name=='DailyCheckin' else self.cog if name=='CommunityLevels' else None
+        self.member.mention='<@10>'
+        self.member.pending=False
+        self.member.display_avatar=discord.Asset(state=None,
+            url='https://cdn.discordapp.com/embed/avatars/0.png',key='0',animated=False)
+        self.guild.me=types.SimpleNamespace(id=50)
+        self.guild.fetch_member=AsyncMock(return_value=self.member)
+        channel=MagicMock(spec=discord.TextChannel)
+        channel.id=30
+        channel.guild=self.guild
+        channel.permissions_for.return_value=discord.Permissions(view_channel=True,send_messages=True,use_application_commands=True)
+        channel.send=AsyncMock()
+        inter=types.SimpleNamespace(id=101,guild_id=1,guild=self.guild,user=self.member,
+            channel=channel,channel_id=30,created_at=when,
+            response=types.SimpleNamespace(defer=AsyncMock()),edit_original_response=AsyncMock())
+        with patch('config.DAILY_CHECKIN_CHANNEL_ID',30), \
+                patch('cogs.daily_checkin.is_verified_member',return_value=True), \
+                patch('features.collection_milestones.collection_snapshot',return_value={
+                    'names':[],'awards':[],'selected':None}):
+            await DailyCheckin.checkin.callback(checkin,inter)
+        inter.response.defer.assert_awaited_once_with(ephemeral=True,thinking=True)
+        sent=inter.edit_original_response.call_args.kwargs
+        self.assertEqual(sent['embed'].thumbnail.url,self.member.display_avatar.url)
+        self.assertIn('距離 Lv.1 還差 **1 XP**',sent['embed'].description)
+        self.assertEqual(sent['allowed_mentions'].to_dict()['parse'],[])
+        channel.send.assert_not_awaited()
+        self.assertEqual(self.cog.ledger.profile(1,10)['total'],0)
+        self.assertEqual(checkin.store.balance(1,10),10)
 
     async def test_other_member_rank_never_reads_or_exposes_checkin_earnings(self):
         store=types.SimpleNamespace(balance=MagicMock(side_effect=AssertionError('private balance queried')))
