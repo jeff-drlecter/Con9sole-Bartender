@@ -71,13 +71,16 @@ async def reply(i, content, **kwargs):
     await i.edit_original_response(content=content, allowed_mentions=NONE, **kwargs)
 
 
-async def open_interest(cog, i, channel, *, prompt_id):
+async def open_interest(cog, i, channel, *, prompt_id, expires):
     """Called after the prompt owner/route check and ephemeral defer."""
     try:
         if type(prompt_id) is not int or prompt_id <= 0:
             raise ValueError('原提示無法核對，未發出意向卡。')
         async with cog.lock:
             _, channel, game = await destination(cog, i, channel.id)
+            if cog.book.clock() >= expires:
+                await reply(i, '提示已到期；請重新開啟約局。', view=None)
+                return
             row, created = cog.book.begin_interest(guild=i.guild_id, channel=channel.id,
                 owner=i.user.id, prompt=prompt_id, game=game, analytics_test=test_channel(channel))
             if created:

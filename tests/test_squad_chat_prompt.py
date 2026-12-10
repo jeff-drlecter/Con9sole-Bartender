@@ -58,6 +58,8 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         self.channel.category_id, self.channel.category = 50, N(name='EA SPORTS FC')
         self.channel.name = 'fc-吹水組隊💬'
         self.channel.permissions_for.return_value = N(view_channel=True, read_message_history=True, send_messages=True)
+        self.guild.get_channel = lambda channel_id: self.channel if channel_id == self.channel.id else None
+        self.guild.get_member = lambda uid: self.user if uid == self.user.id else N(id=uid, roles=[], bot=False)
         self.routes = {'50': 30}
         self.cog = N(book=self.book, bot=N(user=N(id=9), get_cog=lambda name:
             N(state={'settings': {'routes': self.routes}}) if name == 'SquadCards' else None),
@@ -175,7 +177,7 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
             open_card.assert_not_awaited()
             click = self.interaction()
             await view.gather.callback(click)
-            open_card.assert_awaited_once_with(self.cog, click, self.channel, prompt_id=message.id)
+            open_card.assert_awaited_once_with(self.cog, click, self.channel, prompt_id=message.id, expires=view.expires)
             self.now += 600
             await view.gather.callback(self.interaction())
             self.assertEqual(open_card.await_count, 1)
@@ -257,6 +259,26 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
             m=self.message()
             await SquadPlans.on_message(self.cog,m)
             m.reply.assert_not_awaited()
+
+    async def test_slow_rule_lookup_rechecks_route_access_and_message_age(self):
+        msg = self.message(content='今晚？')
+        def change_route(*args):
+            self.routes.clear()
+            return intent('今晚？')
+        def remove_member(*args):
+            self.guild.get_member = lambda uid: None
+            return intent('今晚？')
+        def delay(*args):
+            self.now += 121
+            return intent('今晚？')
+        for change in (change_route, delay, remove_member):
+            with self.subTest(change=change.__name__):
+                self.routes['50'] = self.channel.id
+                self.now = msg.created_at.timestamp()
+                with patch.object(self.cog.chat_prompts, 'resolve', side_effect=change):
+                    await SquadPlans.on_message(self.cog, msg)
+                msg.reply.assert_not_awaited()
+                self.assertFalse(self.cog.chat_prompts.channels)
 
     async def test_concurrent_channel_and_user_cooldown(self):
         a,b=self.message(),self.message(author=N(id=3,bot=False))

@@ -71,6 +71,17 @@ def configured_game(cog, channel):
     return game_hint(channel)
 
 
+def eligible(cog, guild, channel, member):
+    from cogs.squad_plans import allowed, can_read
+    if member is None or channel is None or guild.me is None or not configured_game(cog, channel):
+        return False
+    interaction = SimpleNamespace(guild_id=guild.id, user=member, channel=channel)
+    bot_permissions = channel.permissions_for(guild.me)
+    return (can_read(interaction) and allowed(interaction)
+            and all(getattr(bot_permissions, field, False)
+                    for field in ('view_channel', 'send_messages', 'read_message_history')))
+
+
 class Prompts:
     CHANNEL_SECONDS = 600
     USER_SECONDS = 1800
@@ -81,7 +92,6 @@ class Prompts:
         self.channels, self.users = {}, {}
 
     async def receive(self, cog, message):
-        from cogs.squad_plans import allowed, can_read
         now = self.clock()
         if (not message.guild or message.guild.id != config.GUILD_ID or message.author.bot
                 or getattr(message, 'webhook_id', None) or getattr(message, 'reference', None)
@@ -96,13 +106,7 @@ class Prompts:
         channel, author = message.channel, message.author
         if self.channels.get(channel.id, 0) > now or self.users.get(author.id, 0) > now:
             return
-        if not configured_game(cog, channel):
-            return
-        i = SimpleNamespace(guild_id=message.guild.id, user=author, channel=channel)
-        if not can_read(i) or not allowed(i):
-            return
-        permissions = channel.permissions_for(message.guild.me)
-        if not all(getattr(permissions, name) for name in ('view_channel', 'send_messages', 'read_message_history')):
+        if not eligible(cog, message.guild, channel, author):
             return
         # Read the same live rules as the admin preview. A failed read must not
         # reactivate a disabled built-in phrase. Keep SQLite off the event loop.
@@ -114,6 +118,11 @@ class Prompts:
         if request is None:
             return
         now = self.clock()
+        # Route, member roles and permissions can change during the rule lookup.
+        guild = message.guild
+        if (now - message.created_at.timestamp() > 120
+                or not eligible(cog, guild, guild.get_channel(channel.id), guild.get_member(author.id))):
+            return
         # Reserve before sending; retain on uncertain failure and never retry.
         self.channels = {k: until for k, until in self.channels.items() if until > now}
         self.users = {k: until for k, until in self.users.items() if until > now}
@@ -192,7 +201,7 @@ class PromptView(SafeView):
             await self.denied(i, deferred=True)
             return
         from features.squad_interest_card import open_interest
-        await open_interest(self.cog, i, channel, prompt_id=self.prompt_id)
+        await open_interest(self.cog, i, channel, prompt_id=self.prompt_id, expires=self.expires)
 
     @discord.ui.button(label='是，幫我約一局', style=discord.ButtonStyle.primary)
     async def draft(self, i, button):

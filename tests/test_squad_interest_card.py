@@ -63,7 +63,7 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
 
     async def opened(self, prompt=100):
         click = self.interaction()
-        await open_interest(self.cog, click, self.channel, prompt_id=prompt)
+        await open_interest(self.cog, click, self.channel, prompt_id=prompt, expires=self.now+600)
         return self.cog.book.interests()[-1]
 
     async def click(self, action, actor=3, row=None, **changes):
@@ -142,13 +142,25 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.book.get(row['id'])['members'], [4])
         self.assertEqual(self.book.get(row['id'])['reminders'], [])
 
+    async def test_waiting_for_permissions_cannot_extend_original_prompt_expiry(self):
+        deadline = self.now + 600
+        async def delay(*args):
+            self.now = deadline
+            return await self.fresh_source(*args)
+        self.fresh.side_effect = delay
+        click = self.interaction()
+        await open_interest(self.cog, click, self.channel, prompt_id=100, expires=deadline)
+        self.channel.send.assert_not_awaited()
+        self.assertEqual(self.book.interests(), [])
+        self.assertIn('已到期', click.edit_original_response.await_args.kwargs['content'])
+
     async def test_same_prompt_concurrent_click_and_restart_never_resends(self):
-        await asyncio.gather(*(open_interest(self.cog, self.interaction(), self.channel, prompt_id=100) for _ in range(8)))
+        await asyncio.gather(*(open_interest(self.cog, self.interaction(), self.channel, prompt_id=100, expires=self.now+600) for _ in range(8)))
         self.assertEqual(len(self.book.interests()), 1)
         self.channel.send.assert_awaited_once()
         await self.reload()
         self.assertTrue(any(isinstance(call.args[0], InterestView) for call in self.bot.add_view.call_args_list))
-        await open_interest(self.cog, self.interaction(), self.channel, prompt_id=100)
+        await open_interest(self.cog, self.interaction(), self.channel, prompt_id=100, expires=self.now+600)
         self.channel.send.assert_awaited_once()
         self.assertEqual(self.book.all(), [])
 
@@ -204,6 +216,27 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         await self.click('join', 3)
         await draft.confirm.callback(self.interaction())
         self.assertEqual(self.book.all(), [])
+
+    async def test_cancelling_while_confirmation_checks_access_wins(self):
+        await self.opened()
+        await self.click('join', 3)
+        draft = await self.preview()
+        entered, resume = asyncio.Event(), asyncio.Event()
+        async def paused(*args):
+            entered.set()
+            await resume.wait()
+            return await self.fresh_source(*args)
+        self.fresh.side_effect = paused
+        confirm = self.interaction()
+        task = asyncio.create_task(draft.confirm.callback(confirm))
+        await entered.wait()
+        cancelled = self.interaction()
+        await draft.cancel.callback(cancelled)
+        resume.set()
+        await task
+        cancelled.response.edit_message.assert_awaited_once()
+        self.assertEqual(self.book.all(), [])
+        self.assertEqual(self.book.interest(draft.row['id'])['status'], 'open')
 
     async def test_two_owner_previews_concurrent_one_conversion(self):
         await self.opened()
@@ -334,7 +367,7 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
 
     async def test_state_failure_never_accepts_interest_or_sends(self):
         with patch.object(self.book, '_write', side_effect=OSError('disk full')):
-            await open_interest(self.cog, self.interaction(), self.channel, prompt_id=100)
+            await open_interest(self.cog, self.interaction(), self.channel, prompt_id=100, expires=self.now+600)
         self.channel.send.assert_not_awaited()
         self.assertEqual(self.book.interests(), [])
 

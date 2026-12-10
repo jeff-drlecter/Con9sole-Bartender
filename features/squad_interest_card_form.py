@@ -58,6 +58,8 @@ class InterestDraft(SafeView):
                 if self.used or self.is_finished():
                     raise ValueError('此預覽已處理；請查看原卡。')
                 row, member, _, _ = await authorize(self.cog, i, self.row['id'], owner=True)
+                if self.used or self.is_finished():
+                    raise ValueError('此預覽已處理；請查看原卡。')
                 row = self.cog.book.reserve_interest_plan(row['id'], i.user.id,
                     self.row['revision'], self.data, owner_label=member_label(member))
                 self.used = True
@@ -71,6 +73,9 @@ class InterestDraft(SafeView):
     async def cancel(self, i, button):
         if i.user.id != self.row['owner'] or i.guild_id != self.row['guild'] or i.channel_id != self.row['channel']:
             await i.response.send_message('此預覽不屬於你。', ephemeral=True)
+            return
+        if self.used or self.is_finished():
+            await i.response.send_message('此預覽已處理；請查看原卡。', ephemeral=True)
             return
         self.used = True
         await i.response.edit_message(content='已取消設定時間；原意向卡保持不變。', view=None)
