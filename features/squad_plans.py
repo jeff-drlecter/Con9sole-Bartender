@@ -61,10 +61,10 @@ def parse_start(value, now=None):
         raise ValueError('Time must include a timezone')
     now = now.astimezone(HK)
     value = value.strip().replace('：', ':')
-    match = re.fullmatch(r'(?:(今晚|今天|今日|明晚|明天|聽日|\d{4}-\d{2}-\d{2})\s*)?(\d{1,2}):(\d{2})', value)
+    match = re.fullmatch(r'(?:(今晚|今天|今日|明晚|明天|聽日|\d{4}-\d{2}-\d{2})\s*)?(\d{1,2}):?(\d{2})', value)
     if not match:
         tomorrow = now.date() + timedelta(days=1)
-        raise ValueError(f'請填「明天 22:00」或「{tomorrow} 22:00」（香港／台灣時間）。')
+        raise ValueError(f'今天只需填時間，例如「2130」或「21:30」。其他日子可填「明天 22:00」或「{tomorrow} 22:00」（香港／台灣時間）。')
     day, hour, minute = match.groups()
     try:
         date = now.date()
@@ -75,8 +75,10 @@ def parse_start(value, now=None):
         start = datetime(date.year, date.month, date.day, int(hour), int(minute), tzinfo=HK)
     except ValueError:
         raise ValueError('日期或時間無效；請用24小時制，例如22:00。') from None
+    if start <= now and start.date() == now.date():
+        raise ValueError(f'今天 {start:%H:%M} 已到或已過。請選稍後的時間；若想約明天，請填「明天 {start:%H:%M}」。')
     if not now < start <= now + timedelta(days=14):
-        raise ValueError('請選未來14日內的時間；今天的時間已過時，請填「明天 22:00」。')
+        raise ValueError('請選未來 14 天內的時間。')
     return int(start.timestamp())
 
 

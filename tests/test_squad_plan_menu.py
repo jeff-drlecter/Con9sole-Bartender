@@ -61,15 +61,21 @@ async def main():
         await SquadPlans.choose_destination(cog, direct)
         assert isinstance(direct.response.send_modal.call_args.args[0], PlanForm)
 
-        form = PlanForm(cog, target)
-        for field, value in ((form.game, 'FC'), (form.start, '明天22:00'), (form.party, '1')):
+        form = direct.response.send_modal.call_args.args[0]
+        assert '2130' in form.start.placeholder
+        for field, value in ((form.game, 'FC'), (form.start, '2130'), (form.party, '1')):
             field._value = value
-        with patch('cogs.squad_plans.parse_start', return_value=1900003600):
+        from datetime import datetime
+        from features.squad_plans import HK
+        with patch('features.squad_plans.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromtimestamp(cog.book.clock(), HK)
             await form.on_submit(i)
             target.send.assert_not_awaited()
             assert not cog.book.all()
             draft = i.edit_original_response.call_args.kwargs['view']
             assert '有人報名時提醒我' in draft.summary()
+            expected = int(datetime(2030, 3, 18, 21, 30, tzinfo=HK).timestamp())
+            assert f'<t:{expected}:F>' in draft.summary()
             await draft.publish.callback(i)
         target.send.assert_awaited_once()
         source.send.assert_not_awaited()
@@ -78,6 +84,7 @@ async def main():
         assert posted['embed'].fields[1].value == '姐夫（jefframe）'
         stored = PlanBook(cog.book.path).all()[0]
         assert stored['channel'] == target.id and stored['owner'] == host.id
+        assert stored['start'] == expected
         assert stored['owner_label'] == '姐夫（jefframe）'
 
         original = N(author=N(id=9), content='', edit=AsyncMock())

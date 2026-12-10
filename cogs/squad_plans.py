@@ -176,7 +176,7 @@ class PlanForm(SafeModal):
         self.community_key = community_key
         self.play_style = (plan or seed or {}).get('play_style')
         self.game = discord.ui.TextInput(default=plan['game'] if plan else (seed or {}).get('game', game_hint(channel)), max_length=80)
-        self.start = discord.ui.TextInput(placeholder='今晚22:00／明天22:00',
+        self.start = discord.ui.TextInput(placeholder='2130 或 21:30；其他日子例如「明天 21:30」',
             default=datetime.fromtimestamp(plan['start'], HK).strftime('%Y-%m-%d %H:%M') if plan else (seed or {}).get('start'), max_length=30)
         self.mode = discord.ui.TextInput(placeholder='例如 PS5／Clubs、PC／征服、跨平台／REC',
             default=plan['mode'] if plan else (seed or {}).get('mode', ''), required=False, max_length=80)
@@ -188,7 +188,7 @@ class PlanForm(SafeModal):
         self.add_item(discord.ui.Label(text='遊戲', component=self.game, description=action))
         if not instant or plan:
             self.add_item(discord.ui.Label(text='開始時間（24 小時制）', component=self.start,
-                                           description='香港／台灣時間（UTC+8），可預約未來 14 天。'))
+                                           description='只填時間即為今天。香港／台灣時間（UTC+8），可預約未來 14 天。'))
         self.add_item(discord.ui.Label(text='平台／模式（選填）', component=self.mode))
         self.add_item(discord.ui.Label(text='已有人數（包括自己）', component=self.party))
         self.add_item(discord.ui.Label(text='尚欠人數（選填，留空不限）', component=self.missing))
@@ -216,7 +216,12 @@ class PlanForm(SafeModal):
                 raise ValueError('請填遊戲名稱。')
             old = self.cog.book.get(self.plan_id) if self.plan_id else None
             unchanged = old and self.start.value == datetime.fromtimestamp(old['start'], HK).strftime('%Y-%m-%d %H:%M')
-            start = old['start'] if unchanged else int(self.cog.book.clock()) if self.instant and not self.plan_id else parse_start(self.start.value)
+            if unchanged:
+                start = old['start']
+            elif self.instant and not self.plan_id:
+                start = int(self.cog.book.clock())
+            else:
+                start = parse_start(self.start.value)
             changes = dict(game=game, mode=self.mode.value.strip(), start=start, party=party, capacity=capacity)
         except ValueError as exc:
             await interaction.edit_original_response(content=str(exc), view=None)
