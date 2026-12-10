@@ -236,6 +236,15 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
             msg = self.message(content='今晚？')
             await SquadPlans.on_message(self.cog, msg)
             self.assertTrue(msg.reply.await_args.kwargs['silent'])
+            for message, missing in ((msg, None), (self.message(content='缺2人'), '2')):
+                if missing:
+                    self.cog.chat_prompts = Prompts(clock=lambda: self.now)
+                    await SquadPlans.on_message(self.cog, message)
+                click = self.interaction()
+                await message.reply.await_args.kwargs['view'].draft.callback(click)
+                form = click.response.send_modal.await_args.args[0]
+                self.assertEqual(form.game.default, '測試遊戲')
+                self.assertEqual(form.missing.default, missing or '')
             private.view_channel = True
             self.assertFalse(configured_game(self.cog, channel))
             private.view_channel = False

@@ -218,7 +218,9 @@ class PromptView(SafeView):
             return
         from cogs.squad_plans import PlanForm
         from features.wording import modal_copy
-        seed = {'missing': self.request.missing} if self.request.missing is not None else None
+        seed = {'game': configured_game(self.cog, channel)}
+        if self.request.missing is not None:
+            seed['missing'] = self.request.missing
         await i.response.send_modal(modal_copy(i.user, PlanForm(self.cog, channel, seed=seed)))
 
     @discord.ui.button(label='查看今晚約局')
