@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import re
+import sqlite3
 import time
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from core.ui import SafeView
 from features.plan_browse_ui import can_pick, clipped, words
 from features.plan_services import AccessError, fresh_source, query
 from features.squad_plans import confirmed, tonight_end
+from features.squad_phrase_rules import get_rules
 
 log = logging.getLogger(__name__)
 NONE = discord.AllowedMentions.none()
@@ -28,6 +30,7 @@ class Request:
 TIME = r'(?:今晚|而家|現在)'
 PUNCTUATION = r'[?？!！。]*'
 RULES = (
+    ('interest', re.compile(r'今晚[?？]+')),
     ('join', re.compile(TIME + r'(?:(?:仲)?有[冇無]位|還有位嗎|有位嗎)' + PUNCTUATION)),
     ('join', re.compile(r'(?:' + TIME + r')?(?:我想加入|想加入一局|我想跟局)' + PUNCTUATION)),
     ('ask', re.compile(TIME + r'(?:有[冇無]|有[冇無]人(?:踢|玩|打機|組隊|一齊玩|一齊踢)|'
@@ -80,13 +83,13 @@ class Prompts:
     async def receive(self, cog, message):
         from cogs.squad_plans import allowed, can_read
         now = self.clock()
-        request = intent(message.content)
         if (not message.guild or message.guild.id != config.GUILD_ID or message.author.bot
                 or getattr(message, 'webhook_id', None) or getattr(message, 'reference', None)
                 or getattr(message, 'edited_at', None) or getattr(message, 'message_snapshots', ())
                 or message.type != discord.MessageType.default
                 or getattr(message, 'mentions', ()) or getattr(message, 'role_mentions', ())
-                or getattr(message, 'mention_everyone', False) or request is None
+                or getattr(message, 'mention_everyone', False)
+                or not isinstance(message.content, str) or not 0 < len(message.content) <= 60
                 or not self.started <= message.created_at.timestamp() <= now + 5
                 or now - message.created_at.timestamp() > 120):
             return
@@ -99,29 +102,58 @@ class Prompts:
         permissions = channel.permissions_for(message.guild.me)
         if not all(getattr(permissions, name) for name in ('view_channel', 'send_messages', 'read_message_history')):
             return
-        # Reserve before awaiting; retain on uncertain failure and never retry.
+        # Read the same live rules as the admin preview. A failed read must not
+        # reactivate a disabled built-in phrase. Keep SQLite off the event loop.
+        try:
+            request = await asyncio.to_thread(self.resolve, message.content, channel.id)
+        except (OSError, sqlite3.Error, ValueError):
+            log.warning('Squad prompt rules unavailable; skipped message')
+            return
+        if request is None:
+            return
+        now = self.clock()
+        # Reserve before sending; retain on uncertain failure and never retry.
         self.channels = {k: until for k, until in self.channels.items() if until > now}
         self.users = {k: until for k, until in self.users.items() if until > now}
         if channel.id in self.channels or author.id in self.users:
             return
         self.channels[channel.id] = now + self.CHANNEL_SECONDS
         self.users[author.id] = now + self.USER_SECONDS
-        prompt = ('想找可以加入的約局嗎？' if request.kind == 'join' else
-                  f'想把尚欠 {request.missing} 人整理成約局草稿嗎？' if request.kind == 'recruit' else
-                  '想約一局找隊友嗎？')
+        if request.kind == 'interest':
+            prompt = '想看看今晚有沒有人一起玩嗎？可以先揪人，時間再夾。'
+        elif request.kind == 'join':
+            prompt = '想找可以加入的約局嗎？'
+        elif request.kind == 'recruit' and request.missing is not None:
+            prompt = f'想把尚欠 {request.missing} 人整理成約局草稿嗎？'
+        else:
+            prompt = '想約一局找隊友嗎？'
         try:
-            await message.reply(prompt + '\n只有原發問人可開啟自己的私人表單或查看今晚約局；確認前不會發起約局。10 分鐘後到期，不會再提醒。',
-                view=PromptView(cog, author.id, message.guild.id, channel.id, request=request, clock=self.clock),
+            await message.reply(prompt + '\n只有發問人可以選擇。提示 10 分鐘後到期。',
+                view=PromptView(cog, author.id, message.guild.id, channel.id, request=request, clock=self.clock, prompt_id=message.id),
                 mention_author=False, allowed_mentions=NONE, silent=True)
         except (discord.HTTPException, OSError):
             log.warning('Squad chat prompt delivery unconfirmed; cooldown retained')
 
+    @staticmethod
+    def resolve(content, channel_id):
+        return get_rules().resolve(content, channel_id, intent)
+
 
 class PromptView(SafeView):
-    def __init__(self, cog, owner, guild, channel, *, request=Request('ask'), clock=time.time, expires=None):
+    def __init__(self, cog, owner, guild, channel, *, request=Request('ask'), clock=time.time, expires=None, prompt_id=None):
         super().__init__(timeout=600)
         self.cog, self.owner, self.guild, self.channel = cog, owner, guild, channel
         self.request = request
+        self.prompt_id = prompt_id
+        if request.kind == 'interest':
+            self.draft.label = '已有時間，開約局'
+            self.draft.style = discord.ButtonStyle.secondary
+            self.gather.style = discord.ButtonStyle.primary
+        elif request.kind == 'ask':
+            self.remove_item(self.gather)
+            self.add_item(self.gather)
+        else:
+            self.remove_item(self.gather)
         if request.kind == 'join':
             self.remove_item(self.draft)
             self.add_item(self.draft)
@@ -148,6 +180,17 @@ class PromptView(SafeView):
             await i.edit_original_response(content=content, embed=None, view=None, allowed_mentions=NONE)
         else:
             await i.response.send_message(content, ephemeral=True, allowed_mentions=NONE)
+
+    @discord.ui.button(label='先揪人，時間再夾')
+    async def gather(self, i, button):
+        await i.response.defer(ephemeral=True, thinking=True)
+        try:
+            channel = await self.authorize(i)
+        except (AccessError, discord.HTTPException, OSError):
+            await self.denied(i, deferred=True)
+            return
+        from features.squad_interest_card import open_interest
+        await open_interest(self.cog, i, channel, prompt_id=self.prompt_id)
 
     @discord.ui.button(label='是，幫我約一局', style=discord.ButtonStyle.primary)
     async def draft(self, i, button):
@@ -192,9 +235,9 @@ class PromptView(SafeView):
             embed.add_field(name=clipped(row['game'], 80), inline=False,
                 value=f"<t:{int(row['start'])}:f> · {places}\n{clipped(row['mode'], 100)}\n[查看原卡及報名]({row['url']})")
         embed.description = (f'已核對 {len(rows)} 個可加入約局，顯示前 10 個。' if rows else
-            words(i, '目前沒有核對到本頻道今晚可加入的約局。可按「是，幫我約一局」填寫私人草稿。',
-                     '暫時未核對到本頻道今晚可加入嘅局。可按「是，幫我約一局」填私人草稿。'))
+            words(i, '目前沒有核對到本頻道今晚可加入的約局。可在下方開啟私人約局草稿。',
+                     '暫時未核對到本頻道今晚可加入嘅局。可以喺下面開私人約局草稿。'))
         embed.set_footer(text='截至下一個香港／台灣時間 04:00 · 名額以原卡為準 · 未代你報名')
-        view = PromptView(self.cog, self.owner, self.guild, self.channel, request=self.request, clock=self.clock, expires=self.expires)
+        view = PromptView(self.cog, self.owner, self.guild, self.channel, request=self.request, clock=self.clock, expires=self.expires, prompt_id=self.prompt_id)
         view.browse.label = words(i, '重新查看今晚約局', '再睇今晚有咩局')
         await i.edit_original_response(embed=embed, view=view, allowed_mentions=NONE)

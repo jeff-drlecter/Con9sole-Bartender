@@ -44,6 +44,11 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        from features.squad_phrase_rules import PhraseRules
+        self.rules = PhraseRules(Path(tmp.name) / 'rules.sqlite3')
+        load_rules = patch('features.squad_chat_prompt.get_rules', return_value=self.rules)
+        load_rules.start()
+        self.addCleanup(load_rules.stop)
         self.now = 10000.0
         self.book = PlanBook(Path(tmp.name) / 'plans.json', clock=lambda: self.now)
         self.guild = N(id=config.GUILD_ID, me=N(id=9))
@@ -103,7 +108,7 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(sent['mention_author'])
         self.assertEqual(sent['allowed_mentions'].to_dict(), {'parse': []})
         self.assertIn('想約一局找隊友嗎？', m.reply.await_args.args[0])
-        self.assertEqual([b.label for b in view.children], ['是，幫我約一局', '查看今晚約局'])
+        self.assertEqual([b.label for b in view.children], ['是，幫我約一局', '查看今晚約局', '先揪人，時間再夾'])
         click = self.interaction()
         with patch('cogs.squad_plans.open_creation', side_effect=AssertionError('must open form directly')):
             await view.draft.callback(click)
@@ -131,6 +136,50 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIn('確認發起', [b.label for b in result['view'].children if hasattr(b, 'label')])
         self.assertEqual(self.book.all(), [])
         m.reply.assert_awaited_once()
+
+    async def test_saved_alias_applies_to_next_message_and_disable_survives_restart(self):
+        def restart():
+            from features.squad_phrase_rules import PhraseRules
+            self.cog.chat_prompts = Prompts(clock=lambda: self.now)
+            return PhraseRules(self.rules.path)
+
+        rule = self.rules.save(30, '爭隻腳', 'recruit', 1)
+        message = self.message(content='爭隻腳？')
+        await SquadPlans.on_message(self.cog, message)
+        self.assertIn('尚欠 1 人', message.reply.await_args.args[0])
+        click = self.interaction()
+        await message.reply.await_args.kwargs['view'].draft.callback(click)
+        self.assertEqual(click.response.send_modal.await_args.args[0].missing.default, '1')
+
+        self.rules.save(30, '爭隻腳', 'recruit', 1, enabled=False, expected=rule.revision)
+        with patch('features.squad_chat_prompt.get_rules', return_value=restart()):
+            message = self.message(content='爭隻腳')
+            await SquadPlans.on_message(self.cog, message)
+            message.reply.assert_not_awaited()
+
+        self.rules.save(0, '今晚?', 'interest', enabled=False)
+        message = self.message(content='今晚？')
+        await SquadPlans.on_message(self.cog, message)
+        message.reply.assert_not_awaited()
+
+    async def test_undecided_time_offers_gathering_without_creating_a_plan(self):
+        message = self.message(content='今晚？')
+        await SquadPlans.on_message(self.cog, message)
+        view = message.reply.await_args.kwargs['view']
+        self.assertTrue(message.reply.await_args.kwargs['silent'])
+        self.assertEqual(view.children[0].label, '先揪人，時間再夾')
+        self.assertEqual(view.draft.label, '已有時間，開約局')
+        with patch('features.squad_interest_card.open_interest', new_callable=AsyncMock) as open_card:
+            wrong = self.interaction(user=N(id=99))
+            await view.gather.callback(wrong)
+            open_card.assert_not_awaited()
+            click = self.interaction()
+            await view.gather.callback(click)
+            open_card.assert_awaited_once_with(self.cog, click, self.channel, prompt_id=message.id)
+            self.now += 600
+            await view.gather.callback(self.interaction())
+            self.assertEqual(open_card.await_count, 1)
+        self.assertEqual(self.book.all(), [])
 
     async def test_join_prioritizes_browse_and_recruit_prefills_only_missing(self):
         for text, first, missing in (('今晚有冇位','查看今晚約局',None),
