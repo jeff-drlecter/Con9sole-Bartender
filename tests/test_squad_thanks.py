@@ -1,0 +1,266 @@
+"""Appreciation callbacks use synthetic participants and a temporary database only."""
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as N
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import discord
+import config
+from cogs.squad_cards import FootprintView
+from core.private_source import Source
+from features import squad_interest, squad_participants as store
+from features.squad_thanks import THANKS
+from private_ui_fakes import attach
+from quick_bar_fakes import interaction, member
+
+
+class ThanksTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.enterContext(patch.object(store, 'STATS_DB', Path(temp.name) / 'stats.db'))
+        self.guild = N(id=config.GUILD_ID)
+        self.channel = N(id=100, send=AsyncMock(), permissions_for=lambda _: discord.Permissions.all())
+        self.people = {uid: member(uid, guild=self.guild) for uid in (10, 11, 12)}
+        for uid, player in self.people.items():
+            player.roles = [N(id=config.VERIFIED_ROLE_ID, managed=True)]
+            player.display_name = f'Player {uid}'
+        self.i = interaction(self.people[10], guild=self.guild, channel=self.channel)
+        self.i.guild_id = self.guild.id = config.GUILD_ID
+        self.i.client.user.id = self.i.message.author.id = 99
+        self.i.message.embeds = [discord.Embed(title='🏁 本局已結束，下次再戰！')]
+        self.i.type = discord.InteractionType.component
+        self.i.message.flags = discord.MessageFlags(ephemeral=True)
+        attach(self.i, self.people)
+        self.source = Source(10, self.guild.id, 100, 500)
+        store.save(500, self.guild.id, 100, {'10': 'A', '11': 'B'})
+
+    async def button(self):
+        view = FootprintView(None, squad_interest.topic(self.guild.id, 'Game'))
+        self.addCleanup(view.stop)
+        await view.show_participants(self.i)
+        result = self.i.followup.send.await_args.kwargs
+        self.assertTrue(result['ephemeral'])
+        if result['view']:
+            self.addCleanup(result['view'].stop)
+            return next((b for b in result['view'].children if b.label == '隊友讚賞'), None)
+
+    def result(self):
+        result = self.i.edit_original_response.await_args.kwargs
+        self.assertEqual(result['allowed_mentions'].to_dict(), {'parse': []})
+        self.channel.send.assert_not_awaited()
+        self.i.message.edit.assert_not_awaited()
+        return result
+
+    async def open(self):
+        button = await self.button()
+        self.assertIsNotNone(button)
+        await button.callback(self.i)
+        view = self.result()['view']
+        self.addCleanup(view.stop)
+        return view
+
+    async def choose(self, view, uid=11):
+        select = next(item for item in view.children if isinstance(item, discord.ui.Select))
+        select._values = [str(uid)]
+        await select.callback(self.i)
+        return select
+
+    async def test_private_entry_fixed_thanks_receipt_and_own_received_restart(self):
+        view = await self.open()
+        self.assertIn(THANKS, self.result()['content'])
+        self.assertIn('0 份', self.result()['content'])
+        select = await self.choose(view)
+        self.assertIn('Player 11', self.result()['content'])
+        self.assertIn('已記錄', self.result()['content'])
+        self.assertNotIn('<@', self.result()['content'])
+        self.assertEqual(store.thanks(self.source)[1], {11})
+        await select.callback(self.i)
+        self.assertIn('沒有重複', self.result()['content'])
+        store.initialize.__wrapped__()
+        self.i.user = self.people[11]
+        await self.open()
+        self.assertIn('1 份', self.result()['content'])
+        self.assertEqual(store.thanks(replace(self.source, owner=11))[2], {10})
+
+    async def test_no_button_for_unverified_nonparticipants_legacy_and_active_card(self):
+        self.i.user = self.people[12]
+        self.assertIsNone(await self.button())
+        self.i.user = self.people[10]
+        self.i.user.roles = []  # Even an Admin needs the verified role.
+        self.assertIsNone(await self.button())
+        self.i.user.roles = self.people[11].roles
+        self.i.message.embeds[0].title = '組隊中'
+        self.assertIsNone(await self.button())
+        self.i.message.embeds[0].title = '🏁 本局已結束，下次再戰！'
+        store.save(500, self.guild.id, 100, {'legacy': 'A'})
+        self.assertIsNone(await self.button())
+
+    async def test_current_target_role_visibility_history_departure_and_bot_rechecked(self):
+        for change in ('role', 'view', 'history', 'departure', 'bot'):
+            with self.subTest(change=change):
+                view = await self.open()
+                target = self.people[11]
+                roles, bot = target.roles, target.bot
+                permissions = self.channel.permissions_for
+                if change == 'role': target.roles = []
+                if change == 'view':
+                    self.channel.permissions_for = lambda m: discord.Permissions(view_channel=m.id != 11, read_message_history=True)
+                if change == 'history':
+                    self.channel.permissions_for = lambda m: discord.Permissions(view_channel=True, read_message_history=m.id != 11)
+                if change == 'departure': del self.people[11]
+                if change == 'bot': target.bot = True
+                await self.choose(view)
+                self.assertIsNone(self.result()['view'])
+                self.assertEqual(store.thanks(self.source)[1], set())
+                target.roles, target.bot = roles, bot
+                self.people[11] = target
+                self.channel.permissions_for = permissions
+
+    async def test_wrong_actor_public_wrong_channel_and_guild_rejected(self):
+        view = await self.open()
+        for kind in ('actor', 'public', 'channel', 'guild'):
+            with self.subTest(kind=kind):
+                if kind == 'actor': self.i.user = self.people[11]
+                if kind == 'public': self.i.message.flags.ephemeral = False
+                if kind == 'channel': self.i.channel_id = 101
+                if kind == 'guild': self.i.guild_id = 1
+                await self.choose(view)
+                self.assertEqual(store.thanks(self.source)[1], set())
+                self.i.user = self.people[10]
+                self.i.message.flags.ephemeral = True
+                self.i.channel_id = 100
+                self.i.guild_id = self.guild.id
+        self.assertEqual(self.i.response.send_message.await_count, 4)
+
+    async def test_sender_revocation_snapshot_change_and_stale_panels_fail_closed(self):
+        for change in ('role', 'source', 'snapshot', 'expiry'):
+            with self.subTest(change=change):
+                view = await self.open()
+                if change == 'role': self.people[10].roles = []
+                if change == 'source': self.i.message.author.id = 88
+                if change == 'snapshot': store.save(500, self.guild.id, 100, {'10': 'A'})
+                if change == 'expiry': view.expires = 0
+                await self.choose(view)
+                self.assertIsNone(self.result()['view'])
+                self.assertEqual(store.thanks(self.source)[1], set())
+                self.people[10].roles = self.people[11].roles
+                self.i.message.author.id = 99
+                store.save(500, self.guild.id, 100, {'10': 'A', '11': 'B'})
+
+    async def test_forged_select_self_unknown_and_same_guild_nonparticipant(self):
+        for uid in (10, 12, 999):
+            view = await self.open()
+            await self.choose(view, uid)
+            self.assertIsNone(self.result()['view'])
+            self.assertEqual(store.thanks(self.source)[1], set())
+
+    async def test_concurrent_callbacks_and_storage_connections_are_idempotent(self):
+        view = await self.open()
+        select = next(item for item in view.children if isinstance(item, discord.ui.Select))
+        select._values = ['11']
+        await asyncio.gather(select.callback(self.i), select.callback(self.i))
+        self.assertEqual(store.thanks(self.source)[1], {11})
+        peer = replace(self.source, owner=11)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            receipts = list(pool.map(lambda _: store.thanks(peer, 10)[0], range(16)))
+        self.assertEqual(receipts.count(True), 1)
+        store.initialize.__wrapped__()
+        self.assertFalse(store.thanks(peer, 10)[0])
+
+    async def test_permission_revoked_during_recipient_lookup_prevents_insert(self):
+        view = await self.open()
+        from features import squad_thanks
+        original = squad_thanks.fresh_access
+        async def revoke(*args):
+            self.people[11].roles = []
+            return await original(*args)
+        with patch.object(squad_thanks, 'fresh_access', side_effect=revoke):
+            await self.choose(view)
+        self.assertIsNone(self.result()['view'])
+        self.assertEqual(store.thanks(self.source)[1], set())
+
+    async def test_snapshot_changed_at_transaction_boundary_prevents_insert(self):
+        view = await self.open()
+        original = store.thanks
+        def changed(source, recipient=None):
+            store.save(500, self.guild.id, 100, {'10': 'A'})
+            return original(source, recipient)
+        with patch.object(store, 'thanks', side_effect=changed):
+            await self.choose(view)
+        self.assertIsNone(self.result()['view'])
+        self.assertEqual(store.thanks(self.source)[1], set())
+
+    async def test_lost_receipt_response_does_not_create_second_record(self):
+        view = await self.open()
+        self.i.edit_original_response.side_effect = OSError('lost response')
+        with self.assertRaises(OSError):
+            await self.choose(view)
+        self.i.edit_original_response.side_effect = None
+        store.initialize.__wrapped__()
+        await self.open()
+        self.assertEqual(store.thanks(self.source)[1], {11})
+        self.assertFalse(store.thanks(self.source, 11)[0])
+
+    async def test_pagination_all_targets_and_private_received_visibility(self):
+        for uid in range(12, 42):
+            player = member(uid, guild=self.guild)
+            player.roles = self.people[10].roles
+            player.display_name = f'Player {uid}'
+            self.people[uid] = player
+        store.save(500, self.guild.id, 100, {str(uid): 'old' for uid in self.people})
+        store.thanks(replace(self.source, owner=11), 10)
+        view = await self.open()
+        seen = {option.value for option in view.children[0].options}
+        self.assertEqual(len(seen), 20)
+        await next(b for b in view.children if isinstance(b, discord.ui.Button) and b.label == '下一頁').callback(self.i)
+        seen.update(option.value for option in view.children[0].options)
+        self.assertEqual(seen, {str(uid) for uid in self.people if uid != 10})
+        self.people[11].roles = []
+        await next(b for b in view.children if isinstance(b, discord.ui.Button) and b.label == '重新整理').callback(self.i)
+        self.assertIn('0 份', self.result()['content'])
+
+    def test_storage_rejects_wrong_scope_legacy_self_and_nonparticipants(self):
+        for source in (replace(self.source, guild=9), replace(self.source, channel=9),
+                       replace(self.source, message=9), replace(self.source, owner=12)):
+            with self.assertRaises(ValueError): store.thanks(source, 11)
+        for uid in (10, 12, '11'):
+            with self.assertRaises(ValueError): store.thanks(self.source, uid)
+        store.save(501, self.guild.id, 100, {'10': 'A', '11': 'B'})
+        self.assertTrue(store.thanks(self.source, 11)[0])
+        self.assertTrue(store.thanks(replace(self.source, message=501), 11)[0])
+
+
+    async def test_sender_access_revoked_after_target_fetch_and_changed_end_state(self):
+        view = await self.open()
+        from features import squad_thanks
+        original = squad_thanks.fresh_access
+        async def revoke(*args):
+            result = await original(*args)
+            self.channel.permissions_for = lambda m: discord.Permissions(
+                view_channel=m.id != 10, read_message_history=True)
+            return result
+        with patch.object(squad_thanks, 'fresh_access', side_effect=revoke):
+            await self.choose(view)
+        self.assertIsNone(self.result()['view'])
+        self.assertEqual(store.thanks(self.source)[1], set())
+        self.channel.permissions_for = lambda _: discord.Permissions.all()
+        view = await self.open()
+        self.i.message.embeds[0].title = '組隊中'
+        await self.choose(view)
+        self.assertIsNone(self.result()['view'])
+        self.assertEqual(store.thanks(self.source)[1], set())
+
+    async def test_escaped_names_and_hong_kong_private_copy(self):
+        self.people[11].display_name = '@everyone **Friendly**'
+        with patch('features.plan_browse_ui.language', return_value='hk'):
+            view = await self.open()
+            self.assertIn('揀一位今局隊友', self.result()['content'])
+            await self.choose(view)
+        self.assertIn('嘅隊友讚賞', self.result()['content'])
+        self.assertNotIn('@everyone', self.result()['content'])
+        self.assertNotIn('**Friendly**', self.result()['content'])

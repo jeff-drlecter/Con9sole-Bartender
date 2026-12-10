@@ -25,6 +25,8 @@ class ReunionTests(unittest.IsolatedAsyncioTestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.enterContext(patch.object(store, 'STATS_DB', Path(temp.name) / 'stats.db'))
+        from features import tonight_matching
+        self.enterContext(patch.object(tonight_matching, 'STATS_DB', Path(temp.name) / 'stats.db'))
         self.guild = N(id=config.GUILD_ID)
         self.channel = N(id=100, send=AsyncMock(), permissions_for=lambda _: discord.Permissions.all())
         self.people = {uid: member(uid, guild=self.guild) for uid in (10, 11, 12)}
@@ -176,3 +178,91 @@ class ReunionTests(unittest.IsolatedAsyncioTestCase):
         self.people[10].roles = []
         await view.children[1].callback(self.i)
         self.assertIsNone(self.result()['view'])
+
+    async def matched(self):
+        store.reunion(self.peer, self.until, change=(0, True))
+        store.reunion(self.source, self.until, change=(0, True))
+        view = await self.open()
+        self.i.response.is_done.return_value = False
+        self.i.message.embeds[0].description = '🎮 Apex Legends · PC / Ranked\n👥 累計曾到場 2 人'
+        self.i.client.get_cog.return_value = N(bot=N())
+        self.enterContext(patch('cogs.squad_plans.squad_channel', return_value=True))
+        self.enterContext(patch('cogs.squad_plans.allowed', return_value=True))
+        return next(b for b in view.children if b.label == '開再約草稿')
+
+    async def test_rebook_enters_normal_private_preview_without_booking_or_names(self):
+        button = await self.matched()
+        async def checked(*args, **kwargs):
+            self.assertTrue(self.i.response.is_done())
+            return [(11, 'Player 11')]
+        with patch('features.squad_reunion.visible_people', side_effect=checked):
+            await button.callback(self.i)
+        self.assertNotIn('Player 11', self.result()['content'])
+        entry = self.result()['view']
+        self.i.response.is_done.return_value = False
+        await entry.fill.callback(self.i)
+        form = self.i.response.send_modal.await_args.args[0]
+        self.assertFalse(form.confirmed)
+        self.assertEqual(form.party.default, '1')
+        self.assertIsNone(form.game.default)
+        form.start._value = '今晚22:00'
+        form.party._value = '1'
+        self.i.response.is_done.return_value = False
+        with patch('features.plan_services.fresh_source', new=AsyncMock(return_value=(self.i.user, self.channel))), \
+             patch('cogs.squad_plans.parse_start', return_value=int(time.time())+3600):
+            await form.on_submit(self.i)
+        from features.plan_delivery_ui import Draft
+        draft = self.result()['view']
+        self.assertIsInstance(draft, Draft)
+        self.assertEqual(draft.data['game'], 'Apex Legends')
+        self.assertEqual(draft.data['mode'], 'PC / Ranked')
+        self.assertEqual(draft.data['party'], 1)
+        self.assertNotIn('members', draft.data)
+        self.assertNotIn('Player 11', self.result()['content'])
+        self.assertEqual(store.reunion(self.source, self.until), (True, 1, {11}))
+
+    async def test_rebook_rechecks_withdrawal_source_access_and_expiry(self):
+        for failure in ('withdraw', 'permission', 'source', 'expiry', 'peer_left'):
+            with self.subTest(failure=failure):
+                button = await self.matched()
+                self.i.response.send_modal.reset_mock()
+                if failure == 'withdraw':
+                    store.reunion(self.peer, self.until, change=(1, False))
+                elif failure == 'permission':
+                    self.channel.permissions_for = lambda _: discord.Permissions.none()
+                elif failure == 'source':
+                    self.i.message.author.id = 88
+                elif failure == 'peer_left':
+                    self.people[11].roles = []
+                with patch('features.squad_reunion.time.time', return_value=self.until if failure == 'expiry' else time.time()):
+                    await button.callback(self.i)
+                self.assertIsNone(self.result()['view'])
+                self.i.response.send_modal.assert_not_awaited()
+                self.channel.permissions_for = lambda _: discord.Permissions.all()
+                self.i.message.author.id = 99
+                self.people[11].roles = self.people[10].roles
+                # reset independent synthetic consent, without touching production data
+                with connect_sqlite(store.STATS_DB) as conn:
+                    conn.execute('DELETE FROM squad_reunion')
+
+    async def test_rebook_form_rechecks_late_withdrawal_and_foreign_owner(self):
+        button = await self.matched()
+        await button.callback(self.i)
+        entry = self.result()['view']
+        self.i.response.is_done.return_value = False
+        await entry.fill.callback(self.i)
+        form = self.i.response.send_modal.await_args.args[0]
+        store.reunion(self.peer, self.until, change=(1, False))
+        self.i.response.is_done.return_value = False
+        await form.on_submit(self.i)
+        self.assertIsNone(self.result()['view'])
+        self.i.user = self.people[11]
+        self.i.response.send_message.reset_mock()
+        await form.on_submit(self.i)
+        self.i.response.send_message.assert_awaited_once()
+
+    async def test_rebook_button_absent_without_mutual_consent(self):
+        view = await self.open()
+        self.assertNotIn('開再約草稿', [b.label for b in view.children])
+        await view.children[0].callback(self.i)
+        self.assertNotIn('開再約草稿', [b.label for b in self.result()['view'].children])

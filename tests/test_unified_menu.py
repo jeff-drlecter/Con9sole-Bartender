@@ -97,7 +97,7 @@ class UnifiedMenuTests(unittest.IsolatedAsyncioTestCase):
             ('cheers', 3), ('cheers_target', 3), ('confession', 4), ('quick_bar', 4),
         ])
         self.assertEqual({b.item.id for b in SectionMenuView(menu, 'records').children}, {
-            'community_rank', 'rankings', 'drink_collection', 'drink_stats', 'titles', 'quick_bar',
+            'community_rank', 'rankings', 'drink_collection', 'drink_stats', 'titles', 'weekly_recap', 'anniversary', 'card_style', 'quick_bar',
         })
         self.assertTrue({'invite', 'instagram', 'threads', 'help'} <= {
             b.item.id for b in SectionMenuView(menu, 'social').children if hasattr(b, 'item')})

@@ -7,7 +7,10 @@
 | 會員、Helper、Admin、私人名單及通知中心 | `core/permissions.py` 分配工具權限，`core/private_source.py` 重查操作者及來源，`features/private_roster_views.py`、`features/notification_center.py` 處理 callback | `members` |
 | 語音房、招募卡、足跡卡、舊按鈕重啟後註冊 | `cogs/squad_cards.py` 的 `add_view`、`features/squad_interest.py` 的訂閱及發送收據；歡迎選單另見 `cogs/member_entry.py` | `plans`；歡迎選單見 `tests/test_welcome_verification.py` |
 | 預約、加入／退出、發起人通知、Discord Event | `cogs/squad_plans.py` 接互動，`features/squad_plans.py` 的 `PlanBook` 寫 JSON，`features/plan_delivery_ui.py` 接收設定，`features/plan_delivery.py` 管理活動及通知狀態 | `plans` |
-| 今晚有空、足跡卡「今晚再玩？」 | `features/plan_browse_ui.py` 只篩選本地時間 04:00 前未開始且可報名的局，不記錄空閒狀態。另從「本局參與者」進入 `features/squad_reunion.py`，同一張已結束足跡的成員需各自確認，方可互見意願。每日 04:00 UTC+8 失效，`SquadCards.tick` 清理，會員名單與訂閱不受影響。 | `plans`，包含 `test_squad_reunion` 及 `test_plan_browse_shortcuts` |
+| 今晚有空、同遊戲配對、新手友善 | `features/plan_browse_ui.py` 提供香港時間 04:00 前有位約局篩選；只瀏覽不登記。`features/tonight_matching_ui.py` 讓會員選擇遊戲並確認登記，同頻道同遊戲的登記會員可互見，允許撤回並於 04:00 到期。 | `plans` |
+| 足跡再約及隊友讚賞 | 從已結束足跡的「本局參與者」開啟。雙方自選再玩後，`features/squad_reunion.py` 可建立私人再約草稿；`features/squad_thanks.py` 與 `features/squad_participants.py` 核實雙方成員與當局來源，只記一次固定讚賞。 | `plans` |
+| 每週俱樂部回顧 | `features/club_weekly_recap.py` 於會員要求時提供上一完整香港週、本人仍有權查看來源的足跡。另計有真人到場、來源及語音房對全員與查閱者均可讀的不同公開場次。公共核權逾時或超出上限時標示未知，保留個人回顧。管理員的 D1–D7 再次到場統計另見 `features/observed_returns.py`。 | `growth` |
+| 入會周年及會員卡 | `features/member_keepsake.py` 以本次加入日期計算周年（UTC+8；2 月 29 日在平年按 2 月 28 日計）。卡面風格按伺服器及本人儲存。分享名片只使用暱稱、頭像、等級、等級稱號及風格。 | `growth` |
 | EXP、排行榜、回鍋、稱號角色 | `features/community_levels.py` 的 SQLite 帳本，`cogs/community_levels.py` 的升級公告，`features/title_roles.py` 及 `cogs/title_roles.py` 的稱號同步 | `growth` |
 | 每日簽到、俱樂部幣及靜音回條 | `cogs/daily_checkin.py` 核對簽到頻道及 Verified 身分，`features/daily_checkin.py` 保存每日入帳及買大細每局的結算，會員卡與私人遊戲選單共用餘額；骰局入口見 `features/club_games_ui.py`。21 點的扣注、派彩與恢復由 `features/club_blackjack.py` 處理，私人操作見 `features/club_blackjack_ui.py` | `growth` |
 | 香港／台灣語言及中性預設 | `features/language_preferences.py` 從 Discord 身份組讀取偏好，`features/notification_words.py` 管理通知文案 | `locale` |

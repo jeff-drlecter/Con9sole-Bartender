@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -61,6 +62,41 @@ class CardNavigationTests(unittest.IsolatedAsyncioTestCase):
                 await cog.message_menu.callback(inter, N(author=N(id=author), channel=N(id=channel)))
                 inter.client.get_cog.assert_not_called()
                 self.assertTrue(inter.response.send_message.await_args.kwargs['ephemeral'])
+
+    async def test_game_home_dispatches_after_timeout_and_restart_for_current_viewer(self):
+        from discord.ui.view import ViewStore
+        from features.club_games_ui import FinishedGame
+
+        async def startup():
+            store = ViewStore(MagicMock())
+            bot = MagicMock()
+            bot.add_view.side_effect = store.add_view
+            await MemberEntry(bot).cog_load()
+            return store
+
+        store = await startup()
+        game = FinishedGame(8, 'blackjack_entry')
+        key = next(button.custom_id for button in game.children if '主選單' in button.label)
+        store.add_view(game, message_id=500)
+        game.stop()
+        for dispatcher in (store, await startup()):
+            for visible in (True, False):
+                inter = interaction()
+                inter.user.id = 77  # viewer of a spectator receipt, not the player
+                inter.guild_id = config.GUILD_ID
+                inter.data = {}
+                inter.channel.permissions_for.return_value = discord.Permissions(view_channel=visible)
+                handled = asyncio.Event()
+                menu = N(open_main_menu=AsyncMock(side_effect=lambda *_: handled.set()))
+                inter.client.get_cog.return_value = menu
+                inter.response.send_message.side_effect = lambda *a, **kw: handled.set()
+                dispatcher.dispatch_view(2, key, inter)
+                await asyncio.wait_for(handled.wait(), timeout=2)
+                if visible:
+                    menu.open_main_menu.assert_awaited_once_with(inter)
+                else:
+                    menu.open_main_menu.assert_not_awaited()
+                    self.assertTrue(inter.response.send_message.await_args.kwargs["ephemeral"])
 
     async def test_closed_team_allows_navigation_only(self):
         cog = MagicMock()

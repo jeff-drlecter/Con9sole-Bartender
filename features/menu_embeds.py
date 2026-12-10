@@ -90,7 +90,7 @@ def build_admin_tool_embed(user: discord.abc.User) -> discord.Embed:
 def build_section_embed(section: str) -> discord.Embed:
     title, description = {
         "entertainment": ("🎲 俱樂部娛樂", "今日小任務、買大細／圍骰、21 點、鬥大點數、飲一杯、請人飲、加油及無名告白。"),
-        "records": ("🎖️ 會員中心", "查看會員卡、排行榜、收藏進度、酒吧紀錄及已解鎖稱號。"),
+        "records": ("🎖️ 會員中心", "查看會員卡、每週回顧、入會紀念與收藏紀錄。"),
         "rankings": ("🏆 排行榜", "等級、每週參與、邀請朋友與酒吧收藏排行榜。"),
         "social": ("ℹ️ 社群資訊", "邀請朋友、瀏覽 IG 與 Threads，或查看使用說明與公開討論區。"),
         "info": ("⚙️ 偏好同設定", "語言、遊戲身份與頻道、組隊通知及新聞偏好。"),

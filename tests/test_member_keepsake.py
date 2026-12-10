@@ -1,0 +1,82 @@
+import tempfile
+import unittest
+from datetime import date, datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import discord
+
+import config
+from features.community_levels import Ledger
+from features.member_keepsake import anniversary, open_style, show_anniversary
+from quick_bar_fakes import interaction
+
+
+class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
+    def test_current_membership_anniversary_uses_hk_date_and_february_end(self):
+        joined = datetime(2024, 2, 28, 16, 30, tzinfo=timezone.utc)
+        self.assertIn("已滿 1 周年", anniversary(joined, date(2025, 3, 1)))
+        self.assertIn("今天是你加入俱樂部 1 周年", anniversary(joined, date(2025, 2, 28)))
+        self.assertIn("28/02/2025", anniversary(joined, date(2024, 2, 29)))
+        for value in (None, datetime(2024, 2, 29)):
+            self.assertIsNone(anniversary(value, date(2024, 3, 1)))
+        self.assertIsNone(anniversary(joined, date(2024, 2, 28)))
+
+    async def test_style_menu_changes_only_owner_and_private_share_excludes_wallet(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        path = Path(directory) / "test.sqlite3"
+        cog = SimpleNamespace(ledger=Ledger(path), member_card=AsyncMock(return_value={}))
+        self.enterContext(patch.object(config, "GUILD_ID", 1))
+        member = interaction().user
+        member.display_name = "Player"
+        member.display_avatar = None
+        i = interaction(member)
+        await open_style(cog, i)
+        i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        view = i.edit_original_response.await_args.kwargs["view"]
+        picker = next(child for child in view.children if isinstance(child, discord.ui.Select))
+        picker._values = ["arcade"]
+        def selection(user):
+            click = interaction(user)
+            click.type = discord.InteractionType.component
+            click.message.flags = discord.MessageFlags(ephemeral=True)
+            return click
+        other = interaction().user
+        other.id = member.id + 1
+        wrong = selection(other)
+        self.assertFalse(await view.interaction_check(wrong))
+        self.assertTrue(wrong.response.send_message.await_args.kwargs["ephemeral"])
+        self.assertEqual(cog.ledger.card_style(1, member.id), "classic")
+        shared = selection(member)
+        shared.message.flags = discord.MessageFlags()
+        self.assertFalse(await view.interaction_check(shared))
+        shared.edit_original_response.assert_not_awaited()
+        click = selection(member)
+        self.assertTrue(await view.interaction_check(click))
+        await picker.callback(click)
+        self.assertEqual(Ledger(path).card_style(1, member.id), "arcade")
+        self.assertEqual(cog.ledger.card_style(1, other.id), "classic")
+        preview = selection(member)
+        with patch.object(cog, "member_card", side_effect=AssertionError("loaded private member card")):
+            self.assertTrue(await view.interaction_check(preview))
+            await view.share.callback(preview)
+        preview.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        payload = preview.edit_original_response.await_args.kwargs
+        self.assertEqual([f.name for f in payload["embed"].fields], ["俱樂部足跡"])
+        self.assertEqual(payload["embed"].author.name, "霓虹街機")
+        self.assertEqual(payload["allowed_mentions"].to_dict()["parse"], [])
+        preview.channel.send.assert_not_called()
+        self.assertEqual(cog.ledger.profile(1, member.id)["total"], 0)
+
+
+    async def test_anniversary_uses_clicking_member_and_private_missing_date_response(self):
+        self.enterContext(patch.object(config, "GUILD_ID", 1))
+        for joined in (None, datetime(2020, 3, 4, tzinfo=timezone.utc)):
+            click = interaction()
+            click.user.joined_at = joined
+            await show_anniversary(click)
+            args = click.response.send_message.await_args
+            self.assertIn("04/03/2020" if joined else "無法取得", args.args[0])
+            self.assertTrue(args.kwargs["ephemeral"])
+            self.assertEqual(args.kwargs["allowed_mentions"].to_dict(), {"parse": []})

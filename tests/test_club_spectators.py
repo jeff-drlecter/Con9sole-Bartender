@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import config
+from core.card_navigation import MAIN_MENU_ID
 from core.sqlite_storage import connect_sqlite
 from features.club_blackjack import BlackjackStore
 from features.club_blackjack_ui import open_blackjack
@@ -87,7 +88,8 @@ class SpectatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(kwargs['silent'])
         self.assertEqual(kwargs['nonce'],20)
         self.assertEqual(kwargs['allowed_mentions'].to_dict()['parse'], [])
-        self.assertNotIn('view', kwargs)
+        self.assertEqual([b.custom_id for b in kwargs['view'].children], [MAIN_MENU_ID])
+        self.assertTrue(kwargs['view'].is_finished())
         self.assertNotIn('餘額', self.public_content())
         self.assertNotIn('@everyone', self.public_content())
         self.assertNotIn('<@123>', self.public_content())
@@ -177,7 +179,7 @@ class SpectatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('7♦', result['content'])
         self.assertIn('玩家勝出', result['content'])
         self.assertNotIn('餘額', result['content'])
-        self.assertIsNone(result['view'])
+        self.assertEqual([b.custom_id for b in result['view'].children], [MAIN_MENU_ID])
         self.assertEqual(result['allowed_mentions'].to_dict()['parse'], [])
         self.assertEqual(self.wallet.balance(1, 7), 13)
         self.assertEqual(self.receipts.get(1,7,'blackjack',20)['origin'],99)

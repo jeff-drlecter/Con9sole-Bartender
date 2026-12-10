@@ -19,6 +19,11 @@ def initialize():
             user_id INTEGER NOT NULL, until INTEGER NOT NULL, enabled INTEGER NOT NULL,
             revision INTEGER NOT NULL, PRIMARY KEY(message_id,user_id))""")
         conn.execute("CREATE INDEX IF NOT EXISTS squad_reunion_expiry ON squad_reunion(until)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS squad_thanks (
+            message_id INTEGER NOT NULL REFERENCES squad_participant_snapshots(message_id) ON DELETE CASCADE,
+            sender_id INTEGER NOT NULL, recipient_id INTEGER NOT NULL,
+            created_at INTEGER NOT NULL, CHECK(sender_id<>recipient_id),
+            PRIMARY KEY(message_id,sender_id,recipient_id))""")
 
 
 def prune_reunions():
@@ -106,3 +111,35 @@ def compact_legacy(embed):
             legacy.append(field.value)
             embed.remove_field(index)
     return legacy
+
+
+def thanks(source, recipient=None):
+    """Card-bound fixed appreciation, durable across retries and restarts.
+
+    Caller checks live Discord access. The same transaction rechecks attendance,
+    preventing a stale UI from writing after a participant snapshot changes.
+    No text, names, score or notification is stored.
+    """
+    initialize()
+    with connect_sqlite(STATS_DB) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        row = conn.execute(
+            'SELECT names FROM squad_participant_snapshots WHERE message_id=? AND guild_id=? AND channel_id=?',
+            (source.message, source.guild, source.channel)).fetchone()
+        people = json.loads(row[0]) if row else {}
+        if str(source.owner) not in people:
+            raise ValueError('Unavailable participant')
+        created = False
+        if recipient is not None:
+            if type(recipient) is not int or recipient == source.owner or str(recipient) not in people:
+                raise ValueError('Unavailable recipient')
+            created = bool(conn.execute(
+                'INSERT OR IGNORE INTO squad_thanks VALUES(?,?,?,?)',
+                (source.message, source.owner, recipient, int(time.time()))).rowcount)
+        sent = {uid for uid, in conn.execute(
+            'SELECT recipient_id FROM squad_thanks WHERE message_id=? AND sender_id=?',
+            (source.message, source.owner)) if str(uid) in people}
+        received = {uid for uid, in conn.execute(
+            'SELECT sender_id FROM squad_thanks WHERE message_id=? AND recipient_id=?',
+            (source.message, source.owner)) if str(uid) in people}
+        return created, sent, received

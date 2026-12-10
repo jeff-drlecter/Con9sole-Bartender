@@ -15,6 +15,7 @@ from weakref import WeakValueDictionary
 import discord
 
 import config
+from core.card_navigation import MainMenuView
 from core.sqlite_storage import connect_sqlite
 from features.club_table import deliver, table_file
 
@@ -149,10 +150,10 @@ async def _publish(inter, path, game, round_id, snapshot):
             if row['message']:
                 message = channel.get_partial_message(row['message'])
                 await deliver(message.edit, picture, edit=True, content=content,
-                              allowed_mentions=discord.AllowedMentions.none(), view=None)
+                              allowed_mentions=discord.AllowedMentions.none(), view=MainMenuView.receipt())
             else:
                 message = await deliver(channel.send, picture, content, edit=False, silent=True, nonce=round_id,
-                                        allowed_mentions=discord.AllowedMentions.none())
+                                        allowed_mentions=discord.AllowedMentions.none(), view=MainMenuView.receipt())
             await asyncio.to_thread(receipts.delivered, inter.guild_id, inter.user.id, game, round_id,
                                     message.id, revision)
 

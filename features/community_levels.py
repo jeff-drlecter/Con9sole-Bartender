@@ -9,6 +9,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from core.sqlite_storage import connect_sqlite, enable_wal
+
+CARD_STYLES = {"classic": ("經典吧台", 0xE5B65B), "arcade": ("霓虹街機", 0x9971F3),
+          "coast": ("海岸日光", 0x48B6A3)}
 from core.storage_paths import DATA_DIR
 
 TZ = ZoneInfo('Asia/Hong_Kong')
@@ -118,6 +121,8 @@ class Ledger:
               text INTEGER NOT NULL DEFAULT 0, activity INTEGER NOT NULL DEFAULT 0,
               voice INTEGER NOT NULL DEFAULT 0, imported INTEGER NOT NULL DEFAULT 0,
               PRIMARY KEY(guild,user));
+            CREATE TABLE IF NOT EXISTS card_style(guild INTEGER, user INTEGER, style TEXT NOT NULL,
+              PRIMARY KEY(guild,user));
             CREATE TABLE IF NOT EXISTS periods(guild INTEGER,user INTEGER,week TEXT,points INTEGER NOT NULL,
               PRIMARY KEY(guild,user,week));
             CREATE TABLE IF NOT EXISTS cooldowns(guild INTEGER,user INTEGER,bucket TEXT,stamp REAL,
@@ -167,7 +172,7 @@ class Ledger:
         if row:
             db.execute('INSERT INTO departed_users(guild,user,stamp,snapshot) VALUES(?,?,?,?)',
                        (guild,user,now,json.dumps(dict(xp=row,periods=periods))))
-        for table in ('xp','periods','cooldowns','bindings','notice_state','role_jobs','repair_attempts'):
+        for table in ('card_style','xp','periods','cooldowns','bindings','notice_state','role_jobs','repair_attempts'):
             db.execute(f'DELETE FROM {table} WHERE guild=? AND user=?',(guild,user))
 
     def ensure_membership(self,guild,user,joined,now,*,previous_join=None):
@@ -273,6 +278,17 @@ class Ledger:
                        (guild,user,calendar(now)[1],5))
             db.execute('INSERT INTO role_jobs VALUES(?,?,?,?) ON CONFLICT(guild,user) DO UPDATE SET total=excluded.total',(guild,user,old+5,old))
         return old,old+5
+
+    def card_style(self, guild, user):
+        with connect_sqlite(self.path) as db:
+            row = db.execute('SELECT style FROM card_style WHERE guild=? AND user=?', (guild, user)).fetchone()
+        return row[0] if row else 'classic'
+
+    def set_card_style(self, guild, user, style):
+        if style not in CARD_STYLES:
+            raise ValueError("Unknown card style")
+        with connect_sqlite(self.path) as db:
+            db.execute('INSERT OR REPLACE INTO card_style(guild,user,style) VALUES (?,?,?)', (guild, user, style))
 
     def profile(self, guild, user):
         with connect_sqlite(self.path) as db:

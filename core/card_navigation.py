@@ -33,3 +33,10 @@ class MainMenuView(SafeView):
     def __init__(self):
         super().__init__(timeout=None)
         self.add_item(MainMenuButton())
+
+    @classmethod
+    def receipt(cls):
+        """Serialize the entry button; its callback is already registered at startup."""
+        view = cls()
+        view.stop()
+        return view

@@ -104,10 +104,21 @@ class ParticipantPages(RosterPages):
     def __init__(self,interaction,snapshot=None):
         super().__init__(Source(interaction.user.id,interaction.guild_id,interaction.channel_id,interaction.message.id),member=interaction.user)
         self.replay = None
+        self.thanks = None
 
     async def load(self, i):
         from features.squad_reunion import eligible, open_reunion
         await super().load(i)
+        if self.thanks:
+            self.remove_item(self.thanks)
+            self.thanks = None
+        from features.squad_thanks import eligible as thanks_eligible, open_thanks
+        if self.attended and thanks_eligible(self.source, self.member, self.source_message):
+            self.thanks = discord.ui.Button(label='隊友讚賞', emoji='💛', row=1)
+            async def appreciate(interaction):
+                await open_thanks(interaction, self.source)
+            self.thanks.callback = appreciate
+            self.add_item(self.thanks)
         if self.replay:
             self.remove_item(self.replay)
             self.replay = None
