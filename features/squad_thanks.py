@@ -46,7 +46,7 @@ class Thanks(SafeView):
             raise SourceUnavailable()
         return member, channel
 
-    async def render(self, i, recipient=None, delta=0):
+    async def render(self, i, recipient=None, delta=0, group=None):
         async with self.lock:
             try:
                 member, channel = await self.resolve(i)
@@ -67,16 +67,21 @@ class Thanks(SafeView):
                     if not is_verified_member(target):
                         raise SourceUnavailable()
                 await self.resolve(i)
-                created, sent, received = await run_stats(squad_participants.thanks, self.source, recipient)
                 receipt = ''
+                if group is None:
+                    created, sent, received = await run_stats(squad_participants.thanks, self.source, recipient)
+                else:
+                    created, sent, received = await run_stats(squad_participants.thanks_many, self.source, group.intersection(names))
+                    receipt = words(i, f'本次新增 {created} 份隊友讚賞。', f'今次新增咗 {created} 份隊友讚賞。') + '\n\n'
+
                 if recipient is not None:
                     receipt = words(i,
                         ('已記錄' if created else '已記錄過，沒有重複送出') + f'給 {names[recipient]} 的隊友讚賞。\n\n',
                         ('已記錄' if created else '已記錄過，冇重複送出') + f'畀 {names[recipient]} 嘅隊友讚賞。\n\n')
                 count = len(received.intersection(names))
                 body = receipt + words(i,
-                    '💛 隊友讚賞\n選一位本局隊友，留下固定的感謝：',
-                    '💛 隊友讚賞\n揀一位今局隊友，留低一句多謝：')
+                    '💛 隊友讚賞\n可選一位隊友或感謝全場：',
+                    '💛 隊友讚賞\n可以揀一位今局隊友，或者一次過多謝全場：')
                 body += '\n「' + THANKS + '」\n\n'
                 body += words(i, f'你在本局收到 {count} 份讚賞。', f'你今局收到 {count} 份讚賞。')
                 body += words(i, '\n只在私人頁面查看；不發通知、不加分，也不公開排名。',
@@ -118,6 +123,17 @@ class Thanks(SafeView):
 
             select.callback = choose
             self.add_item(select)
+            group = frozenset(uid for uid, _ in candidates)
+            everyone = discord.ui.Button(label=words(i, '讚賞全場', '讚全場'), emoji='💛', row=1)
+
+            async def thank_group(interaction):
+                if not await check(interaction, self.source):
+                    return
+                await interaction.response.defer(ephemeral=True)
+                await self.render(interaction, group=group)
+
+            everyone.callback = thank_group
+            self.add_item(everyone)
         for key, change, disabled in [('previous', -1, self.page == 0),
                                       ('next', 1, self.page == pages - 1), ('refresh', 0, False)]:
             button = discord.ui.Button(label=text(i.user, key), disabled=disabled, row=1)
