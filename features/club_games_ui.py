@@ -83,6 +83,23 @@ class StakeEntry(GameNavigation):
             return
         await inter.response.send_modal(StakeModal(self.store, self.owner_id, self.round_id, self.origin))
 
+    @discord.ui.button(label="骰面示範", emoji="👀", row=0)
+    async def example(self, inter: discord.Interaction, button: discord.ui.Button):
+        if inter.user.id != self.owner_id or not can_play(inter):
+            await deny(inter)
+            return
+        await inter.response.defer(ephemeral=True, thinking=True)
+        hk = language(inter.user) == "hk"
+        text = ("👀 **骰面示範** · 固定例子，毋須使用俱樂部幣。\n"
+                "3 + 4 + 5 ＝ 12 點，買「大」猜中。\n"
+                "4 + 4 + 4 ＝ 12 點，但三粒一樣係「圍骰」，買大或買細都唔中。" if hk else
+                "👀 **骰面示範** · 固定例子，無需使用俱樂部幣。\n"
+                "3 + 4 + 5 ＝ 12 點，選「大」猜中。\n"
+                "4 + 4 + 4 ＝ 12 點，但三顆相同屬於「圍骰」，選大或小都不會猜中。")
+        picture = await dice_file(getattr(inter, "app_permissions", None), (4, 4, 4))
+        await deliver(inter.edit_original_response, picture, edit=True, content=text,
+                      view=GameNavigation(timeout=180), allowed_mentions=discord.AllowedMentions.none())
+
 
 class StakeModal(SafeModal, title="填寫注碼"):
     amount = discord.ui.TextInput(label="下注金額（俱樂部幣）", placeholder="例如 5", max_length=19)
