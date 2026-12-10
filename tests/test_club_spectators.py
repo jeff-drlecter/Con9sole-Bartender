@@ -103,6 +103,13 @@ class SpectatorTests(unittest.IsolatedAsyncioTestCase):
         result = click.edit_original_response.call_args.kwargs
         self.assertIn("不會開局或扣幣", result["content"])
         self.assertEqual(len(result["attachments"]), 1)
+        demo = result["view"]
+        for move, label in (("hit", "15 點"), ("stand", "莊家勝出"), ("again", "暗牌")):
+            step = self.inter(25)
+            await getattr(demo, move).callback(step)
+            panel = step.edit_original_response.await_args.kwargs
+            self.assertIn(label, panel["content"])
+            demo = panel["view"]
         self.assertIsNone(self.blackjack.active(1, 7))
         self.assertIsNone(self.receipts.get(1, 7, "blackjack", 20))
         self.assertEqual(self.wallet.balance(1, 7), 10)

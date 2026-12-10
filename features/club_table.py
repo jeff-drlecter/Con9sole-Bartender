@@ -14,7 +14,7 @@ log = logging.getLogger(__name__)
 INK, ROSE, CREAM = "#14283B", "#CA3050", "#FFF9EB"
 GOLD, MINT = "#FFDA91", "#79F1CE"
 WIDTH, HEIGHT = 880, 400
-# Limit concurrent raster buffers even if a Discord callback is cancelled while drawing.
+# Reserve a buffer before submitting work. Bursts retain the accessible text.
 _slots = BoundedSemaphore(2)
 
 
@@ -113,27 +113,26 @@ def _felt():
 
 def render_table(dealer: tuple[str, ...], player: tuple[str, ...], hidden: bool,
                  dealer_total: int, player_total: int) -> bytes:
-    with _slots:
-        table = _felt().copy()
-        d = ImageDraw.Draw(table)
-        for is_player, cards, total in ((False, dealer + ((None,) if hidden else ()), dealer_total),
-                                        (True, player, player_total)):
-            cy = 106 if not is_player else 294
-            accent = MINT if is_player else GOLD
-            _badge(d, cy-43, is_player, accent)
-            _label(d, 131, cy-43, "PLAYER" if is_player else "DEALER", 20, accent, 1)
-            _label(d, 106, cy+14, str(total) + ("+" if hidden and not is_player else ""),
-                   68, CREAM if total <= 21 else "#FF8F93", 2)
-            d.line((394, cy*2-106, 394, cy*2+106), "#49756A", 2)
-            gap = min(123, 496 // max(1, len(cards)-1))
-            start = 524 - (106 + gap*(len(cards)-1))//2
-            for i, card in enumerate(cards):
-                face = _face(card)
-                table.paste(face, (2*(start+i*gap), 2*(cy-70)), face)
-        image = table.resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
-        data = BytesIO()
-        image.save(data, format="PNG", compress_level=3)
-        return data.getvalue()
+    table = _felt().copy()
+    d = ImageDraw.Draw(table)
+    for is_player, cards, total in ((False, dealer + ((None,) if hidden else ()), dealer_total),
+                                    (True, player, player_total)):
+        cy = 106 if not is_player else 294
+        accent = MINT if is_player else GOLD
+        _badge(d, cy-43, is_player, accent)
+        _label(d, 131, cy-43, "PLAYER" if is_player else "DEALER", 20, accent, 1)
+        _label(d, 106, cy+14, str(total) + ("+" if hidden and not is_player else ""),
+               68, CREAM if total <= 21 else "#FF8F93", 2)
+        d.line((394, cy*2-106, 394, cy*2+106), "#49756A", 2)
+        gap = min(123, 496 // max(1, len(cards)-1))
+        start = 524 - (106 + gap*(len(cards)-1))//2
+        for i, card in enumerate(cards):
+            face = _face(card)
+            table.paste(face, (2*(start+i*gap), 2*(cy-70)), face)
+    image = table.resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
+    data = BytesIO()
+    image.save(data, format="PNG", compress_level=3)
+    return data.getvalue()
 
 
 async def table_file(hand, permissions) -> discord.File | None:
@@ -142,11 +141,25 @@ async def table_file(hand, permissions) -> discord.File | None:
                                   hand.dealer_total, hand.player_total)
 
 
+def _release_slot(job):
+    _slots.release()
+    if not job.cancelled():
+        job.exception()  # Consume failures even if the requester has already left.
+
+
 async def illustrated_file(permissions, dealer, player, hidden, dealer_total, player_total):
-    if not getattr(permissions, "attach_files", False):
+    if not getattr(permissions, "attach_files", False) or not _slots.acquire(blocking=False):
         return None
     try:
-        png = await asyncio.to_thread(render_table, dealer, player, hidden, dealer_total, player_total)
+        try:
+            job = asyncio.get_running_loop().run_in_executor(
+                None, render_table, dealer, player, hidden, dealer_total, player_total)
+        except BaseException:
+            _slots.release()
+            raise
+        # A dismissed interaction must not free its slot while its worker still draws.
+        job.add_done_callback(_release_slot)
+        png = await asyncio.shield(job)
         return discord.File(BytesIO(png), filename="con9sole-21.png",
                             description="上排是莊家，下排是玩家。" + ("莊家只顯示明牌點數。" if hidden else "牌局已結算。"))
     except Exception:

@@ -5,12 +5,14 @@ import asyncio
 
 import discord
 
+from core.card_navigation import MainMenuView
 from core.ui import SafeModal
 from features.club_blackjack import BlackjackHand, BlackjackStore
 from features.club_games_ui import FinishedGame, GameNavigation, can_play, deny, read_stake
 from features.daily_checkin import CheckinStore, CoinBalanceOverflow, InsufficientCoins
 from features.language_preferences import language
-from features.club_table import deliver, illustrated_file, table_file
+from features.club_table import deliver, table_file
+from features.club_table_lesson import TableLesson
 from features.club_spectators import notice, origin_channel, publish_blackjack
 
 
@@ -67,7 +69,7 @@ class PlayHand(GameNavigation):
             f"💡 **21 點規則**\n{text}\n"
             "A 自動計為 1 或 11 點，J、Q、K 各算 10 點。莊家點數後的 ＋ 代表還有一張暗牌。\n"
             "莊家未滿 17 點會要牌，達到 17 點即停牌。起手 Blackjack 同樣淨贏 1 倍注碼，和局退回注碼。",
-            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+            ephemeral=True, view=MainMenuView(), allowed_mentions=discord.AllowedMentions.none())
 
     async def play(self, inter: discord.Interaction, action: str):
         if inter.user.id != self.owner_id or not can_play(inter):
@@ -128,12 +130,7 @@ class BlackjackEntry(GameNavigation):
             await deny(inter)
             return
         await inter.response.defer(ephemeral=True, thinking=True)
-        picture = await illustrated_file(getattr(inter, "app_permissions", None), ("10♥",), ("A♠", "6♦"), True, 10, 17)
-        text = ("👀 **牌桌示範** · 不會開局或扣幣\n"
-                "莊家：10♥ ＋ 暗牌，暫時只看到 10 點。\n"
-                "玩家：A♠ 6♦ ＝ 17 點。這裡 A 算 11 點，再抽到 8 時，A 會改算 1 點，合共 15 點。")
-        await deliver(inter.edit_original_response, picture, edit=True, content=text,
-                      allowed_mentions=discord.AllowedMentions.none())
+        await TableLesson(self.owner_id).show(inter)
 
 
 async def open_blackjack(inter: discord.Interaction, store: BlackjackStore, wallet: CheckinStore):
