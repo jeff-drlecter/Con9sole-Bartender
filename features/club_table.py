@@ -148,20 +148,64 @@ def _release_slot(job):
 
 
 async def illustrated_file(permissions, dealer, player, hidden, dealer_total, player_total):
+    description = "上排是莊家，下排是玩家。" + ("莊家只顯示明牌點數。" if hidden else "牌局已結算。")
+    return await _picture(permissions, "con9sole-21.png", description, render_table,
+                          dealer, player, hidden, dealer_total, player_total)
+
+
+def render_dice(rolls):
+    """Use only the committed rolls, never the RNG, wallet, or player IDs."""
+    if len(rolls) not in (2, 3) or any(type(n) is not int or not 1 <= n <= 6 for n in rolls):
+        raise ValueError("Expected two or three six-sided dice")
+    table = Image.new("RGB", (720, 220), "#103538")
+    draw = ImageDraw.Draw(table)
+    draw.rounded_rectangle((5, 5, 714, 214), radius=26, outline="#518078", width=2)
+    centres = (192, 528) if len(rolls) == 2 else (145, 360, 575)
+    if len(rolls) == 2:
+        draw.text((360, 108), "VS", font=ImageFont.load_default(size=25), fill="#A9C7BD", anchor="mm")
+    for x, value in zip(centres, rolls):
+        winner = len(rolls) == 2 and value > min(rolls)
+        fill = GOLD if winner else CREAM
+        draw.rounded_rectangle((x-56, 26, x+56, 138), radius=18, fill=fill)
+        pips = []
+        if value % 2:
+            pips.append((0, 0))
+        if value >= 2:
+            pips.extend(((-29, -29), (29, 29)))
+        if value >= 4:
+            pips.extend(((29, -29), (-29, 29)))
+        if value == 6:
+            pips.extend(((-29, 0), (29, 0)))
+        for dx, dy in pips:
+            cx, cy = x + dx, 82 + dy
+            draw.ellipse((cx-8, cy-8, cx+8, cy+8), fill=INK)
+        draw.text((x, 174), str(value), font=ImageFont.load_default(size=39), fill=fill, anchor="mm")
+    data = BytesIO()
+    table.save(data, format="PNG")
+    return data.getvalue()
+
+
+async def dice_file(permissions, rolls):
+    if not rolls:
+        return None
+    return await _picture(permissions, "con9sole-dice.png", "骰子點數（從左至右）：" + "、".join(map(str, rolls)),
+                          render_dice, tuple(rolls))
+
+
+async def _picture(permissions, filename, description, render, *values):
     if not getattr(permissions, "attach_files", False) or not _slots.acquire(blocking=False):
         return None
     try:
         try:
             job = asyncio.get_running_loop().run_in_executor(
-                None, render_table, dealer, player, hidden, dealer_total, player_total)
+                None, render, *values)
         except BaseException:
             _slots.release()
             raise
         # A dismissed interaction must not free its slot while its worker still draws.
         job.add_done_callback(_release_slot)
         png = await asyncio.shield(job)
-        return discord.File(BytesIO(png), filename="con9sole-21.png",
-                            description="上排是莊家，下排是玩家。" + ("莊家只顯示明牌點數。" if hidden else "牌局已結算。"))
+        return discord.File(BytesIO(png), filename=filename, description=description)
     except Exception:
         log.warning("Table illustration unavailable, keeping text only", exc_info=True)
         return None

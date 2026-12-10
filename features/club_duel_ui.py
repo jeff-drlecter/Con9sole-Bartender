@@ -9,6 +9,8 @@ import time
 
 import discord
 
+from features.club_table import deliver, dice_file
+
 import config
 from core.card_navigation import MAIN_MENU_ID, MainMenuButton, MainMenuView, open_card_menu
 from core.private_source import SourceUnavailable, fresh_channel
@@ -97,7 +99,7 @@ def publicity(origin):
 def result_text(duel, members):
     left, right = map(name, members)
     if duel.status == "pending":
-        return (f"**鬥大點數｜等候對方確認**\n{left} ↔ {right}\n每人 {duel.stake:,} 俱樂部幣。"
+        return (f"🎲 **鬥大點數｜等候對方確認**\n{left} 邀請 {right}\n每人 {duel.stake:,} 俱樂部幣。"
                 f"尚未扣幣；邀請於 <t:{int(duel.expires_at)}:R> 到期。\n對方可到「{INBOX}」接受或拒絕。" + publicity(duel.origin))
     if duel.status == "settled":
         rolls = f"{left}：{duel.challenger_roll} 點｜{right}：{duel.opponent_roll} 點"
@@ -107,8 +109,14 @@ def result_text(duel, members):
             winner = left if duel.challenger_roll > duel.opponent_roll else right
             loser = right if duel.challenger_roll > duel.opponent_roll else left
             outcome = f"{winner} 贏得 {duel.stake:,} 幣；{loser} 扣除 {duel.stake:,} 幣。"
-        return f"🎲 **鬥大點數｜結果**\n每人注碼：{duel.stake:,} 俱樂部幣\n{rolls}\n{outcome}"
+        return f"🎲 **鬥大點數｜結果**\n{outcome}\n{rolls}\n每人注碼：{duel.stake:,} 俱樂部幣"
     return "邀請已拒絕，沒有扣幣。" if duel.status == "declined" else "邀請已到期，沒有扣幣。"
+
+
+async def duel_picture(duel, permissions):
+    if duel.status != "settled":
+        return None
+    return await dice_file(permissions, (duel.challenger_roll, duel.opponent_roll))
 
 
 async def publish(inter, store, duel, *, invitation=False):
@@ -134,7 +142,8 @@ async def publish(inter, store, duel, *, invitation=False):
         if invitation:
             mentions = discord.AllowedMentions(everyone=False, roles=False, users=[members[1]], replied_user=False)
             content += f"\n<@{duel.opponent}>，有人邀請你鬥大點數！按鈕失效時請使用私人邀請收件匣。"
-        await asyncio.wait_for(channel.send(content, view=view, silent=not invitation, allowed_mentions=mentions,
+        picture = await duel_picture(duel, perms)
+        await asyncio.wait_for(deliver(channel.send, picture, content, edit=False, view=view, silent=not invitation, allowed_mentions=mentions,
                                              nonce=f"{duel.round_id}{'i' if invitation else 'r'}"), timeout=8)
     except Exception:
         log.warning("Duel public delivery unconfirmed; private record retained", exc_info=True)
@@ -308,7 +317,8 @@ class Reply(SafeView):
             await inter.edit_original_response(content="本次未能結算，沒有新增扣幣。請核對雙方可用俱樂部幣或稍後再試。")
             return
         try:
-            await inter.edit_original_response(content=result_text(duel, verified[1]),
+            picture = await duel_picture(duel, getattr(inter, "app_permissions", None))
+            await deliver(inter.edit_original_response, picture, edit=True, content=result_text(duel, verified[1]),
                                                view=Finished(self.store, inter.user.id), allowed_mentions=NO_PINGS)
         finally:
             if duel.status == "settled":
@@ -332,7 +342,8 @@ async def show_round(inter, store, round_id):
     else:
         view = Finished(store, inter.user.id)
         content = "邀請已到期，沒有扣幣。" if duel.status == "pending" else result_text(duel, verified[1])
-    await inter.edit_original_response(content=content, view=view, allowed_mentions=NO_PINGS)
+    picture = await duel_picture(duel, getattr(inter, "app_permissions", None))
+    await deliver(inter.edit_original_response, picture, edit=True, content=content, view=view, allowed_mentions=NO_PINGS)
     if duel.status == "settled":
         await publish(inter, store, duel)
 

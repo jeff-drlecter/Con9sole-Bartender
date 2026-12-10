@@ -201,8 +201,15 @@ class SpectatorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_dice_private_and_public_rounds_have_one_silent_result(self):
         view = await self.dice_view()
+        click = self.inter(23)
+        click.app_permissions = discord.Permissions(attach_files=True)
+        self.channel.permissions_for.return_value.attach_files = True
         with patch('features.daily_checkin.secrets.randbelow', return_value=3):
-            await view.triple.callback(self.inter(23))
+            await view.triple.callback(click)
+        private_file, = click.edit_original_response.await_args.kwargs["attachments"]
+        public_file = self.channel.send.await_args.kwargs["file"]
+        self.assertEqual(public_file.description, "骰子點數（從左至右）：4、4、4")
+        self.assertEqual(private_file.fp.read(), public_file.fp.read())
         self.assertIn('4 + 4 + 4', self.public_content())
         self.assertIn('+72', self.public_content())
         self.assert_silent_read_only()

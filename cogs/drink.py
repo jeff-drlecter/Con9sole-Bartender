@@ -51,6 +51,7 @@ from features.drink_storage import (
 )
 from features.drink_result import (
     PUBLIC_DELIVERY_ERRORS,
+    edit_collection_result,
     acknowledge_social_result,
     report_social_delivery_failure,
     send_social_result,
@@ -245,11 +246,10 @@ class Drink(commands.Cog):
                 result_embed.add_field(name="✨ 新收藏", value=text, inline=False)
             if recorded and (progress.get("is_new") or xp_hint):
                 try:
-                    await result_message.edit(
-                        embed=result_embed,
-                        allowed_mentions=discord.AllowedMentions.none(),
-                    )
-                except discord.HTTPException:
+                    await edit_collection_result(result_message, result_embed,
+                                                 drink.typ if progress.get("is_new") else None,
+                                                 getattr(interaction, "app_permissions", None))
+                except PUBLIC_DELIVERY_ERRORS:
                     log.warning(
                         "Saved collection, but could not update milestone hint: interaction=%s",
                         interaction.id,

@@ -17,7 +17,7 @@ import discord
 import config
 from core.card_navigation import MainMenuView
 from core.sqlite_storage import connect_sqlite
-from features.club_table import deliver, table_file
+from features.club_table import deliver, dice_file, table_file
 
 log = logging.getLogger(__name__)
 _locks = WeakValueDictionary()
@@ -132,7 +132,7 @@ async def _publish(inter, path, game, round_id, snapshot):
                 or pinned['origin'] != getattr(config, 'DAILY_CHECKIN_CHANNEL_ID', 0)):
             return
         # Read the current committed revision after serialization, never a stale callback snapshot.
-        revision, content, hand = await snapshot()
+        revision, content, outcome = await snapshot()
         if pinned["state"] == "sending" or pinned["revision"] >= revision:
             return
         async with asyncio.timeout(TIMEOUT):
@@ -143,7 +143,7 @@ async def _publish(inter, path, game, round_id, snapshot):
             perms = channel.permissions_for(inter.guild.me)
             if not (perms.view_channel and perms.send_messages):
                 return
-            picture = await table_file(hand, perms) if hand is not None else None
+            picture = await dice_file(perms, outcome.dice) if game == "dice" else await table_file(outcome, perms)
             row = await asyncio.to_thread(receipts.claim, inter.guild_id, inter.user.id, game, round_id, revision)
             if row is None:
                 return
@@ -160,7 +160,7 @@ async def _publish(inter, path, game, round_id, snapshot):
 
 async def publish_dice(inter, store, round_id, result):
     async def snapshot():
-        return 0, dice_content(inter.user, result), None
+        return 0, dice_content(inter.user, result), result
     try:
         await _publish(inter, store.path, 'dice', round_id, snapshot)
     except Exception:

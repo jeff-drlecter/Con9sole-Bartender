@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import aiohttp
 import discord
 
@@ -89,3 +91,28 @@ async def report_social_delivery_failure(
     except PUBLIC_DELIVERY_ERRORS:
         # Reporting is best-effort and must never lead to another public attempt.
         pass
+
+async def edit_collection_result(message, embed, style, permissions):
+    """Show a glass from the matching series on a newly recorded collection only."""
+    glasses = {"short": "高腳淺杯", "sparkling": "高身氣泡杯", "whisky": "威士忌杯",
+               "tropical": "熱帶飲品杯", "beer": "啤酒杯", "wine": "葡萄酒杯"}
+    quiet = discord.AllowedMentions.none()
+    if style in glasses and getattr(permissions, "attach_files", False):
+        filename = f"{style}.jpg"
+        try:
+            upload = discord.File(Path(__file__).resolve().parents[1] / "assets" / "glassware" / filename,
+                                  description=glasses[style] + "系列插畫")
+        except OSError:
+            upload = None
+        if upload:
+            try:
+                art = embed.copy().set_thumbnail(url=f"attachment://{filename}")
+                try:
+                    await message.edit(embed=art, attachments=[upload], allowed_mentions=quiet)
+                    return
+                except discord.HTTPException as exc:
+                    if exc.status != 413 and exc.code not in (40005, 50013):
+                        raise
+            finally:
+                upload.close()
+    await message.edit(embed=embed, allowed_mentions=quiet)

@@ -69,6 +69,22 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         embeds = [call.kwargs['embed'] for call in i.public_message.edit.call_args_list if 'embed' in call.kwargs]
         self.assertTrue(any(field.value == '會員 XP +1' for embed in embeds for field in embed.fields))
 
+    async def test_first_collection_adds_glass_to_same_message_only(self):
+        i = interaction()
+        i.app_permissions.attach_files = True
+        self.assertTrue(await self.cog.do_drink(i))
+        i.channel.send.assert_awaited_once()
+        payload = i.public_message.edit.await_args.kwargs
+        self.assertEqual(payload["embed"].thumbnail.url, "attachment://short.jpg")
+        self.assertEqual([f.filename for f in payload["attachments"]], ["short.jpg"])
+        self.record.side_effect = None
+        self.record.return_value = True
+        repeat = interaction()
+        repeat.app_permissions.attach_files = True
+        self.assertTrue(await self.cog.do_drink(repeat))
+        self.assertNotIn("file", repeat.channel.send.await_args.kwargs)
+        self.assertFalse(any("attachments" in call.kwargs for call in repeat.public_message.edit.await_args_list))
+
     async def test_unpersisted_drink_does_not_complete_daily_task(self):
         self.record.side_effect = None
         self.record.return_value = False
