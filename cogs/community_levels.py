@@ -670,7 +670,9 @@ class CommunityLevels(commands.Cog):
     @levels.command(name='rank',description='查看等級、升級進度及 XP 來源')
     async def rank(self,inter:discord.Interaction,member:discord.Member|None=None):
         await inter.response.defer(ephemeral=True,thinking=True)
-        await inter.followup.send(**await self.member_card(inter,member),ephemeral=True,
+        card = await self.member_card(inter, member)
+        files = card.pop("attachments")
+        await inter.followup.send(**card, files=files, ephemeral=True,
                                   allowed_mentions=discord.AllowedMentions.none())
 
     async def card_style_entry(self, inter):
@@ -688,9 +690,8 @@ class CommunityLevels(commands.Cog):
         required=threshold(level+1)-threshold(level)
         filled=min(10,earned*10//required)
         e=discord.Embed(title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡') if target.id==inter.user.id else '🎖️ 會員卡',description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,} XP\n距離 Lv.{level+1} 還差 **{required-earned:,} XP**',color=0xe5b65b)
-        from features.member_keepsake import HONG_KONG, anniversary, apply_style
+        from features.member_keepsake import HONG_KONG, anniversary, style_attachments
         style = await asyncio.to_thread(self.ledger.card_style, inter.guild_id, target.id)
-        apply_style(e, style)
         if target.id == inter.user.id:
             milestone = anniversary(getattr(target, 'joined_at', None), datetime.now(HONG_KONG).date())
             if milestone:
@@ -737,7 +738,8 @@ class CommunityLevels(commands.Cog):
         except Exception:
             log.exception('Could not load member card collection')
             e.add_field(name='🍾 酒吧收藏',value=wording_text(getattr(inter, "user", None), '暫時讀取唔到，請稍後再試。'),inline=False)
-        return dict(embed=e,view=wording_view(inter.user, MemberCardView()))
+        return dict(embed=e, view=wording_view(inter.user, MemberCardView()),
+                    attachments=style_attachments(e, style, inter))
 
     @levels.command(name='leaderboard',description='查看總榜或香港時間每週榜')
     async def leaderboard(self,inter:discord.Interaction,weekly:bool=False,page:app_commands.Range[int,1,10000]=1,period:str|None=None):

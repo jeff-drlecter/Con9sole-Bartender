@@ -226,12 +226,15 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
             for target in (None,self.member):
                 inter=types.SimpleNamespace(guild_id=1,guild=self.guild,user=self.member,
                     response=types.SimpleNamespace(defer=AsyncMock()),followup=types.SimpleNamespace(send=AsyncMock()))
+                inter.app_permissions = discord.Permissions(attach_files=True)
                 if target is None:await self.cog.menu_entry(inter)
                 else:await self.cog.rank.callback(self.cog,inter,target)
                 inter.response.defer.assert_awaited_once_with(ephemeral=True,thinking=True)
                 sent=inter.followup.send.call_args.kwargs
                 self.assertTrue(sent['ephemeral'])
                 self.assertIsInstance(sent['view'],MemberCardView)
+                banner, = sent['files']
+                self.assertEqual(sent['embed'].image.url, f'attachment://{banner.filename}')
                 self.assertEqual(sent['allowed_mentions'].to_dict()['parse'],[])
                 fields={field.name:field.value for field in sent['embed'].fields}
                 self.assertEqual(fields['🪙 俱樂部幣餘額'],'5 俱樂部幣')
@@ -319,6 +322,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         inter=types.SimpleNamespace(id=101,guild_id=1,guild=self.guild,user=self.member,
             channel=channel,channel_id=30,created_at=when,
             response=types.SimpleNamespace(defer=AsyncMock()),edit_original_response=AsyncMock())
+        inter.app_permissions = discord.Permissions(attach_files=True)
         with patch('config.DAILY_CHECKIN_CHANNEL_ID',30), \
                 patch('cogs.daily_checkin.is_verified_member',return_value=True), \
                 patch('features.collection_milestones.collection_snapshot',return_value={
@@ -326,6 +330,8 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
             await DailyCheckin.checkin.callback(checkin,inter)
         inter.response.defer.assert_awaited_once_with(ephemeral=True,thinking=True)
         sent=inter.edit_original_response.call_args.kwargs
+        banner, = sent['attachments']
+        self.assertEqual(sent['embed'].image.url, f'attachment://{banner.filename}')
         self.assertEqual(sent['embed'].thumbnail.url,self.member.display_avatar.url)
         self.assertIn('距離 Lv.1 還差 **1 XP**',sent['embed'].description)
         self.assertEqual(sent['allowed_mentions'].to_dict()['parse'],[])
