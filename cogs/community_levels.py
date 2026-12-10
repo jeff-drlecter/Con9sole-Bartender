@@ -675,6 +675,7 @@ class CommunityLevels(commands.Cog):
 
     async def member_card(self,inter,member=None):
         """Build the existing private card for rank/menu and check-in replies."""
+        from features.community_levels import next_rank
         target=member or inter.user
         p=await asyncio.to_thread(self.ledger.profile,inter.guild_id,target.id)
         position=await asyncio.to_thread(self.ledger.rank_position,inter.guild_id,target.id)
@@ -682,10 +683,19 @@ class CommunityLevels(commands.Cog):
         earned=p['total']-threshold(level)
         required=threshold(level+1)-threshold(level)
         filled=min(10,earned*10//required)
-        e=discord.Embed(title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡') if target.id==inter.user.id else '🎖️ 會員卡',description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,}',color=0xe5b65b)
+        e=discord.Embed(title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡') if target.id==inter.user.id else '🎖️ 會員卡',description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,} XP\n距離 Lv.{level+1} 還差 **{required-earned:,} XP**',color=0xe5b65b)
+        avatar=getattr(target,'display_avatar',None)
+        if isinstance(avatar,discord.Asset):
+            e.set_thumbnail(url=avatar.url)
         title=rank_name(p['total'])
         if title:
             e.add_field(name='等級稱號',value=title)
+        upcoming=next_rank(p['total'])
+        if upcoming:
+            next_level,next_title,remaining=upcoming
+            e.add_field(name='下一個不同稱號',value=f'Lv.{next_level} · {next_title}\n還差 {remaining:,} XP',inline=False)
+        else:
+            e.add_field(name='等級稱號進度',value='已達目前最後一個稱號，仍可繼續累積 XP 及升級。',inline=False)
         e.add_field(name='總榜排名',value=str(position) if position else '未上榜')
         e.add_field(name='XP 來源',value=f"文字 {p['text']:,}｜互動 {p['activity']:,}｜語音 {p['voice']:,}\n匯入基準 {p['imported']:,}\n調整通知偏好不計 EXP",inline=False)
         # Never look up a private coin balance when viewing another member.
@@ -699,7 +709,10 @@ class CommunityLevels(commands.Cog):
             except Exception:
                 log.exception('Could not load own member card coin balance')
             e.add_field(name='🪙 俱樂部幣餘額',value=coins,inline=False)
-        e.set_footer(text=f'模式：{self.cfg["mode"]}｜'+('已正式接管；管理調整另計' if self.cfg['mode']=='active' else '試行／暫停資料；管理調整另計'))
+        note='依自己的步調參與，等級不代表遊戲實力。'
+        if self.cfg['mode']!='active':
+            note+='目前為試行／暫停資料，進度可能調整。'
+        e.set_footer(text=note+'管理調整另計。')
         from features.collection_milestones import collection_snapshot
         from features.drink_views import MemberCardView
         try:

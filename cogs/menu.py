@@ -148,6 +148,10 @@ class Menu(commands.Cog):
         await show_route(interaction, "help", return_to=self.open_main_menu,
                          replace=is_private_component(interaction))
 
+    async def open_search_from_button(self, interaction: discord.Interaction) -> None:
+        from features.menu_search import MenuSearchModal
+        await interaction.response.send_modal(MenuSearchModal(self))
+
     async def open_help_from_button(self, interaction: discord.Interaction) -> None:
         await run_open_help_menu(self, interaction)
 

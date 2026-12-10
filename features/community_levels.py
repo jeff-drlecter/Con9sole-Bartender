@@ -56,6 +56,15 @@ def rank_name(total):
     return REWARD_NAMES.get(max((rank for rank in REWARD_NAMES if rank <= level), default=0))
 
 
+def next_rank(total: int) -> tuple[int, str, int] | None:
+    """Display the next different title without promising a Discord role."""
+    level = level_for(total)
+    current = rank_name(total)
+    return next(((rank, name, threshold(rank) - total)
+                 for rank, name in sorted(REWARD_NAMES.items())
+                 if rank > level and name != current), None)
+
+
 def legacy_threshold(level: int) -> int:
     """Original Amari curve, retained for external historical input validation."""
     if level < 0:
