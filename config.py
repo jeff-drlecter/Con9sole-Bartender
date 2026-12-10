@@ -4,6 +4,7 @@ from typing import List, Optional
 # ====== 伺服器 / 模板設定 ======
 GUILD_ID: int = 626378673523785731                     # 伺服器 ID
 DAILY_CHECKIN_CHANNEL_ID: int = 1577421807307325543    # 每日簽到-俱樂部娛樂
+SQUAD_TEST_CHANNEL_ID: int = 1564479770014785577       # 功能測試區的體驗交流
 TEMPLATE_CATEGORY_ID: int = 1417446665626849343        # 模板 Category
 TEMPLATE_FORUM_ID: Optional[int] = 1417446670526058519 # 可選；用作複製 forum tags
 

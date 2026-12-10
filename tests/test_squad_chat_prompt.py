@@ -224,6 +224,29 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(modal.party.default,'1')
                 self.assertEqual(self.book.all(),[])
 
+    async def test_private_test_destination_reaches_listener_and_stays_narrow(self):
+        channel = self.channel
+        channel.name, channel.category = '體驗交流💬', N(name='🧪｜功能測試區')
+        self.guild.default_role = N(id=self.guild.id)
+        private = N(view_channel=False)
+        normal = channel.permissions_for.return_value
+        channel.permissions_for.side_effect = lambda member: private if member is self.guild.default_role else normal
+        with patch.object(config, 'SQUAD_TEST_CHANNEL_ID', channel.id):
+            self.assertEqual(configured_game(self.cog, channel), '測試遊戲')
+            msg = self.message(content='今晚？')
+            await SquadPlans.on_message(self.cog, msg)
+            self.assertTrue(msg.reply.await_args.kwargs['silent'])
+            private.view_channel = True
+            self.assertFalse(configured_game(self.cog, channel))
+            private.view_channel = False
+            channel.category = N(name='公海')
+            self.assertFalse(configured_game(self.cog, channel))
+            channel.category = N(name='🧪｜功能測試區')
+            self.routes.clear()
+            self.assertFalse(configured_game(self.cog, channel))
+        self.routes['50'] = channel.id
+        self.assertFalse(configured_game(self.cog, channel))
+
     async def test_only_configured_game_destinations(self):
         self.assertEqual(configured_game(self.cog,self.channel), 'EA SPORTS FC')
         for attr, value in (('name','公海吹水'), ('id',31), ('category_id',config.TEMPLATE_CATEGORY_ID),
@@ -284,15 +307,16 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         a,b=self.message(),self.message(author=N(id=3,bot=False))
         await asyncio.gather(SquadPlans.on_message(self.cog,a),SquadPlans.on_message(self.cog,b))
         self.assertEqual(a.reply.await_count+b.reply.await_count,1)
+        first, second = (a.author, b.author) if a.reply.await_count else (b.author, a.author)
         self.now += 600
-        m=self.message()
+        m=self.message(author=first)
         await SquadPlans.on_message(self.cog,m)
         m.reply.assert_not_awaited()  # Same user still in 30 minute cooldown.
-        m=self.message(author=N(id=3,bot=False))
+        m=self.message(author=second)
         await SquadPlans.on_message(self.cog,m)
         m.reply.assert_awaited_once()
         self.now += 1200
-        m=self.message()
+        m=self.message(author=first)
         await SquadPlans.on_message(self.cog,m)
         m.reply.assert_awaited_once()
 

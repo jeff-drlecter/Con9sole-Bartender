@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import discord
 import config
-from core.channel_names import is_squad_chat_name
+from core.channel_names import is_squad_chat_name, plain_channel_name
 from core.ui import SafeView
 from features.plan_browse_ui import can_pick, clipped, words
 from features.plan_services import AccessError, fresh_source, query
@@ -58,8 +58,7 @@ def configured_game(cog, channel):
     """Only the existing explicitly configured game destination, never name alone."""
     from cogs.squad_plans import game_hint
     if (not isinstance(channel, discord.TextChannel) or channel.guild.id != config.GUILD_ID
-            or channel.category_id == config.TEMPLATE_CATEGORY_ID
-            or not is_squad_chat_name(channel.name)):
+            or channel.category_id == config.TEMPLATE_CATEGORY_ID):
         return ''
     cards = cog.bot.get_cog('SquadCards')
     settings = cards.state.get('settings', {}) if cards else {}
@@ -68,7 +67,13 @@ def configured_game(cog, channel):
         routes.setdefault(str(settings['category']), settings.get('destination'))
     if routes.get(str(channel.category_id)) != channel.id:
         return ''
-    return game_hint(channel)
+    if channel.id == config.SQUAD_TEST_CHANNEL_ID:
+        if (plain_channel_name(channel.name) == '體驗交流'
+                and plain_channel_name(getattr(channel.category, 'name', '')) == '功能測試區'
+                and not channel.permissions_for(channel.guild.default_role).view_channel):
+            return '測試遊戲'
+        return ''
+    return game_hint(channel) if is_squad_chat_name(channel.name) else ''
 
 
 def eligible(cog, guild, channel, member):
