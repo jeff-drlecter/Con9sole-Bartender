@@ -137,7 +137,7 @@ class WeeklyEntryTests(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(p.stop)
 
     async def allow(self, guild, owner, channel):
-        self.assertEqual((guild.id, owner), (config.GUILD_ID, 10))
+        self.assertEqual((guild.id, owner), (config.GUILD_ID, self.member.id))
         return self.member, self.channels[channel]
 
     def body(self):
@@ -156,8 +156,8 @@ class WeeklyEntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('再參與率', self.body())
         self.assertNotIn('member-private-session', self.body())
         self.assertNotIn('120 秒共同參與已達標', self.body())
-        self.assertIn('可核實公開語音足跡：1 個不同場次', self.body())
-        self.assertIn('不是全會總數', self.body())
+        self.assertIn('已核實公開開局 **1 場**', self.body())
+        self.assertIn('非全會總數', self.body())
 
     async def test_wrong_guild_and_unverified_owner_never_query(self):
         with patch.object(recap, 'own_week') as query:
@@ -190,7 +190,7 @@ class WeeklyEntryTests(unittest.IsolatedAsyncioTestCase):
         async def revoke_source(guild, owner, cid):
             nonlocal calls
             calls += 1
-            if calls == 5:  # second check of voice source
+            if calls == 3:  # Fresh voice-source check before sending.
                 raise SourceUnavailable()
             return await self.allow(guild, owner, cid)
         self.access.side_effect = revoke_source
@@ -223,7 +223,7 @@ class WeeklyEntryTests(unittest.IsolatedAsyncioTestCase):
         self.member.roles.append(NS(id=7, name='語境偏好｜香港', managed=False,
                                     permissions=NS(value=0)))
         await recap.open_weekly_recap(self.inter)
-        self.assertIn('呢度係', self.body())
+        self.assertIn('上個完整星期嘅', self.body())
 
     async def test_public_fragment_requires_everyone_view_and_history_on_both_sources(self):
         for channel_id in (100, 200):
@@ -233,8 +233,8 @@ class WeeklyEntryTests(unittest.IsolatedAsyncioTestCase):
                 self.channels[channel_id].permissions_for.return_value = allowed
                 await recap.open_weekly_recap(self.inter)
                 self.assertIn('**1 天 · 1 個不同語音場次**', self.body())
-                self.assertIn('暫無可核實對所有人可見', self.body())
-                self.assertNotIn('可核實公開語音足跡：1', self.body())
+                self.assertIn('暫無可顯示的公開場次', self.body())
+                self.assertNotIn('已核實公開開局 **1 場**', self.body())
             self.channels[channel_id].permissions_for.return_value = discord.Permissions(
                 view_channel=True, read_message_history=True)
 
@@ -243,13 +243,13 @@ class WeeklyEntryTests(unittest.IsolatedAsyncioTestCase):
         async def revoke_public(guild, owner, cid):
             nonlocal calls
             calls += 1
-            if calls == 5:
+            if calls == 3:
                 self.channels[200].permissions_for.return_value = discord.Permissions.none()
             return await self.allow(guild, owner, cid)
         self.access.side_effect = revoke_public
         await recap.open_weekly_recap(self.inter)
         self.assertIn('**1 天 · 1 個不同語音場次**', self.body())
-        self.assertIn('暫無可核實對所有人可見', self.body())
+        self.assertIn('暫無可顯示的公開場次', self.body())
 
     async def test_private_thread_is_never_a_public_memory_even_for_an_admin(self):
         thread = MagicMock(spec=discord.Thread)
@@ -262,8 +262,114 @@ class WeeklyEntryTests(unittest.IsolatedAsyncioTestCase):
         self.channels[100] = thread
         await recap.open_weekly_recap(self.inter)
         self.assertIn('**1 天 · 1 個不同語音場次**', self.body())
-        self.assertIn('暫無可核實對所有人可見', self.body())
+        self.assertIn('暫無可顯示的公開場次', self.body())
         self.assertLess(len(self.body()), 2000)
+
+    async def test_new_member_with_no_attendance_can_see_cross_member_public_week(self):
+        self.member.id = 12
+        await recap.open_weekly_recap(self.inter)
+        self.assertIn('已核實公開開局 **1 場**', self.body())
+        self.assertIn('沒有可顯示的到場觀測', self.body())
+        self.assertLess(self.body().index('上週公開場次'), self.body().index('你的語音足跡'))
+        self.assertNotIn('member-private-session', self.body())
+        self.assertNotIn('再參與率', self.body())
+        self.assertIn('30/11/2026', self.body())
+
+    async def test_shared_rooms_fetched_once_for_all_members_sessions_and_both_parts(self):
+        self.store.observe(config.GUILD_ID, 'different-session', None,
+                           [NS(id=22, bot=False)],
+                           source=dict(channel=100, voice=200, origin='natural'))
+        await recap.open_weekly_recap(self.inter)
+        self.assertIn('已核實公開開局 **2 場**', self.body())
+        rooms = [call.args[2] for call in self.access.await_args_list]
+        self.assertEqual(rooms.count(100), 1)
+        self.assertEqual(rooms.count(200), 1)
+        self.assertEqual(rooms.count(500), 2)  # Entry authorization and final membership gate.
+
+    async def test_both_parts_share_one_frozen_hong_kong_week_window(self):
+        with patch.object(recap, 'own_week', wraps=recap.own_week) as own, \
+             patch.object(recap, 'public_week', wraps=recap.public_week) as public:
+            await recap.open_weekly_recap(self.inter)
+        self.assertEqual(own.call_args.args[3], public.call_args.args[2])
+
+    async def test_public_limits_and_database_failure_leave_personal_recap_available(self):
+        for status in ('limited', 'unavailable'):
+            with patch.object(recap, 'public_week', return_value=dict(status=status, groups=[])):
+                await recap.open_weekly_recap(self.inter)
+            self.assertIn('上週總數未知', self.body())
+            self.assertIn('**1 天 · 1 個不同語音場次**', self.body())
+        with patch.object(recap, 'public_week', side_effect=sqlite3.OperationalError('unavailable')):
+            await recap.open_weekly_recap(self.inter)
+        self.assertIn('上週總數未知', self.body())
+        self.assertIn('**1 天 · 1 個不同語音場次**', self.body())
+        with patch.object(recap, 'MAX_PUBLIC_CHANNELS', 1):
+            await recap.open_weekly_recap(self.inter)
+        self.assertIn('上週總數未知', self.body())
+        self.assertIn('**1 天 · 1 個不同語音場次**', self.body())
+
+    async def test_public_permission_timeout_leaves_personal_part_and_does_not_leak_partial_count(self):
+        self.store.observe(config.GUILD_ID, 'other-room', None, [NS(id=22, bot=False)],
+                           source=dict(channel=100, voice=300, origin='natural'))
+        async def timeout_extra(guild, owner, cid):
+            if cid == 300:
+                raise TimeoutError()
+            return await self.allow(guild, owner, cid)
+        self.access.side_effect = timeout_extra
+        await recap.open_weekly_recap(self.inter)
+        self.assertIn('上週總數未知', self.body())
+        self.assertIn('**1 天 · 1 個不同語音場次**', self.body())
+        self.assertNotIn('已核實公開開局', self.body())
+
+
+class PublicEvidenceTests(unittest.TestCase):
+    setUp = WeeklyEvidenceTests.setUp
+    see = WeeklyEvidenceTests.see
+
+    def query(self, **kw):
+        return recap.public_week(self.path, config.GUILD_ID, NOW, **kw)
+
+    def test_session_counts_cross_members_once_and_only_in_first_observed_complete_week(self):
+        self.see('shared', START, uid=11)
+        self.see('shared', START + 5, uid=12)
+        self.see('second', END - 1, uid=13)
+        self.see('old-session', START - 1, uid=14)
+        self.see('old-session', START + 1, uid=14)
+        self.see('current', END, uid=15)
+        self.see('other-guild', START, uid=16, guild=999)
+        before = self.path.read_bytes()
+        result = self.query()
+        self.assertEqual(result, dict(status='ok', groups=[(100, 200, 2)]))
+        self.assertEqual(before, self.path.read_bytes())
+        self.assertNotIn('shared', repr(result))
+        self.assertNotIn('user', repr(result))
+
+    def test_test_unknown_and_empty_attendance_do_not_become_opened_sessions(self):
+        self.see('valid', START, uid=11)
+        self.see('test', START, uid=12, test=True)
+        self.see('unknown', START, uid=13, origin='unknown')
+        self.store.observe(config.GUILD_ID, 'legacy', None, [NS(id=14, bot=False)])
+        self.store.observe(config.GUILD_ID, 'only-bot', None, [NS(id=99, bot=True)],
+                           source=dict(channel=100, voice=200, origin='linked'))
+        self.assertEqual(self.query()['groups'], [(100, 200, 1)])
+
+    def test_both_test_channel_exclusions_apply_before_grouping(self):
+        self.see('valid', START, uid=11)
+        self.see('excluded-source', START, uid=12, source=300)
+        self.see('excluded-voice', START, uid=13, voice=400)
+        self.assertEqual(self.query(excluded_channels=(300, 400))['groups'], [(100, 200, 1)])
+
+    def test_over_limit_rows_or_groups_are_unknown_without_partial_counts(self):
+        self.see('first', START, uid=11)
+        self.see('second', START + 1, uid=12, voice=300)
+        for limit in ('MAX_PUBLIC_SESSIONS', 'MAX_PUBLIC_GROUPS'):
+            with patch.object(recap, limit, 1):
+                self.assertEqual(self.query(), dict(status='limited', groups=[]))
+
+    def test_missing_database_is_not_created(self):
+        path = Path(self.tmp.name) / 'missing'
+        with self.assertRaises(sqlite3.Error):
+            recap.public_week(path, config.GUILD_ID, NOW)
+        self.assertFalse(path.exists())
 
 
 if __name__ == '__main__':

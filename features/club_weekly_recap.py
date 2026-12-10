@@ -1,4 +1,4 @@
-"""On-demand, owner-only weekly voice footprints; no posting or new tracking."""
+"""Private weekly public-session recap and own footprints; no new tracking."""
 from __future__ import annotations
 
 import asyncio
@@ -19,6 +19,9 @@ from features.language_preferences import language
 
 MAX_ROWS = 2000
 MAX_CHANNELS = 32
+MAX_PUBLIC_SESSIONS = 5000
+MAX_PUBLIC_GROUPS = 16
+MAX_PUBLIC_CHANNELS = 16
 
 
 def own_week(path, guild, owner, now, *, excluded_channels=()):
@@ -58,37 +61,71 @@ def own_week(path, guild, owner, now, *, excluded_channels=()):
     return dict(start=start, end=end, since=since[0], rows=rows)
 
 
-def render_week(data, visible_channels, code='neutral', *, public_channels=()):
-    """Render only personal aggregates, never identifiers or retention analytics."""
+def public_week(path, guild, now, *, excluded_channels=()):
+    """Return bounded source/voice aggregates, never member or session IDs.
+
+    The existing sampler accepts linked/natural only after the existing opening
+    flow. Require actual human attendance as well; registrations do not qualify.
+    Count a session in its first-observed week, once across all its participants.
+    An over-limit sample is unknown, never reported as a complete total.
+    """
+    start, end = window('previous_week', now)
+    excluded = tuple(sorted(set(excluded_channels)))
+    where, args = '', []
+    if excluded:
+        marks = ','.join('?' for _ in excluded)
+        where = f' AND s.source_channel NOT IN ({marks}) AND s.voice_channel NOT IN ({marks})'
+        args = list(excluded) * 2
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro',
+                                uri=True, timeout=1)) as db:
+        db.execute('PRAGMA query_only=ON')
+        deadline = time.monotonic() + 1
+        db.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+        rows = db.execute('''SELECT source_channel,voice_channel,COUNT(*) FROM (
+            SELECT s.session,s.source_channel,s.voice_channel FROM outcome_sessions s
+            WHERE s.guild=? AND s.first_seen>=? AND s.first_seen<?
+            AND s.test=0 AND s.origin IN ('linked','natural')
+            AND s.source_channel IS NOT NULL AND s.voice_channel IS NOT NULL
+            AND EXISTS (SELECT 1 FROM outcome_attendance a
+                WHERE a.guild=s.guild AND a.session=s.session AND a.first_seen<?)
+            ''' + where + ''' LIMIT ?)
+            GROUP BY source_channel,voice_channel LIMIT ?''',
+            (guild, start, end, end, *args, MAX_PUBLIC_SESSIONS + 1, MAX_PUBLIC_GROUPS + 1)).fetchall()
+    if len(rows) > MAX_PUBLIC_GROUPS or sum(row[2] for row in rows) > MAX_PUBLIC_SESSIONS:
+        return dict(status='limited', groups=[])
+    return dict(status='ok', groups=rows)
+
+
+def render_week(data, visible_channels, code='neutral', *, public_channels=(), public_data=None):
+    """Only public session totals and personal aggregates; never names or IDs."""
     rows = [row for row in data['rows'] if set(row[2:]) <= set(visible_channels)]
     sessions = {row[0] for row in rows}
     days = sorted({datetime.fromtimestamp(row[1], HK).date() for row in rows})
-    stamp = lambda value: datetime.fromtimestamp(value, HK).strftime('%Y-%m-%d %H:%M')
-    intro = '這是你上一個完整星期的私人足跡。'
-    if code == 'hk':
-        intro = '呢度係你上一個完整星期嘅私人足跡。'
+    stamp = lambda value: datetime.fromtimestamp(value, HK).strftime('%d/%m/%Y %H:%M')
+    intro = '上一個完整星期的私人回顧。' if code != 'hk' else '上個完整星期嘅私人回顧。'
     lines = ['📸 **每週俱樂部回顧**', intro,
-             f"香港時間 {stamp(data['start'])} 至 {stamp(data['end'])}（不含結束時間）。"]
+             f"{stamp(data['start'])} 至 {stamp(data['end'])}（香港時間，不含結束時間）。",
+             '**上週公開場次**']
+    if public_data is not None and public_data['status'] == 'ok':
+        total = sum(count for source, voice, count in public_data['groups']
+                    if {source, voice} <= set(public_channels))
+        if total:
+            lines.append(f'已核實公開開局 **{total} 場**；不同會員的同一場只計一次。')
+        else:
+            lines.append('暫無可顯示的公開場次；不代表俱樂部沒有活動。')
+    else:
+        lines.append('公開場次暫未能完整核實（資料或核權限制），上週總數未知。')
+    lines += ['只涵蓋目前對所有人與你均可讀的來源，非全會總數。',
+              '開局＝上週首次觀察到已通過既有開局流程、至少一位真人到場的不同語音場次；不是報名或完成遊戲。',
+              '**你的語音足跡**']
     if rows:
         lines += [f'你的語音足跡：**{len(days)} 天 · {len(sessions)} 個不同語音場次**。',
-                  '足跡日期：' + '、'.join(day.strftime('%d/%m') for day in days) + '。',
-                  '謝謝你在俱樂部留下足跡。下次想再聚，可以從選單開啟「約一局」。']
+                  '足跡日期：' + '、'.join(day.strftime('%d/%m') for day in days) + '。']
     else:
         lines.append('這一週沒有可顯示的到場觀測；不代表你沒有參與。隨時可從選單開啟「約一局」。')
-    public = [row for row in rows if set(row[2:]) <= set(public_channels)]
-    lines.append('**共同回憶｜你參與的公開片段**')
-    if public:
-        public_days = sorted({datetime.fromtimestamp(row[1], HK).date() for row in public})
-        lines += [f"可核實公開語音足跡：{len({row[0] for row in public})} 個不同場次，"
-                  + '、'.join(day.strftime('%d/%m') for day in public_days) + '。',
-                  '只限你有到場、來源及語音房目前對所有人可查看與讀取的片段；不是全會總數。']
-    else:
-        lines.append('暫無可核實對所有人可見的公開片段；不代表俱樂部沒有活動。')
     lines += [f"觀測起點：{stamp(data['since'])}。",
-              '只計本人已記錄的語音到場；同場重入只計一場，跨日到場可計不同天。',
-              '來源不明、測試及目前無法查看的來源不納入。抽樣與重啟可能漏接，未觀測部分未知。',
-              '到場不代表完成遊戲、成功組隊或個人達成 120 秒共同參與；不讀取對話、相片或私人訊息。',
-              '這份回顧只回覆給你，不會自動每週發布。']
+              '同場重入不重複計場；跨日可計不同天。測試、來源不明及目前無法查看的來源不納入；漏接及未觀測部分未知。',
+              '到場不代表完成遊戲、成功組隊或個人共同參與達標。只供你按需查看，不會自動發布。']
     if data['since'] > data['start']:
         lines.append('此週部分或全部早於觀測起點，歷史未補算。')
     return '\n'.join(lines)
@@ -104,11 +141,21 @@ async def _eligible(inter):
     return member
 
 
-async def _visible(inter, channels):
-    """Current access is checked twice, including immediately before sending."""
+async def _visible(inter, channels, cache=None):
+    """Fresh request-scoped checks; each distinct room is fetched only once."""
+    if cache is None:
+        cache = {}
     visible = set()
     public = set()
     for cid in sorted(channels):
+        if cid in cache:
+            actor_ok, public_ok = cache[cid]
+            if actor_ok:
+                visible.add(cid)
+            if public_ok:
+                public.add(cid)
+            continue
+        cache[cid] = (False, False)
         try:
             _, channel = await fresh_access(inter.guild, inter.user.id, cid)
         except SourceUnavailable:
@@ -122,22 +169,35 @@ async def _visible(inter, channels):
                 permissions = channel.permissions_for(default_role)
                 if permissions.view_channel and permissions.read_message_history:
                     public.add(cid)
+            cache[cid] = (True, cid in public)
     return visible, public
 
 
 async def _read_authorized(inter, cog):
     # An on-demand card must not spend the interaction's lifetime resolving rooms.
-    async with asyncio.timeout(20):
-        data = await asyncio.to_thread(own_week, cog.store.path, inter.guild_id,
-                                       inter.user.id, time.time(), excluded_channels=cog.excluded)
-        channels = {cid for row in data['rows'] for cid in row[2:]}
-        visible, public = await _visible(inter, channels)
-        # Never reinstate a source which was unavailable on the first check.
-        current_visible, current_public = await _visible(inter, visible)
-        visible &= current_visible
-        public &= current_public & visible
-        member = await _eligible(inter)
-        return render_week(data, visible, language(member), public_channels=public)
+    now = time.time()  # One window even when a request crosses Monday midnight.
+    data = await asyncio.wait_for(asyncio.to_thread(own_week, cog.store.path, inter.guild_id,
+        inter.user.id, now, excluded_channels=cog.excluded), timeout=6)
+    try:
+        community = await asyncio.wait_for(asyncio.to_thread(public_week, cog.store.path,
+            inter.guild_id, now, excluded_channels=cog.excluded), timeout=2)
+    except (OSError, sqlite3.Error, ValueError, TimeoutError):
+        community = dict(status='unavailable', groups=[])
+    channels = {cid for row in data['rows'] for cid in row[2:]}
+    cache = {}
+    visible, _ = await asyncio.wait_for(_visible(inter, channels, cache), timeout=10)
+    public_sources = {cid for source, voice, _ in community['groups'] for cid in (source, voice)}
+    public = set()
+    if len(public_sources) > MAX_PUBLIC_CHANNELS or len(channels | public_sources) > MAX_CHANNELS:
+        community = dict(status='limited', groups=[])
+    elif community['status'] == 'ok':
+        try:
+            async with asyncio.timeout(4):
+                _, public = await _visible(inter, public_sources, cache)
+        except (SourceUnavailable, OSError, TimeoutError):
+            community = dict(status='unavailable', groups=[])
+    member = await asyncio.wait_for(_eligible(inter), timeout=3)
+    return render_week(data, visible, language(member), public_channels=public, public_data=community)
 
 
 async def open_weekly_recap(inter):
