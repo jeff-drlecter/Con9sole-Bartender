@@ -20,6 +20,9 @@ GAMES = {
     730: ('Counter-Strike 2', '一起熟悉地圖和報點', '先約定地圖、分工和溝通方式', 0xE8A43B),
     578080: ('PUBG: BATTLEGROUNDS', '雙人探索，練習安全轉移', '四人小隊，先安排指揮和路線', 0xC78945),
     570: ('Dota 2', '一起打電腦，試試不同位置', '組五人隊，先確認分路和位置', 0xCE514F),
+    413150: ('Stardew Valley', '一起開農場，種菜、釣魚慢慢玩', '先確認平台，再分工耕種和採礦', 0x72B559),
+    2325290: ('Sky: Children of the Light', '結伴探索，沿途找個地方拍照', '一起解開季節謎題，輪流帶路', 0x79C9E8),
+    2868840: ('Slay the Spire 2', '合作爬塔，邊玩邊認識卡牌', '最多四人，先討論牌組搭配和路線', 0xAF86D8),
     230410: ('Warframe', '一起解鎖星圖', '約定任務目標和戰甲搭配', 0x36B6AD),
     1172470: ('Apex Legends', '先到靶場熱身，再一起練配合', '組排前先確認牌位和角色分工', 0xE4594B),
 }
@@ -75,7 +78,8 @@ class Ideas(SafeView):
         self.more.label = words(i, '換一款', '換隻遊戲')
         self.choose.placeholder = words(i, '直接選擇遊戲', '直接揀遊戲')
         self.choose.options = [
-            discord.SelectOption(label=GAMES[app][0], value=str(app), default=app == self.app)
+            discord.SelectOption(label=GAMES[app][0], description=GAMES[app][1],
+                                 value=str(app), default=app == self.app)
             for app in self.order
         ]
         self.add_item(discord.ui.Button(label='Steam', url=f'https://store.steampowered.com/app/{self.app}/'))
