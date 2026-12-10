@@ -66,6 +66,19 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Ready', result['embed'].fields[0].name)
         self.assertTrue(all(not p['members'] for p in self.book.all()))
 
+    async def test_tonight_lists_game_time_vacancies_before_mode_without_default_beginner_badge(self):
+        key = self.plan(game='Ready', mode='PC / Ranked')
+        result = await self.show(tonight=True)
+        field = result['embed'].fields[0]
+        self.assertTrue(field.name.startswith('Ready · '))
+        self.assertTrue(field.value.startswith('<t:10100:f>'))
+        self.assertLess(field.value.index('尚有 2 個名額'), field.value.index('PC / Ranked'))
+        self.assertNotIn('新手友善', field.value)
+        self.book.state['plans'][key]['play_style'] = 'beginner'
+        field = (await self.show(tonight=True))['embed'].fields[0]
+        self.assertIn('🌱 新手友善', field.value)
+        self.assertFalse(self.book.get(key)['members'])
+
     async def test_existing_menu_then_one_click_space_checks_latest_cards(self):
         available = self.plan(game='有位')
         self.plan(game='不限', capacity=None)
@@ -450,7 +463,7 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         j = self.interaction()
         await self.button(view, '今晚有空').callback(j)
         result = j.edit_original_response.await_args.kwargs
-        self.assertEqual([f.name for f in result['embed'].fields], ['即將開始 · 今晚', '即將開始 · 凌晨最後'])
+        self.assertEqual([f.name for f in result['embed'].fields], ['今晚 · 即將開始', '凌晨最後 · 即將開始'])
         self.assertIn('11/12 04:00 UTC+8', result['embed'].description)
         self.assertTrue(result['view'].tonight)
         self.assertFalse(result['allowed_mentions'].everyone)
@@ -515,14 +528,14 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         i = self.interaction()
         await self.button(result, '刷新').callback(i)
         fresh = i.edit_original_response.await_args.kwargs
-        self.assertEqual([f.name for f in fresh['embed'].fields], ['即將開始 · 仍可加入'])
+        self.assertEqual([f.name for f in fresh['embed'].fields], ['仍可加入 · 即將開始'])
         self.assertIn('11/12 04:00 UTC+8', fresh['embed'].description)
         self.now = self.hk('2026-12-11T04:00:00')
         i = self.interaction()
         await self.button(fresh, '刷新').callback(i)
         fresh = i.edit_original_response.await_args.kwargs
         self.assertIn('12/12 04:00 UTC+8', fresh['embed'].description)
-        self.assertEqual([f.name for f in fresh['embed'].fields], ['即將開始 · 下個晚上'])
+        self.assertEqual([f.name for f in fresh['embed'].fields], ['下個晚上 · 即將開始'])
 
     async def test_tonight_empty_revocation_failure_and_foreign_callbacks(self):
         self.now = self.hk('2026-12-10T20:00:00')
@@ -569,7 +582,7 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         await self.show(tonight=True)
         self.cog.book = PlanBook(self.book.path, clock=lambda: self.now)
         result = await self.show(tonight=True)
-        self.assertEqual([f.name for f in result['embed'].fields], ['即將開始 · 仍可加入'])
+        self.assertEqual([f.name for f in result['embed'].fields], ['仍可加入 · 即將開始'])
         self.assertEqual(self.book.path.read_bytes(), before)
         normal = await self.show()
         self.assertFalse(normal['view'].tonight)
@@ -600,7 +613,7 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         i = self.interaction()
         await form.on_submit(i)
         result = i.edit_original_response.await_args.kwargs
-        self.assertEqual([f.name for f in result['embed'].fields], ['即將開始 · Apex Legends'])
+        self.assertEqual([f.name for f in result['embed'].fields], ['Apex Legends · 即將開始'])
         self.assertIn('新手友善', result['embed'].description)
         self.assertTrue(result['view'].tonight)
         self.assertTrue(result['view'].beginner)

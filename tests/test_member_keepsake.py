@@ -9,7 +9,7 @@ import discord
 
 import config
 from features.community_levels import CARD_STYLES, Ledger
-from features.member_keepsake import anniversary, open_style, show_anniversary, style_attachments
+from features.member_keepsake import anniversary, anniversary_milestone, open_style, show_anniversary, style_attachments
 from quick_bar_fakes import interaction
 
 
@@ -51,6 +51,45 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
         for value in (None, datetime(2024, 2, 29)):
             self.assertIsNone(anniversary(value, date(2024, 3, 1)))
         self.assertIsNone(anniversary(joined, date(2024, 2, 28)))
+        self.assertEqual(anniversary_milestone(joined, date(2025, 2, 28)), 1)
+        for today in (date(2024, 2, 29), date(2025, 2, 27), date(2025, 3, 1)):
+            self.assertIsNone(anniversary_milestone(joined, today))
+        for value in (None, datetime(2024, 2, 29)):
+            self.assertIsNone(anniversary_milestone(value, date(2025, 2, 28)))
+
+    async def test_actual_anniversary_private_card_with_readable_attachment_fallback(self):
+        class FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026, 12, 10, 12, tzinfo=tz)
+
+        self.enterContext(patch.object(config, "GUILD_ID", 1))
+        self.enterContext(patch("features.member_keepsake.datetime", FrozenDateTime))
+        for can_attach in (True, False):
+            click = interaction()
+            click.user.joined_at = FrozenDateTime(2024, 12, 9, 16, 30, tzinfo=timezone.utc)
+            click.app_permissions = discord.Permissions(attach_files=can_attach)
+            await show_anniversary(click)
+            payload = click.response.send_message.await_args.kwargs
+            self.assertEqual(payload["embed"].title, "🎂 入會 2 周年紀念")
+            self.assertIn("10/12/2024", payload["embed"].description)
+            self.assertIn("今天是你加入俱樂部 2 周年", payload["embed"].description)
+            self.assertTrue(payload["ephemeral"])
+            self.assertEqual(payload["allowed_mentions"].to_dict(), {"parse": []})
+            self.assertEqual(len(payload["files"]), int(can_attach))
+            if can_attach:
+                self.assertEqual(payload["embed"].image.url, "attachment://con9sole-classic.jpg")
+                self.assertTrue(payload["files"][0].description)
+            else:
+                self.assertNotIn("image", payload["embed"].to_dict())
+            click.response.send_message.assert_awaited_once()
+            click.channel.send.assert_not_called()
+        click = interaction()
+        click.user.joined_at = FrozenDateTime(2024, 12, 8, 16, 30, tzinfo=timezone.utc)
+        await show_anniversary(click)
+        payload = click.response.send_message.await_args
+        self.assertNotIn("embed", payload.kwargs)
+        self.assertIn("下次紀念日", payload.args[0])
 
     async def test_style_menu_changes_only_owner_and_private_share_excludes_wallet(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())

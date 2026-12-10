@@ -53,7 +53,7 @@ class DirectoryView(discord.ui.View):
         if cards:
             select = discord.ui.Select(placeholder='選擇公會查看聯絡卡', row=0, options=[
                 discord.SelectOption(label=card['name'], value=card['key'],
-                                     description=f"{card['key']} · {STATUSES[card['status']]}")
+                                     description=f"{card['game']} · {STATUSES[card['status']]}")
                 for card in cards
             ])
 

@@ -22,6 +22,20 @@ class CopyTests(unittest.TestCase):
         self.assertIn('小隊語音管理', _build_control_panel_message(room, wording_member=member()))
         self.assertIn('Temp VC 已建立', _build_created_message(room, 3, wording_member=member('hk')))
 
+    def test_compact_room_controls_retain_counts_constraints_and_locales(self):
+        room = NS(name='原有房名', mention='<#123>', user_limit=4, members=[NS(), NS()])
+        for owner in (member('hk'), member('tw'), NS(roles=[])):
+            with self.subTest(owner=owner):
+                rendered = _build_control_panel_message(room, wording_member=owner)
+                self.assertEqual(rendered.splitlines()[1:3],
+                                 ['目前房間：<#123> · `原有房名`', '👥 目前人數：`2` · 上限：`4`'])
+                self.assertIn('Lv 15+ / Helper / Admin', rendered)
+                self.assertIn('自己', rendered)
+                self.assertIn('只', rendered)
+                self.assertLessEqual(len(rendered.splitlines()), 7)
+        room.user_limit = 0
+        self.assertIn('上限：`無限制`', _build_control_panel_message(room))
+
     def test_arbitrary_input_and_default_not_inferred(self):
         self.assertEqual(text(member(), 'Jeff：搵唔到房間。'), 'Jeff：搵唔到房間。')
         self.assertEqual(text(NS(roles=[]), '搵唔到房間。'), '找不到房間。')
@@ -78,6 +92,6 @@ class ViewTests(unittest.IsolatedAsyncioTestCase):
         value=dict(id='scope-old',guild_id=1,label='EA FC')
         view=FootprintView(None,value)
         old_ids = ['squad-interest:scope-old','squad-interest-always:scope-old','squad-interest-roster:scope-old','squad-next-plan:scope-old']
-        self.assertEqual([b.custom_id for b in view.children if b.custom_id in old_ids], old_ids)
+        self.assertEqual({b.custom_id for b in view.children if b.custom_id in old_ids}, set(old_ids))
         self.assertTrue(view.is_persistent())
-        self.assertEqual(view.children[0].label,'🙋 下次通知我')
+        self.assertEqual(view.children[0].label,'📅 再約一局')

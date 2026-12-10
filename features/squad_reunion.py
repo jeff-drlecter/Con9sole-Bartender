@@ -27,7 +27,7 @@ def qualified(member):
 def eligible(source, member, message):
     return (source.guild == config.GUILD_ID and qualified(member)
             and message is not None and message.id == source.message and message.embeds
-            and message.embeds[0].title == '🏁 本局已結束，下次再戰！')
+            and message.embeds[0].title in {'🏁 本局已結束，下次再戰！', '🎟️ 本局紀念票 · 已結束'})
 
 
 async def check(i, source):

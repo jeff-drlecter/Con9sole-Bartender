@@ -13,10 +13,12 @@ from core.ui import SafeView
 from core.json_storage import atomic_write_json
 from core.storage_paths import DATA_DIR
 from features.welcome_verification import APPROVED_ROLE_ID, VERIFY_BUTTON, WelcomeVerification, remember
+from features.onboarding_wording import DEVELOPMENT_ENTRY_COPY
 
 ENTRY_COPY = (
     f'🎮 **歡迎加入社群**\n請先閱讀 <#{config.RULES_CHANNEL_ID}>；想選擇遊戲身分組，可到主選單的「偏好與設定」。\n'
-    '按 📅 約一局，或按 🎲 開啟俱樂部娛樂。主選單提供會員中心與偏好設定；有問題可按「聯絡 Helper」。'
+    '按 📅 約一局，或按 🎲 開啟俱樂部娛樂。主選單提供會員中心與偏好設定；有問題可按「聯絡 Helper」。\n\n'
+    + DEVELOPMENT_ENTRY_COPY
 )
 PREVIOUS_ENTRY_BUTTONS = (('games', '選擇遊戲'), ('menu', '開啟主選單'), ('help', '向 Helper 求助'))
 ENTRY_BUTTONS = (('plan', ''), ('entertainment', ''), ('menu', '開啟主選單'), ('help', '聯絡 Helper'))

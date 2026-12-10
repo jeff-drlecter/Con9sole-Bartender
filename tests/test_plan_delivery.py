@@ -482,6 +482,8 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                     draft = i.edit_original_response.await_args.kwargs['view']
                     self.assertEqual(len(self.book.all()), before)
                     self.assertIn('約局風格（選填）：未指定', draft.summary())
+                    self.assertEqual(draft.summary().splitlines()[1:3], ['尚欠 2 人', 'PC／Clubs'])
+                    self.assertNotIn('新手友善', draft.summary())
                     picker = next(item for item in draft.children if isinstance(item, PlayStyle))
                     self.assertEqual([o.label for o in picker.options][1:], list(PLAY_STYLES.values()))
                     if style:
@@ -500,6 +502,9 @@ class DeliveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reloaded['delivery']['settings'], settings)
                 fields = [f.value for f in card(reloaded).fields if f.name == '約局風格']
                 self.assertEqual(fields, [PLAY_STYLES[style]] if style else [])
+                self.assertEqual(card(reloaded).description.splitlines()[1:3],
+                                 ['🙋 尚欠 2 人', '🎮 平台／模式：PC／Clubs'])
+                self.assertEqual('新手友善' in str(card(reloaded).to_dict()), style == 'beginner')
                 if style is None:
                     self.assertNotIn('play_style', reloaded)
                 self.assertEqual(self.channel.send.await_count, index+1)

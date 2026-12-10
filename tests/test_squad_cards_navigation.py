@@ -71,6 +71,25 @@ class SquadCardNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(denied.response.send_message.call_args.kwargs['ephemeral'])
         self.assertNotIn('view', denied.response.send_message.call_args.kwargs)
 
+    async def test_ticket_prioritizes_rebooking_and_keeps_all_existing_routes(self):
+        view = FootprintView(self.cog, self.topic)
+        self.addCleanup(view.stop)
+        rows = view.to_components()
+        first = rows[0]['components'][0]
+        self.assertEqual(first['label'], '📅 再約一局')
+        self.assertEqual(first['style'], discord.ButtonStyle.primary.value)
+        self.assertEqual(first['custom_id'], f"squad-next-plan:{self.topic['id']}")
+        self.assertEqual([len(row['components']) for row in rows], [2, 4])
+        self.assertEqual(len(view.children), 6)
+        self.assertTrue(view.is_persistent())
+        # Live room controls still lead with join/settings and do not offer a
+        # misleading rebook action before the session has closed.
+        live = CardView(self.cog, '20', self.session)
+        self.addCleanup(live.stop)
+        self.assertEqual(live.to_components()[0]['components'][0]['label'], '🎮 加入語音')
+        self.assertFalse(any(b.custom_id and b.custom_id.startswith('squad-next-plan:')
+                             for b in live.children))
+
     async def test_restart_registers_legacy_topic_ids_without_sending_or_editing_cards(self):
         bot = MagicMock()
         state = {'sessions': {}}

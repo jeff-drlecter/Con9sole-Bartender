@@ -5,6 +5,8 @@ import asyncio
 
 import discord
 
+from features.club_table import deliver, dice_file
+
 import config
 from core.card_navigation import MainMenuButton
 from core.permissions import is_verified_member
@@ -157,7 +159,8 @@ class DiceView(GameNavigation):
                     f"{outcome}，本局 {result.delta:+} 俱樂部幣。\n"
                     f"結算後餘額：{result.balance:,} 俱樂部幣")
         try:
-            await inter.edit_original_response(content=text, view=FinishedGame(self.owner_id, "games_entry"),
+            picture = await dice_file(getattr(inter, "app_permissions", None), result.dice if result else ())
+            await deliver(inter.edit_original_response, picture, edit=True, content=text, view=FinishedGame(self.owner_id, "games_entry"),
                                                allowed_mentions=discord.AllowedMentions.none())
         finally:
             if result is not None:

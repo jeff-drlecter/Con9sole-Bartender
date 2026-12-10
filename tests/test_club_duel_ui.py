@@ -167,6 +167,9 @@ class DuelUITests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(public.kwargs['silent'])
         self.assertEqual(public.kwargs['allowed_mentions'].to_dict(), {'users': [8], 'parse': []})
         self.assertEqual(public.kwargs['nonce'], '123i')
+        self.assertNotIn("file", public.kwargs)
+        perms = channel.permissions_for.return_value
+        perms.attach_files = True
         self.assertEqual(public.args[0].count('<@8>'), 1)
         self.assertNotIn('@', public.args[0].replace('<@8>', ''))
         await self.invite(channel=10)
@@ -177,6 +180,9 @@ class DuelUITests(unittest.IsolatedAsyncioTestCase):
         await public.kwargs['view'].accept.callback(self.inter(8, 10))
         await ui.show_round(self.inter(7, 11), self.store, 123)
         self.assertEqual(channel.send.await_count, 2)
+        illustrated = channel.send.call_args.kwargs["file"]
+        self.assertEqual(illustrated.filename, "con9sole-dice.png")
+        self.assertIn("骰子點數", illustrated.description)
         self.assertEqual(channel.send.call_args.kwargs['nonce'], '123r')
         self.assertTrue(channel.send.call_args.kwargs['silent'])
         self.assertEqual(channel.send.call_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
