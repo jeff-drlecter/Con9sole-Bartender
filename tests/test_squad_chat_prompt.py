@@ -409,8 +409,9 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         click=self.interaction()
         await view.browse.callback(click)
         result=click.edit_original_response.await_args.kwargs
-        self.assertIn('私人草稿',result['embed'].description)
-        self.assertEqual(len(result['view'].children),2)
+        self.assertIn('私人約局草稿', result['embed'].description)
+        choices = result['view']
+        self.assertCountEqual(choices.children, [choices.draft, choices.browse, choices.gather])
         self.plan()
         self.source.side_effect=AccessError('temporary_failure')
         click=self.interaction()

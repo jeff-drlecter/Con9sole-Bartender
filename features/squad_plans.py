@@ -172,9 +172,16 @@ class PlanBook(InterestState):
         with self.lock:
             return copy.deepcopy(list(self.state['plans'].values()))
 
-    def create(self, **kwargs):
+    def create(self, *, guild, channel, owner, game, mode, start, party, capacity, instant=False,
+               analytics_test=False, delivery_options=None, owner_label=None, assembly_host=None, community_key=None,
+               play_style=None):
         with self.lock:
-            plan = self._prepare_plan(**kwargs)
+            plan = self._prepare_plan(
+                guild=guild, channel=channel, owner=owner, game=game, mode=mode, start=start,
+                party=party, capacity=capacity, instant=instant, analytics_test=analytics_test,
+                delivery_options=delivery_options, owner_label=owner_label, assembly_host=assembly_host,
+                community_key=community_key, play_style=play_style,
+            )
             state = copy.deepcopy(self.state)
             state['plans'][plan['id']] = plan
             self._write(state)
