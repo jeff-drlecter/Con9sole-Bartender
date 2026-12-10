@@ -209,6 +209,19 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('<#1>', neutral)
         self.assertIn('聯絡 Helper', neutral)
 
+    async def test_development_and_trial_share_existing_customize_guidance(self):
+        member = N(mention='<@3>', guild=N(name='Con9sole'), roles=[])
+        for copy in (ENTRY_COPY, welcome_message(member, '<#1>', '<@99>')):
+            self.assertIn('找人試玩／參加試玩', copy)
+            self.assertIn('<id:customize> 的額外選項選擇「遊戲開發與試玩」', copy)
+            self.assertIn('兩者共用同一身分組', copy)
+            self.assertLess(len(copy), 2000)
+        # The guidance uses Discord's existing selector, not a new role-grant control.
+        view = MemberEntryView(welcome=True)
+        self.assertEqual([b.custom_id for b in view.children],
+                         ['entry:plan:v2', 'entry:entertainment:v2', 'entry:menu:v2',
+                          'entry:help:v2', 'entry:invite:v2', 'entry:verify:v1'])
+
 
 class CredentialTests(unittest.TestCase):
     def test_game_order_excludes_only_archive_and_template_category_names(self):

@@ -109,6 +109,10 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(view.is_persistent())
         self.assertNotIn(v.VERIFY_BUTTON, [item.custom_id for item in MemberEntryView().children])
         copy = welcome_message(N(mention='<@22>', guild=N(name='x')), '<#7>', '')
+        headline = copy.splitlines()[1]
+        for word in ('我是人類', '解鎖完整會員功能', '約局', '公會目錄'):
+            self.assertIn(word, headline)
+        self.assertLess(len(copy), 2000)
         for word in ('<#7>', '打招呼', '找隊友', '我是人類', '任何一張歡迎卡', '解鎖完整會員功能', '聯絡 Helper'):
             self.assertIn(word, copy)
         guild = await self.get_guild(GUILD)

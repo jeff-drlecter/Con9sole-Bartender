@@ -234,11 +234,37 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
             inter.guild.fetch_member.side_effect = err
             await self.call('show', inter, key='team-a')
             embed = inter.followup.send.call_args.kwargs['embed']
-            self.assertIn(text, embed.fields[-1].value)
-            self.assertIn('<@200>', embed.fields[-1].value)
+            fields = {field.name: field.value for field in embed.fields}
+            self.assertIn(text, fields['聯絡 PIC'])
+            self.assertIn('<@200>', fields['聯絡 PIC'])
             self.assertNotIn('@everyone', embed.title)
-            self.assertNotIn('<@200>', embed.description)
+            self.assertNotIn('<@200>', fields['公開簡介'])
             self.assertEqual(self.path.read_bytes(), before)
+
+    async def test_member_entry_prioritizes_game_recruitment_and_pic_before_long_notes(self):
+        notes = '公開公會簡介' * 100
+        await self.create(notes=notes, status='closed')
+        self.actor = member(verified=True)
+        inter = self.interaction()
+        await self.cog.menu_entry(inter)
+        panel = inter.followup.send.call_args.kwargs
+        lines = panel['embed'].fields[0].value.splitlines()
+        self.assertIn('Example', lines[0])
+        self.assertIn('暫停招募', lines[0])
+        self.assertEqual(lines[1], 'PIC：<@200>')
+        self.assertIn('team-a', lines[2])
+        select = panel['view'].children[0]
+        self.assertEqual(select.options[0].description, 'Example · 暫停招募')
+        select._values = ['team-a']
+        opened = self.interaction()
+        await select.callback(opened)
+        embed = opened.followup.send.call_args.kwargs['embed']
+        self.assertIsNone(embed.description)
+        self.assertEqual([field.name for field in embed.fields],
+                         ['遊戲', '招募狀態', '聯絡 PIC', '公開簡介', '公會代碼'])
+        self.assertEqual(embed.fields[3].value, notes)
+        self.assertTrue(opened.followup.send.call_args.kwargs['ephemeral'])
+        self.assertEqual(opened.followup.send.call_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
 
     async def test_show_and_restore_reject_concurrent_change(self):
         await self.create()
