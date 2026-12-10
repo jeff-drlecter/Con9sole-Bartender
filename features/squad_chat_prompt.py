@@ -12,10 +12,12 @@ from core.channel_names import is_squad_chat_name
 from core.ui import SafeView
 from features.plan_browse_ui import can_pick, clipped, words
 from features.plan_services import AccessError, fresh_source, query
-from features.squad_plans import tonight_end
+from features.squad_plans import confirmed, tonight_end
 
 log = logging.getLogger(__name__)
 NONE = discord.AllowedMentions.none()
+
+
 # Whole utterances, not keyword matches. Unknown/long/quoted sentences stay silent.
 @dataclass(frozen=True)
 class Request:
@@ -26,11 +28,11 @@ class Request:
 TIME = r'(?:今晚|而家|現在)'
 PUNCTUATION = r'[?？!！。]*'
 RULES = (
-    ('join', re.compile(TIME + r'(?:有冇位|還有位嗎|有位嗎)' + PUNCTUATION)),
+    ('join', re.compile(TIME + r'(?:(?:仲)?有[冇無]位|還有位嗎|有位嗎)' + PUNCTUATION)),
     ('join', re.compile(r'(?:' + TIME + r')?(?:我想加入|想加入一局|我想跟局)' + PUNCTUATION)),
-    ('ask', re.compile(TIME + r'(?:有冇|有冇人(?:踢|玩|打機|組隊|一齊玩|一齊踢)|'
+    ('ask', re.compile(TIME + r'(?:有[冇無]|有[冇無]人(?:踢|玩|打機|組隊|一齊玩|一齊踢)|'
                       r'有人(?:玩|組隊|一起玩)嗎|有人嗎)' + PUNCTUATION)),
-    ('recruit', re.compile(r'(?:' + TIME + r')?(?:欠|缺|尚欠)([1-9][0-9]?)人' + PUNCTUATION)),
+    ('recruit', re.compile(r'(?:' + TIME + r')?(?:欠|缺|尚欠|差)([1-9][0-9]?)(?:人|個)' + PUNCTUATION)),
 )
 
 
@@ -81,7 +83,8 @@ class Prompts:
         request = intent(message.content)
         if (not message.guild or message.guild.id != config.GUILD_ID or message.author.bot
                 or getattr(message, 'webhook_id', None) or getattr(message, 'reference', None)
-                or getattr(message, 'edited_at', None) or message.type != discord.MessageType.default
+                or getattr(message, 'edited_at', None) or getattr(message, 'message_snapshots', ())
+                or message.type != discord.MessageType.default
                 or getattr(message, 'mentions', ()) or getattr(message, 'role_mentions', ())
                 or getattr(message, 'mention_everyone', False) or request is None
                 or not self.started <= message.created_at.timestamp() <= now + 5
@@ -164,10 +167,21 @@ class PromptView(SafeView):
         try:
             await self.authorize(i)
             rows = await query(self.cog, i.guild, i.user.id, channel_id=self.channel)
-            now = self.cog.book.clock()
-            rows = [row for row in rows if can_pick(self.cog, row, i.user.id)
-                    and row['start'] < tonight_end(now)]
             await self.authorize(i)
+            # The fresh permission lookup can yield while another member joins.
+            # Recompute vacancies without yielding, retaining only the checked card.
+            current = []
+            now = self.cog.book.clock()
+            for row in rows:
+                plan = self.cog.book.get(row['id'])
+                if (not plan or i.user.id in plan['members'] or plan['channel'] != self.channel
+                        or row['url'] != f"https://discord.com/channels/{self.guild}/{self.channel}/{plan['message']}"):
+                    continue
+                row = dict(row, remaining=None if plan['capacity'] is None else
+                           max(0, plan['capacity'] - plan['party'] - len(confirmed(plan))))
+                if can_pick(self.cog, row, i.user.id) and row['start'] < tonight_end(now):
+                    current.append(row)
+            rows = current
         except (AccessError, discord.HTTPException, OSError):
             await self.denied(i, deferred=True)
             return

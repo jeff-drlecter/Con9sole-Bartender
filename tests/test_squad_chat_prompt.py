@@ -2,7 +2,7 @@
 import asyncio
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -18,7 +18,7 @@ from features.squad_plans import HK, PlanBook, tonight_end
 
 class Intent(unittest.TestCase):
     def test_questions_only(self):
-        for text in ('今晚有冇', '今晚有冇人踢', '今晚有冇位？', '今晚有人玩嗎',
+        for text in ('今晚有冇', '今晚有冇人踢', '今晚有冇位？', '今晚仲有冇位？', '今晚有無人踢？', '今晚有人玩嗎',
                      '今晚有冇人一齊玩？', '現在有人組隊嗎？', '而家有冇人打機', '今晚 有冇 人踢？'):
             with self.subTest(text=text):
                 self.assertTrue(intent(text))
@@ -27,7 +27,7 @@ class Intent(unittest.TestCase):
                      '「今晚有冇」', '今晚有冇人踢，我唔玩', '今晚有冇\n更新',
                      '今晚有冇人返工', '今晚有冇人踢波', '今晚有冇人玩？唔玩',
                      'https://example.test/今晚有冇', '`今晚有冇`', '<@9> 今晚有冇', '/約局', '',
-                     '今晚有冇錢', '欠0人', '欠100人', '欠-1人', '欠2.5人', '欠2人但唔玩', '缺2人睇戲', '昨天欠2人', '佢話欠2人', '今晚有人玩', '今晚有人玩完', '明晚有冇人踢', '今晚有冇人睇直播'):
+                     '今晚有冇錢', '差0個', '差1個月', '今晚仲有冇位睇波', '今晚有無人踢完', '欠0人', '欠100人', '欠-1人', '欠2.5人', '欠2人但唔玩', '缺2人睇戲', '昨天欠2人', '佢話欠2人', '今晚有人玩', '今晚有人玩完', '明晚有冇人踢', '今晚有冇人睇直播'):
             with self.subTest(text=text):
                 self.assertFalse(intent(text))
 
@@ -35,7 +35,7 @@ class Intent(unittest.TestCase):
     def test_intent_action_mapping(self):
         for text, kind, missing in (('今晚有冇','ask',None), ('今晚有冇位','join',None),
                 ('我想加入','join',None), ('今晚我想跟局','join',None), ('欠2人','recruit',2),
-                ('今晚尚欠3人！','recruit',3), ('缺99人','recruit',99)):
+                ('今晚尚欠3人！','recruit',3), ('差1個','recruit',1), ('缺 2 人','recruit',2), ('缺99人','recruit',99)):
             with self.subTest(text=text):
                 request = intent(text)
                 self.assertEqual((request.kind, request.missing), (kind, missing))
@@ -111,17 +111,22 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(modal.game.default, 'EA SPORTS FC')
         self.assertFalse(modal.confirmed)
         self.assertIsNone(modal.start.default)  # No invented start time from "tonight".
-        when = (datetime.now(HK) + timedelta(hours=2)).strftime('%Y-%m-%d %H:%M')
+        when = '2130'
+        class FixedDate(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026,12,14,20,0,tzinfo=HK)
         modal.start._value, modal.mode._value = when, 'PS5 / Clubs'
         modal.game._value, modal.party._value, modal.missing._value = 'EA SPORTS FC', '1', '2'
         submit = self.interaction()
-        with patch('features.plan_services.fresh_source', new=AsyncMock(return_value=(self.user,self.channel))):
+        with patch('features.plan_services.fresh_source', new=AsyncMock(return_value=(self.user,self.channel))), \
+             patch('features.squad_plans.datetime', FixedDate):
             await modal.on_submit(submit)
         submit.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         result = submit.edit_original_response.await_args.kwargs
         self.assertIsInstance(result['view'], Draft)
         self.assertEqual(result['view'].data['mode'], 'PS5 / Clubs')
-        self.assertEqual(result['view'].data['start'], int(datetime.strptime(when, '%Y-%m-%d %H:%M').replace(tzinfo=HK).timestamp()))
+        self.assertEqual(result['view'].data['start'], int(datetime(2026,12,14,21,30,tzinfo=HK).timestamp()))
         self.assertIn('確認發起', [b.label for b in result['view'].children if hasattr(b, 'label')])
         self.assertEqual(self.book.all(), [])
         m.reply.assert_awaited_once()
@@ -165,7 +170,7 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         for changes in (dict(guild=None), dict(guild=N(id=42)), dict(author=N(id=3,bot=True)),
                 dict(reference=N(message_id=99)), dict(edited_at=datetime.now(timezone.utc)),
                 dict(mentions=[N(id=9)]), dict(role_mentions=[N(id=1)]), dict(mention_everyone=True),
-                dict(webhook_id=9), dict(type=discord.MessageType.reply),
+                dict(webhook_id=9), dict(message_snapshots=[N()]), dict(type=discord.MessageType.reply),
                 dict(created_at=datetime.fromtimestamp(self.now-1,timezone.utc)),
                 dict(created_at=datetime.fromtimestamp(self.now+60,timezone.utc)),
                 dict(content='今晚有冇更新')):
@@ -197,6 +202,22 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         m=self.message()
         await SquadPlans.on_message(self.cog,m)
         m.reply.assert_awaited_once()
+
+    async def test_user_cooldown_spans_channels_and_missing_bot_access_is_silent(self):
+        await self.prompt()
+        self.channel.id = 31
+        self.routes['50'] = 31
+        message = self.message()
+        await SquadPlans.on_message(self.cog,message)
+        message.reply.assert_not_awaited()
+        self.channel.permissions_for.return_value.send_messages = False
+        message = self.message(author=N(id=3,bot=False))
+        await SquadPlans.on_message(self.cog,message)
+        message.reply.assert_not_awaited()
+        self.channel.permissions_for.return_value.send_messages = True
+        message = self.message(author=N(id=3,bot=False),channel=MagicMock(spec=discord.Thread))
+        await SquadPlans.on_message(self.cog,message)
+        message.reply.assert_not_awaited()
 
     async def test_uncertain_send_not_retried_and_restart_does_not_replay(self):
         m=self.message(reply=AsyncMock(side_effect=OSError('synthetic transport failure')))
@@ -296,6 +317,21 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         click=self.interaction()
         await result['view'].draft.callback(click)
         click.response.send_modal.assert_not_awaited()
+
+    async def test_last_seat_taken_during_permissions_lookup_is_not_offered(self):
+        key = self.plan(capacity=2)
+        _,view = await self.prompt()
+        calls = 0
+        async def access(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                self.book.act(key, 3, 'join')
+            return self.user, self.channel
+        self.fresh.side_effect = access
+        click = self.interaction()
+        await view.browse.callback(click)
+        self.assertFalse(click.edit_original_response.await_args.kwargs['embed'].fields)
 
     async def test_empty_and_unavailable_are_distinct(self):
         _,view=await self.prompt()

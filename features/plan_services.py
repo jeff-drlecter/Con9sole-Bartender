@@ -139,7 +139,7 @@ async def query(cog, guild, actor, *, mine=False, game='', channel_id=None):
 
     def matches(plan):
         if (not plan or plan['guild'] != guild.id or needle not in plan['game'].casefold()
-                or channel_id is not None and plan['channel'] != channel_id):
+                or (channel_id is not None and plan['channel'] != channel_id)):
             return False
         if mine:
             return actor == plan['owner'] or actor in plan['members']
