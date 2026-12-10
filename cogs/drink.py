@@ -49,6 +49,7 @@ from features.drink_storage import (
     init_drink_events_db,
     record_drink_event,
 )
+from features.drink_result import acknowledge_social_result, send_social_result
 from features.drink_views import (
     DrinkCollectionView,
     DrinkResultView,
@@ -163,7 +164,7 @@ class Drink(commands.Cog):
             if not await check(interaction):
                 return False
             # Acknowledge before fetching a member or touching storage.
-            await interaction.response.defer(thinking=True, ephemeral=False)
+            await interaction.response.defer(thinking=True, ephemeral=True)
             if is_gift:
                 to = await resolve_member(interaction, to)
                 if to is None or to.bot:
@@ -186,13 +187,11 @@ class Drink(commands.Cog):
             )
             await add_member_hint(self.bot, interaction, result_embed, context='drink')
             try:
-                await interaction.edit_original_response(
-                    content=to.mention if to else None,
+                result_message = await send_social_result(
+                    interaction,
                     embed=result_embed,
                     view=DrinkResultView(),
-                    allowed_mentions=discord.AllowedMentions(
-                        users=[to] if to else False, roles=False, everyone=False
-                    ),
+                    recipient=to,
                 )
             except discord.HTTPException:
                 log.exception(
@@ -201,7 +200,7 @@ class Drink(commands.Cog):
                 # No cooldown, draw history or drink event is committed on delivery failure.
                 try:
                     await interaction.edit_original_response(
-                        content="暫時送唔到呢杯，請稍後再試。"
+                        content="未能確認送酒結果，請先查看頻道，避免重複叫酒。"
                     )
                 except discord.HTTPException:
                     pass
@@ -224,14 +223,15 @@ class Drink(commands.Cog):
                 drink=drink,
                 progress=progress,
             )
+            xp_hint = None
+            if recorded:
+                xp_hint = await credit_success(self.bot, interaction, 'drink')
+            await acknowledge_social_result(interaction)
             if recorded is False:
                 await interaction.followup.send(
                     "飲品已送出，但收藏紀錄暫時保存唔到；請通知管理員，唔使重複叫酒。",
                     ephemeral=True,
                 )
-            xp_hint = None
-            if recorded:
-                xp_hint = await credit_success(self.bot, interaction, 'drink')
             if xp_hint:
                 result_embed.add_field(name="🎖️ 會員進度", value=xp_hint, inline=False)
             if recorded and progress.get("is_new"):
@@ -245,7 +245,7 @@ class Drink(commands.Cog):
                 result_embed.add_field(name="✨ 新收藏", value=text, inline=False)
             if recorded and (progress.get("is_new") or xp_hint):
                 try:
-                    await interaction.edit_original_response(
+                    await result_message.edit(
                         embed=result_embed,
                         allowed_mentions=discord.AllowedMentions.none(),
                     )
@@ -382,7 +382,9 @@ class Drink(commands.Cog):
     @app_commands.guilds(discord.Object(id=GUILD_ID))
     @app_commands.command(name="drink_leaderboard", description="查看酒保排行榜")
     async def drink_leaderboard(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(thinking=True, ephemeral=False)
+        if not await require_public_send(interaction):
+            return
+        await interaction.response.defer(thinking=True, ephemeral=True)
         await self._record_usage(interaction, feature="drink_leaderboard")
         embed = await run_stats(build_drink_leaderboard_embed,
             interaction.guild, requested_by=interaction.user
@@ -390,7 +392,17 @@ class Drink(commands.Cog):
         view = DrinkLeaderboardView(
             guild=interaction.guild, requested_by=interaction.user
         )
-        await send_or_followup(interaction, embed=embed, view=view, ephemeral=False)
+        from features.wording import view_copy
+
+        try:
+            await send_social_result(
+                interaction, embed=embed, view=view_copy(interaction.user, view)
+            )
+            await acknowledge_social_result(interaction)
+        except discord.HTTPException:
+            await interaction.edit_original_response(
+                content="未能確認排行榜結果，請先查看頻道。"
+            )
 
 
 async def setup(bot: commands.Bot) -> None:

@@ -29,3 +29,42 @@ def build_bartender_result_payload(
         payload["file"] = menu_file
 
     return payload
+
+
+async def send_social_result(
+    interaction: discord.Interaction,
+    *,
+    embed: discord.Embed,
+    view: discord.ui.View,
+    recipient: discord.Member | discord.User | None = None,
+) -> discord.Message:
+    """Create one public result after a private defer; edits cannot set silent.
+
+    Keep the returned public message for later milestone edits. Acknowledge the
+    private response separately, after committing the confirmed result.
+    """
+    return await interaction.channel.send(
+        content=recipient.mention if recipient else None,
+        embed=embed,
+        view=view,
+        silent=recipient is None,
+        allowed_mentions=discord.AllowedMentions(
+            users=[recipient] if recipient else False,
+            roles=False,
+            everyone=False,
+            replied_user=False,
+        ),
+    )
+
+
+async def acknowledge_social_result(interaction: discord.Interaction) -> None:
+    """Best-effort private receipt; never retry the confirmed public result."""
+    try:
+        # Resolve the private defer so later private followups remain independent.
+        await interaction.edit_original_response(
+            content="結果已送出，請查看頻道。",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except Exception:
+        # The public result is confirmed; never resend it or lose its progress.
+        pass

@@ -128,7 +128,7 @@ class Confession(commands.Cog):
         embed.set_footer(text="Nameless Confession • 匿名投稿")
 
         try:
-            await target.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            await target.send(embed=embed, silent=True, allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
             await interaction.followup.send("未能確認投稿結果，請先查看頻道，避免重複投稿。", ephemeral=True)
             return
