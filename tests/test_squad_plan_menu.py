@@ -57,6 +57,17 @@ async def main():
         assert [o.value for o in picker.children[0].options] == ['2']
         assert i.response.send_message.call_args.kwargs['ephemeral']
 
+        extra = channel(5, 'gta-吹水組隊')
+        extra.guild = guild
+        guild.text_channels.append(extra)
+        with patch.object(cog.book, 'frequent_channels', return_value=[5]) as frequent:
+            elsewhere = interaction(source, guild)
+            await SquadPlans.choose_destination(cog, elsewhere)
+            frequent.assert_called_once_with(config.GUILD_ID, host.id, {2, 5})
+            options = elsewhere.response.send_message.await_args.kwargs['view'].children[0].options
+            assert [o.value for o in options] == ['5', '2']
+            assert options[0].description and not options[1].description
+            assert not any(o.default for o in options)
         direct = interaction(target, guild)
         await SquadPlans.choose_destination(cog, direct)
         assert isinstance(direct.response.send_modal.call_args.args[0], PlanForm)
@@ -65,16 +76,18 @@ async def main():
         assert '2130' in form.start.placeholder
         for field, value in ((form.game, 'FC'), (form.start, '2130'), (form.party, '1')):
             field._value = value
-        await form.on_submit(i)
-        target.send.assert_not_awaited()
-        assert not cog.book.all()
-        draft = i.edit_original_response.call_args.kwargs['view']
-        assert '有人報名時提醒我' in draft.summary()
         from datetime import datetime
         from features.squad_plans import HK
-        expected = int(datetime(2030, 3, 18, 21, 30, tzinfo=HK).timestamp())
-        assert f'<t:{expected}:F>' in draft.summary()
-        await draft.publish.callback(i)
+        with patch('features.squad_plans.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromtimestamp(cog.book.clock(), HK)
+            await form.on_submit(i)
+            target.send.assert_not_awaited()
+            assert not cog.book.all()
+            draft = i.edit_original_response.call_args.kwargs['view']
+            assert '有人報名時提醒我' in draft.summary()
+            expected = int(datetime(2030, 3, 18, 21, 30, tzinfo=HK).timestamp())
+            assert f'<t:{expected}:F>' in draft.summary()
+            await draft.publish.callback(i)
         target.send.assert_awaited_once()
         source.send.assert_not_awaited()
         posted = target.send.await_args.kwargs
@@ -108,6 +121,32 @@ async def main():
         target.send.assert_awaited_once()
 
         target.send.reset_mock()
+        at = datetime.fromtimestamp(cog.book.clock(), HK).replace(hour=21, minute=30)
+        with patch.object(cog.book, 'start_suggestions', return_value=([at], ('FC', 'Clubs'))):
+            picker_i = interaction(target, guild)
+            await SquadPlans.choose_destination(cog, picker_i)
+            kwargs = picker_i.response.send_message.await_args.kwargs
+            assert kwargs['ephemeral'] and kwargs['allowed_mentions'].to_dict()['parse'] == []
+            times = kwargs['view']
+            assert [b.label for b in times.children] == ['18/03 21:30', '我的常用玩法', '自行填寫']
+            for button, expected_start, game in zip(times.children, ('2030-03-18 21:30', '', ''), ('FC', 'FC', '')):
+                clicked = interaction(target, guild)
+                await button.callback(clicked)
+                seeded = clicked.response.send_modal.await_args.args[0]
+                assert (seeded.start.value or '', seeded.game.value or '') == (expected_start, game)
+                assert (seeded.mode.value or '') == ('Clubs' if game else '')
+                assert seeded.party.value == '1' and not seeded.missing.value
+            outsider = interaction(target, guild)
+            outsider.user.id = 99
+            await times.children[0].callback(outsider)
+            outsider.response.send_modal.assert_not_awaited()
+            assert outsider.response.send_message.await_args.kwargs['ephemeral']
+            target.permissions_for.return_value.read_message_history = False
+            revoked = interaction(target, guild)
+            await times.children[0].callback(revoked)
+            revoked.response.send_modal.assert_not_awaited()
+            target.permissions_for.return_value.read_message_history = True
+        target.send.assert_not_awaited()
         target.permissions_for.return_value.send_messages = False
         denied = interaction(source, guild)
         await PlanForm(cog, target).on_submit(denied)
