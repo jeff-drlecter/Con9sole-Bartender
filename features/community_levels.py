@@ -9,6 +9,9 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from core.sqlite_storage import connect_sqlite, enable_wal
+
+CARD_STYLES = {"classic": ("經典吧台", 0xE5B65B), "arcade": ("霓虹街機", 0x9971F3),
+          "coast": ("海岸日光", 0x48B6A3)}
 from core.storage_paths import DATA_DIR
 
 TZ = ZoneInfo('Asia/Hong_Kong')
@@ -27,16 +30,20 @@ LEVEL_TEMPLATES = {str(level):f'🎖️ {{user}} 達到 Lv.{{level}}，目前的
                    for level,name in REWARD_NAMES.items()}
 LEVEL_TEMPLATES.update({key:LEGACY_LEVEL_TEMPLATES[key] for key in ('5','10')})
 
+LEGACY_ANNOUNCEMENT_TEMPLATE = '恭喜 {user.ping} 升級! 依家你係 等級{level}'
+
 DEFAULTS = dict(mode='off', text_cooldown=60, activity_cooldown=60,
                 activity_daily_cap=0, voice_interval=300, voice_xp=25,
                 booster_multiplier=2, announcement_channel=0, announcement_ping=True,
                 excluded_channels=[], excluded_roles=[], sources=[], rewards={},
-                announcement_mode='all', announcement_template='恭喜 {user.ping} 升級! 依家你係 等級{level}',
+                announcement_mode='all', announcement_template='恭喜 {user.ping} 升到 Lv.{level}！',
                 level_templates=LEVEL_TEMPLATES,clear_on_leave=True)
 
 
 def settings_defaults(saved):
     value = {**DEFAULTS, **saved}
+    if value['announcement_template'] == LEGACY_ANNOUNCEMENT_TEMPLATE:
+        value['announcement_template'] = DEFAULTS['announcement_template']
     templates = dict(value['level_templates'])
     for key in ('10','250','350'):
         templates.setdefault(key, LEVEL_TEMPLATES[key])
@@ -50,6 +57,15 @@ def settings_defaults(saved):
 def rank_name(total):
     level = level_for(total)
     return REWARD_NAMES.get(max((rank for rank in REWARD_NAMES if rank <= level), default=0))
+
+
+def next_rank(total: int) -> tuple[int, str, int] | None:
+    """Display the next different title without promising a Discord role."""
+    level = level_for(total)
+    current = rank_name(total)
+    return next(((rank, name, threshold(rank) - total)
+                 for rank, name in sorted(REWARD_NAMES.items())
+                 if rank > level and name != current), None)
 
 
 def legacy_threshold(level: int) -> int:
@@ -105,6 +121,8 @@ class Ledger:
               text INTEGER NOT NULL DEFAULT 0, activity INTEGER NOT NULL DEFAULT 0,
               voice INTEGER NOT NULL DEFAULT 0, imported INTEGER NOT NULL DEFAULT 0,
               PRIMARY KEY(guild,user));
+            CREATE TABLE IF NOT EXISTS card_style(guild INTEGER, user INTEGER, style TEXT NOT NULL,
+              PRIMARY KEY(guild,user));
             CREATE TABLE IF NOT EXISTS periods(guild INTEGER,user INTEGER,week TEXT,points INTEGER NOT NULL,
               PRIMARY KEY(guild,user,week));
             CREATE TABLE IF NOT EXISTS cooldowns(guild INTEGER,user INTEGER,bucket TEXT,stamp REAL,
@@ -154,7 +172,7 @@ class Ledger:
         if row:
             db.execute('INSERT INTO departed_users(guild,user,stamp,snapshot) VALUES(?,?,?,?)',
                        (guild,user,now,json.dumps(dict(xp=row,periods=periods))))
-        for table in ('xp','periods','cooldowns','bindings','notice_state','role_jobs','repair_attempts'):
+        for table in ('card_style','xp','periods','cooldowns','bindings','notice_state','role_jobs','repair_attempts'):
             db.execute(f'DELETE FROM {table} WHERE guild=? AND user=?',(guild,user))
 
     def ensure_membership(self,guild,user,joined,now,*,previous_join=None):
@@ -260,6 +278,17 @@ class Ledger:
                        (guild,user,calendar(now)[1],5))
             db.execute('INSERT INTO role_jobs VALUES(?,?,?,?) ON CONFLICT(guild,user) DO UPDATE SET total=excluded.total',(guild,user,old+5,old))
         return old,old+5
+
+    def card_style(self, guild, user):
+        with connect_sqlite(self.path) as db:
+            row = db.execute('SELECT style FROM card_style WHERE guild=? AND user=?', (guild, user)).fetchone()
+        return row[0] if row else 'classic'
+
+    def set_card_style(self, guild, user, style):
+        if style not in CARD_STYLES:
+            raise ValueError("Unknown card style")
+        with connect_sqlite(self.path) as db:
+            db.execute('INSERT OR REPLACE INTO card_style(guild,user,style) VALUES (?,?,?)', (guild, user, style))
 
     def profile(self, guild, user):
         with connect_sqlite(self.path) as db:
@@ -477,14 +506,16 @@ def render_notice(cfg,member,level,milestone):
 
 
 
-def build_level_notice_embed(cfg, member, level, milestone):
+def build_level_notice_embed(cfg, member, level, milestone, *, rank_promotion):
     """Amari-style box; reuse the configured announcement template verbatim."""
     import discord
     name = getattr(member, 'global_name', None) or getattr(member, 'name', None) or member.display_name
     embed = discord.Embed(title=f'{name} leveled up!'[:256],
         description=render_notice(cfg, member, level, milestone), color=0xFFF0B3)
     guild = member.guild
-    footer = dict(text=f"{getattr(guild, 'name', 'Con9sole【家用夠】')} · {LEVEL_NOTICE_NOTE}")
+    footer = dict(text=getattr(guild, 'name', 'Con9sole【家用夠】'))
+    if rank_promotion:
+        footer['text'] += f' · {LEVEL_NOTICE_NOTE}'
     icon = getattr(guild, 'icon', None)
     if icon:
         footer['icon_url'] = str(icon.url)

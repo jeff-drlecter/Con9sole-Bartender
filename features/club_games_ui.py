@@ -5,7 +5,10 @@ import asyncio
 
 import discord
 
+from features.club_table import deliver, dice_file
+
 import config
+from core.card_navigation import MainMenuButton
 from core.permissions import is_verified_member
 from core.ui import SafeModal, SafeView
 from features.daily_checkin import MAX_COIN_VALUE, TRIPLE_PAYOUT, CheckinStore, CoinBalanceOverflow, InsufficientCoins
@@ -40,13 +43,9 @@ async def read_stake(inter: discord.Interaction, owner_id: int, value: str) -> i
 
 
 class GameNavigation(SafeView):
-    @discord.ui.button(label="返回主選單", emoji="🍸", row=1)
-    async def home(self, inter: discord.Interaction, button: discord.ui.Button):
-        menu = inter.client.get_cog("Menu")
-        if menu is None:
-            await inter.response.send_message("主選單暫時無法開啟，請稍後使用 `/menu`。", ephemeral=True)
-            return
-        await menu.open_main_menu(inter)
+    def __init__(self, *, timeout):
+        super().__init__(timeout=timeout)
+        self.add_item(MainMenuButton(row=1))
 
 
 class FinishedGame(GameNavigation):
@@ -83,6 +82,23 @@ class StakeEntry(GameNavigation):
             await deny(inter)
             return
         await inter.response.send_modal(StakeModal(self.store, self.owner_id, self.round_id, self.origin))
+
+    @discord.ui.button(label="骰面示範", emoji="👀", row=0)
+    async def example(self, inter: discord.Interaction, button: discord.ui.Button):
+        if inter.user.id != self.owner_id or not can_play(inter):
+            await deny(inter)
+            return
+        await inter.response.defer(ephemeral=True, thinking=True)
+        hk = language(inter.user) == "hk"
+        text = ("👀 **骰面示範** · 固定例子，毋須使用俱樂部幣。\n"
+                "3 + 4 + 5 ＝ 12 點，買「大」猜中。\n"
+                "4 + 4 + 4 ＝ 12 點，但三粒一樣係「圍骰」，買大或買細都唔中。" if hk else
+                "👀 **骰面示範** · 固定例子，無需使用俱樂部幣。\n"
+                "3 + 4 + 5 ＝ 12 點，選「大」猜中。\n"
+                "4 + 4 + 4 ＝ 12 點，但三顆相同屬於「圍骰」，選大或小都不會猜中。")
+        picture = await dice_file(getattr(inter, "app_permissions", None), (4, 4, 4))
+        await deliver(inter.edit_original_response, picture, edit=True, content=text,
+                      view=GameNavigation(timeout=180), allowed_mentions=discord.AllowedMentions.none())
 
 
 class StakeModal(SafeModal, title="填寫注碼"):
@@ -160,7 +176,8 @@ class DiceView(GameNavigation):
                     f"{outcome}，本局 {result.delta:+} 俱樂部幣。\n"
                     f"結算後餘額：{result.balance:,} 俱樂部幣")
         try:
-            await inter.edit_original_response(content=text, view=FinishedGame(self.owner_id, "games_entry"),
+            picture = await dice_file(getattr(inter, "app_permissions", None), result.dice if result else ())
+            await deliver(inter.edit_original_response, picture, edit=True, content=text, view=FinishedGame(self.owner_id, "games_entry"),
                                                allowed_mentions=discord.AllowedMentions.none())
         finally:
             if result is not None:

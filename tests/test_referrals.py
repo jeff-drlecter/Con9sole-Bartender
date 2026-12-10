@@ -163,3 +163,98 @@ class ReferralUI(unittest.IsolatedAsyncioTestCase):
             await select.callback(inter)
         inter.guild.invites.assert_not_called()
         self.assertTrue(inter.response.send_message.call_args.kwargs['ephemeral'])
+
+
+class InviteCopyTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        import config
+        import discord
+        from cogs.invites import Invites
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cog = Invites(MagicMock())
+        self.cog.store = Referrals(Ledger(Path(tmp.name) / 'xp'))
+        self.owner = SimpleNamespace(id=21, bot=False, roles=[])
+        self.channel = MagicMock(id=config.INVITE_CHANNEL_ID)
+        self.channel.permissions_for.return_value.view_channel = True
+        self.invite = SimpleNamespace(code='Test-code', channel=self.channel, max_uses=0, uses=1, expires_at=None)
+        self.guild = MagicMock(id=config.GUILD_ID)
+        self.guild.invites = AsyncMock(return_value=[self.invite])
+        self.guild.get_channel.return_value = self.channel
+        self.cog.store.save_link(config.GUILD_ID, 21, self.invite.code)
+        self.inter = SimpleNamespace(guild=self.guild, guild_id=self.guild.id, user=self.owner,
+            type=discord.InteractionType.component, message=SimpleNamespace(flags=discord.MessageFlags(ephemeral=True)),
+            response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()), followup=SimpleNamespace(send=AsyncMock()))
+        await self.cog.menu_entry(self.inter)
+        reply = self.inter.followup.send.await_args
+        self.assertTrue(reply.kwargs['ephemeral'])
+        self.panel = reply.kwargs['view']
+        self.button = next(b for b in self.panel.children if b.label == '邀請短句')
+        self.inter.followup.send.reset_mock()
+        self.inter.response.defer.reset_mock()
+        self.guild.invites.reset_mock()
+
+    async def test_copy_is_private_neutral_and_never_creates_or_sends_invites(self):
+        import discord
+        from cogs.invites import InviteView
+        self.assertEqual(self.panel.timeout, 900)
+        self.assertTrue(InviteView(self.cog).is_persistent())
+        self.assertNotIn('Test-code', str(self.panel.to_components()))
+        self.assertFalse(any(b.label == '邀請短句' for b in InviteView(self.cog).children))
+        for role in ('香港', '台灣', None):
+            self.owner.roles = [SimpleNamespace(name='語境偏好｜'+role, managed=False,
+                               permissions=discord.Permissions.none())] if role else []
+            await self.button.callback(self.inter)
+            sent = self.inter.followup.send.await_args
+            self.assertTrue(sent.kwargs['ephemeral'])
+            self.assertEqual(sent.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+            body = sent.args[0]
+            self.assertEqual(body.count('https://discord.gg/Test-code'), 1)
+            self.assertIn('我是人類', body)
+            self.assertIn('/menu', body)
+            self.assertNotIn('EXP', body)
+            self.assertNotIn('@', body)
+            self.assertEqual('唔會' in body, role == '香港')
+            self.assertNotIn('唔會', body.split('```')[1])
+        self.channel.create_invite.assert_not_called()
+        self.channel.send.assert_not_called()
+        self.assertEqual(self.cog.store.link(self.guild.id, 21), 'Test-code')
+
+    async def test_other_member_guild_and_public_copy_fail_before_lookup(self):
+        for changes in (dict(user=SimpleNamespace(id=22, bot=False)), dict(guild_id=5),
+                        dict(message=SimpleNamespace(flags=SimpleNamespace(ephemeral=False)))):
+            other = SimpleNamespace(**{**vars(self.inter), **changes})
+            await self.button.callback(other)
+            self.assertTrue(other.response.send_message.await_args.kwargs['ephemeral'])
+        self.assertEqual(self.inter.response.send_message.await_count, 3)
+        self.guild.invites.assert_not_awaited()
+        self.inter.followup.send.assert_not_awaited()
+
+    async def test_stale_private_or_unavailable_link_never_replaced_or_revealed(self):
+        import datetime
+        for change in (dict(channel=None), dict(channel=SimpleNamespace(id=999)),
+                       dict(max_uses=1, uses=None), dict(max_uses=1, uses=1),
+                       dict(expires_at=datetime.datetime.now(datetime.timezone.utc))):
+            self.guild.invites.return_value = [SimpleNamespace(**{**vars(self.invite), **change})]
+            await self.assert_unavailable()
+        self.guild.invites.return_value = []
+        await self.assert_unavailable()
+        self.guild.invites.return_value = [self.invite]
+        self.channel.permissions_for.return_value.view_channel = False
+        await self.assert_unavailable()
+        self.channel.permissions_for.return_value.view_channel = True
+        self.guild.invites.side_effect = OSError()
+        await self.assert_unavailable()
+        self.guild.invites.side_effect = None
+        self.cog.store.save_link(self.guild.id, 21, 'replacement')
+        await self.assert_unavailable()
+
+    async def assert_unavailable(self):
+        self.inter.followup.send.reset_mock()
+        await self.button.callback(self.inter)
+        self.inter.followup.send.assert_awaited_once()
+        reply = self.inter.followup.send.await_args
+        self.assertTrue(reply.kwargs['ephemeral'])
+        self.assertNotIn('discord.gg', reply.args[0])
+        self.channel.create_invite.assert_not_called()
+        self.channel.send.assert_not_called()

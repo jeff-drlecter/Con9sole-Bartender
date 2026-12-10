@@ -9,8 +9,9 @@ import aiohttp
 import discord
 
 import config
+from core import fc_news
 from core.automatic_updates import (
-    APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
+    ea_notices, APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
 )
 from core.fc27_publication import BOT_ID, ReviewError
 from core.gta_translation import HONG_KONG, OFFICIAL_UPDATE_CHANNELS, LOCAL_LINK, english_prose, source_text
@@ -18,8 +19,9 @@ from features.fc27_publisher import message_text
 
 
 async def fetch(session, name, store):
-    url = HMT_URL if name == HMT else STEAM_NEWS
-    params = None if name == HMT else {"appid": str(APPS[name]), "count": "50",
+    ea = name == fc_news.RSS
+    url = fc_news.RSS if ea else HMT_URL if name == HMT else STEAM_NEWS
+    params = None if ea or name == HMT else {"appid": str(APPS[name]), "count": "50",
                                        "feeds": "steam_community_announcements", "maxlength": "0"}
     async with session.get(url, params=params, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=20)) as response:
         if response.status != 200:
@@ -29,11 +31,17 @@ async def fetch(session, name, store):
             body.extend(block)
             if len(body) > 2_000_000:
                 raise ValueError("Oversized publisher index")
+    if ea:
+        return [item for item in ea_notices(body) if item.published > store.fc_started
+                and not await asyncio.to_thread(store.seen, item.channel,
+                                               "fc27:hub:" + item.url.rsplit("/", 1)[1])]
     if name == HMT:
         return hmt_notices(body)
     items = steam_notices(name, body)
     fresh = []
     for item in items:
+        if name == fc_news.GAME and fc_news.eligible(item.title) and item.published <= store.fc_started:
+            continue
         identity = next(k for k in item.keys if k.startswith("steam:feed:"))
         if await asyncio.to_thread(store.seen, item.channel, identity):
             continue

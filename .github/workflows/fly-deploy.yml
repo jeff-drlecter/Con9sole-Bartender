@@ -79,7 +79,7 @@ jobs:
         run: |
           flyctl status --app con9sole-bartender
           backup_command="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/backup_runtime.py").read_text()))')"
-          flyctl ssh console --app con9sole-bartender -C "$backup_command $GITHUB_SHA"
+          flyctl ssh console --app con9sole-bartender -C "$backup_command $GITHUB_SHA --prune-if-needed"
 
       - name: Deploy to Fly.io
         env:

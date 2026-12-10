@@ -308,8 +308,8 @@ def _build_created_message(ch: discord.VoiceChannel, limit: int, wording_member=
 def _build_control_panel_message(ch: discord.VoiceChannel, wording_member=None) -> str:
     heading = wording_text(wording_member, "🎛️ **小隊 call 控制**\n\n")
     actions = wording_text(wording_member, "`\n\n可用操作：\n👥 **改人數上限** — Lv 15+ / Helper / Admin\n🧹 **刪除小隊 call** — 只可喺房內得返自己一個時使用")
-    return (f"{heading}目前房間：{ch.mention}\n📝 名稱：`{ch.name}`\n"
-            f"👥 目前人數：`{len(ch.members)}`\n🔢 目前上限：`{ch.user_limit or '無限制'}{actions}")
+    return (f"{heading.rstrip()}\n目前房間：{ch.mention} · `{ch.name}`\n"
+            f"👥 目前人數：`{len(ch.members)}` · 上限：`{ch.user_limit or '無限制'}{actions}")
 
 
 def _build_admin_teardown_panel_message(channels: list[discord.VoiceChannel], wording_member=None) -> str:

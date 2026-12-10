@@ -94,11 +94,15 @@ def remember(value):
         conn.execute('INSERT OR IGNORE INTO squad_interest_aliases VALUES (?,?)', (value['id'], value['id']))
 
 
-def topics():
+def topics(*, canonical_only=False):
+    """Keep legacy IDs for callback registration, but refresh each game just once."""
     initialize()
     with connect_sqlite(STATS_DB) as conn:
-        return [dict(id=r[0], guild_id=r[1], label=r[2]) for r in
-                conn.execute('SELECT scope,guild_id,label FROM squad_interest_topics')]
+        query = 'SELECT t.scope,t.guild_id,t.label FROM squad_interest_topics t'
+        if canonical_only:
+            query += ''' WHERE NOT EXISTS (SELECT 1 FROM squad_interest_aliases a
+                        WHERE a.scope=t.scope AND a.game_scope<>t.scope)'''
+        return [dict(id=r[0], guild_id=r[1], label=r[2]) for r in conn.execute(query)]
 
 
 def toggle(scope, guild_id, user_id, kind='once', excluded_session=''):

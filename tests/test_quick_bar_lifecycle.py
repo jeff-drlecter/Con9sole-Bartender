@@ -97,6 +97,7 @@ async def run():
             "daily_checkin_global": bot.tree.get_command("簽到") is not None,
             "sweeper_restarted": before is not None and after is not None and before is not after,
             "maintenance_restarted": maintenance_before is not maintenance_after and maintenance_before.cancelling() > 0,
+            "message_commands": [cmd.name for cmd in bot.tree.get_commands(guild=guild, type=discord.AppCommandType.message)],
             "command_count": len(bot.tree.get_commands(guild=guild, type=discord.AppCommandType.chat_input)) }))
         for name in list(bot.extensions):
             await bot.unload_extension(name)
@@ -156,6 +157,7 @@ asyncio.run(run())
         self.assertTrue(report["daily_checkin_reloaded"])
         self.assertTrue(report["daily_checkin_registered"])
         self.assertFalse(report["daily_checkin_global"])
+        self.assertCountEqual(report["message_commands"], ["開主選單", "幫呢位新人驗證"])
         self.assertTrue(report["revoke_verified"])
 
         self.assertEqual(report["community_commands"], sorted(["列表", "查看", "建立", "編輯", "封存", "還原"]))

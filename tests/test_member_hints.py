@@ -161,8 +161,10 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
     async def test_cheers_success_keeps_one_delivery_buttons_and_mention_policy(self):
         from cogs.cheers import Cheers
         self.inter.user.mention = '<@20>'
+        self.inter.app_permissions = discord.Permissions(view_channel=True, send_messages=True, embed_links=True)
         self.inter.response = NS(defer=AsyncMock())
         self.inter.edit_original_response = AsyncMock()
+        self.inter.channel = NS(send=AsyncMock())
         cog = Cheers(self.bot)
         cog._check_cheers_cooldown = AsyncMock(return_value=True)
         cog._record_usage = AsyncMock()
@@ -173,8 +175,10 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
              patch('cogs.cheers.pick_quote', return_value=NS(english='Keep going', chinese='繼續努力', author='Vincent van Gogh')), \
              patch.object(HintStore, 'reserve', return_value=TIPS[0]):
             self.assertTrue(await cog.do_cheers(self.inter))
+        self.inter.channel.send.assert_awaited_once()
         self.inter.edit_original_response.assert_awaited_once()
-        kwargs = self.inter.edit_original_response.call_args.kwargs
+        kwargs = self.inter.channel.send.call_args.kwargs
+        self.assertTrue(kwargs['silent'])
         self.assertNotIn('💡', kwargs['embed'].description)
         self.assertEqual(kwargs['embed'].footer.text, 'Vincent van Gogh\n💡 單獨提及 @Con9sole｜俱樂部助手，再按「開主選單」。')
         self.assertGreater(len(kwargs['view'].children), 0)

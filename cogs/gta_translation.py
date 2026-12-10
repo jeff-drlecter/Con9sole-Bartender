@@ -21,6 +21,7 @@ from core.gta_translation import (
 from core import apex_updates, reviewed_games
 from core.automatic_receipts import AutomaticReceipts
 from core.automatic_updates import DESTINATIONS
+from core import fc_news
 from features import automatic_updates
 from core.fc27_publication import VERSION, mentioned_versions
 from core.storage_paths import DATA_DIR
@@ -169,15 +170,21 @@ class GTATranslation(commands.Cog):
 
     @tasks.loop(hours=1)
     async def poll_publishers(self):
-        for name in DESTINATIONS:
+        sources = (*DESTINATIONS, fc_news.RSS)
+        failed = 0
+        for name in sources:
             try:
                 items = await automatic_updates.fetch(self.session, name, self.automatic)
                 now = time.time()
                 for item in items:
                     if item.published <= now:
                         await asyncio.to_thread(self.automatic.observe, item, now=now)
-            except (aiohttp.ClientError, TimeoutError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
-                log.warning("Official update poll failed game=%s error=%s", name, type(exc).__name__)
+            except (aiohttp.ClientError, OSError, ValueError, KeyError, TypeError, OverflowError,
+                    RecursionError, sqlite3.Error) as exc:
+                failed += 1
+                source = "FC Game Info Hub" if name == fc_news.RSS else name
+                log.warning("Official update poll failed game=%s error=%s", source, type(exc).__name__)
+        log.info("Official update poll complete sources=%d failed=%d", len(sources), failed)
 
     @tasks.loop(minutes=1)
     async def publish_notices(self):

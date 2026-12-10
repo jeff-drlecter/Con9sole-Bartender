@@ -11,7 +11,7 @@ from discord.ext import commands
 
 from config import GUILD_ID
 from core.action_guard import claim_action
-from core.discord_interactions import require_public_send
+from core.discord_interactions import require_bot_embed_send, require_public_send
 from core.permissions import is_admin_or_helper
 from core.safe_send import send_or_followup
 from data.cheers_quotes import (
@@ -21,6 +21,12 @@ from data.cheers_quotes import (
 )
 from features.daily_bar import complete_daily_bar_task
 from features.drink_views import DrinkResultView
+from features.drink_result import (
+    PUBLIC_DELIVERY_ERRORS,
+    acknowledge_social_result,
+    report_social_delivery_failure,
+    send_social_result,
+)
 from features.member_picker import open_member_picker, resolve_member
 from features.member_activity import credit_success
 from features.member_hints import add_member_hint
@@ -115,6 +121,8 @@ class Cheers(commands.Cog):
                 return False
             if not await require_public_send(interaction):
                 return False
+            if not await require_bot_embed_send(interaction):
+                return False
             if to is not None and to.bot:
                 await send_or_followup(
                     interaction, content="請揀一位真人會員。", ephemeral=True
@@ -122,7 +130,7 @@ class Cheers(commands.Cog):
                 return False
             if not await self._check_cheers_cooldown(interaction):
                 return False
-            await interaction.response.defer(thinking=True, ephemeral=False)
+            await interaction.response.defer(thinking=True, ephemeral=True)
             if to is not None and to.id != interaction.user.id:
                 to = await resolve_member(interaction, to)
                 if to is None or to.bot:
@@ -130,6 +138,8 @@ class Cheers(commands.Cog):
                         content="搵唔到呢位真人會員，請重新選擇。"
                     )
                     return False
+            else:
+                to = None
             quote = pick_quote()
             embed = discord.Embed(
                 title="🎉 打氣時間",
@@ -139,29 +149,23 @@ class Cheers(commands.Cog):
             embed.set_footer(text=quote.author)
             await add_member_hint(self.bot, interaction, embed, context='cheers')
             try:
-                await interaction.edit_original_response(
-                    content=to.mention if to and to.id != interaction.user.id else None,
+                result_message = await send_social_result(
+                    interaction,
                     embed=embed,
                     view=DrinkResultView(),
-                    allowed_mentions=discord.AllowedMentions(
-                        users=[to] if to else False, roles=False, everyone=False
-                    ),
+                    recipient=to,
                 )
-            except discord.HTTPException:
+            except PUBLIC_DELIVERY_ERRORS as error:
                 log.exception("Cheer delivery failed: interaction=%s", interaction.id)
-                try:
-                    await interaction.edit_original_response(
-                        content="暫時送唔到打氣，請稍後再試。"
-                    )
-                except discord.HTTPException:
-                    pass
+                await report_social_delivery_failure(interaction, error, result="打氣")
                 return False
             touch_cheers_cooldown(interaction.user.id)
             xp_hint = await credit_success(self.bot, interaction, 'cheers')
+            await acknowledge_social_result(interaction)
             if xp_hint:
                 embed.add_field(name='🎖️ 會員進度', value=xp_hint, inline=False)
                 try:
-                    await interaction.edit_original_response(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+                    await result_message.edit(embed=embed, allowed_mentions=discord.AllowedMentions.none())
                 except discord.HTTPException:
                     log.warning('Saved cheers XP but could not update feedback: interaction=%s', interaction.id)
             feature = (

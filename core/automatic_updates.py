@@ -5,10 +5,11 @@ from datetime import datetime
 from html import unescape
 from html.parser import HTMLParser
 import json
+import logging
 import re
 from urllib.parse import urlsplit
 
-from core import apex_updates, reviewed_games
+from core import apex_updates, reviewed_games, fc_news
 from core.fc27_publication import VERSION, mentioned_versions, normalized, source_version
 from core.gta_translation import HONG_KONG, OFFICIAL_UPDATE_CHANNELS
 
@@ -56,6 +57,12 @@ def current_article(name, title, url):
             and ((parsed.netloc == "store.steampowered.com") == parsed.path.startswith("/news/app/"))):
         return f"https://store.steampowered.com/news/app/{app}/view/{steam[1]}"
     if name == "EA SPORTS FC":
+        if fc_news.article(url):
+            declared = fc_news.topic(title)
+            linked = {k for k in fc_news.aliases("", url) if k.startswith(("fc27:season:", "fc27:notes:"))}
+            if (declared and linked and declared not in linked) or fc_editions(title):
+                return ""
+            return url
         edition = source_version(url)
         versions = fc_editions(title)
         return url if edition and (not versions or versions == {edition}) else ""
@@ -82,7 +89,7 @@ def identities(name, title, article="", *, steam=False):
     if name == "Apex Legends":
         keys = apex_updates.relay_keys(combined, VERSION)
     elif name == "EA SPORTS FC":
-        keys = fc_editions(title) | mentioned_versions(article)
+        keys = fc_editions(title) | mentioned_versions(article) | fc_news.aliases(title, article)
     else:
         keys = reviewed_games.relay_keys(game, combined, combined.splitlines())
         if name == "GTA":
@@ -179,31 +186,58 @@ def excerpt(text):
     return "\n".join(picked) if statements or len(picked) > 1 else ""
 
 
+def ea_notices(raw):
+    for title, url, stamp, body in fc_news.entries(raw):
+        keys = dated_keys(identities(fc_news.GAME, title, url), stamp)
+        yield Notice(DESTINATIONS[fc_news.GAME], keys, title, excerpt(body), url, stamp)
+
+
 def steam_notices(name, raw):
     app = APPS[name]
     feed = json.loads(raw)["appnews"]
     if feed["appid"] != app or not isinstance(feed["newsitems"], list):
         raise ValueError("Wrong Steam publisher feed")
     result = []
+    invalid = 0
     for row in feed["newsitems"]:
-        if row["appid"] != app or row["feedname"] != "steam_community_announcements" or row["feed_type"] != 1:
+        try:
+            item = _steam_notice(name, app, row)
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            invalid += 1
             continue
-        title, body, gid = row["title"].strip(), row["contents"], str(row["gid"])
-        if not re.fullmatch(r"[1-9]\d{5,20}", gid) or not 1 <= len(title) <= 200:
-            continue
-        eligible = UPDATE.search(title) or "patchnotes" in row.get("tags", [])
-        if name == "GTA":
-            eligible = eligible or ("GTA Online" in body and re.search(r"this week|weekly|heist event", body, re.I))
-        if not eligible:
-            continue
-        url = f"https://steamstore-a.akamaihd.net/news/externalpost/steam_community_announcements/{gid}"
-        if row.get("url") != url:
-            continue
-        keys = set(dated_keys(identities(name, title, steam=True), int(row["date"])))
-        keys.add(f"steam:feed:{app}:{gid}")
-        result.append(Notice(DESTINATIONS[name], tuple(sorted(keys)),
-                             title, excerpt(body), url, int(row["date"])))
+        if item is not None:
+            result.append(item)
+    if invalid:
+        logging.getLogger(__name__).warning("Skipped malformed Steam records game=%s count=%d", name, invalid)
+        if invalid == len(feed["newsitems"]):
+            raise ValueError("No readable Steam records")
     return result
+
+
+def _steam_notice(name, app, row):
+    if (row["appid"] != app or row["feedname"] != "steam_community_announcements"
+            or row["feed_type"] != 1):
+        return None
+    stamp = row["date"]
+    if (type(row["feed_type"]) is not int or not isinstance(row["title"], str) or not isinstance(row["contents"], str)
+            or not isinstance(row.get("tags", []), list) or type(stamp) is not int or stamp <= 0):
+        raise ValueError("Invalid Steam record fields")
+    title, body, gid = row["title"].strip(), row["contents"], str(row["gid"])
+    if not re.fullmatch(r"[1-9]\d{5,20}", gid) or not 1 <= len(title) <= 200:
+        return None
+    eligible = UPDATE.search(title) or "patchnotes" in row.get("tags", [])
+    if name == fc_news.GAME and fc_news.eligible(title):
+        eligible = True
+    if name == "GTA":
+        eligible = eligible or ("GTA Online" in body and re.search(r"this week|weekly|heist event", body, re.I))
+    if not eligible:
+        return None
+    url = f"https://steamstore-a.akamaihd.net/news/externalpost/steam_community_announcements/{gid}"
+    if row.get("url") != url:
+        return None
+    keys = set(dated_keys(identities(name, title, steam=True), stamp))
+    keys.add(f"steam:feed:{app}:{gid}")
+    return Notice(DESTINATIONS[name], tuple(sorted(keys)), title, excerpt(body), url, stamp)
 
 
 class HmtIndex(HTMLParser):

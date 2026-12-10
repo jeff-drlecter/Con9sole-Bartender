@@ -112,6 +112,57 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
         i=self.i();await show_center(self.cog,i)
         self.assertIn('不代表',i.followup.send.call_args.kwargs['embed'].fields[0].value)
 
+    def panel_click(self):
+        i = self.i()
+        i.type = discord.InteractionType.component
+        i.message.flags = discord.MessageFlags(ephemeral=True)
+        i.response.is_done = lambda: i.response.edit_message.called or i.response.defer.called
+        return i
+
+    async def test_private_navigation_acknowledges_first_and_checks_source_twice(self):
+        i = self.panel_click()
+        events = []
+        i.response.edit_message.side_effect = lambda **kwargs: events.append('loading')
+        async def fetch(channel_id):
+            events.append('source')
+            return self.channel
+        self.guild.fetch_channel.side_effect = fetch
+        home = CenterView(self.cog, Source(10, self.guild.id, 100), i.user)
+        await home.children[0].callback(i)
+        self.assertEqual(events, ['loading', 'source', 'source'])
+        ack = i.response.edit_message.await_args.kwargs
+        self.assertIsNone(ack['view'])
+        self.assertIsNone(ack['embed'])
+        self.assertIn('正在', ack['content'])
+        self.assertEqual(ack['allowed_mentions'].to_dict(), {'parse': []})
+        i.response.defer.assert_not_awaited()
+        i.followup.send.assert_not_awaited()
+        result = i.edit_original_response.await_args.kwargs
+        self.assertEqual(result['view'].section, 'plans')
+        self.assertIsNone(result['content'])
+
+    async def test_navigation_drops_revoked_results_and_never_edits_a_public_card(self):
+        i = self.panel_click()
+        self.api.rows = [self.plan()]
+        home = CenterView(self.cog, Source(10, self.guild.id, 100), i.user)
+        self.guild.fetch_channel.side_effect = [self.channel, OSError('lost access')]
+        await home.open(i, 'plans')
+        result = i.edit_original_response.await_args.kwargs
+        self.assertIsNone(result['view'])
+        self.assertIsNone(result['embed'])
+        self.assertNotIn('Game 03', result['content'])
+        self.guild.fetch_channel.reset_mock(side_effect=True)
+        for owner, private in [(11, True), (10, False)]:
+            i = self.i()
+            i.user = self.members[owner]
+            i.type = discord.InteractionType.component
+            i.message.flags = discord.MessageFlags(ephemeral=private)
+            await home.open(i, 'games')
+            i.response.edit_message.assert_not_awaited()
+            i.edit_original_response.assert_not_awaited()
+            self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+        self.guild.fetch_channel.assert_not_awaited()
+
     async def test_home_counts_own_subscriptions_without_looking_up_cards(self):
         for index, label in enumerate(('Synthetic game A', 'Synthetic game B', 'Another member only')):
             topic = interest.topic(self.guild.id, label)
@@ -131,6 +182,122 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
             [call.args for call in self.guild.fetch_channel.await_args_list],
             [(interaction.channel_id,), (interaction.channel_id,)],
         )
+
+    async def test_game_visibility_lookup_is_page_local_and_rechecked_when_returning(self):
+        keys = []
+        for n in range(42):
+            topic = interest.topic(self.guild.id, f'Example {n:02d}')
+            interest.remember(topic)
+            interest.track_card(topic['id'], 100, 1200 + n)
+            interest.toggle(topic['id'], self.guild.id, 10)
+            keys.append(topic['id'])
+        i = self.panel_click()
+        with patch.object(interest, 'cards', wraps=interest.cards) as cards:
+            await show_center(self.cog, i)
+            home = i.followup.send.await_args.kwargs['embed']
+            self.assertIn('1/1', home.footer.text)
+            self.assertEqual(home.fields[1].value, '42')
+            cards.assert_not_called()
+            await show_center(self.cog, i, section='games', page=99)
+            view = i.followup.send.await_args.kwargs['view']
+            self.assertEqual([c.args[0] for c in cards.call_args_list], keys[40:])
+            self.assertEqual([r['id'] for r in view.rows], keys[40:])
+            self.assertIn('3/3', view.embed().footer.text)
+            self.assertIn('Example 40', view.embed().description)
+            cards.reset_mock()
+            await next(b for b in view.children if getattr(b, 'label', '') == '上一頁').callback(i)
+            view = i.edit_original_response.await_args.kwargs['view']
+            self.assertEqual([c.args[0] for c in cards.call_args_list], keys[20:40])
+            cards.reset_mock()
+            with patch('features.notification_center.fresh_access', side_effect=SourceUnavailable):
+                await next(b for b in view.children if getattr(b, 'label', '') == '下一頁').callback(i)
+            view = i.edit_original_response.await_args.kwargs['view']
+            self.assertEqual([c.args[0] for c in cards.call_args_list], keys[40:])
+            self.assertNotIn('Example', view.embed().description)
+            self.assertFalse(any('Example' in option.label for option in view.children[0].options))
+
+    async def test_same_game_reminders_show_local_date_and_state_before_selection(self):
+        self.api.rows = [dict(self.plan(), id='late', start=1798732800, status='open'),
+                         dict(self.plan(), id='early', start=1798729200, status='due', enabled=False)]
+        i = self.panel_click()
+        await show_center(self.cog, i, section='plans')
+        select = i.followup.send.await_args.kwargs['view'].children[0]
+        first, second = select.options
+        self.assertEqual(first.label, second.label)
+        self.assertIn('01/01 00:00', first.description)
+        self.assertIn('UTC+8', first.description)
+        self.assertIn('已開啟', first.description)
+        self.assertIn('31/12 23:00', second.description)
+        self.assertIn('未開啟', second.description)
+        self.assertLessEqual(len(first.description), 100)
+        with patch.object(type(select), 'values', new=property(lambda _: ['early'])):
+            await select.callback(i)
+        self.assertEqual(i.edit_original_response.await_args.kwargs['view'].selected['id'], 'early')
+        self.assertEqual(self.api.writes, [])
+
+    async def test_reminder_picker_keeps_unknown_time_and_status_safe(self):
+        self.api.rows = [dict(self.plan(), start=None, status='history'),
+                         dict(self.plan(), id='other', start=1e30, status='page')]
+        i = self.i()
+        await show_center(self.cog, i, section='plans')
+        panel = i.followup.send.await_args.kwargs['view']
+        history, other = panel.children[0].options
+        self.assertIn('歷史', history.description)
+        self.assertIn('狀態未能確認', other.description)
+        self.assertNotIn('<t:', panel.embed().description)
+        self.assertNotIn('1970', history.description)
+
+    async def test_last_finished_reminder_withdrawal_retains_success_on_empty_list(self):
+        self.api.rows = [dict(self.plan(), status='ended')]
+        i = self.panel_click()
+        await show_center(self.cog, i, section='detail', key='p')
+        detail = i.followup.send.await_args.kwargs['view']
+        async def disable(*args, **kwargs):
+            self.api.rows.clear()
+            return {'status': 'updated'}
+        with patch.object(self.api, 'set_for_member', side_effect=disable) as write:
+            await detail.set_plan(i, False)
+            write.assert_awaited_once()
+        result = i.edit_original_response.await_args.kwargs
+        self.assertEqual(result['content'], text(i.user, 'saved'))
+        self.assertEqual(result['view'].section, 'plans')
+        self.assertIn('我的約局', result['embed'].description)
+        self.assertIsNone(result['view'].selected)
+
+    async def test_plan_detail_toggle_and_back_keep_page_and_reload_current_rows(self):
+        self.api.rows = [dict(self.plan(), id=f'p{n}') for n in range(25)]
+        i = self.panel_click()
+        await show_center(self.cog, i, section='plans', page=1)
+        listing = i.followup.send.await_args.kwargs['view']
+        pick = listing.children[0]
+        with patch.object(type(pick), 'values', new=property(lambda _: ['p23'])):
+            await pick.callback(i)
+        detail = i.edit_original_response.await_args.kwargs['view']
+        self.assertEqual(detail.selected['id'], 'p23')
+        self.assertEqual(detail.page, 1)
+        await detail.set_plan(i, False)
+        changed = i.edit_original_response.await_args.kwargs['view']
+        self.assertFalse(changed.selected['enabled'])
+        self.api.rows.pop()
+        await next(b for b in changed.children if b.label == '返回').callback(i)
+        listing = i.edit_original_response.await_args.kwargs['view']
+        self.assertEqual([o.value for o in listing.children[0].options], ['p20','p21','p22','p23'])
+        self.assertEqual(len(self.api.writes), 1)
+
+    async def test_game_cancel_stays_on_page_until_last_item_removed(self):
+        for n in range(22):
+            topic = interest.topic(self.guild.id, f'Game {n}')
+            interest.remember(topic)
+            interest.toggle(topic['id'], self.guild.id, 10)
+        i = self.i()
+        await show_center(self.cog, i, section='games', page=1)
+        view = i.followup.send.await_args.kwargs['view']
+        for page, count in [(1, 1), (0, 20)]:
+            await view.cancel_game(i, view.children[0].options[0].value)
+            view = i.edit_original_response.await_args.kwargs['view']
+            self.assertEqual(view.page, page)
+            self.assertEqual(len(view.children[0].options), count)
+        self.assertEqual(len(interest.own_preferences(self.guild.id, 10)), 20)
 
     async def test_mutations_are_separate_and_stale_03_version_is_forwarded_unchanged(self):
         self.api.rows=[self.plan()];interest.toggle(self.topic['id'],self.guild.id,10,'always')

@@ -1,6 +1,12 @@
 """Copy-only changes for the known community onboarding prompts."""
 from copy import deepcopy
 
+DEVELOPMENT_ENTRY_COPY = (
+    '🧪 **找人試玩／參加試玩**\n'
+    '想找人試玩你的作品，或參加別人的試玩？到 <id:customize> 的額外選項選擇「遊戲開發與試玩」。'
+    '兩者共用同一身分組。'
+)
+
 LANGUAGE_TITLE = "你希望 Bot 使用哪種用語？（可隨時更改）"
 LEGACY_LANGUAGE_TITLE = "Bot 想用邊種語境？／希望 Bot 使用哪種用語？"
 TITLES = {

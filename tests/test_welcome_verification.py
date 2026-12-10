@@ -109,6 +109,10 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(view.is_persistent())
         self.assertNotIn(v.VERIFY_BUTTON, [item.custom_id for item in MemberEntryView().children])
         copy = welcome_message(N(mention='<@22>', guild=N(name='x')), '<#7>', '')
+        headline = copy.splitlines()[1]
+        for word in ('我是人類', '解鎖完整會員功能', '約局', '公會目錄'):
+            self.assertIn(word, headline)
+        self.assertLess(len(copy), 2000)
         for word in ('<#7>', '打招呼', '找隊友', '我是人類', '任何一張歡迎卡', '解鎖完整會員功能', '聯絡 Helper'):
             self.assertIn(word, copy)
         guild = await self.get_guild(GUILD)
@@ -124,6 +128,68 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         joined.pending = False
         await WelcomeLog(self.bot).on_member_join(joined)
         self.assertIn(v.VERIFY_BUTTON, [b.custom_id for b in send.await_args.kwargs['view'].children])
+
+    async def test_private_next_steps_on_new_and_repeat_verification_only(self):
+        for phrase in ('已完成', '已經有'):
+            i = self.click()
+            result = await self.verify(i)
+            self.assertIn(phrase, result)
+            self.assertIn('<id:customize>', result)
+            view = i.edit_original_response.await_args.kwargs['view']
+            self.assertEqual([b.label for b in view.children], ['找隊友', '主選單'])
+            self.assertFalse(view.is_persistent())
+        self.add.assert_awaited_once()
+        self.members[NEW]['pending'] = True
+        i = self.click()
+        self.assertEqual(await self.verify(i), v.RULES)
+        self.assertIsNone(i.edit_original_response.await_args.kwargs.get('view'))
+        self.members[NEW]['pending'] = False
+        staff = self.click(STAFF)
+        await self.cog.verification.respond(staff, target_id=NEW)
+        self.remove.assert_awaited_once()
+        self.assertIsNone(staff.edit_original_response.await_args.kwargs.get('view'))
+
+    async def test_private_routes_use_clicker_locale_and_check_origin(self):
+        from features.language_preferences import ROLE_NAMES
+        for choices, expected in [(('hk',), '搵隊友'), (('tw',), '找隊友'), (('tw', 'hk'), '找隊友')]:
+            i = self.click()
+            i.user.roles = [N(name=ROLE_NAMES[code], managed=False, permissions=discord.Permissions.none())
+                            for code in choices]
+            await self.verify(i)
+            view = i.edit_original_response.await_args.kwargs['view']
+            self.assertEqual(view.children[0].label, expected)
+        i.channel = N(permissions_for=lambda user: discord.Permissions(view_channel=True, read_message_history=True))
+        i.response.send_message = AsyncMock()
+        plans, menu = N(menu_entry=AsyncMock()), N(open_main_menu=AsyncMock())
+        i.client = N(get_cog={'SquadPlans': plans, 'Menu': menu}.get)
+        for attr, value in [('channel_id', WELCOME+1), ('guild_id', GUILD+1), ('user', N(id=OTHER, bot=False))]:
+            with patch.object(i, attr, value):
+                self.assertFalse(await view.interaction_check(i))
+                self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+        with patch.object(i.channel, 'permissions_for', return_value=discord.Permissions(view_channel=True)):
+            self.assertFalse(await view.interaction_check(i))
+        with patch.object(i.client, 'get_cog', return_value=None):
+            await view.children[0].callback(i)
+            self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+            self.assertIn('暫時無法使用', i.response.send_message.await_args.args[0])
+        plans.menu_entry.assert_not_awaited()
+        self.assertTrue(await view.interaction_check(i))
+        for b in view.children:
+            await b.callback(i)
+        plans.menu_entry.assert_awaited_once_with(i)
+        menu.open_main_menu.assert_awaited_once_with(i)
+        self.add.assert_awaited_once()
+
+    async def test_unavailable_is_neutral_by_default_and_localized_for_hk(self):
+        from features.language_preferences import ROLE_NAMES
+        self.guild_data['features'] = []
+        i = self.click()
+        self.assertIn('請找 Helper', await self.verify(i))
+        i = self.click()
+        i.user.roles = [N(name=ROLE_NAMES['hk'], managed=False, permissions=discord.Permissions.none())]
+        self.assertIn('請搵 Helper', await self.verify(i))
+        self.assertIsNone(i.edit_original_response.await_args.kwargs.get('view'))
+        self.add.assert_not_awaited()
 
     async def test_multiple_members_can_verify_themselves_on_someone_elses_older_card(self):
         for uid in (NEW, OTHER):

@@ -99,6 +99,8 @@ Then run `/ping`, `/menu`, and the feature affected by the incident.
 - `/data/game_announcements.json`: newly created games awaiting a manual Update Publisher post.
 - `*.corrupt.<timestamp>`: preserved malformed JSON awaiting manual inspection.
 
+The deployment backup uses `--prune-if-needed` after the idle check. When free space falls below twice the size of eligible live files plus 1 MiB, it checks the three newest completed release backups against their manifests and protects them. It verifies older completed backups oldest first and removes only as many as needed. Live stores and incomplete backups are excluded. A failed integrity check or insufficient reclaimable space stops the release before restart. The workflow logs each removed backup ID and the new backup's restore check. Running the backup script without the flag preserves all backups.
+
 Never delete or replace a `/data` file without first making a backup. SQLite is the correct store for event history and statistics at the current single-machine scale; a network database is unnecessary unless multiple writers or substantially higher traffic are introduced.
 
 ## Update Publisher

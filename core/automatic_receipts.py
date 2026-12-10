@@ -13,6 +13,7 @@ class AutomaticReceipts(Receipts):
         super().__init__(path)
         with connect_sqlite(path) as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS fc_news_start (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS auto_start (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS auto_follow_policy (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS auto_news (
@@ -25,6 +26,8 @@ class AutomaticReceipts(Receipts):
             """)
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR IGNORE INTO auto_start VALUES (1,?)", (now,))
+            db.execute("INSERT OR IGNORE INTO fc_news_start VALUES (1,?)", (now,))
+            self.fc_started = db.execute("SELECT started FROM fc_news_start WHERE singleton=1").fetchone()[0]
             fresh_policy = db.execute("INSERT OR IGNORE INTO auto_follow_policy VALUES (1,?)", (now,)).rowcount
             if fresh_policy:
                 # This upgrade changes eligibility. Old held/pending work is a

@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from core.card_navigation import MainMenuButton, MainMenuView
 from core.channel_names import plain_channel_name, is_squad_chat_name
 from features.wording import modal_copy as wording_modal, view_copy as wording_view
 from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
@@ -21,7 +22,7 @@ from features.plan_assembly_ui import (AssemblyView, add_assembly_buttons, add_p
                                       authorize_assembly, voice_link)
 from features.plan_community import edit_plan_community, sync_community_rooms
 from features.squad_community import active_community, add_community_details, add_community_field
-from features.squad_plans import ACTIVE, HK, PlanBook, confirmed, counts, deadline, parse_start
+from features.squad_plans import ACTIVE, HK, PLAY_STYLES, PlanBook, confirmed, counts, deadline, parse_start
 
 log = logging.getLogger(__name__)
 TARGET = discord.Object(id=config.GUILD_ID)
@@ -128,11 +129,14 @@ def card(plan, guild=None, *, community=None):
         state += '・報名名額已滿'
     safe = discord.utils.escape_markdown
     embed = discord.Embed(title=f"📅 {safe(plan['game'])} · {state}", colour=0x5865F2)
-    embed.description = f"🕙 <t:{plan['start']}:F> · <t:{plan['start']}:R>\n🎮 平台／模式：{safe(plan['mode']) if plan['mode'] else '未填寫'}"
+    embed.description = f"🕙 <t:{plan['start']}:F> · <t:{plan['start']}:R>"
+    if plan.get('play_style') in PLAY_STYLES:
+        embed.add_field(name='約局風格', value=PLAY_STYLES[plan['play_style']], inline=False)
     target = f"／{plan['capacity']}" if plan['capacity'] is not None else ''
     if plan['status'] in ACTIVE:
         remaining = max(0, plan['capacity'] - total) if plan['capacity'] is not None else None
         embed.description += f'\n🙋 尚欠 {remaining} 人' if remaining is not None else '\n🙋 招募人數不限'
+    embed.description += f"\n🎮 平台／模式：{safe(plan['mode']) if plan['mode'] else '未填寫'}"
     embed.add_field(name=f'👥 預計 {total}{target} 人',
                     value=f"發起人原有 {plan['party']} 人（包括自己）\n按卡確認 {len(accepted)} 人 · 稍後到 {len(set(accepted) & set(plan.get('late', [])))} 人"
                     + (f"\n待重新確認 {len(plan.get('unconfirmed', []))} 人" if plan.get('unconfirmed') else ''), inline=False)
@@ -170,17 +174,24 @@ class PlanForm(SafeModal):
         self.confirmed, self.delivery_options = confirmed, delivery_options
         self.assembly_host = assembly_host
         self.community_key = community_key
-        self.game = discord.ui.TextInput(label='遊戲', default=plan['game'] if plan else (seed or {}).get('game', game_hint(channel)), max_length=80)
-        self.start = discord.ui.TextInput(label='開始時間（24小時制）', placeholder='今晚22:00／明天22:00',
+        self.play_style = (plan or seed or {}).get('play_style')
+        self.game = discord.ui.TextInput(default=plan['game'] if plan else (seed or {}).get('game', game_hint(channel)), max_length=80)
+        self.start = discord.ui.TextInput(placeholder='今晚22:00／明天22:00',
             default=datetime.fromtimestamp(plan['start'], HK).strftime('%Y-%m-%d %H:%M') if plan else (seed or {}).get('start'), max_length=30)
-        self.mode = discord.ui.TextInput(label='平台／模式（選填）', placeholder='例如 PS5／Clubs、PC／征服、跨平台／REC',
+        self.mode = discord.ui.TextInput(placeholder='例如 PS5／Clubs、PC／征服、跨平台／REC',
             default=plan['mode'] if plan else (seed or {}).get('mode', ''), required=False, max_length=80)
-        self.party = discord.ui.TextInput(label='已有人數（包括自己）', default=str(plan['party']) if plan else str((seed or {}).get('party', 1)), max_length=2)
-        self.missing = discord.ui.TextInput(label='尚欠人數（選填，留空不限）', required=False, max_length=2,
+        self.party = discord.ui.TextInput(default=str(plan['party']) if plan else str((seed or {}).get('party', 1)), max_length=2)
+        self.missing = discord.ui.TextInput(required=False, max_length=2,
             default=str(plan['capacity'] - plan['party']) if plan and plan['capacity'] else str((seed or {}).get('missing', '')))
-        items = (self.game, self.mode, self.party, self.missing) if instant and not plan else (self.game, self.start, self.mode, self.party, self.missing)
-        for item in items:
-            self.add_item(item)
+        action = ('送出後會更新原卡。' if plan else
+                  '送出後會先顯示私人預覽，確認後才會發布。' if not confirmed else None)
+        self.add_item(discord.ui.Label(text='遊戲', component=self.game, description=action))
+        if not instant or plan:
+            self.add_item(discord.ui.Label(text='開始時間（24 小時制）', component=self.start,
+                                           description='香港／台灣時間（UTC+8），可預約未來 14 天。'))
+        self.add_item(discord.ui.Label(text='平台／模式（選填）', component=self.mode))
+        self.add_item(discord.ui.Label(text='已有人數（包括自己）', component=self.party))
+        self.add_item(discord.ui.Label(text='尚欠人數（選填，留空不限）', component=self.missing))
 
     async def on_submit(self, interaction):
         from features.plan_services import fresh_source, AccessError
@@ -212,7 +223,8 @@ class PlanForm(SafeModal):
             return
         if not self.plan_id and not self.confirmed:
             from features.plan_delivery_ui import Draft
-            view = Draft(self.cog, channel, interaction.user, dict(changes, instant=self.instant), self.delivery_options)
+            view = Draft(self.cog, channel, interaction.user,
+                         dict(changes, instant=self.instant, play_style=self.play_style), self.delivery_options)
             await interaction.edit_original_response(content=view.summary(), view=view, allowed_mentions=NONE)
             return
         async with self.cog.lock:
@@ -240,7 +252,8 @@ class PlanForm(SafeModal):
                     p = self.cog.book.create(guild=interaction.guild_id, channel=channel.id,
                         owner=interaction.user.id, owner_label=member_label(member), instant=self.instant,
                         analytics_test=test_channel(channel), delivery_options=self.delivery_options,
-                        assembly_host=self.assembly_host, community_key=self.community_key, **changes)
+                        assembly_host=self.assembly_host, community_key=self.community_key,
+                        play_style=self.play_style, **changes)
                     # Persist the posting attempt first. An ambiguous send is never replayed.
                     posted = dict(p, status='due' if self.instant else 'open')
                     view = PlanView(self.cog, posted)
@@ -304,6 +317,8 @@ class PlanView(SafeView):
             again = discord.ui.Button(label='再約一局', custom_id=f'plan:{self.key}:again', row=1)
             again.callback = lambda interaction: self.handle(interaction, 'again')
             self.add_item(again)
+        # Navigation belongs to the viewer, independent of this plan's lifecycle.
+        self.add_item(MainMenuButton(row=3))
 
     async def handle(self, interaction, action, *, generation=None):
         p = self.cog.book.get(self.key)
@@ -325,6 +340,13 @@ class PlanView(SafeView):
                 _, community_staff = await community_context(self.cog, interaction, p)
             except AccessError:
                 pass
+            # A withdrawal or a replacement card may have arrived during the staff lookup.
+            p = self.cog.book.get(self.key)
+            if (not p or p['guild'] != interaction.guild_id or p['channel'] != interaction.channel_id
+                    or p['message'] != interaction.message.id):
+                await reply('此約局卡已變更，請重新開啟。', ephemeral=True)
+                return
+            permitted = can_read(interaction)
         if not permitted:
             if community_staff:
                 await reply('可協助設定本局語音房的公會。',
@@ -338,16 +360,20 @@ class PlanView(SafeView):
             return
         if action == 'manage':
             active = p['status'] in ACTIVE
-            roster = '\n'.join(f"<@{uid}> · {'待重新確認' if uid in p.get('unconfirmed', []) else '稍後到' if uid in p.get('late', []) else '已確認'}" for uid in p['members']) or '暫無成員按卡加入。'
-            # Chunk into private messages without ever pinging the listed members.
-            controls = {'view': ManageView(self.cog, self.key, interaction.user.id == p['owner'], is_server_admin(interaction.user), community_staff=community_staff)} if active else {}
+            from features.plan_roster import RosterPages, roster_page
+            embeds, page, last = roster_page(interaction.guild, p)
+            controls = {'view': ManageView(self.cog, self.key, interaction.user.id == p['owner'], is_server_admin(interaction.user), community_staff=community_staff)} if active else {"view": MainMenuView()}
+            if not last:
+                controls['embeds'] = embeds
             await reply(f"原有 {p['party']} 人（包括發起人）；按卡加入 {len(p['members'])} 人。",
                 **controls, ephemeral=True, allowed_mentions=NONE)
             if active and interaction.user.id in p['members']:
                 await interaction.followup.send(private_copy(interaction.user, '本局開局時提醒我：由你主動開啟，可隨時取消。'),
                     view=ReminderView(self.cog, self.key, interaction.user), ephemeral=True)
-            for offset in range(0, len(roster), 1800):
-                await interaction.followup.send(roster[offset:offset + 1800], ephemeral=True, allowed_mentions=NONE)
+            if last:
+                pages = RosterPages(self.cog, p, interaction.user.id, page, last)
+                await interaction.followup.send(f'隊友名單 · 1/{last + 1}', embeds=embeds,
+                                                view=pages, ephemeral=True, allowed_mentions=NONE)
             return
         if action == 'again':
             await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(self.cog, interaction.channel, seed=p)))
@@ -512,6 +538,7 @@ class PlanEntry(SafeView):
     def __init__(self, cog):
         super().__init__(timeout=None)
         self.cog = cog
+        self.add_item(MainMenuButton())
 
     @discord.ui.button(label='📅 約一局', style=discord.ButtonStyle.primary, custom_id='plan:new:v1')
     async def create(self, interaction, button):
@@ -607,9 +634,19 @@ class PlanMenu(SafeView):
         from features.plan_browse_ui import browse
         await browse(self.cog,interaction)
 
-    @discord.ui.button(label='我的約局')
+    @discord.ui.button(label='我的約局', row=1)
     async def mine(self, interaction, button):
         await self.cog.my_plans(interaction)
+
+    @discord.ui.button(label='今晚有空', emoji='🌙', row=1)
+    async def tonight(self, interaction, button):
+        from features.plan_browse_ui import browse
+        await browse(self.cog, interaction, tonight=True)
+
+    @discord.ui.button(label='✨ 今晚玩什麼？', row=1)
+    async def ideas(self, interaction, button):
+        from features.plan_inspiration import inspire
+        await inspire(self.cog, interaction)
 
 
 class SquadPlans(commands.Cog):
@@ -653,11 +690,16 @@ class SquadPlans(commands.Cog):
             return
         from features.language_preferences import language
         view = PlanMenu(self, interaction.user.id)
-        content = '🎮 **約一局**\n現在找隊友、約定時間，或繼續已有的約局。'
+        description = '「今晚有空」可找有空位的約局。想找同遊戲的玩家，可另外選「登記今晚有空」。初次參加可選「新手友善」。'
         if language(interaction.user) == 'hk':
-            content = '🎮 **約一局**\n而家搵隊友、約定時間，或者繼續已有嘅約局。'
+            description = '「今晚有空」可以搵仲有位嘅局。想識玩同一隻遊戲嘅人，可以再揀「登記今晚有空」。第一次玩可以揀「新手友善」。'
             view.now.label, view.mine.label = '而家玩', '我嘅約局'
-        await interaction.response.send_message(content, view=view, ephemeral=True)
+            view.ideas.label = '✨ 今晚玩咩好？'
+        embed = discord.Embed(title='🎮 約一局', description=description, color=0x4087DE)
+        avatar = getattr(getattr(interaction.guild.me, 'display_avatar', None), 'url', None)
+        if avatar:
+            embed.set_thumbnail(url=avatar)
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True, allowed_mentions=NONE)
 
     async def choose_destination(self, interaction, *, instant=False):
         if not can_read(interaction):
@@ -688,7 +730,7 @@ class SquadPlans(commands.Cog):
             if p['message']:
                 self.bot.add_view(PlanView(self, p), message_id=p['message'])
             notice = p.get('assembly', {}).get('due', {}).get('message')
-            if notice and p['status'] in ACTIVE:
+            if notice:
                 self.bot.add_view(AssemblyView(self, p), message_id=notice)
         self.tick.start()
 

@@ -85,11 +85,13 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
             cog = N(book=book, lock=asyncio.Lock())
             i = interaction(channel(2, 'fc-吹水組隊', writable=False))
             i.message = N(id=9)
+            i.guild = N(id=config.GUILD_ID, get_member=lambda _: None)
             view = PlanView(cog, book.get(p['id']))
-            self.assertEqual([b.disabled for b in view.children], [True, True, False, True, False])
+            self.assertEqual([b.disabled for b in view.children], [True, True, False, True, False, False])
             with patch('cogs.squad_plans.is_verified_member', return_value=True):
                 await view.handle(i, 'manage')
-            self.assertNotIn('view', i.response.send_message.await_args.kwargs)
+            roster_view = i.response.send_message.await_args.kwargs['view']
+            self.assertEqual([b.custom_id for b in roster_view.children], ['entry:menu:v2'])
             self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
             self.assertEqual(book.get(p['id'])['status'], 'expired')
             i.response.send_message.reset_mock()
@@ -121,7 +123,7 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(view.is_persistent())
         self.assertEqual([b.label for b in view.children], ['', '', '開啟主選單', '聯絡 Helper'])
         self.assertIn(f'<#{config.RULES_CHANNEL_ID}>', ENTRY_COPY)
-        bot = N(add_view=MagicMock())
+        bot = N(add_view=MagicMock(), tree=MagicMock())
         await MemberEntry(bot).cog_load()
         registered = [call.args[0] for call in bot.add_view.call_args_list]
         self.assertTrue(all(v.is_persistent() for v in registered))
@@ -206,6 +208,19 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotRegex(neutral, '[喺嘅撳搵揀]')
         self.assertIn('<#1>', neutral)
         self.assertIn('聯絡 Helper', neutral)
+
+    async def test_development_and_trial_share_existing_customize_guidance(self):
+        member = N(mention='<@3>', guild=N(name='Con9sole'), roles=[])
+        for copy in (ENTRY_COPY, welcome_message(member, '<#1>', '<@99>')):
+            self.assertIn('找人試玩／參加試玩', copy)
+            self.assertIn('<id:customize> 的額外選項選擇「遊戲開發與試玩」', copy)
+            self.assertIn('兩者共用同一身分組', copy)
+            self.assertLess(len(copy), 2000)
+        # The guidance uses Discord's existing selector, not a new role-grant control.
+        view = MemberEntryView(welcome=True)
+        self.assertEqual([b.custom_id for b in view.children],
+                         ['entry:plan:v2', 'entry:entertainment:v2', 'entry:menu:v2',
+                          'entry:help:v2', 'entry:invite:v2', 'entry:verify:v1'])
 
 
 class CredentialTests(unittest.TestCase):
