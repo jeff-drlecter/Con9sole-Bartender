@@ -92,6 +92,42 @@ class SpectatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('@everyone', self.public_content())
         self.assertNotIn('<@123>', self.public_content())
 
+    async def test_spectator_replaces_art_on_same_card_and_clears_it_after_permission_loss(self):
+        from features.club_table import render_table
+
+        perms = self.channel.permissions_for.return_value
+        perms.attach_files = True
+        view = await self.start_blackjack()
+        self.assert_silent_read_only()
+        original = self.channel.send.call_args.kwargs["file"]
+        self.assertEqual(original.fp.getvalue(), render_table(("10♥",), ("5♠", "6♠"), True, 10, 11))
+        hit = self.inter(23)
+        await view.hit.callback(hit)
+        updated, = self.message.edit.call_args.kwargs["attachments"]
+        self.assertEqual(updated.fp.getvalue(), render_table(("10♥",), ("5♠", "6♠", "9♣"), True, 10, 20))
+        perms.attach_files = False
+        await hit.edit_original_response.call_args.kwargs["view"].stand.callback(self.inter(24))
+        result = self.message.edit.call_args.kwargs
+        self.assertEqual(result["attachments"], [])
+        self.assertIn("7♦", result["content"])
+        self.assertNotIn("餘額", result["content"])
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(self.message.edit.await_count, 2)
+
+    async def test_explicit_upload_rejection_falls_back_once_without_a_second_charge(self):
+        self.channel.permissions_for.return_value.attach_files = True
+        rejected = discord.Forbidden(NS(status=403, reason="Forbidden"), {"code": 50013, "message": "fixture"})
+        self.channel.send.side_effect = [rejected, self.message]
+        await self.start_blackjack()
+        first, retry = self.channel.send.await_args_list
+        self.assertIn("file", first.kwargs)
+        self.assertNotIn("file", retry.kwargs)
+        self.assertEqual(first.args, retry.args)
+        self.assert_silent_read_only()
+        self.assertEqual(self.wallet.balance(1, 7), 7)
+        await publish_blackjack(self.inter(23), self.blackjack, 20)
+        self.assertEqual(self.channel.send.await_count, 2)
+
     async def test_blackjack_public_origin_resume_elsewhere_updates_original_only(self):
         view = await self.start_blackjack()
         self.channel.send.assert_awaited_once()
@@ -164,6 +200,7 @@ class SpectatorTests(unittest.IsolatedAsyncioTestCase):
         self.channel.send.assert_not_awaited()
 
     async def test_unknown_create_and_restored_receipt_never_retry_or_recharge(self):
+        self.channel.permissions_for.return_value.attach_files = True
         self.channel.send.side_effect = TimeoutError('synthetic lost response')
         view = await self.start_blackjack()
         self.channel.send.assert_awaited_once()
