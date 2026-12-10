@@ -269,6 +269,13 @@ class LevelAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('<@10>',sent['content'])
         self.assertEqual(sent['allowed_mentions'].to_dict(),{'parse':[]})
         self.assertEqual(sent['content'], '恭喜 player Lv.16')
+        self.assertNotIn('file', sent)
+        self.assertNotIn('files', sent)
+        # Retrying the same earned level after restart keeps a single simple
+        # notice, rather than adding a second celebratory card.
+        self.cog.ledger = Ledger(self.cog.ledger.path)
+        await self.cog.apply_rewards(self.member,(threshold(15),threshold(16)))
+        self.assertEqual(channel.send.await_count, 1)
 
     async def test_saved_generic_template_at_level_three(self):
         import json

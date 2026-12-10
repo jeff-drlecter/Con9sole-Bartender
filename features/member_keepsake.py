@@ -35,6 +35,16 @@ def anniversary(joined_at, today: date):
     return f"{milestone} · 下次紀念日 {next_day:%d/%m/%Y}"
 
 
+def anniversary_milestone(joined_at, today: date):
+    """An actual current-membership anniversary, including leap-day joins."""
+    if not isinstance(joined_at, datetime) or joined_at.utcoffset() is None:
+        return None
+    joined = joined_at.astimezone(HONG_KONG).date()
+    years = today.year - joined.year
+    day = min(joined.day, monthrange(today.year, joined.month)[1])
+    return years if years > 0 and today == date(today.year, joined.month, day) else None
+
+
 async def show_anniversary(inter):
     menu = MainMenuView()
     if not member_here(inter):
@@ -47,6 +57,16 @@ async def show_anniversary(inter):
         start = joined.astimezone(HONG_KONG).date()
         message = (f"🎂 **我的入會紀念**\n你在 {start:%d/%m/%Y} 加入俱樂部，"
                    f"這次入會至今已有 {(today - start).days} 天。\n{message}")
+    years = anniversary_milestone(joined, today)
+    if years:
+        embed = discord.Embed(title=f"🎂 入會 {years} 周年紀念", description=message,
+                              colour=CARD_STYLES["classic"][1])
+        embed.set_footer(text="以這次加入俱樂部的日期計算 · 只供你查看")
+        artwork = banner_file(embed, "classic", inter)
+        await inter.response.send_message(embed=embed, files=[artwork] if artwork else [],
+                                          view=menu, ephemeral=True,
+                                          allowed_mentions=discord.AllowedMentions.none())
+        return
     await inter.response.send_message(message or "暫時無法取得這次入會的日期。",
                                       view=menu, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 

@@ -104,11 +104,23 @@ def render_week(data, visible_channels, code='neutral', *, public_channels=(), p
     stamp = lambda value: datetime.fromtimestamp(value, HK).strftime('%d/%m/%Y %H:%M')
     intro = '上一個完整星期的私人回顧。' if code != 'hk' else '上個完整星期嘅私人回顧。'
     lines = ['📸 **每週俱樂部回顧**', intro,
-             f"{stamp(data['start'])} 至 {stamp(data['end'])}（香港時間，不含結束時間）。",
-             '**上週公開場次**']
+             f"{stamp(data['start'])} 至 {stamp(data['end'])}（香港時間，不含結束時間）。"]
+    # Surface only counts that survived the same fresh authorization as the
+    # details below. Missing evidence must never become a prominent zero.
+    highlights = []
+    total = None
     if public_data is not None and public_data['status'] == 'ok':
         total = sum(count for source, voice, count in public_data['groups']
                     if {source, voice} <= set(public_channels))
+        if total:
+            highlights.append(f'已核實公開開局 **{total} 場**')
+    if days:
+        highlights.append(f'你的到場觀測 **{len(days)} 天**')
+    if highlights:
+        lines += ['**上週重點**', ' · '.join(highlights),
+                  '僅涵蓋下列可核實範圍；到場不等於完成遊戲。']
+    lines.append('**上週公開場次**')
+    if total is not None:
         if total:
             lines.append(f'已核實公開開局 **{total} 場**；不同會員的同一場只計一次。')
         else:

@@ -158,6 +158,9 @@ class WeeklyEntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('120 秒共同參與已達標', self.body())
         self.assertIn('已核實公開開局 **1 場**', self.body())
         self.assertIn('非全會總數', self.body())
+        highlights = self.body().split('**上週重點**\n')[1].split('\n')[0]
+        self.assertEqual(highlights, '已核實公開開局 **1 場** · 你的到場觀測 **1 天**')
+        self.assertLess(self.body().index(highlights), self.body().index('**上週公開場次**'))
 
     async def test_wrong_guild_and_unverified_owner_never_query(self):
         with patch.object(recap, 'own_week') as query:
@@ -196,6 +199,7 @@ class WeeklyEntryTests(unittest.IsolatedAsyncioTestCase):
         self.access.side_effect = revoke_source
         await recap.open_weekly_recap(self.inter)
         self.assertIn('沒有可顯示', self.body())
+        self.assertNotIn('**上週重點**', self.body())
         self.access.side_effect = self.allow
         with patch.object(recap, '_eligible', AsyncMock(side_effect=[self.member, SourceUnavailable()])):
             await recap.open_weekly_recap(self.inter)
@@ -298,6 +302,9 @@ class WeeklyEntryTests(unittest.IsolatedAsyncioTestCase):
                 await recap.open_weekly_recap(self.inter)
             self.assertIn('上週總數未知', self.body())
             self.assertIn('**1 天 · 1 個不同語音場次**', self.body())
+            highlights = self.body().split('**上週重點**\n')[1].split('\n')[0]
+            self.assertEqual(highlights, '你的到場觀測 **1 天**')
+            self.assertNotIn('**0', self.body())
         with patch.object(recap, 'public_week', side_effect=sqlite3.OperationalError('unavailable')):
             await recap.open_weekly_recap(self.inter)
         self.assertIn('上週總數未知', self.body())
