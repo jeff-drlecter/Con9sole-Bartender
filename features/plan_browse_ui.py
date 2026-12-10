@@ -7,6 +7,7 @@ from core.ui import SafeView, SafeModal
 from features.plan_services import query, fresh_source, AccessError
 from features.plan_community import add_draft_picker, draft_line
 from features.language_preferences import language
+from features.squad_plans import PLAY_STYLES
 
 
 def words(i,neutral,hk):return hk if language(i.user)=='hk' else neutral
@@ -91,6 +92,7 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,rep
     if filters:embed.description='篩選：'+' · '.join(filters)
     for r in rows[page*10:page*10+10]:
         detail=f"{clipped(r['mode'],160)} · {states.get(r['status'],'狀態待核對')}\n"
+        if r.get('play_style') in PLAY_STYLES:detail+=PLAY_STYLES[r['play_style']]+'\n'
         if r['start']:detail+=f"<t:{int(r['start'])}:f>"
         if 'total' in r:detail+=f" · 預計 {r['total']} 人"
         detail+='\n'
@@ -183,6 +185,7 @@ class BrowsePages(SafeView):
         slots = '招募人數不限' if row['remaining'] is None else f"尚有 {row['remaining']} 個名額"
         embed=discord.Embed(title=words(i,'🎲 不如玩這一局？','🎲 不如玩呢一局？'),
             description=f"{clipped(row['game'],120)}{mode}\n<t:{int(row['start'])}:f> · {slots}\n[前往原卡查看及報名]({row['url']})")
+        if row.get('play_style') in PLAY_STYLES:embed.description+='\n'+PLAY_STYLES[row['play_style']]
         if self.tonight:
             embed.description+='\n今晚有空 · 截至 '+datetime.fromtimestamp(end,HK).strftime('%d/%m 04:00')+' UTC+8（不含截止時間）'
         embed.set_footer(text=words(i,'未代你報名 · 名額以原卡最新狀態為準','未幫你報名 · 名額以原卡最新狀態為準'))

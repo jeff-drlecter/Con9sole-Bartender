@@ -30,6 +30,13 @@ def tonight_end(now: float) -> int:
 
 
 ACTIVE = {'open', 'due', 'gathering', 'live'}
+PLAY_STYLES = {'beginner': '🌱 新手友善', 'casual': '☕ 輕鬆玩', 'competitive': '🏆 認真競技'}
+
+
+def validate_play_style(value):
+    if value is not None and (not isinstance(value, str) or value not in PLAY_STYLES):
+        raise ValueError('約局風格無效，請重新選擇。')
+    return value
 
 
 def confirmed(plan):
@@ -130,6 +137,7 @@ class PlanBook:
             if 'delivery' in p:
                 from features.plan_delivery import validate_delivery
                 validate_delivery(p)
+            validate_play_style(p.get('play_style'))
         self.state = state
         if state.get('schema', 1) < 2:
             backup = self.path.with_suffix(self.path.suffix + '.before-unified-v2')
@@ -161,8 +169,10 @@ class PlanBook:
             return copy.deepcopy(list(self.state['plans'].values()))
 
     def create(self, *, guild, channel, owner, game, mode, start, party, capacity, instant=False,
-               analytics_test=False, delivery_options=None, owner_label=None, assembly_host=None, community_key=None):
+               analytics_test=False, delivery_options=None, owner_label=None, assembly_host=None, community_key=None,
+               play_style=None):
         with self.lock:
+            validate_play_style(play_style)
             if instant:
                 start = int(self.clock())
             self._validate(start, party, capacity, instant=instant)
@@ -184,6 +194,8 @@ class PlanBook:
                 plan['owner_label'] = owner_label
             if community_key is not None:
                 plan['community_key'] = stable_key(community_key)
+            if play_style is not None:
+                plan['play_style'] = play_style
             state = copy.deepcopy(self.state)
             state['plans'][key] = plan
             plan.update(created_at=self.clock(), analytics_test=bool(analytics_test), origin='instant' if instant else 'scheduled')
@@ -545,4 +557,5 @@ def public_status(plan):
     """02 read-only summary: no identities, roster, or consent data."""
     return dict(id=plan['id'], status=plan['status'], game=plan['game'], mode=plan['mode'],
                 start=plan['start'], registered=len(confirmed(plan)), party=plan['party'],
-                capacity=plan['capacity'], attendance=None, revision=plan.get('revision', 0))
+                capacity=plan['capacity'], attendance=None, revision=plan.get('revision', 0),
+                play_style=plan.get('play_style'))

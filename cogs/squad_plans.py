@@ -22,7 +22,7 @@ from features.plan_assembly_ui import (AssemblyView, add_assembly_buttons, add_p
                                       authorize_assembly, voice_link)
 from features.plan_community import edit_plan_community, sync_community_rooms
 from features.squad_community import active_community, add_community_details, add_community_field
-from features.squad_plans import ACTIVE, HK, PlanBook, confirmed, counts, deadline, parse_start
+from features.squad_plans import ACTIVE, HK, PLAY_STYLES, PlanBook, confirmed, counts, deadline, parse_start
 
 log = logging.getLogger(__name__)
 TARGET = discord.Object(id=config.GUILD_ID)
@@ -130,6 +130,8 @@ def card(plan, guild=None, *, community=None):
     safe = discord.utils.escape_markdown
     embed = discord.Embed(title=f"📅 {safe(plan['game'])} · {state}", colour=0x5865F2)
     embed.description = f"🕙 <t:{plan['start']}:F> · <t:{plan['start']}:R>\n🎮 平台／模式：{safe(plan['mode']) if plan['mode'] else '未填寫'}"
+    if plan.get('play_style') in PLAY_STYLES:
+        embed.add_field(name='約局風格', value=PLAY_STYLES[plan['play_style']], inline=False)
     target = f"／{plan['capacity']}" if plan['capacity'] is not None else ''
     if plan['status'] in ACTIVE:
         remaining = max(0, plan['capacity'] - total) if plan['capacity'] is not None else None
@@ -171,6 +173,7 @@ class PlanForm(SafeModal):
         self.confirmed, self.delivery_options = confirmed, delivery_options
         self.assembly_host = assembly_host
         self.community_key = community_key
+        self.play_style = (plan or seed or {}).get('play_style')
         self.game = discord.ui.TextInput(default=plan['game'] if plan else (seed or {}).get('game', game_hint(channel)), max_length=80)
         self.start = discord.ui.TextInput(placeholder='今晚22:00／明天22:00',
             default=datetime.fromtimestamp(plan['start'], HK).strftime('%Y-%m-%d %H:%M') if plan else (seed or {}).get('start'), max_length=30)
@@ -219,7 +222,8 @@ class PlanForm(SafeModal):
             return
         if not self.plan_id and not self.confirmed:
             from features.plan_delivery_ui import Draft
-            view = Draft(self.cog, channel, interaction.user, dict(changes, instant=self.instant), self.delivery_options)
+            view = Draft(self.cog, channel, interaction.user,
+                         dict(changes, instant=self.instant, play_style=self.play_style), self.delivery_options)
             await interaction.edit_original_response(content=view.summary(), view=view, allowed_mentions=NONE)
             return
         async with self.cog.lock:
@@ -247,7 +251,8 @@ class PlanForm(SafeModal):
                     p = self.cog.book.create(guild=interaction.guild_id, channel=channel.id,
                         owner=interaction.user.id, owner_label=member_label(member), instant=self.instant,
                         analytics_test=test_channel(channel), delivery_options=self.delivery_options,
-                        assembly_host=self.assembly_host, community_key=self.community_key, **changes)
+                        assembly_host=self.assembly_host, community_key=self.community_key,
+                        play_style=self.play_style, **changes)
                     # Persist the posting attempt first. An ambiguous send is never replayed.
                     posted = dict(p, status='due' if self.instant else 'open')
                     view = PlanView(self.cog, posted)
