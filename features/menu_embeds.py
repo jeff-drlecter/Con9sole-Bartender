@@ -65,6 +65,7 @@ def build_admin_tool_embed(user: discord.abc.User) -> discord.Embed:
         ("squad_test", "🧪 組隊卡測試 — 只在功能測試區執行"),
         ("stream_admin", "📺 直播名單 — 直播主、檢查頻率及通知設定"),
         ("permission_audit", "🔍 權限審核 — 查看權限差異及審核結果"),
+        ("admin_squad_assistant", "🧩 組隊助手 — 管理字眼及私人試句"),
         ("admin_coins", "🪙 調整俱樂部幣 — 預覽並確認單一會員的加幣或扣幣"),
         ("community_levels_admin", "🎖️ 等級管理 — 計分、角色及等級設定"),
         ("title_roles_admin", "🏅 稱號管理 — 綁定 Role 及全員同步"),

@@ -191,6 +191,10 @@ class Menu(commands.Cog):
     async def admin_update_publisher_from_button(self, interaction: discord.Interaction) -> None:
         await run_admin_update_publisher_from_button(interaction)
 
+    async def admin_squad_assistant_from_button(self, interaction: discord.Interaction) -> None:
+        from features.squad_phrase_rules_ui import open_assistant
+        await open_assistant(interaction)
+
     async def admin_ping_from_button(self, interaction: discord.Interaction) -> None:
         await run_admin_ping_from_button(interaction)
 
