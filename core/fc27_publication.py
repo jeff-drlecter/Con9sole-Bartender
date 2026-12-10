@@ -234,7 +234,7 @@ class Receipts:
 
     @staticmethod
     def article(url):
-        if url.startswith(HUB):
+        if url.startswith(HUB) or (url.startswith(BOARD) and source_version(url)):
             return "hub/" + url.rsplit("/", 1)[1]
         for game in reviewed_games.ROUTES:
             item = reviewed_games.source(game, url)

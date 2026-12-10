@@ -114,6 +114,10 @@ class Poll(unittest.IsolatedAsyncioTestCase):
         title = "EA SPORTS FC™ 27 | Title Update notes v1.3.1"
         raw = rss(title).replace(b"News/ba-p/1234", b"EA-SPORTS-FC-27-Title-Update-notes-v1-3-1/ba-p/13924407")
         item, = await fetch(http(raw), fc.RSS, self.store)
+        public_link = HUB + "ea-sports-fc%E2%84%A2-27--title-update-notes-v1-3-1/13924407"
+        _, ticket = self.store.translation(item.url, "Audio update.", NOW)
+        self.store.cache_result(ticket, "評述音效更新。")
+        self.assertEqual(self.store.translation(public_link, "Audio update.", NOW), ("評述音效更新。", None))
         self.store.observe(item, now=NOW)
         await self.send()
         self.channel.send.assert_awaited_once()
