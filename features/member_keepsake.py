@@ -1,7 +1,11 @@
 """Private member card styling and anniversaries based on the current guild membership."""
 import asyncio
+import logging
 from calendar import monthrange
 from datetime import date, datetime
+from functools import cache
+from io import BytesIO
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import discord
@@ -50,12 +54,37 @@ async def show_anniversary(inter):
                                       view=menu, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
-def apply_style(embed, style):
-    label, colour = CARD_STYLES.get(style, CARD_STYLES["classic"])
+BANNER_DIR = Path(__file__).resolve().parents[1] / "assets" / "member_cards"
+BANNER_DESCRIPTIONS = {
+    "classic": "夕陽下的海港吧台上放著遊戲手把和冰檸檬茶。",
+    "arcade": "紫色霓虹映照著街機搖桿和發光按鍵。",
+    "coast": "晴朗海岸的長椅上放著掌上遊戲機，遠處有一艘渡輪。",
+}
+
+
+@cache
+def _banner_bytes(style):
+    return (BANNER_DIR / f"{style}.jpg").read_bytes()
+
+
+def style_attachments(embed, style, inter):
+    """Decorate a fresh card and return its matching Discord uploads."""
+    if style not in CARD_STYLES:
+        style = "classic"
+    label, colour = CARD_STYLES[style]
     embed.colour = colour
     if style != "classic":
         embed.set_author(name=label)
-    return embed
+    if not getattr(getattr(inter, "app_permissions", None), "attach_files", False):
+        return []
+    try:
+        artwork = _banner_bytes(style)
+    except OSError:
+        logging.getLogger(__name__).exception("Member card banner unavailable: %s", style)
+        return []
+    filename = f"con9sole-{style}.jpg"
+    embed.set_image(url=f"attachment://{filename}")
+    return [discord.File(BytesIO(artwork), filename=filename, description=BANNER_DESCRIPTIONS[style])]
 
 
 def member_here(inter):
@@ -118,10 +147,10 @@ async def share_preview(cog, inter):
     total = profile["total"]
     embed = discord.Embed(title="🎮 Con9sole 玩家名片",
                           description=discord.utils.escape_markdown(inter.user.display_name))
-    apply_style(embed, style)
+    attachments = style_attachments(embed, style, inter)
     embed.add_field(name="俱樂部足跡", value=f"Lv.{level_for(total)} · {rank_name(total) or '剛加入俱樂部'}")
     if isinstance(inter.user.display_avatar, discord.Asset):
         embed.set_thumbnail(url=inter.user.display_avatar.url)
-    await inter.edit_original_response(content="可以截圖分享這張名片。", embed=embed,
+    await inter.edit_original_response(content="可以截圖分享這張名片。", embed=embed, attachments=attachments,
                                        allowed_mentions=discord.AllowedMentions.none(),
                                        view=MainMenuView())

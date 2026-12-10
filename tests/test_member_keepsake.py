@@ -8,12 +8,41 @@ from unittest.mock import AsyncMock, patch
 import discord
 
 import config
-from features.community_levels import Ledger
-from features.member_keepsake import anniversary, open_style, show_anniversary
+from features.community_levels import CARD_STYLES, Ledger
+from features.member_keepsake import anniversary, open_style, show_anniversary, style_attachments
 from quick_bar_fakes import interaction
 
 
 class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
+    def test_banners_ship_distinct_art_and_fall_back_to_readable_cards(self):
+        click = interaction()
+        click.app_permissions = discord.Permissions(attach_files=True)
+        images = set()
+        for style in CARD_STYLES:
+            embed = discord.Embed(title="玩家名片")
+            banner, = style_attachments(embed, style, click)
+            self.assertEqual(embed.image.url, f"attachment://{banner.filename}")
+            self.assertTrue(banner.description)
+            image = banner.fp.read()
+            self.assertTrue(image.startswith(b"\xff\xd8") and image.endswith(b"\xff\xd9"))
+            self.assertLess(len(image), 100_000)
+            images.add(image)
+        self.assertEqual(len(images), len(CARD_STYLES))
+        fallback, = style_attachments(discord.Embed(), "old-style", click)
+        self.assertEqual(fallback.filename, "con9sole-classic.jpg")
+        for can_attach in (True, False):
+            click.app_permissions.attach_files = can_attach
+            embed = discord.Embed(title="玩家名片")
+            with patch("features.member_keepsake._banner_bytes", side_effect=OSError) as read:
+                if can_attach:
+                    with self.assertLogs("features.member_keepsake", level="ERROR"):
+                        self.assertEqual(style_attachments(embed, "arcade", click), [])
+                else:
+                    self.assertEqual(style_attachments(embed, "arcade", click), [])
+                    read.assert_not_called()
+            self.assertNotIn("image", embed.to_dict())
+            self.assertEqual(embed.author.name, "霓虹街機")
+
     def test_current_membership_anniversary_uses_hk_date_and_february_end(self):
         joined = datetime(2024, 2, 28, 16, 30, tzinfo=timezone.utc)
         self.assertIn("已滿 1 周年", anniversary(joined, date(2025, 3, 1)))
@@ -58,6 +87,7 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(Ledger(path).card_style(1, member.id), "arcade")
         self.assertEqual(cog.ledger.card_style(1, other.id), "classic")
         preview = selection(member)
+        preview.app_permissions = discord.Permissions(attach_files=True)
         with patch.object(cog, "member_card", side_effect=AssertionError("loaded private member card")):
             self.assertTrue(await view.interaction_check(preview))
             await view.share.callback(preview)
@@ -65,6 +95,9 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
         payload = preview.edit_original_response.await_args.kwargs
         self.assertEqual([f.name for f in payload["embed"].fields], ["俱樂部足跡"])
         self.assertEqual(payload["embed"].author.name, "霓虹街機")
+        banner, = payload["attachments"]
+        self.assertEqual(banner.filename, "con9sole-arcade.jpg")
+        self.assertEqual(payload["embed"].image.url, f"attachment://{banner.filename}")
         self.assertEqual(payload["allowed_mentions"].to_dict()["parse"], [])
         preview.channel.send.assert_not_called()
         self.assertEqual(cog.ledger.profile(1, member.id)["total"], 0)
