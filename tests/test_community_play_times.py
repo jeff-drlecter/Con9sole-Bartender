@@ -1,5 +1,6 @@
 """Synthetic evidence and the actual private admin-button callback."""
 import tempfile
+import math
 import sqlite3
 import unittest
 from datetime import datetime
@@ -144,6 +145,50 @@ class PlayTimeTests(unittest.TestCase):
             db.execute('DROP TABLE outcome_visits')
         with self.assertRaises(sqlite3.OperationalError):
             self.result()
+
+    def test_real_infinities_in_both_sources_are_unknown_deduplicated_and_filtered(self):
+        self.observe(1,20,'good')
+        self.observe(1,20,'test',test=True)
+        self.observe(1,20,'excluded',source=20)
+        with connect_sqlite(self.path) as db:
+            for table in ('outcome_attendance','outcome_visits'):
+                for index, stamp in enumerate((math.inf,-math.inf)):
+                    session = f'{table}-{index}'
+                    if table == 'outcome_attendance':
+                        db.execute('INSERT INTO outcome_attendance VALUES(?,?,?,?)',(1,session,99,stamp))
+                    else:
+                        db.execute('INSERT INTO outcome_visits VALUES(?,?,?,?,?)',(1,session,99,'unknown',stamp))
+                # Identical non-finite event in both tables must count once.
+                if table == 'outcome_attendance':
+                    db.executemany('INSERT INTO outcome_attendance VALUES(?,?,?,?)',
+                        [(1,'shared',99,math.inf),(1,'test',99,-math.inf),
+                         (1,'excluded',99,math.inf),(2,'other-guild',99,math.inf)])
+                else:
+                    db.executemany('INSERT INTO outcome_visits VALUES(?,?,?,?,?)',
+                        [(1,'shared',99,'unknown',math.inf),(1,'test',99,'unknown',-math.inf),
+                         (1,'excluded',99,'unknown',math.inf),(2,'other-guild',99,'unknown',math.inf)])
+            before = list(db.iterdump())
+        r = self.result(excluded_channels={20})
+        self.assertEqual((r['samples'],r['date_unknown'],r['unknown_rows']), (1,5,0))
+        self.assertEqual(r['excluded_rows'],4)  # Two normal plus two deduplicated invalid.
+        self.assertIn('全庫日期未知 5 筆無法分派期間',render(r))
+        with connect_sqlite(self.path) as db:
+            self.assertEqual(list(db.iterdump()),before)
+
+    def test_normal_attendance_uses_time_range_index_without_schema_changes(self):
+        from features.community_play_times import _EVENT_ROWS_SQL
+        with connect_sqlite(self.path) as db:
+            before = list(db.execute("SELECT name,sql FROM sqlite_master ORDER BY name"))
+            rows = db.execute('EXPLAIN QUERY PLAN '+_EVENT_ROWS_SQL,
+                              (1,ts(1,0),ts(29,0),1,ts(1,0),ts(29,0),
+                               1,math.inf,-math.inf,1,math.inf,-math.inf)).fetchall()
+            plan = '\n'.join(row[3] for row in rows)
+        self.assertTrue(any('outcome_attendance' in row[3] and
+                            'first_seen>?' in row[3] and 'first_seen<?' in row[3] for row in rows),plan)
+        self.assertTrue(any('outcome_visits' in row[3] and 'guild=?' in row[3] for row in rows),plan)
+        self.result()
+        with connect_sqlite(self.path) as db:
+            self.assertEqual(list(db.execute("SELECT name,sql FROM sqlite_master ORDER BY name")),before)
 
     def test_no_names_ids_or_pairing_and_render_bounded(self):
         for day in range(1,29):

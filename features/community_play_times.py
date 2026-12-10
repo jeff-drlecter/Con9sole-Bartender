@@ -16,6 +16,25 @@ DAYS = 28
 WEEKDAYS = ('星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日')
 
 
+# Separate ordinary time ranges from malformed/undated history, so attendance's
+# (guild, first_seen, ...) index can bound the normal 28-day leg. Visits only has
+# (guild, user, first_seen, ...): its range leg still scans this guild's history.
+# Invalid dates cannot be assigned to a window, so those legs also require a
+# guild-history scan. This occasional admin query never creates a new index.
+_EVENT_ROWS_SQL = """SELECT a.session,a.user,a.first_seen,s.test,s.source_channel,s.voice_channel,s.origin
+    FROM (SELECT guild,session,user,first_seen FROM outcome_attendance
+          WHERE guild=? AND first_seen>=? AND first_seen<?
+          UNION SELECT guild,session,user,first_seen FROM outcome_visits
+          WHERE guild=? AND first_seen>=? AND first_seen<?
+          UNION SELECT guild,session,user,first_seen FROM outcome_attendance
+          WHERE guild=? AND (first_seen IS NULL OR typeof(first_seen) NOT IN ('integer','real')
+                           OR first_seen IN (?,?))
+          UNION SELECT guild,session,user,first_seen FROM outcome_visits
+          WHERE guild=? AND (first_seen IS NULL OR typeof(first_seen) NOT IN ('integer','real')
+                           OR first_seen IN (?,?))) a
+    LEFT JOIN outcome_sessions s ON s.guild=a.guild AND s.session=a.session"""
+
+
 def report(path, guild, now, *, excluded_channels=()):
     """Rank weekday/hour arrival bins for the last 28 complete Hong Kong days.
 
@@ -34,17 +53,9 @@ def report(path, guild, now, *, excluded_channels=()):
                          timeout=SQLITE_TIMEOUT_SECONDS, factory=ClosingConnection) as db:
         db.execute('PRAGMA query_only=ON')
         db.execute('BEGIN')
-        # UNION removes the first attendance row repeated in the daily visit table.
-        # Existing time indexes keep the query confined to this guild/window.
-        rows = db.execute('''SELECT a.session,a.user,a.first_seen,s.test,s.source_channel,s.voice_channel,s.origin
-            FROM (SELECT guild,session,user,first_seen FROM outcome_attendance
-                  WHERE guild=? AND (first_seen>=? AND first_seen<? OR first_seen IS NULL
-                       OR typeof(first_seen) NOT IN ('integer','real'))
-                  UNION SELECT guild,session,user,first_seen FROM outcome_visits
-                  WHERE guild=? AND (first_seen>=? AND first_seen<? OR first_seen IS NULL
-                       OR typeof(first_seen) NOT IN ('integer','real'))) a
-            LEFT JOIN outcome_sessions s ON s.guild=a.guild AND s.session=a.session''',
-            (guild,start,end,guild,start,end))
+        # UNION also deduplicates the same undated/non-finite event across tables.
+        rows = db.execute(_EVENT_ROWS_SQL,
+            (guild,start,end,guild,start,end,guild,math.inf,-math.inf,guild,math.inf,-math.inf))
         for session, user, stamp, test, source, voice, origin in rows:
             if test or source in excluded or voice in excluded:
                 excluded_rows += 1
@@ -105,7 +116,7 @@ def render(r, code='neutral'):
     lines.extend([
         '建議按支持日期、再按樣本排序；只供管理員安排時段參考，不保證有人到場或成功配對。',
         f"觀測庫始於 {stamp(r['since'])}；期間已記錄成功抽樣覆蓋 {r['coverage_seconds']:.0f}／{r['end']-r['start']:.0f} 秒。",
-        f"排除可辨識測試／指定頻道觀測 {r['excluded_rows']} 筆；來源未知 {r['unknown_rows']} 筆未納入；日期未知 {r['date_unknown']} 筆無法分派期間。",
+        f"排除可辨識測試／指定頻道觀測 {r['excluded_rows']} 筆；來源未知 {r['unknown_rows']} 筆未納入；全庫日期未知 {r['date_unknown']} 筆無法分派期間。",
         '只用已核實約局／自然語音的每日每局首次到場觀測；不是完整在線時數、同時人數或完成遊戲。',
         '未納入 SquadCards 的房間不涵蓋；抽樣漏接、重啟及停機未知，起點及抽樣覆蓋不代表完整紀錄。',
         '未出現的時段不能當作零人；沒有使用報名推論出席，沒有個人配對或自動通知。',
