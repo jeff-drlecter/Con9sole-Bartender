@@ -57,15 +57,17 @@ def current_article(name, title, url):
             and ((parsed.netloc == "store.steampowered.com") == parsed.path.startswith("/news/app/"))):
         return f"https://store.steampowered.com/news/app/{app}/view/{steam[1]}"
     if name == "EA SPORTS FC":
+        edition = source_version(url)
+        versions = fc_editions(title)
+        if edition:
+            return url if not versions or versions == {edition} else ""
         if fc_news.article(url):
             declared = fc_news.topic(title)
             linked = {k for k in fc_news.aliases("", url) if k.startswith(("fc27:season:", "fc27:notes:"))}
             if (declared and linked and declared not in linked) or fc_editions(title):
                 return ""
             return url
-        edition = source_version(url)
-        versions = fc_editions(title)
-        return url if edition and (not versions or versions == {edition}) else ""
+        return ""
     if name == "Apex Legends" and apex_updates.article_key(url):
         day = apex_updates.dated_hotfix(url)
         editions = apex_updates.relay_keys(title, VERSION)
@@ -160,12 +162,14 @@ def dated_keys(keys, stamp):
     return tuple(sorted(result))
 
 
-def excerpt(text):
+def excerpt(text, *, ea_patch=False):
     # Preserve the contiguous opening, including platform/condition headings.
     # Never skip an overlong clause to extract an apparently unconditional change below it.
     text = re.sub(r"\[(?:img|previewyoutube|previewogg)\b[^\]]*\].*?\[/(?:img|previewyoutube|previewogg)\]", "", text, flags=re.I | re.S)
     text = re.sub(r"\[/(?:p|h[1-6]|list)\]|\[\*\]|</(?:p|h[1-6]|li)>|<br\s*/?>", "\n", text, flags=re.I)
-    text = unescape(re.sub(r"<[^>]{1,250}>|\[(?:/?[a-z*][^\]]{0,220})\]", "", text, flags=re.I))
+    # EA RSS is HTML. Square brackets such as [Switch 2] qualify the fix.
+    markup = r"<[^>]{1,250}>" if ea_patch else r"<[^>]{1,250}>|\[(?:/?[a-z*][^\]]{0,220})\]"
+    text = unescape(re.sub(markup, "", text, flags=re.I))
     text = re.sub(r"https?://\S+|<[@#][!&]?\d+>|@\w+", "", text)
     pieces = re.split(r"(?<=[.!?。！？])(?:\s+|(?=[A-Z\u3400-\u9fff]))|\n+", text)
     picked = []
@@ -174,6 +178,13 @@ def excerpt(text):
         part = " ".join(part.split()).strip()
         if not part:
             continue
+        if ea_patch:
+            # EA may update the web article's rollout status before its RSS copy.
+            if not picked and re.fullmatch(r"EA SPORTS FC 27 version [0-9.]+ (?:will be live soon|is now live)"
+                                           r" and includes the updates below\.", part, re.I):
+                continue
+            if part.startswith(("Want to provide us direct feedback", "Thanks to those who")):
+                break
         if sum(map(len, picked)) + len(part) > 450 or part.endswith(("...", "…")):
             break
         if re.search(r"join.{0,12}discord|click here|subscribe", part, re.I):
@@ -181,7 +192,7 @@ def excerpt(text):
         picked.append(part)
         if part.endswith((".", "!", "?", "。", "！", "？")):
             statements += 1
-        if statements == 2 or len(picked) >= 5:
+        if statements == (4 if ea_patch else 2) or len(picked) >= (10 if ea_patch else 5):
             break
     return "\n".join(picked) if statements or len(picked) > 1 else ""
 
@@ -189,7 +200,7 @@ def excerpt(text):
 def ea_notices(raw):
     for title, url, stamp, body in fc_news.entries(raw):
         keys = dated_keys(identities(fc_news.GAME, title, url), stamp)
-        yield Notice(DESTINATIONS[fc_news.GAME], keys, title, excerpt(body), url, stamp)
+        yield Notice(DESTINATIONS[fc_news.GAME], keys, title, excerpt(body, ea_patch=bool(fc_news.patch_edition(title))), url, stamp)
 
 
 def steam_notices(name, raw):

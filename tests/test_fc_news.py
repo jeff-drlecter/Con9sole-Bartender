@@ -7,7 +7,7 @@ import unittest
 from core import fc_news as fc
 from core.automatic_receipts import AutomaticReceipts
 from core.automatic_updates import DESTINATIONS, excerpt, ea_notices, steam_notices, identities
-from core.fc27_publication import NEWS
+from core.fc27_publication import NEWS, HUB, Release
 from features.automatic_updates import fetch
 import test_automatic_updates as common
 
@@ -66,6 +66,23 @@ class Feed(unittest.TestCase):
         raw["appnews"]["newsitems"][0]["contents"] = body
         self.assertIn("PC only", steam_notices(fc.GAME, json.dumps(raw))[0].excerpt)
 
+    def test_numbered_patch_matches_board_title_slug_follow_and_review(self):
+        title = "EA SPORTS FC™ 27 | Title Update notes v1.3.1"
+        slug = "EA-SPORTS-FC-27-Title-Update-notes-v1-3-1/ba-p/13924407"
+        link = HUB + "ea-sports-fc%E2%84%A2-27--title-update-notes-v1-3-1/13924407"
+        raw = rss(title).replace(b"News/ba-p/1234", slug.encode())
+        item, = ea_notices(raw)
+        self.assertIn("1.3.1", item.keys)
+        self.assertIn("fc27:hub:13924407", item.keys)
+        self.assertIn("1.3.1", identities(fc.GAME, "", link))
+        self.assertIn("1.3.1", steam(title)[0].keys)
+        self.assertEqual(Release.from_input("1.3.1", link, "Audio updated.", "Audio updated.").key, "1.3.1")
+        self.assertIn("[Switch 2]", excerpt("<p>Patch available.</p><li>Audio updated.</li>"
+                                           "<li>Stability improved.</li><li>[Switch 2] Local fix.</li>", ea_patch=True))
+        for old, new in ((b"1.3.1", b"1.3.2"), (b"EA_Editor", b"member"), (b"/ba-p/", b"/td-p/"),
+                         (b"Title Update notes v", b"Title Update Preview v")):
+            self.assertEqual(list(ea_notices(raw.replace(old, new))), [])
+
     def test_editorial_identities(self):
         for title, slug, expected in [(SEASON, "fc-27-season-3-winter", "fc27:season:3"),
                                       (NOTES, "fc27-december-the-grounds-developer-notes", "fc27:notes:the-grounds:december")]:
@@ -91,6 +108,21 @@ class Poll(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await fetch(http(json.dumps(old).encode()), fc.GAME, self.store), [])
         reopened = AutomaticReceipts(self.path, NOW + 100)
         self.assertEqual(len(await fetch(http(rss()), fc.RSS, reopened)), 1)
+
+    async def test_numbered_patch_replay_keeps_one_silent_delivery(self):
+        self.channel.id = DESTINATIONS[fc.GAME]
+        title = "EA SPORTS FC™ 27 | Title Update notes v1.3.1"
+        raw = rss(title).replace(b"News/ba-p/1234", b"EA-SPORTS-FC-27-Title-Update-notes-v1-3-1/ba-p/13924407")
+        item, = await fetch(http(raw), fc.RSS, self.store)
+        self.store.observe(item, now=NOW)
+        await self.send()
+        self.channel.send.assert_awaited_once()
+        self.assertTrue(self.channel.send.call_args.kwargs["silent"])
+        self.assertIn(item.url, self.channel.send.call_args.args[0])
+        self.assertEqual(await fetch(http(raw), fc.RSS, self.store), [])
+        self.store.observe(steam(title)[0], now=NOW)
+        await self.cog.on_message(self.original(title))
+        self.assertIsNone(AutomaticReceipts(self.path, NOW+700).next(NOW+9000))
 
     async def test_poll_and_late_follow_send_once(self):
         self.channel.id = DESTINATIONS[fc.GAME]

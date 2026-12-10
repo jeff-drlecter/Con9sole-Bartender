@@ -16,6 +16,7 @@ from core.sqlite_storage import connect_sqlite
 BOT_ID = 1417409362405756979
 NEWS = "https://www.ea.com/games/ea-sports-fc/fc-27/news/"
 HUB = "https://forums.ea.com/blog/ea-sports-fc-game-info-hub-en/"
+BOARD = "https://forums.ea.com/t5/EA-SPORTS-FC-27-Game-Info-Hub/"
 NUMBER = r"(?:0|[1-9][0-9]{0,2})"
 VERSION = rf"{NUMBER}\.{NUMBER}(?:\.{NUMBER})?"
 SOURCE_MONTH_LIMIT = 6000
@@ -60,7 +61,8 @@ def source_version(url):
     pattern = VERSION.replace(r"\.", "-")
     for base, slug in (
         (NEWS, rf"(?:fc27-title-update-v|update-v)({pattern})(?:-pitch-notes)?"),
-        (HUB, rf"ea-sports-fc(?:™)?-27--title-update-v({pattern})(?:-pitch-notes)?/[1-9][0-9]*"),
+        (HUB, rf"ea-sports-fc(?:™)?-27--title-update(?:-notes)?-v({pattern})(?:-pitch-notes)?/[1-9][0-9]*"),
+        (BOARD, rf"EA-SPORTS-FC-27-Title-Update(?:-notes)?-v({pattern})/ba-p/[1-9][0-9]*"),
     ):
         if url.startswith(base):
             match = re.fullmatch(slug, url[len(base):].replace("%E2%84%A2", "™"))
@@ -76,7 +78,7 @@ def mentioned_versions(text):
         version = source_version(url.rstrip(".,"))
         if version:
             versions.add(version)
-    for match in re.finditer(rf"\bFC(?:™)?\s*27\s*[|｜:—-]?\s*(?:title update\s*|version\s*)?"
+    for match in re.finditer(rf"\bFC(?:™)?\s*27\s*[|｜:—-]?\s*(?:title update(?: notes)?\s*|version\s*)?"
                              rf"v?({VERSION})(?!\d|\.\d)", text, re.I):
         versions.add(normalized(match[1]))
     return versions
