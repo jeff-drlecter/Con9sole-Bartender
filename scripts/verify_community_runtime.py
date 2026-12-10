@@ -26,7 +26,7 @@ def read_db(path, queries):
         return [db.execute(sql, args).fetchall() for sql, args in queries]
 
 
-def verify(root, environ, now):
+def verify(root, environ, *, clock=time.time):
     result = dict(configuration={k: environ.get(k, 'unset') for k in ENV_KEYS})
     result['notification_preference_exp']='disabled by code; historical XP retained'
     # Only explicit stored policy; absence is not silently reported as the default.
@@ -51,16 +51,26 @@ def verify(root, environ, now):
     if rows is not None:
         names={r[0] for r in rows[0]}
         assert {'outcome_sessions','outcome_attendance','outcome_meta'} <= names
-        if 'outcome_coplay' in names:
-            start=read_db(outcomes,[("SELECT stamp FROM outcome_meta WHERE key='coplay_since'",())])
-            assert start[0] and start[0][0][0] <= now, 'Missing participation observation start'
+        # The observer can commit another heartbeat while an integrity check is running.
+        # Read the reference time after these snapshots so a fresh commit cannot look future-dated.
+        has_coplay = 'outcome_coplay' in names
+        has_runs = 'outcome_observer_runs' in names
+        queries = []
+        if has_coplay:
+            queries.append(("SELECT stamp FROM outcome_meta WHERE key='coplay_since'", ()))
+        if has_runs:
+            queries.append(('SELECT MAX(last_success) FROM outcome_observer_runs', ()))
+        snapshots = iter(read_db(outcomes, queries) if queries else ())
+        checked_at = clock()
+        if has_coplay:
+            start = next(snapshots)
+            assert start and start[0][0] <= checked_at, 'Missing participation observation start'
             result['coparticipation']='same pair / same room / 120 observed seconds; durable milestones only'
         else:
             result['coparticipation']='previous schema; unavailable'
-        if 'outcome_observer_runs' in names:
-            values=read_db(outcomes,[('SELECT MAX(last_success) FROM outcome_observer_runs',())])
-            stamp=values[0][0][0]
-            result['outcome_observer']='recent' if stamp and 0 <= now-stamp < 120 else 'not yet observed / unavailable'
+        if has_runs:
+            stamp = next(snapshots)[0][0]
+            result['outcome_observer']='recent' if stamp and 0 <= checked_at-stamp < 120 else 'not yet observed / unavailable'
         else:
             result['outcome_observer']='previous schema; no coverage heartbeat'
         result['outcome_store']='integrity verified; private statistics withheld'
@@ -70,7 +80,7 @@ def verify(root, environ, now):
 
 
 if __name__ == '__main__':
-    result=verify(Path(os.getenv('DRINK_DATA_DIR','/data')),os.environ,time.time())
+    result=verify(Path(os.getenv('DRINK_DATA_DIR','/data')),os.environ)
     assert result.get('outcome_observer') == 'recent', 'Outcome observer has no recent successful cycle'
     assert result.get('coparticipation','').startswith('same pair'), 'Participation schema unavailable'
     print(json.dumps(result,ensure_ascii=False))
