@@ -64,6 +64,18 @@ class ThanksTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(view.stop)
         return view
 
+    async def test_public_ticket_opens_private_actions_without_enrolling_or_thanking(self):
+        self.i.message.flags = discord.MessageFlags(ephemeral=False)
+        view = FootprintView(None, squad_interest.topic(self.guild.id, 'Game'))
+        self.addCleanup(view.stop)
+        for label, expected in [('💛 隊友讚賞', '隊友讚賞'), ('🤝 今晚再玩？', '尚未表態')]:
+            button = next(item for item in view.children if item.label == label)
+            await button.callback(self.i)
+            self.assertTrue(self.i.response.defer.await_args.kwargs['ephemeral'])
+            self.assertIn(expected, self.result()['content'])
+            self.addCleanup(self.result()['view'].stop)
+        self.assertEqual(store.thanks(self.source)[1], set())
+
     async def choose(self, view, uid=11):
         select = next(item for item in view.children if isinstance(item, discord.ui.Select))
         select._values = [str(uid)]
