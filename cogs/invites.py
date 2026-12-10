@@ -1,13 +1,14 @@
 from __future__ import annotations
 import asyncio
 import logging
+import re
 import sqlite3
 import time
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 import config
-from core.card_navigation import MainMenuButton
+from core.card_navigation import MainMenuButton, MainMenuView
 from core.permissions import is_server_admin, is_verified_member
 from features.language_preferences import language
 from features.referrals import Referrals, source_invites, INVITE_XP, match_batch, month_start
@@ -15,10 +16,58 @@ from features.referrals import Referrals, source_invites, INVITE_XP, match_batch
 log=logging.getLogger(__name__)
 
 
+class InviteCopy(discord.ui.Button):
+    """Private, short-lived shortcut. Never mint a replacement or contact a recipient."""
+
+    def __init__(self, cog, owner, code):
+        super().__init__(label='邀請短句', emoji='📋', style=discord.ButtonStyle.primary)
+        self.cog, self.owner, self.code = cog, owner, code
+
+    async def callback(self, inter):
+        from features.menu_actions import is_private_component
+        if (inter.guild_id != config.GUILD_ID or inter.user.id != self.owner
+                or inter.user.bot or not is_private_component(inter)):
+            await inter.response.send_message('請從自己的私人邀請面板開啟。', ephemeral=True)
+            return
+        await inter.response.defer(ephemeral=True, thinking=True)
+        hk = language(inter.user) == 'hk'
+        try:
+            valid = await self.available(inter.guild)
+        except (discord.HTTPException, OSError, sqlite3.Error):
+            valid = False
+        if not valid:
+            note = ('暫時核對唔到呢條連結，請再試一次。' if hk else
+                    '目前無法確認連結有效，請再試一次。')
+            await inter.followup.send(note, view=InviteView(self.cog), ephemeral=True)
+            return
+        note = ('複製下面成段畀朋友就得，助手唔會代你發送。' if hk else
+                '可複製下方整段文字分享給朋友，助手不會代你發送。')
+        draft = ('一起玩嗎？來 Con9sole 跟港台玩家組隊，新手也歡迎！\n'
+                 '加入後，先同意守則並按「我是人類」，再用 /menu 找隊友。\n'
+                 f'https://discord.gg/{self.code}')
+        await inter.followup.send(f'{note}\n```\n{draft}\n```', view=MainMenuView(), ephemeral=True,
+                                  allowed_mentions=discord.AllowedMentions.none())
+
+    async def available(self, guild):
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', self.code):
+            return False
+        live = next((x for x in await guild.invites() if x.code == self.code), None)
+        if (not live or not live.channel or live.channel.id != config.INVITE_CHANNEL_ID
+                or (live.max_uses and (live.uses is None or live.uses >= live.max_uses))
+                or (live.expires_at and live.expires_at <= discord.utils.utcnow())):
+            return False
+        saved = await asyncio.to_thread(self.cog.store.link, guild.id, self.owner)
+        channel = guild.get_channel(config.INVITE_CHANNEL_ID)
+        return bool(saved == self.code and channel and channel.permissions_for(guild.default_role).view_channel)
+
+
 class InviteView(discord.ui.View):
-    def __init__(self,cog):
-        super().__init__(timeout=None)
-        self.cog=cog
+    def __init__(self, cog, *, personal=None):
+        super().__init__(timeout=900 if personal else None)
+        self.cog = cog
+        if personal:
+            self.remove_item(self.invite)
+            self.add_item(InviteCopy(cog, *personal))
         self.add_item(MainMenuButton())
 
     @discord.ui.button(label='邀請朋友',emoji='🔗',style=discord.ButtonStyle.primary,custom_id='referrals:invite')
@@ -231,15 +280,22 @@ class Invites(commands.Cog):
                     self.snapshots.setdefault(inter.guild_id,{}).setdefault(code,0)
             except discord.HTTPException:
                 await inter.followup.send('暫時無法取得邀請連結，請管理員核對 Bot 查看邀請及建立邀請權限。',ephemeral=True);return
-        title = '你嘅專屬邀請連結' if language(inter.user) == 'hk' else '你的專屬邀請連結'
-        await inter.followup.send(f'🔗 **{title}**\nhttps://discord.gg/{code}\n新朋友完成驗證，你可獲 **{INVITE_XP} EXP**；同一人只計一次。\n手機長按連結即可複製。',view=InviteView(self),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+        hk = language(inter.user) == 'hk'
+        title = '你嘅專屬邀請連結' if hk else '你的專屬邀請連結'
+        view = InviteView(self, personal=(inter.user.id, code))
+        hint = ('長按複製連結，或者揀「邀請短句」連介紹一齊複製。' if hk else
+                '長按複製連結，或選「邀請短句」連同介紹一起複製。')
+        await inter.followup.send(
+            f'🔗 **{title}**\nhttps://discord.gg/{code}\n{hint}\n'
+            f'新朋友完成驗證後，每次成功確認的有效邀請可獲 **{INVITE_XP} EXP**，同一人只計一次。',
+            view=view, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     async def mine_entry(self,inter):
         await inter.response.defer(ephemeral=True)
         if not await self.initialize():return await inter.followup.send('邀請功能暫時未準備好。',ephemeral=True)
         rows=await asyncio.to_thread(self.store.board,inter.guild_id)
         rank=next(((n,count,xp) for n,(uid,count,xp) in enumerate(rows,1) if uid==inter.user.id),(None,0,0))
-        await inter.followup.send(f'**我的邀請成果**\n有效邀請：{rank[1]} 人｜累計獲得：{rank[2]} EXP\n排名：{rank[0] or "未上榜"}\n只計功能啟用後確認並已獎勵嘅新成員。',ephemeral=True)
+        await inter.followup.send(f'**我的邀請成果**\n有效邀請：{rank[1]} 人｜累計獲得：{rank[2]} EXP\n排名：{rank[0] or "未上榜"}\n僅計算功能啟用後已確認並發放獎勵的新成員。',ephemeral=True)
 
     async def leaderboard_entry(self,inter):await self.show_board(inter,False)
 
