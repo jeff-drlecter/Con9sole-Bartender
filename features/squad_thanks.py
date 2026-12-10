@@ -1,0 +1,131 @@
+"""Fixed appreciation within a private, verified ended-squad participant flow."""
+import asyncio
+import sqlite3
+import time
+
+import discord
+
+from core.permissions import is_verified_member
+from core.private_source import SourceUnavailable, fresh_access, visible_people
+from core.ui import SafeView
+from features import squad_participants
+from features.menu_stats import run_stats
+from features.notification_words import text
+from features.plan_browse_ui import words
+from features.squad_reunion import check, eligible as reunion_eligible
+
+THANKS = '謝謝你一起玩，讓這一局更開心！'
+
+
+def eligible(source, member, message):
+    return is_verified_member(member) and reunion_eligible(source, member, message)
+
+
+async def open_thanks(i, source):
+    if not await check(i, source):
+        return
+    await i.response.defer(ephemeral=True, thinking=True)
+    await Thanks(source).render(i)
+
+
+class Thanks(SafeView):
+    def __init__(self, source):
+        super().__init__(timeout=180)
+        self.source = source
+        self.expires = time.monotonic() + 180
+        self.lock = asyncio.Lock()
+        self.page = 0
+
+    async def interaction_check(self, i):
+        return await check(i, self.source)
+
+    async def resolve(self, i):
+        member, channel, message = await self.source.resolve(i)
+        if time.monotonic() >= self.expires or not eligible(self.source, member, message):
+            raise SourceUnavailable()
+        return member, channel
+
+    async def render(self, i, recipient=None, delta=0):
+        async with self.lock:
+            try:
+                member, channel = await self.resolve(i)
+                snapshot = await run_stats(squad_participants.get, self.source.message,
+                                           self.source.guild, self.source.channel)
+                if snapshot is None or str(self.source.owner) not in snapshot['names']:
+                    raise SourceUnavailable()
+                names = dict(await visible_people(
+                    i.guild, channel, snapshot['names'], eligible=lambda m:
+                    is_verified_member(m) and channel.permissions_for(m).read_message_history))
+                names.pop(self.source.owner, None)
+                if recipient is not None:
+                    if recipient not in names:
+                        raise SourceUnavailable()
+                    # Fresh REST role/member/channel checks on both parties immediately
+                    # before the atomic attendance check and insert.
+                    target, _ = await fresh_access(i.guild, recipient, self.source.channel)
+                    if not is_verified_member(target):
+                        raise SourceUnavailable()
+                await self.resolve(i)
+                created, sent, received = await run_stats(squad_participants.thanks, self.source, recipient)
+                receipt = ''
+                if recipient is not None:
+                    receipt = words(i,
+                        ('已記錄' if created else '已記錄過，沒有重複送出') + f'給 {names[recipient]} 的隊友讚賞。\n\n',
+                        ('已記錄' if created else '已記錄過，冇重複送出') + f'畀 {names[recipient]} 嘅隊友讚賞。\n\n')
+                count = len(received.intersection(names))
+                body = receipt + words(i,
+                    '💛 隊友讚賞\n選一位本局隊友，留下固定的感謝：',
+                    '💛 隊友讚賞\n揀一位今局隊友，留低一句多謝：')
+                body += '\n「' + THANKS + '」\n\n'
+                body += words(i, f'你在本局收到 {count} 份讚賞。', f'你今局收到 {count} 份讚賞。')
+                body += words(i, '\n只在私人頁面查看；不發通知、不加分，也不公開排名。',
+                              '\n只喺私人頁面睇；唔發通知、唔加分，亦唔公開排名。')
+                candidates = [(uid, name) for uid, name in names.items() if uid not in sent]
+                self.controls(i, candidates, delta)
+                if not candidates:
+                    body += words(i, '\n目前沒有可讚賞的隊友。', '\n暫時冇可讚賞嘅隊友。')
+                kwargs = dict(content=body, embed=None, view=self)
+            except (SourceUnavailable, OSError, ValueError, sqlite3.Error):
+                self.clear_items()
+                kwargs = dict(content=text(i.user, 'denied'), embed=None, view=None)
+            await i.edit_original_response(**kwargs, allowed_mentions=discord.AllowedMentions.none())
+
+    def controls(self, i, candidates, delta):
+        self.clear_items()
+        pages = max(1, (len(candidates) + 19) // 20)
+        self.page = max(0, min(self.page + delta, pages - 1))
+        if candidates:
+            options = [discord.SelectOption(label=name[:80], value=str(uid), description=f'本局隊友 · {uid}')
+                       for uid, name in candidates[self.page * 20:(self.page + 1) * 20]]
+            select = discord.ui.Select(placeholder=words(i, '選擇隊友並送出感謝', '揀隊友並送出多謝'),
+                                       options=options, row=0)
+            offered = {int(option.value) for option in options}
+
+            async def choose(interaction):
+                if not await check(interaction, self.source):
+                    return
+                await interaction.response.defer(ephemeral=True)
+                try:
+                    recipient = int(select.values[0])
+                    if recipient not in offered:
+                        raise ValueError()
+                except (ValueError, IndexError):
+                    await interaction.edit_original_response(content=text(interaction.user, 'denied'),
+                        embed=None, view=None, allowed_mentions=discord.AllowedMentions.none())
+                    return
+                await self.render(interaction, recipient)
+
+            select.callback = choose
+            self.add_item(select)
+        for key, change, disabled in [('previous', -1, self.page == 0),
+                                      ('next', 1, self.page == pages - 1), ('refresh', 0, False)]:
+            button = discord.ui.Button(label=text(i.user, key), disabled=disabled, row=1)
+
+            async def move(interaction, change=change):
+                if not await check(interaction, self.source):
+                    return
+                await interaction.response.defer(ephemeral=True)
+                await self.render(interaction, delta=change)
+
+            button.callback = move
+            self.add_item(button)
