@@ -181,6 +181,27 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(open_card.await_count, 1)
         self.assertEqual(self.book.all(), [])
 
+    async def test_custom_interest_phrase_through_listener_to_single_public_card(self):
+        from features.squad_interest_card import InterestView
+        self.rules.save(self.channel.id, '今晚開團嗎', 'interest')
+        self.cog.lock = asyncio.Lock()
+        self.guild.fetch_member = AsyncMock(return_value=N(id=self.cog.bot.user.id))
+        self.channel.permissions_for.return_value.embed_links = True
+        self.channel.send = AsyncMock(return_value=N(id=901))
+        message = self.message(content='今晚開團嗎？')
+        await SquadPlans.on_message(self.cog, message)
+        prompt = message.reply.await_args.kwargs['view']
+        with patch('features.squad_interest_card.fresh_source', self.fresh):
+            await prompt.gather.callback(self.interaction())
+            await prompt.gather.callback(self.interaction())
+        self.channel.send.assert_awaited_once()
+        sent = self.channel.send.await_args.kwargs
+        self.assertTrue(sent['silent'])
+        self.assertIsInstance(sent['view'], InterestView)
+        row = self.book.interest(sent['view'].key)
+        self.assertEqual((row['message'], row['prompt'], row['members']), (901, message.id, []))
+        self.assertEqual(self.book.all(), [])
+
     async def test_join_prioritizes_browse_and_recruit_prefills_only_missing(self):
         for text, first, missing in (('今晚有冇位','查看今晚約局',None),
                                    ('我想加入','查看今晚約局',None),
