@@ -61,9 +61,11 @@ class Thanks(SafeView):
                 if recipient is not None:
                     if recipient not in names:
                         raise SourceUnavailable()
-                    # Fresh REST role/member/channel checks on both parties immediately
-                    # before the atomic attendance check and insert.
-                    target, _ = await fresh_access(i.guild, recipient, self.source.channel)
+                targets = group.intersection(names) if group is not None else set()
+                if recipient is not None:
+                    targets.add(recipient)
+                for uid in targets:
+                    target, _ = await fresh_access(i.guild, uid, self.source.channel)
                     if not is_verified_member(target):
                         raise SourceUnavailable()
                 await self.resolve(i)
@@ -71,7 +73,7 @@ class Thanks(SafeView):
                 if group is None:
                     created, sent, received = await run_stats(squad_participants.thanks, self.source, recipient)
                 else:
-                    created, sent, received = await run_stats(squad_participants.thanks_many, self.source, group.intersection(names))
+                    created, sent, received = await run_stats(squad_participants.thanks_many, self.source, targets)
                     receipt = words(i, f'本次新增 {created} 份隊友讚賞。', f'今次新增咗 {created} 份隊友讚賞。') + '\n\n'
 
                 if recipient is not None:
@@ -124,10 +126,10 @@ class Thanks(SafeView):
             select.callback = choose
             self.add_item(select)
             group = frozenset(uid for uid, _ in candidates)
-            self.group_button( group, words(i, '讚賞全場', '讚全場'))
+            self.group_button(group, words(i, '讚賞全場', '讚全場'))
             returned = group.intersection(received)
             if returned:
-                self.group_button( returned, f'回讚（{len(returned)} 人）')
+                self.group_button(returned, f'回讚（{len(returned)} 人）')
         for key, change, disabled in [('previous', -1, self.page == 0),
                                       ('next', 1, self.page == pages - 1), ('refresh', 0, False)]:
             button = discord.ui.Button(label=text(i.user, key), disabled=disabled, row=1)
