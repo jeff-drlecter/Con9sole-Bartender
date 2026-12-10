@@ -221,7 +221,7 @@ class PlanForm(SafeModal):
             elif self.instant and not self.plan_id:
                 start = int(self.cog.book.clock())
             else:
-                start = parse_start(self.start.value, datetime.fromtimestamp(self.cog.book.clock(), HK))
+                start = parse_start(self.start.value)
             changes = dict(game=game, mode=self.mode.value.strip(), start=start, party=party, capacity=capacity)
         except ValueError as exc:
             await interaction.edit_original_response(content=str(exc), view=None)

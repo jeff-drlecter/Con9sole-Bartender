@@ -65,16 +65,18 @@ async def main():
         assert '2130' in form.start.placeholder
         for field, value in ((form.game, 'FC'), (form.start, '2130'), (form.party, '1')):
             field._value = value
-        await form.on_submit(i)
-        target.send.assert_not_awaited()
-        assert not cog.book.all()
-        draft = i.edit_original_response.call_args.kwargs['view']
-        assert '有人報名時提醒我' in draft.summary()
         from datetime import datetime
         from features.squad_plans import HK
-        expected = int(datetime(2030, 3, 18, 21, 30, tzinfo=HK).timestamp())
-        assert f'<t:{expected}:F>' in draft.summary()
-        await draft.publish.callback(i)
+        with patch('features.squad_plans.datetime', wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromtimestamp(cog.book.clock(), HK)
+            await form.on_submit(i)
+            target.send.assert_not_awaited()
+            assert not cog.book.all()
+            draft = i.edit_original_response.call_args.kwargs['view']
+            assert '有人報名時提醒我' in draft.summary()
+            expected = int(datetime(2030, 3, 18, 21, 30, tzinfo=HK).timestamp())
+            assert f'<t:{expected}:F>' in draft.summary()
+            await draft.publish.callback(i)
         target.send.assert_awaited_once()
         source.send.assert_not_awaited()
         posted = target.send.await_args.kwargs
