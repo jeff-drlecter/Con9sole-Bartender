@@ -25,6 +25,8 @@ class ReunionTests(unittest.IsolatedAsyncioTestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.enterContext(patch.object(store, 'STATS_DB', Path(temp.name) / 'stats.db'))
+        from features import tonight_matching
+        self.enterContext(patch.object(tonight_matching, 'STATS_DB', Path(temp.name) / 'stats.db'))
         self.guild = N(id=config.GUILD_ID)
         self.channel = N(id=100, send=AsyncMock(), permissions_for=lambda _: discord.Permissions.all())
         self.people = {uid: member(uid, guild=self.guild) for uid in (10, 11, 12)}

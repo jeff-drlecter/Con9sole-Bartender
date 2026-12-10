@@ -94,8 +94,8 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
         filters.append('今晚有空 · 截至 '+datetime.fromtimestamp(end,HK).strftime('%d/%m 04:00')+' UTC+8（不含截止時間）')
     if filters:embed.description='篩選：'+' · '.join(filters)
     if tonight and not game:
-        embed.description+='\n'+words(i, '按「篩選遊戲」選擇今晚想玩的遊戲，或選「新手友善」找願意帶新人的局。',
-                                       '按「揀遊戲篩選」揀今晚想玩嘅遊戲，或者揀「新手友善」搵願意帶新人嘅局。')
+        embed.description+='\n'+words(i, '按「篩選遊戲」選擇今晚想玩的遊戲，或選「新手友善」找適合新手加入的局。',
+                                       '按「揀遊戲篩選」揀今晚想玩嘅遊戲，或者揀「新手友善」搵適合新手加入嘅局。')
     for r in rows[page*10:page*10+10]:
         detail=f"{clipped(r['mode'],160)} · {states.get(r['status'],'狀態待核對')}\n"
         if r.get('play_style') in PLAY_STYLES:detail+=PLAY_STYLES[r['play_style']]+'\n'
@@ -157,6 +157,14 @@ class BrowsePages(SafeView):
         if not mine:
             b=discord.ui.Button(label='今晚有空',style=discord.ButtonStyle.primary if self.tonight else discord.ButtonStyle.secondary,row=1)
             b.callback=self.available_tonight;self.add_item(b)
+        if self.tonight:
+            b=discord.ui.Button(label='登記今晚有空', row=3)
+            b.callback=self.match_players;self.add_item(b)
+    async def match_players(self,i):
+        if not await self.interaction_check(i):return
+        from features.tonight_matching_ui import open_matching
+        await open_matching(self.cog,i)
+
     async def interaction_check(self,i):
         if i.user.id==self.owner and i.guild_id==self.guild:return True
         await i.response.send_message(words(i,'請開啟自己的約局選單。','請開啟自己嘅約局選單。'),ephemeral=True);return False

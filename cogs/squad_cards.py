@@ -1445,6 +1445,8 @@ class SquadCards(commands.Cog):
                 from features.squad_plans import tonight_end
                 self._next_reunion_cleanup = now + 300
                 await run_stats(squad_participants.prune_reunions)
+                from features import tonight_matching
+                await run_stats(tonight_matching.prune)
                 self._next_reunion_cleanup = tonight_end(now)
             task = getattr(self, '_community_retry_task', None)
             if self.state.get('community_name_updates') and (task is None or task.done()):
