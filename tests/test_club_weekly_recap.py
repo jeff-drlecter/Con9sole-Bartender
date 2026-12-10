@@ -65,7 +65,7 @@ class WeeklyEvidenceTests(unittest.TestCase):
         before = self.path.read_bytes()
         text = recap.render_week(self.data(), {100, 200})
         self.assertIn('**2 天 · 2 個不同語音場次**', text)
-        self.assertIn('11/30、12/01', text)
+        self.assertIn('30/11、01/12', text)
         self.assertEqual(before, self.path.read_bytes())
         for private in ('ongoing', 'other-owner', 'other-server', '<@', '<#', 'retention', '再參與率'):
             self.assertNotIn(private, text)

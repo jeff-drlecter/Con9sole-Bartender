@@ -34,6 +34,22 @@ def anniversary(joined_at, today: date):
     return f"{milestone} · 下次紀念日 {next_day:%d/%m/%Y}"
 
 
+async def show_anniversary(inter):
+    menu = MainMenuView()
+    if not member_here(inter):
+        await inter.response.send_message("請在俱樂部內查看入會紀念。", ephemeral=True)
+        return
+    joined = inter.user.joined_at
+    today = datetime.now(HONG_KONG).date()
+    message = anniversary(joined, today)
+    if message:
+        start = joined.astimezone(HONG_KONG).date()
+        message = (f"🎂 **我的入會紀念**\n你在 {start:%d/%m/%Y} 加入俱樂部，"
+                   f"這次入會至今已有 {(today - start).days} 天。\n{message}")
+    await inter.response.send_message(message or "暫時無法取得這次入會的日期。",
+                                      view=menu, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
 def apply_style(embed, style):
     label, colour = CARD_STYLES.get(style, CARD_STYLES["classic"])
     embed.colour = colour
@@ -57,8 +73,6 @@ class StylePicker(discord.ui.Select):
 
     async def callback(self, inter):
         view = self.view
-        if not await view.interaction_check(inter):
-            return
         await inter.response.defer()
         await asyncio.to_thread(view.cog.ledger.set_card_style, inter.guild_id, inter.user.id, self.values[0])
         card = await view.cog.member_card(inter)
@@ -71,6 +85,10 @@ class StyleMenu(SafeView):
         self.cog, self.owner = cog, owner
         self.add_item(StylePicker(current))
         self.add_item(MainMenuButton(row=1))
+
+    @discord.ui.button(label="預覽分享名片", emoji="📸", row=1)
+    async def share(self, inter, button):
+        await share_preview(self.cog, inter)
 
     async def interaction_check(self, inter):
         if member_here(inter) and inter.user.id == self.owner and is_private_component(inter):
@@ -85,7 +103,7 @@ async def open_style(cog, inter):
         return
     await inter.response.defer(ephemeral=True, thinking=True)
     current = await asyncio.to_thread(cog.ledger.card_style, inter.guild_id, inter.user.id)
-    await inter.edit_original_response(content="選擇風格後，會顯示更新後的會員卡。",
+    await inter.edit_original_response(content="選擇風格可儲存並查看會員卡。想截圖分享，可以開啟精簡名片。",
                                        view=StyleMenu(cog, inter.user.id, current))
 
 

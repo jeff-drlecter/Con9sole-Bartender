@@ -11,6 +11,7 @@ import time
 import discord
 
 import config
+from core.card_navigation import MainMenuView
 from core.permissions import is_verified_member
 from core.private_source import SourceUnavailable, fresh_access
 from features.community_outcomes import HK, test_channel, window
@@ -70,7 +71,7 @@ def render_week(data, visible_channels, code='neutral', *, public_channels=()):
              f"香港時間 {stamp(data['start'])} 至 {stamp(data['end'])}（不含結束時間）。"]
     if rows:
         lines += [f'你的語音足跡：**{len(days)} 天 · {len(sessions)} 個不同語音場次**。',
-                  '足跡日期：' + '、'.join(day.strftime('%m/%d') for day in days) + '。',
+                  '足跡日期：' + '、'.join(day.strftime('%d/%m') for day in days) + '。',
                   '謝謝你在俱樂部留下足跡。下次想再聚，可以從選單開啟「約一局」。']
     else:
         lines.append('這一週沒有可顯示的到場觀測；不代表你沒有參與。隨時可從選單開啟「約一局」。')
@@ -79,7 +80,7 @@ def render_week(data, visible_channels, code='neutral', *, public_channels=()):
     if public:
         public_days = sorted({datetime.fromtimestamp(row[1], HK).date() for row in public})
         lines += [f"可核實公開語音足跡：{len({row[0] for row in public})} 個不同場次，"
-                  + '、'.join(day.strftime('%m/%d') for day in public_days) + '。',
+                  + '、'.join(day.strftime('%d/%m') for day in public_days) + '。',
                   '只限你有到場、來源及語音房目前對所有人可查看與讀取的片段；不是全會總數。']
     else:
         lines.append('暫無可核實對所有人可見的公開片段；不代表俱樂部沒有活動。')
@@ -163,4 +164,4 @@ async def open_weekly_recap(inter):
         await inter.followup.send('回顧的觀測資料暫時無法核實；缺漏未當作零。',
                                   ephemeral=True, allowed_mentions=mentions)
         return
-    await inter.followup.send(text, ephemeral=True, allowed_mentions=mentions)
+    await inter.followup.send(text, ephemeral=True, allowed_mentions=mentions, view=MainMenuView())

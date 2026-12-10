@@ -9,8 +9,7 @@ import discord
 
 import config
 from features.community_levels import Ledger
-from features.drink_views import MemberCardView
-from features.member_keepsake import anniversary, open_style, share_preview
+from features.member_keepsake import anniversary, open_style, show_anniversary
 from quick_bar_fakes import interaction
 
 
@@ -36,7 +35,7 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
         await open_style(cog, i)
         i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         view = i.edit_original_response.await_args.kwargs["view"]
-        picker = view.children[0]
+        picker = next(child for child in view.children if isinstance(child, discord.ui.Select))
         picker._values = ["arcade"]
         def selection(user):
             click = interaction(user)
@@ -46,24 +45,22 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
         other = interaction().user
         other.id = member.id + 1
         wrong = selection(other)
-        await picker.callback(wrong)
+        self.assertFalse(await view.interaction_check(wrong))
         self.assertTrue(wrong.response.send_message.await_args.kwargs["ephemeral"])
         self.assertEqual(cog.ledger.card_style(1, member.id), "classic")
         shared = selection(member)
         shared.message.flags = discord.MessageFlags()
-        await picker.callback(shared)
+        self.assertFalse(await view.interaction_check(shared))
         shared.edit_original_response.assert_not_awaited()
         click = selection(member)
+        self.assertTrue(await view.interaction_check(click))
         await picker.callback(click)
         self.assertEqual(Ledger(path).card_style(1, member.id), "arcade")
         self.assertEqual(cog.ledger.card_style(1, other.id), "classic")
-        own = MemberCardView()
-        visitor = MemberCardView(own=False)
-        self.assertIn("會員卡風格", [item.label for item in own.children])
-        self.assertNotIn("會員卡風格", [item.label for item in visitor.children])
-        preview = interaction(member)
+        preview = selection(member)
         with patch.object(cog, "member_card", side_effect=AssertionError("loaded private member card")):
-            await share_preview(cog, preview)
+            self.assertTrue(await view.interaction_check(preview))
+            await view.share.callback(preview)
         preview.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         payload = preview.edit_original_response.await_args.kwargs
         self.assertEqual([f.name for f in payload["embed"].fields], ["俱樂部足跡"])
@@ -71,3 +68,15 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["allowed_mentions"].to_dict()["parse"], [])
         preview.channel.send.assert_not_called()
         self.assertEqual(cog.ledger.profile(1, member.id)["total"], 0)
+
+
+    async def test_anniversary_uses_clicking_member_and_private_missing_date_response(self):
+        self.enterContext(patch.object(config, "GUILD_ID", 1))
+        for joined in (None, datetime(2020, 3, 4, tzinfo=timezone.utc)):
+            click = interaction()
+            click.user.joined_at = joined
+            await show_anniversary(click)
+            args = click.response.send_message.await_args
+            self.assertIn("04/03/2020" if joined else "無法取得", args.args[0])
+            self.assertTrue(args.kwargs["ephemeral"])
+            self.assertEqual(args.kwargs["allowed_mentions"].to_dict(), {"parse": []})

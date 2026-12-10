@@ -5,6 +5,7 @@ import time
 
 import discord
 
+from core.card_navigation import MainMenuButton
 from core.permissions import is_verified_member
 from core.private_source import SourceUnavailable, fresh_access, visible_people
 from core.ui import SafeView
@@ -95,7 +96,7 @@ class Thanks(SafeView):
         pages = max(1, (len(candidates) + 19) // 20)
         self.page = max(0, min(self.page + delta, pages - 1))
         if candidates:
-            options = [discord.SelectOption(label=name[:80], value=str(uid), description=f'本局隊友 · {uid}')
+            options = [discord.SelectOption(label=name[:80], value=str(uid), description='留下本局隊友讚賞')
                        for uid, name in candidates[self.page * 20:(self.page + 1) * 20]]
             select = discord.ui.Select(placeholder=words(i, '選擇隊友並送出感謝', '揀隊友並送出多謝'),
                                        options=options, row=0)
@@ -129,3 +130,4 @@ class Thanks(SafeView):
 
             button.callback = move
             self.add_item(button)
+        self.add_item(MainMenuButton(row=2))
