@@ -4,11 +4,10 @@ from email.utils import parsedate_to_datetime
 import re
 from xml.etree import ElementTree
 
-from core.fc27_publication import NEWS, HUB
+from core.fc27_publication import BOARD, NEWS, HUB, VERSION, normalized, source_version
 
 GAME = "EA SPORTS FC"
 RSS = "https://forums.ea.com/t5/s/tghpe58374/rss/board?board.id=ea-sports-fc-game-info-hub-en"
-BOARD = "https://forums.ea.com/t5/EA-SPORTS-FC-27-Game-Info-Hub/"
 MONTHS = "|".join(month_name[1:])
 
 
@@ -30,6 +29,11 @@ def topic(title):
             mode = scope[1].lower().replace("ultimate team", "fut").replace(" ", "-")
             return f"fc27:notes:{mode}:{month[1].lower()}"
     return ""
+
+
+def patch_edition(title):
+    match = re.fullmatch(rf"(?:EA SPORTS )?FC[™®]?\s*27\s*\|\s*Title Update(?: notes)?\s+v({VERSION})", title, re.I)
+    return normalized(match[1]) if match else None
 
 
 def eligible(title):
@@ -85,7 +89,13 @@ def entries(raw):
         author = row.findtext("{http://purl.org/dc/elements/1.1/}creator", "")
         if not author.startswith("EA_"):
             continue
-        if not (url.startswith(BOARD) and article(url) and 0 < len(title) <= 200 and eligible(title)):
+        if not (url.startswith(BOARD) and article(url) and 0 < len(title) <= 200):
+            continue
+        edition = source_version(url)
+        if edition or patch_edition(title):
+            if not edition or patch_edition(title) != edition:
+                continue
+        elif not eligible(title):
             continue
         try:
             date = parsedate_to_datetime(row.findtext("pubDate", ""))
