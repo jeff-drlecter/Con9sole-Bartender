@@ -101,6 +101,35 @@ class Inspiration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(i.response.send_modal.await_args.args[0].game.default, 'Warframe')
         self.channel.send.assert_not_called()
 
+    async def test_coop_options_explain_play_and_open_matching_private_drafts(self):
+        i = self.i
+        deck = Ideas(self.cog, i, {})
+        options = {o.value: o for o in deck.choose.options}
+        self.assertLessEqual(len(options), 25)
+        for option in options.values():
+            self.assertTrue(option.description)
+            self.assertLessEqual(len(option.description), 100)
+        for app, title, hint in (
+            ('413150', 'Stardew Valley', '農場'),
+            ('2325290', 'Sky: Children of the Light', '探索'),
+            ('2868840', 'Slay the Spire 2', '爬塔'),
+        ):
+            with self.subTest(game=title), patch.object(discord.ui.Select, 'values', new=[app]):
+                self.assertIn(hint, options[app].description)
+                await deck.choose.callback(i)
+                result = i.response.edit_message.await_args.kwargs
+                card = result['embed']
+                self.assertEqual(card.title, title)
+                self.assertIn(options[app].description, card.description)
+                self.assertIn(f'/{app}/header.jpg', card.image.url)
+                self.assertIn('俱樂部選介', card.footer.text)
+                self.assertEqual([b.url for b in result['view'].children if getattr(b, 'url', None)],
+                                 [f'https://store.steampowered.com/app/{app}/'])
+                await result['view'].draft.callback(i)
+                self.assertEqual(i.response.send_modal.await_args.args[0].game.default, title)
+        self.assertEqual(i.response.send_modal.await_count, 3)
+        self.channel.send.assert_not_called()
+
     async def test_direct_choice_rejects_bad_values_and_revoked_access(self):
         i = self.i
         deck = Ideas(self.cog, i, {})
