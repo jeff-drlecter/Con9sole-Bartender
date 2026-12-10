@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 from core.sqlite_storage import connect_sqlite, initialize_once
 from core.storage_paths import STATS_DB
@@ -13,6 +14,49 @@ def initialize():
         conn.execute('''CREATE TABLE IF NOT EXISTS squad_participant_snapshots (
             message_id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL,
             channel_id INTEGER NOT NULL, names TEXT NOT NULL, legacy TEXT NOT NULL)''')
+        conn.execute("""CREATE TABLE IF NOT EXISTS squad_reunion (
+            message_id INTEGER NOT NULL REFERENCES squad_participant_snapshots(message_id) ON DELETE CASCADE,
+            user_id INTEGER NOT NULL, until INTEGER NOT NULL, enabled INTEGER NOT NULL,
+            revision INTEGER NOT NULL, PRIMARY KEY(message_id,user_id))""")
+        conn.execute("CREATE INDEX IF NOT EXISTS squad_reunion_expiry ON squad_reunion(until)")
+
+
+def prune_reunions():
+    initialize()
+    with connect_sqlite(STATS_DB) as conn:
+        return conn.execute('DELETE FROM squad_reunion WHERE until<=?', (time.time(),)).rowcount
+
+
+def reunion(source, until, *, change=None):
+    """Only mutual opt-ins on this exact footprint. Keep withdrawal revision until cutoff."""
+    from features.squad_plans import tonight_end
+    initialize()
+    with connect_sqlite(STATS_DB) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        now = time.time()
+        conn.execute('DELETE FROM squad_reunion WHERE until<=?', (now,))
+        row = conn.execute('SELECT names FROM squad_participant_snapshots WHERE message_id=? AND guild_id=? AND channel_id=?',
+                           (source.message, source.guild, source.channel)).fetchone()
+        people = json.loads(row[0]) if row else {}
+        if until != tonight_end(now) or str(source.owner) not in people:
+            raise ValueError('Expired or unavailable footprint')
+        key = (source.message, source.owner)
+        old = conn.execute('SELECT enabled,revision FROM squad_reunion WHERE message_id=? AND user_id=?', key).fetchone()
+        enabled, revision = old or (0, 0)
+        if change is not None:
+            expected, wanted = change
+            if expected == revision and enabled != wanted:
+                enabled, revision = int(wanted), revision + 1
+                conn.execute("""INSERT INTO squad_reunion VALUES(?,?,?,?,?)
+                    ON CONFLICT(message_id,user_id) DO UPDATE SET
+                    enabled=excluded.enabled, revision=excluded.revision, until=excluded.until""",
+                    (*key, until, enabled, revision))
+        others = set()
+        if enabled:
+            others = {uid for uid, in conn.execute(
+                'SELECT user_id FROM squad_reunion WHERE message_id=? AND user_id<>? AND enabled=1 AND until=?',
+                (*key, until)) if str(uid) in people}
+        return bool(enabled), revision, others
 
 
 def save(message_id, guild_id, channel_id, names):

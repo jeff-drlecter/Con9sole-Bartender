@@ -1,6 +1,7 @@
 """Private browse shortcuts through the existing menu and fresh query entry points."""
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, patch
@@ -8,9 +9,9 @@ from unittest.mock import AsyncMock, patch
 import config
 import discord
 from cogs.squad_plans import PlanMenu
-from features.plan_browse_ui import browse
+from features.plan_browse_ui import browse, tonight_end, tonight_pick
 from features.plan_services import AccessError
-from features.squad_plans import PlanBook
+from features.squad_plans import HK, PlanBook
 
 
 class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
@@ -47,6 +48,23 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
     @staticmethod
     def button(result, label):
         return next(b for b in result['view'].children if b.label == label)
+
+    async def test_tonight_direct_menu_is_private_and_does_not_register(self):
+        self.plan(game='Ready')
+        self.plan(game='Over', status='ended')
+        i = self.interaction()
+        menu = PlanMenu(self.cog, 2)
+        self.assertEqual([len(row['components']) for row in menu.to_components()], [3, 3])
+        with patch('cogs.squad_plans.can_read', return_value=True):
+            self.assertTrue(await menu.interaction_check(i))
+            self.assertFalse(await menu.interaction_check(self.interaction(owner=3)))
+        await menu.tonight.callback(i)
+        i.response.defer.assert_awaited_once_with(ephemeral=True)
+        result = i.edit_original_response.await_args.kwargs
+        self.assertTrue(result['view'].tonight)
+        self.assertEqual(len(result['embed'].fields), 1)
+        self.assertIn('Ready', result['embed'].fields[0].name)
+        self.assertTrue(all(not p['members'] for p in self.book.all()))
 
     async def test_existing_menu_then_one_click_space_checks_latest_cards(self):
         available = self.plan(game='有位')
@@ -176,7 +194,7 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([b.label for b in result['view'].children if b.row == 2],
                                  ['發起約局', label, '返回主選單'])
                 components = result['view'].to_components()
-                self.assertEqual(len(components), 3)
+                self.assertEqual(len(components), 4)
                 self.assertTrue(all(len(row['components']) <= 3 for row in components))
                 self.assertTrue(all(len(b.label) <= 80 for b in result['view'].children))
                 self.assertLessEqual(len(result['embed']), 6000)
@@ -295,7 +313,7 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         modal.game._value = 'Apex'
         with patch('features.plan_browse_ui.browse', new=AsyncMock()) as render:
             await modal.on_submit(self.interaction())
-            self.assertEqual(render.await_args.kwargs, dict(mine=False, game='Apex', space=True))
+            self.assertEqual(render.await_args.kwargs, dict(mine=False, game='Apex', space=True, tonight=False))
             for actor in (self.interaction(owner=99), self.interaction(guild=self.guild.id+1)):
                 for button in result['view'].children:
                     await button.callback(actor)
@@ -362,3 +380,182 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         self.assertIn('暫時冇', result['embed'].description)
         self.assertIn('揀遊戲篩選', [b.label for b in result['view'].children])
         self.assertTrue(all(sum(b.row == row for b in result['view'].children) <= 3 for row in range(3)))
+
+    @staticmethod
+    def hk(value):
+        return datetime.fromisoformat(value).replace(tzinfo=HK).timestamp()
+
+    def test_tonight_boundary_midnight_four_am_and_year_rollover(self):
+        for now, expected in (
+            ('2026-12-10T20:00:00', '2026-12-11T04:00:00'),
+            ('2026-12-11T00:00:00', '2026-12-11T04:00:00'),
+            ('2026-12-11T03:59:59', '2026-12-11T04:00:00'),
+            ('2026-12-11T04:00:00', '2026-12-12T04:00:00'),
+            ('2026-12-31T23:59:59', '2027-01-01T04:00:00'),
+        ):
+            with self.subTest(now=now):
+                self.assertEqual(tonight_end(self.hk(now)), self.hk(expected))
+                self.assertIs(type(tonight_end(self.hk(now))), int)
+
+    async def test_tonight_single_tap_from_existing_menu_is_private_and_read_only(self):
+        self.now = self.hk('2026-12-10T20:00:00')
+        self.plan(game='今晚', start=self.now+3600)
+        self.plan(game='凌晨最後', start=self.hk('2026-12-11T03:59:59'))
+        self.plan(game='截止時間', start=self.hk('2026-12-11T04:00:00'))
+        self.plan(game='明晚', start=self.now+86400)
+        for title, field, value in (
+            ('已開始', 'start', self.now),
+            ('已過時', 'start', self.now-60),
+            ('時間不明', 'start', 0),
+            ('主持', 'owner', 2),
+            ('已報名', 'members', [2]),
+            ('等待重新確認', 'members', [2]),
+            ('已滿', 'members', [3,4]),
+            ('進行中', 'status', 'live'),
+            ('已取消', 'status', 'cancelled'),
+            ('沒有原卡', 'message', None),
+        ):
+            key = self.plan(game=title, start=self.now+7200)
+            self.book.state['plans'][key][field] = value
+            if title == '等待重新確認':
+                self.book.state['plans'][key]['unconfirmed'] = [2]
+        # The real source resolver rejects missing/deleted/hidden cards.
+        async def authorize(cog, guild, actor, plan):
+            if not plan['message']:
+                raise AccessError('unknown_result')
+        self.source.side_effect = authorize
+        original = self.book.path.read_bytes(), self.book.all()
+        i = self.interaction()
+        await PlanMenu(self.cog, 2).discover.callback(i)
+        view = i.edit_original_response.await_args.kwargs
+        j = self.interaction()
+        await self.button(view, '今晚有空').callback(j)
+        result = j.edit_original_response.await_args.kwargs
+        self.assertEqual([f.name for f in result['embed'].fields], ['即將開始 · 今晚', '即將開始 · 凌晨最後'])
+        self.assertIn('11/12 04:00 UTC+8', result['embed'].description)
+        self.assertTrue(result['view'].tonight)
+        self.assertFalse(result['allowed_mentions'].everyone)
+        self.assertFalse(result['allowed_mentions'].users)
+        j.response.defer.assert_awaited_once_with(ephemeral=True)
+        self.assertEqual((self.book.path.read_bytes(), self.book.all()), original)
+        self.cog.choose_destination.assert_not_awaited()
+
+    async def test_tonight_composes_paging_game_space_toggle_and_clear(self):
+        self.now = self.hk('2026-12-10T20:00:00')
+        for n in range(12):
+            self.plan(game=f'FC {n}', start=self.now+3600+n)
+        self.plan(game='Apex', start=self.now+3600)
+        result = await self.show(tonight=True, space=True, game='FC')
+        i = self.interaction()
+        await self.button(result, '下一頁').callback(i)
+        second = i.edit_original_response.await_args.kwargs
+        self.assertEqual(len(second['embed'].fields), 2)
+        self.assertEqual((second['view'].tonight, second['view'].space, second['view'].game), (True, True, 'FC'))
+        i = self.interaction()
+        await self.button(second, '篩選遊戲').callback(i)
+        modal = i.response.send_modal.await_args.args[0]
+        modal.game._value = 'Apex'
+        i = self.interaction()
+        await modal.on_submit(i)
+        filtered = i.edit_original_response.await_args.kwargs
+        self.assertTrue(filtered['view'].tonight)
+        self.assertTrue(filtered['view'].space)
+        self.assertEqual(len(filtered['embed'].fields), 1)
+        for label, expected in (('尚有空位', (True, False)), ('今晚有空', (False, True))):
+            i = self.interaction()
+            await self.button(filtered, label).callback(i)
+            view = i.edit_original_response.await_args.kwargs['view']
+            self.assertEqual((view.tonight, view.space), expected)
+            self.assertEqual(view.game, 'Apex')
+        i = self.interaction()
+        await self.button(filtered, '清除篩選').callback(i)
+        view = i.edit_original_response.await_args.kwargs['view']
+        self.assertEqual((view.tonight, view.space, view.game, view.page), (False, False, '', 0))
+        self.assertTrue(self.button(i.edit_original_response.await_args.kwargs, '清除篩選').disabled)
+
+    async def test_tonight_refresh_and_random_recheck_time_capacity_and_membership(self):
+        self.now = self.hk('2026-12-10T23:00:00')
+        self.plan(game='已開始', start=self.now+1800)
+        full = self.plan(game='新滿員', start=self.now+7200)
+        joined = self.plan(game='新報名', start=self.now+7200)
+        valid = self.plan(game='仍可加入', start=self.now+7200)
+        self.plan(game='下個晚上', start=self.now+86400)
+        result = await self.show(tonight=True)
+        self.now = self.hk('2026-12-11T00:00:00')
+        self.book.act(full, 3, 'join')
+        self.book.act(full, 4, 'join')
+        self.book.act(joined, 2, 'join')
+        before = self.book.all()
+        i = self.interaction()
+        with patch('random.choice', side_effect=lambda choices: choices[0]) as choose:
+            await self.button(result, '🎲 隨機挑一局').callback(i)
+        self.assertEqual([r['id'] for r in choose.call_args.args[0]], [valid])
+        self.assertEqual(self.book.all(), before)
+        self.assertIn('未代你報名', i.edit_original_response.await_args.kwargs['embed'].footer.text)
+        self.assertIn('11/12 04:00 UTC+8', i.edit_original_response.await_args.kwargs['embed'].description)
+        i = self.interaction()
+        await self.button(result, '刷新').callback(i)
+        fresh = i.edit_original_response.await_args.kwargs
+        self.assertEqual([f.name for f in fresh['embed'].fields], ['即將開始 · 仍可加入'])
+        self.assertIn('11/12 04:00 UTC+8', fresh['embed'].description)
+        self.now = self.hk('2026-12-11T04:00:00')
+        i = self.interaction()
+        await self.button(fresh, '刷新').callback(i)
+        fresh = i.edit_original_response.await_args.kwargs
+        self.assertIn('12/12 04:00 UTC+8', fresh['embed'].description)
+        self.assertEqual([f.name for f in fresh['embed'].fields], ['即將開始 · 下個晚上'])
+
+    async def test_tonight_empty_revocation_failure_and_foreign_callbacks(self):
+        self.now = self.hk('2026-12-10T20:00:00')
+        self.plan(start=self.now+3600)
+        self.plan(start=self.now+7200)
+        result = await self.show(tonight=True)
+        for actor in (self.interaction(owner=99), self.interaction(guild=self.guild.id+1)):
+            await self.button(result, '今晚有空').callback(actor)
+            actor.response.defer.assert_not_awaited()
+            actor.response.send_message.assert_awaited_once()
+        for reason, text in (('denied', '目前沒有符合'), ('temporary_failure', '這不代表沒有約局')):
+            self.source.side_effect = AccessError(reason)
+            i = self.interaction()
+            await self.button(result, '刷新').callback(i)
+            fresh = i.edit_original_response.await_args.kwargs
+            self.assertFalse(fresh['embed'].fields)
+            self.assertIn(text, fresh['embed'].description)
+            self.assertFalse(self.button(fresh, '清除篩選').disabled)
+            labels = [b.label for b in fresh['view'].children]
+            self.assertEqual('發起約局' in labels, reason == 'denied')
+            i = self.interaction()
+            with patch('random.choice') as choose:
+                await self.button(result, '🎲 隨機挑一局').callback(i)
+                choose.assert_not_called()
+            self.assertNotIn('https://', i.edit_original_response.await_args.kwargs['content'])
+
+    async def test_tonight_never_applies_to_mine_and_language_stays_private(self):
+        self.now = self.hk('2026-12-10T20:00:00')
+        key = self.plan(start=self.now+86400)
+        self.book.state['plans'][key]['owner'] = 2
+        result = await self.show(mine=True, tonight=True)
+        self.assertFalse(result['view'].tonight)
+        self.assertEqual(len(result['embed'].fields), 1)
+        self.assertNotIn('今晚有空', [b.label for b in result['view'].children])
+        self.user.roles = [N(name='語境偏好｜香港', managed=False, permissions=N(value=0))]
+        result = await self.show(tonight=True)
+        self.assertIn('暫時冇', result['embed'].description)
+        self.assertIn('11/12 04:00 UTC+8', result['embed'].description)
+
+    async def test_tonight_reopened_book_keeps_plans_without_saving_availability(self):
+        self.now = self.hk('2026-12-10T20:00:00')
+        self.plan(game='仍可加入', start=self.now+3600)
+        before = self.book.path.read_bytes()
+        await self.show(tonight=True)
+        self.cog.book = PlanBook(self.book.path, clock=lambda: self.now)
+        result = await self.show(tonight=True)
+        self.assertEqual([f.name for f in result['embed'].fields], ['即將開始 · 仍可加入'])
+        self.assertEqual(self.book.path.read_bytes(), before)
+        normal = await self.show()
+        self.assertFalse(normal['view'].tonight)
+
+    def test_tonight_invalid_times_fail_closed_before_card_lookup(self):
+        for invalid in (None, '', '123', True, float('nan'), float('inf'), -1, 0):
+            with self.subTest(start=invalid):
+                self.assertFalse(tonight_pick(self.cog, dict(start=invalid), 2, self.now, tonight_end(self.now)))

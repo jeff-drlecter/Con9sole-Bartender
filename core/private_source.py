@@ -85,7 +85,7 @@ async def fresh_access(guild, owner, channel_id):
         raise SourceUnavailable() from exc
 
 
-async def visible_people(guild, channel, ids):
+async def visible_people(guild, channel, ids, *, eligible=None):
     """Retain existing roster rule: current human members with source View."""
     semaphore = asyncio.Semaphore(5)
     async def one(uid):
@@ -106,5 +106,7 @@ async def visible_people(guild, channel, ids):
                     return None
                 except (discord.HTTPException, OSError) as exc:
                     raise SourceUnavailable() from exc
+            if eligible is not None and not eligible(member):
+                return None
             return int(uid), discord.utils.escape_mentions(discord.utils.escape_markdown(member.display_name))
     return [row for row in await asyncio.gather(*(one(uid) for uid in ids)) if row]

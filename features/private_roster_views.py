@@ -50,6 +50,7 @@ class RosterPages(SafeView):
                 legacy = squad_participants.compact_legacy(message.embeds[0].copy()) if message.embeds else []
                 snapshot = dict(names={}, legacy=legacy)
             roster = await visible_people(i.guild, channel, snapshot['names'])
+            self.attended = str(self.source.owner) in snapshot['names']
             lines = [f'<@{uid}> · {name}' for uid, name in roster]
             lines.extend(discord.utils.escape_mentions(discord.utils.escape_markdown(raw)) for raw in snapshot['legacy'])
         # Check again after data/member reads. Failed loads never leave a reusable old result.
@@ -102,3 +103,18 @@ class InterestRosterPages(RosterPages):
 class ParticipantPages(RosterPages):
     def __init__(self,interaction,snapshot=None):
         super().__init__(Source(interaction.user.id,interaction.guild_id,interaction.channel_id,interaction.message.id),member=interaction.user)
+        self.replay = None
+
+    async def load(self, i):
+        from features.squad_reunion import eligible, open_reunion
+        await super().load(i)
+        if self.replay:
+            self.remove_item(self.replay)
+            self.replay = None
+        if self.attended and eligible(self.source, self.member, self.source_message):
+            self.replay = discord.ui.Button(label='今晚再玩？', emoji='🤝', row=1,
+                                            style=discord.ButtonStyle.primary)
+            async def show(interaction):
+                await open_reunion(interaction, self.source)
+            self.replay.callback = show
+            self.add_item(self.replay)

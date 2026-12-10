@@ -1440,6 +1440,12 @@ class SquadCards(commands.Cog):
             async with self.lock:
                 await self.reconcile()
                 await self.close_finished_notices()
+            now = time.time()
+            if now >= getattr(self, '_next_reunion_cleanup', 0):
+                from features.squad_plans import tonight_end
+                self._next_reunion_cleanup = now + 300
+                await run_stats(squad_participants.prune_reunions)
+                self._next_reunion_cleanup = tonight_end(now)
             task = getattr(self, '_community_retry_task', None)
             if self.state.get('community_name_updates') and (task is None or task.done()):
                 self._community_retry_task = asyncio.create_task(self.retry_community_names())
