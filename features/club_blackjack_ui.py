@@ -10,7 +10,7 @@ from features.club_blackjack import BlackjackHand, BlackjackStore
 from features.club_games_ui import FinishedGame, GameNavigation, can_play, deny, read_stake
 from features.daily_checkin import CheckinStore, CoinBalanceOverflow, InsufficientCoins
 from features.language_preferences import language
-from features.club_table import deliver, table_file
+from features.club_table import deliver, illustrated_file, table_file
 from features.club_spectators import notice, origin_channel, publish_blackjack
 
 
@@ -121,6 +121,19 @@ class BlackjackEntry(GameNavigation):
             await deny(inter)
             return
         await inter.response.send_modal(BlackjackStake(self.store, self.owner_id, self.round_id, self.origin))
+
+    @discord.ui.button(label="牌桌示範", emoji="👀", style=discord.ButtonStyle.secondary, row=0)
+    async def example(self, inter: discord.Interaction, button: discord.ui.Button):
+        if inter.user.id != self.owner_id or not can_play(inter):
+            await deny(inter)
+            return
+        await inter.response.defer(ephemeral=True, thinking=True)
+        picture = await illustrated_file(getattr(inter, "app_permissions", None), ("10♥",), ("A♠", "6♦"), True, 10, 17)
+        text = ("👀 **牌桌示範** · 不會開局或扣幣\n"
+                "莊家：10♥ ＋ 暗牌，暫時只看到 10 點。\n"
+                "玩家：A♠ 6♦ ＝ 17 點。這裡 A 算 11 點，再抽到 8 時，A 會改算 1 點，合共 15 點。")
+        await deliver(inter.edit_original_response, picture, edit=True, content=text,
+                      allowed_mentions=discord.AllowedMentions.none())
 
 
 async def open_blackjack(inter: discord.Interaction, store: BlackjackStore, wallet: CheckinStore):

@@ -138,13 +138,17 @@ def render_table(dealer: tuple[str, ...], player: tuple[str, ...], hidden: bool,
 
 async def table_file(hand, permissions) -> discord.File | None:
     """Use the game's already redacted snapshot. Never pass wallet or deck to the renderer."""
+    return await illustrated_file(permissions, hand.dealer, hand.player, hand.dealer_hidden,
+                                  hand.dealer_total, hand.player_total)
+
+
+async def illustrated_file(permissions, dealer, player, hidden, dealer_total, player_total):
     if not getattr(permissions, "attach_files", False):
         return None
     try:
-        png = await asyncio.to_thread(render_table, hand.dealer, hand.player, hand.dealer_hidden,
-                                      hand.dealer_total, hand.player_total)
+        png = await asyncio.to_thread(render_table, dealer, player, hidden, dealer_total, player_total)
         return discord.File(BytesIO(png), filename="con9sole-21.png",
-                            description="上排是莊家，下排是玩家。" + ("莊家只顯示明牌點數。" if hand.dealer_hidden else "牌局已結算。"))
+                            description="上排是莊家，下排是玩家。" + ("莊家只顯示明牌點數。" if hidden else "牌局已結算。"))
     except Exception:
         log.warning("Table illustration unavailable, keeping text only", exc_info=True)
         return None

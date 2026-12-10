@@ -92,6 +92,27 @@ class SpectatorTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('@everyone', self.public_content())
         self.assertNotIn('<@123>', self.public_content())
 
+    async def test_free_example_is_private_and_never_creates_a_round_or_spectator_receipt(self):
+        inter = self.inter()
+        await open_blackjack(inter, self.blackjack, self.wallet)
+        lobby = inter.edit_original_response.call_args.kwargs["view"]
+        click = self.inter(21)
+        click.app_permissions = discord.Permissions(attach_files=True)
+        await lobby.example.callback(click)
+        click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        result = click.edit_original_response.call_args.kwargs
+        self.assertIn("不會開局或扣幣", result["content"])
+        self.assertEqual(len(result["attachments"]), 1)
+        self.assertIsNone(self.blackjack.active(1, 7))
+        self.assertIsNone(self.receipts.get(1, 7, "blackjack", 20))
+        self.assertEqual(self.wallet.balance(1, 7), 10)
+        self.channel.send.assert_not_awaited()
+        other = self.inter(22)
+        other.user = NS(id=111)
+        await lobby.example.callback(other)
+        other.edit_original_response.assert_not_awaited()
+        other.response.send_message.assert_awaited_once()
+
     async def test_spectator_replaces_art_on_same_card_and_clears_it_after_permission_loss(self):
         from features.club_table import render_table
 
