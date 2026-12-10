@@ -6,6 +6,7 @@ import asyncio
 import discord
 
 import config
+from core.card_navigation import MainMenuButton
 from core.permissions import is_verified_member
 from core.ui import SafeModal, SafeView
 from features.daily_checkin import MAX_COIN_VALUE, TRIPLE_PAYOUT, CheckinStore, CoinBalanceOverflow, InsufficientCoins
@@ -40,13 +41,9 @@ async def read_stake(inter: discord.Interaction, owner_id: int, value: str) -> i
 
 
 class GameNavigation(SafeView):
-    @discord.ui.button(label="返回主選單", emoji="🍸", row=1)
-    async def home(self, inter: discord.Interaction, button: discord.ui.Button):
-        menu = inter.client.get_cog("Menu")
-        if menu is None:
-            await inter.response.send_message("主選單暫時無法開啟，請稍後使用 `/menu`。", ephemeral=True)
-            return
-        await menu.open_main_menu(inter)
+    def __init__(self, *, timeout):
+        super().__init__(timeout=timeout)
+        self.add_item(MainMenuButton(row=1))
 
 
 class FinishedGame(GameNavigation):

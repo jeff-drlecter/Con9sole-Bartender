@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 
 import config
+from core.card_navigation import MAIN_MENU_ID
 from cogs.daily_checkin import DailyCheckin
 from features.daily_checkin import CheckinStore
 from features.menu_views import QuickBarView
@@ -89,7 +90,10 @@ class ClubGameTests(unittest.IsolatedAsyncioTestCase):
         other.response.send_message.assert_awaited_once()
         other.edit_original_response.assert_not_awaited()
         back = self.interaction(103)
-        await result["view"].home.callback(back)
+        back.channel = MagicMock(spec=discord.TextChannel)
+        back.channel.permissions_for.return_value = back.permissions
+        home = next(b for b in result["view"].children if b.custom_id == MAIN_MENU_ID)
+        await home.callback(back)
         self.menu.open_main_menu.assert_awaited_once_with(back)
 
     async def test_duel_menu_invitation_then_acceptance_settles_actual_wallet(self):

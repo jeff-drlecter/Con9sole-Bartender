@@ -10,6 +10,7 @@ import time
 import discord
 
 import config
+from core.card_navigation import MAIN_MENU_ID, MainMenuButton, MainMenuView, open_card_menu
 from core.private_source import SourceUnavailable, fresh_channel
 from core.permissions import is_verified_member
 from core.ui import SafeModal, SafeView
@@ -127,7 +128,7 @@ async def publish(inter, store, duel, *, invitation=False):
         claim = store.claim_invite_once if invitation else store.claim_once
         if not await asyncio.to_thread(claim, duel.guild, duel.round_id):
             return
-        view = Reply(store, duel.opponent, duel.round_id) if invitation else None
+        view = Reply(store, duel.opponent, duel.round_id) if invitation else MainMenuView.receipt()
         content = result_text(duel, members)
         mentions = NO_PINGS
         if invitation:
@@ -149,16 +150,12 @@ class Navigation(SafeView):
         if await private(inter, self.owner):
             await show_entry(inter, self.store)
 
-    @discord.ui.button(label="返回主選單", emoji="🍸", row=3)
+    @discord.ui.button(label="返回主選單", emoji="🍸", row=3, custom_id=MAIN_MENU_ID)
     async def home(self, inter, button):
         if not basic(inter, self.owner):
             await inter.response.send_message(DENIED, ephemeral=True, allowed_mentions=NO_PINGS)
             return
-        menu = inter.client.get_cog("Menu")
-        if menu:
-            await menu.open_main_menu(inter)
-        else:
-            await inter.response.send_message("請稍後使用 `/menu` 開啟主選單。", ephemeral=True)
+        await open_card_menu(inter)
 
 
 class OpponentSelect(discord.ui.UserSelect):
@@ -284,6 +281,7 @@ class Reply(SafeView):
     def __init__(self, store, owner, round_id):
         super().__init__(timeout=120)
         self.store, self.owner, self.round_id = store, owner, round_id
+        self.add_item(MainMenuButton(row=1))
 
     @discord.ui.button(label="接受邀請", style=discord.ButtonStyle.success)
     async def accept(self, inter, button):
