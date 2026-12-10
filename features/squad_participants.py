@@ -114,6 +114,11 @@ def compact_legacy(embed):
 
 
 def thanks(source, recipient=None):
+    created, sent, received = thanks_many(source, () if recipient is None else (recipient,))
+    return bool(created), sent, received
+
+
+def thanks_many(source, recipients):
     """Card-bound fixed appreciation, durable across retries and restarts.
 
     Caller checks live Discord access. The same transaction rechecks attendance,
@@ -129,13 +134,13 @@ def thanks(source, recipient=None):
         people = json.loads(row[0]) if row else {}
         if str(source.owner) not in people:
             raise ValueError('Unavailable participant')
-        created = False
-        if recipient is not None:
+        created = 0
+        for recipient in recipients:
             if type(recipient) is not int or recipient == source.owner or str(recipient) not in people:
                 raise ValueError('Unavailable recipient')
-            created = bool(conn.execute(
+            created += conn.execute(
                 'INSERT OR IGNORE INTO squad_thanks VALUES(?,?,?,?)',
-                (source.message, source.owner, recipient, int(time.time()))).rowcount)
+                (source.message, source.owner, recipient, int(time.time()))).rowcount
         sent = {uid for uid, in conn.execute(
             'SELECT recipient_id FROM squad_thanks WHERE message_id=? AND sender_id=?',
             (source.message, source.owner)) if str(uid) in people}

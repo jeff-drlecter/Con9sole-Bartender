@@ -224,6 +224,49 @@ class ThanksTests(unittest.IsolatedAsyncioTestCase):
         await next(b for b in view.children if isinstance(b, discord.ui.Button) and b.label == '重新整理').callback(self.i)
         self.assertIn('0 份', self.result()['content'])
 
+    async def test_bulk_buttons_recheck_recipient_access_before_writing(self):
+        from features import squad_thanks
+        original = squad_thanks.fresh_access
+        store.thanks(replace(self.source, owner=11), 10)
+        for label in ('讚賞全場', '回讚（1 人）'):
+            self.channel.permissions_for = lambda _: discord.Permissions.all()
+            view = await self.open()
+            button = next(b for b in view.children if getattr(b, 'label', '') == label)
+            async def revoke(*args):
+                self.channel.permissions_for = lambda m: discord.Permissions(
+                    view_channel=m.id != 11, read_message_history=True)
+                return await original(*args)
+            with patch.object(squad_thanks, 'fresh_access', side_effect=revoke):
+                await button.callback(self.i)
+            self.assertIsNone(self.result()['view'])
+            self.assertEqual(store.thanks(self.source)[1], set())
+
+    async def test_return_received_appreciation(self):
+        store.thanks(replace(self.source, owner=11), 10)
+        view = await self.open()
+        button = next(b for b in view.children if getattr(b, 'label', '') == '回讚（1 人）')
+        await button.callback(self.i)
+        self.assertEqual(store.thanks(self.source)[1], {11})
+        self.assertFalse(any(getattr(b, 'label', '') == '回讚（1 人）' for b in view.children))
+        await button.callback(self.i)
+        self.assertIn('新增 0 份', self.result()['content'])
+
+    async def test_whole_team_across_pages_and_repeated_click(self):
+        for uid in range(12, 35):
+            player = member(uid, guild=self.guild)
+            player.roles = self.people[10].roles
+            player.display_name = f"Player {uid}"
+            self.people[uid] = player
+        store.save(500, self.guild.id, 100, {str(uid): 'old' for uid in self.people})
+        store.thanks(self.source, 11)
+        view = await self.open()
+        button = next(b for b in view.children if getattr(b, 'label', '') == '讚賞全場')
+        self.people[12].roles = []
+        await button.callback(self.i)
+        self.assertEqual(store.thanks(self.source)[1], set(self.people) - {10, 12})
+        await button.callback(self.i)
+        self.assertIn('新增 0 份', self.result()['content'])
+
     def test_storage_rejects_wrong_scope_legacy_self_and_nonparticipants(self):
         for source in (replace(self.source, guild=9), replace(self.source, channel=9),
                        replace(self.source, message=9), replace(self.source, owner=12)):
