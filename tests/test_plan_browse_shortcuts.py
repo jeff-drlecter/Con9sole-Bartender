@@ -332,7 +332,7 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         modal.game._value = 'Apex'
         with patch('features.plan_browse_ui.browse', new=AsyncMock()) as render:
             await modal.on_submit(self.interaction())
-            self.assertEqual(render.await_args.kwargs, dict(mine=False, game='Apex', space=True, tonight=False))
+            self.assertEqual(render.await_args.kwargs, dict(mine=False, game='Apex', space=True, tonight=False, beginner=False))
             for actor in (self.interaction(owner=99), self.interaction(guild=self.guild.id+1)):
                 for button in result['view'].children:
                     await button.callback(actor)
@@ -578,3 +578,57 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         for invalid in (None, '', '123', True, float('nan'), float('inf'), -1, 0):
             with self.subTest(start=invalid):
                 self.assertFalse(tonight_pick(self.cog, dict(start=invalid), 2, self.now, tonight_end(self.now)))
+
+    async def test_tonight_game_and_beginner_filters_compose_without_registration(self):
+        self.now = self.hk('2026-12-10T20:00:00')
+        good = self.plan(game='Apex Legends', start=self.now+600)
+        other = self.plan(game='FC27', start=self.now+600)
+        skilled = self.plan(game='Apex Legends', start=self.now+600)
+        for key in (good, other):
+            self.book.state['plans'][key]['play_style'] = 'beginner'
+        self.book.state['plans'][skilled]['play_style'] = 'competitive'
+        self.plan(game='Apex Legends', start=self.now+86400)
+        before = self.book.all()
+        result = await self.show(tonight=True)
+        i = self.interaction()
+        await self.button(result, '🌱 新手友善').callback(i)
+        result = i.edit_original_response.await_args.kwargs
+        i = self.interaction()
+        await self.button(result, '篩選遊戲').callback(i)
+        form = i.response.send_modal.await_args.args[0]
+        form.game._value = 'Apex'
+        i = self.interaction()
+        await form.on_submit(i)
+        result = i.edit_original_response.await_args.kwargs
+        self.assertEqual([f.name for f in result['embed'].fields], ['即將開始 · Apex Legends'])
+        self.assertIn('新手友善', result['embed'].description)
+        self.assertTrue(result['view'].tonight)
+        self.assertTrue(result['view'].beginner)
+        self.assertEqual(self.book.all(), before)
+        i = self.interaction()
+        await self.button(result, '清除篩選').callback(i)
+        self.assertFalse(i.edit_original_response.await_args.kwargs['view'].beginner)
+
+    async def test_beginner_refresh_and_pick_recheck_style_and_visibility(self):
+        for _ in range(12):
+            key = self.plan()
+            self.book.state['plans'][key]['play_style'] = 'beginner'
+        result = await self.show(beginner=True)
+        i = self.interaction()
+        await self.button(result, '下一頁').callback(i)
+        second = i.edit_original_response.await_args.kwargs
+        self.assertTrue(second['view'].beginner)
+        self.assertEqual(len(second['embed'].fields), 2)
+        for plan in self.book.state['plans'].values():
+            plan['play_style'] = 'competitive'
+        i = self.interaction()
+        with patch('random.choice') as choose:
+            await self.button(result, '🎲 隨機挑一局').callback(i)
+            choose.assert_not_called()
+        i = self.interaction()
+        await self.button(result, '刷新').callback(i)
+        self.assertFalse(i.edit_original_response.await_args.kwargs['embed'].fields)
+        self.source.side_effect = AccessError('temporary_failure')
+        i = self.interaction()
+        await self.button(result, '刷新').callback(i)
+        self.assertIn('這不代表沒有約局', i.edit_original_response.await_args.kwargs['embed'].description)
