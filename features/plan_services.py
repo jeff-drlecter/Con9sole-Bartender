@@ -134,11 +134,12 @@ class PersonalReminders:
             return dict(status='updated',reason='saved',version=str(p['revision']))
 
 
-async def query(cog, guild, actor, *, mine=False, game=''):
+async def query(cog, guild, actor, *, mine=False, game='', channel_id=None):
     needle = (game or "").casefold()
 
     def matches(plan):
-        if not plan or plan['guild'] != guild.id or needle not in plan['game'].casefold():
+        if (not plan or plan['guild'] != guild.id or needle not in plan['game'].casefold()
+                or (channel_id is not None and plan['channel'] != channel_id)):
             return False
         if mine:
             return actor == plan['owner'] or actor in plan['members']
@@ -160,7 +161,8 @@ async def query(cog, guild, actor, *, mine=False, game=''):
         checked.append((plan['id'], plan['channel'], plan.get('message'), availability))
 
     def involved(old):
-        return old.guild_id == guild.id and actor in {old.leader_id, *old.join_now, *old.join_later}
+        return (old.guild_id == guild.id and actor in {old.leader_id, *old.join_now, *old.join_later}
+                and (channel_id is None or old.channel_id == channel_id))
 
     legacy = []
     teams = cog.bot.get_cog('Teams') if mine else None
@@ -168,9 +170,9 @@ async def query(cog, guild, actor, *, mine=False, game=''):
         for message_id, old in list(teams.states.items()):
             if not involved(old) or old.message_id != message_id:
                 continue
-            channel_id = old.channel_id
+            source_channel_id = old.channel_id
             try:
-                _, channel = await fresh_source(guild, actor, channel_id)
+                _, channel = await fresh_source(guild, actor, source_channel_id)
                 message = await channel.fetch_message(message_id)
             except AccessError as error:
                 if error.reason == 'temporary_failure':
@@ -181,14 +183,14 @@ async def query(cog, guild, actor, *, mine=False, game=''):
             except (discord.HTTPException, OSError) as error:
                 raise AccessError('temporary_failure') from error
             if message.author.id == cog.bot.user.id:
-                legacy.append((message_id, channel_id, old))
+                legacy.append((message_id, source_channel_id, old))
 
     # No await below. Changes while fetching any of the cards must be reflected
     # in the final list, and a replacement message needs its own source check.
     rows = []
-    for key, channel_id, message_id, availability in checked:
+    for key, source_channel_id, message_id, availability in checked:
         plan = cog.book.get(key)
-        if not matches(plan) or (plan['channel'], plan.get('message')) != (channel_id, message_id):
+        if not matches(plan) or (plan['channel'], plan.get('message')) != (source_channel_id, message_id):
             continue
         if availability == 'source_deleted':
             rows.append(dict(id=key, game='約局來源', mode='', start=0, status=availability,
@@ -199,15 +201,15 @@ async def query(cog, guild, actor, *, mine=False, game=''):
         row.update(total=total, remaining=None if plan['capacity'] is None else max(0, plan['capacity']-total),
                    availability=availability, group=0 if plan['status'] in {'live', 'gathering'} else
                    1 if plan['status'] in {'open', 'due'} else 2,
-                   url=f"https://discord.com/channels/{guild.id}/{channel_id}/{message_id}"
+                   url=f"https://discord.com/channels/{guild.id}/{source_channel_id}/{message_id}"
                    if availability == 'available' else None)
         rows.append(row)
-    for message_id, channel_id, old in legacy:
-        if (teams.states.get(message_id) is not old or old.channel_id != channel_id
+    for message_id, source_channel_id, old in legacy:
+        if (teams.states.get(message_id) is not old or old.channel_id != source_channel_id
                 or old.message_id != message_id or not involved(old)):
             continue
         ended = old.cancelled or teams.is_state_expired(old)
         rows.append(dict(id='legacy:'+str(message_id), game='舊版招募', mode=old.mode, start=0,
                          status='history' if ended else 'due', availability='available', group=2 if ended else 0,
-                         url=f'https://discord.com/channels/{guild.id}/{channel_id}/{message_id}'))
+                         url=f'https://discord.com/channels/{guild.id}/{source_channel_id}/{message_id}'))
     return sorted(rows, key=lambda r: (r['group'], r['start'] if r['group'] == 1 else -r['start'], r['id']))

@@ -658,12 +658,18 @@ class SquadPlans(commands.Cog):
     def __init__(self, bot):
         self.bot, self.lock = bot, asyncio.Lock()
         self.book = PlanBook(DATA_DIR / 'squad_plans.json')
+        from features.squad_chat_prompt import Prompts
+        self.chat_prompts = Prompts()
         from features.plan_services import PersonalReminders
         self.personal_reminders_v1 = PersonalReminders(self)
         from features.plan_delivery import PlanDelivery
         self.delivery = PlanDelivery(self)
         from features.plan_assembly_delivery import AssemblyDelivery
         self.assembly_delivery = AssemblyDelivery(self)
+
+    @commands.Cog.listener()
+    async def on_message(self, message):
+        await self.chat_prompts.receive(self, message)
 
     async def member_status(self, guild, user_id, key):
         """02 integration: freshly authorized, read-only and roster-free."""
@@ -737,6 +743,11 @@ class SquadPlans(commands.Cog):
             notice = p.get('assembly', {}).get('due', {}).get('message')
             if notice:
                 self.bot.add_view(AssemblyView(self, p), message_id=notice)
+        from features.squad_interest_card import InterestView
+        self.book.expire_interests()
+        for row in self.book.interests(statuses={'open', 'converting'}):
+            if row.get('message'):
+                self.bot.add_view(InterestView(self, row), message_id=row['message'])
         self.tick.start()
 
     def cog_unload(self):
@@ -791,6 +802,10 @@ class SquadPlans(commands.Cog):
         try:
             async with self.lock:
                 self.book.expire()
+                from features.squad_interest_card import refresh_interest
+                self.book.expire_interests()
+                for row in self.book.interests(dirty_only=True):
+                    await refresh_interest(self, row)
                 for p in self.book.all():
                     if p.get('community_rooms_pending'):
                         await sync_community_rooms(self, p)

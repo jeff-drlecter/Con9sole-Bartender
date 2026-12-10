@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from core.json_storage import atomic_write_json
 from features import plan_assembly_state as assembly_state
 from features.community_directory import stable_key
+from features.squad_interest_card_state import InterestState, validate_interests
 
 HK = ZoneInfo('Asia/Hong_Kong')
 
@@ -93,7 +94,7 @@ def counts(party, missing):
     return party, None if missing is None else party + missing
 
 
-class PlanBook:
+class PlanBook(InterestState):
     def __init__(self, path, clock=time.time):
         self.path, self.clock, self.lock = Path(path), clock, RLock()
         self.delivery_boot = uuid.uuid4().hex
@@ -140,6 +141,7 @@ class PlanBook:
                 from features.plan_delivery import validate_delivery
                 validate_delivery(p)
             validate_play_style(p.get('play_style'))
+        validate_interests(state)
         self.state = state
         if state.get('schema', 1) < 2:
             backup = self.path.with_suffix(self.path.suffix + '.before-unified-v2')
@@ -174,41 +176,52 @@ class PlanBook:
                analytics_test=False, delivery_options=None, owner_label=None, assembly_host=None, community_key=None,
                play_style=None):
         with self.lock:
-            validate_play_style(play_style)
-            if instant:
-                start = int(self.clock())
-            self._validate(start, party, capacity, instant=instant)
-            if not instant and sum(p['guild'] == guild and p['owner'] == owner and p['status'] in {'posting', 'open'} and p['start'] > self.clock()
-                   for p in self.state['plans'].values()) >= 3:
-                raise ValueError('你已有3個尚未開始的約局，請先修改或取消舊約局。')
-            if instant and any(p['guild'] == guild and p['owner'] == owner
-                    and p['status'] in ACTIVE | {'posting'} and p['start'] <= self.clock()
-                    and (p['status'] == 'live' or self.clock() <= deadline(p)) for p in self.state['plans'].values()):
-                raise ValueError('你已有正在召集的約局，請先從「我的約局」繼續或取消。')
-            key = uuid.uuid4().hex
-            plan = dict(id=key, guild=guild, channel=channel, owner=owner,
-                        game=game, mode=mode, start=start, party=party,
-                        capacity=capacity, members=[], status='posting', message=None, dirty=False,
-                        instant=instant, late=[], unconfirmed=[], reminders=[], withdrawn=[], revision=0)
-            if not instant and assembly_host is not None:
-                plan['assembly'] = assembly_state.new_assembly(assembly_host)
-            if owner_label:
-                plan['owner_label'] = owner_label
-            if community_key is not None:
-                plan['community_key'] = stable_key(community_key)
-            if play_style is not None:
-                plan['play_style'] = play_style
+            plan = self._prepare_plan(
+                guild=guild, channel=channel, owner=owner, game=game, mode=mode, start=start,
+                party=party, capacity=capacity, instant=instant, analytics_test=analytics_test,
+                delivery_options=delivery_options, owner_label=owner_label, assembly_host=assembly_host,
+                community_key=community_key, play_style=play_style,
+            )
             state = copy.deepcopy(self.state)
-            state['plans'][key] = plan
-            plan.update(created_at=self.clock(), analytics_test=bool(analytics_test), origin='instant' if instant else 'scheduled')
-            if delivery_options is not None:
-                from features.plan_delivery import options, new_delivery
-                validated = options(party, capacity, instant=instant,
-                    minimum=delivery_options['minimum'], auto=delivery_options['auto_event'],
-                    notices=delivery_options['host_notices'])
-                plan['delivery'] = new_delivery(validated)
+            state['plans'][plan['id']] = plan
             self._write(state)
             return copy.deepcopy(plan)
+
+    def _prepare_plan(self, *, guild, channel, owner, game, mode, start, party, capacity, instant=False,
+               analytics_test=False, delivery_options=None, owner_label=None, assembly_host=None, community_key=None,
+               play_style=None):
+        validate_play_style(play_style)
+        if instant:
+            start = int(self.clock())
+        self._validate(start, party, capacity, instant=instant)
+        if not instant and sum(p['guild'] == guild and p['owner'] == owner and p['status'] in {'posting', 'open'} and p['start'] > self.clock()
+               for p in self.state['plans'].values()) + self.pending_interest_count(guild, owner) >= 3:
+            raise ValueError('你已有3個尚未開始的約局，請先修改或取消舊約局。')
+        if instant and any(p['guild'] == guild and p['owner'] == owner
+                and p['status'] in ACTIVE | {'posting'} and p['start'] <= self.clock()
+                and (p['status'] == 'live' or self.clock() <= deadline(p)) for p in self.state['plans'].values()):
+            raise ValueError('你已有正在召集的約局，請先從「我的約局」繼續或取消。')
+        key = uuid.uuid4().hex
+        plan = dict(id=key, guild=guild, channel=channel, owner=owner,
+                    game=game, mode=mode, start=start, party=party,
+                    capacity=capacity, members=[], status='posting', message=None, dirty=False,
+                    instant=instant, late=[], unconfirmed=[], reminders=[], withdrawn=[], revision=0)
+        if not instant and assembly_host is not None:
+            plan['assembly'] = assembly_state.new_assembly(assembly_host)
+        if owner_label:
+            plan['owner_label'] = owner_label
+        if community_key is not None:
+            plan['community_key'] = stable_key(community_key)
+        if play_style is not None:
+            plan['play_style'] = play_style
+        plan.update(created_at=self.clock(), analytics_test=bool(analytics_test), origin='instant' if instant else 'scheduled')
+        if delivery_options is not None:
+            from features.plan_delivery import options, new_delivery
+            validated = options(party, capacity, instant=instant,
+                minimum=delivery_options['minimum'], auto=delivery_options['auto_event'],
+                notices=delivery_options['host_notices'])
+            plan['delivery'] = new_delivery(validated)
+        return plan
 
     def publish(self, key, message):
         with self.lock:

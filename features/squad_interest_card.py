@@ -1,0 +1,172 @@
+"""Voluntary tonight interest -> private time preview -> edit the same formal card."""
+from __future__ import annotations
+
+import asyncio
+from copy import copy
+from types import SimpleNamespace
+
+import discord
+
+from core.ui import SafeView
+from core.card_navigation import MainMenuButton
+from features.community_outcomes import test_channel
+from features.plan_services import AccessError, fresh_source
+
+NONE = discord.AllowedMentions.none()
+FAILURES = (AccessError, discord.HTTPException, discord.RateLimited, OSError, asyncio.TimeoutError, ValueError)
+
+
+def url(row):
+    return f"https://discord.com/channels/{row['guild']}/{row['channel']}/{row['message']}"
+
+
+def interest_card(row):
+    safe = discord.utils.escape_mentions(discord.utils.escape_markdown(row['game']))
+    expired = row['status'] == 'expired'
+    embed = discord.Embed(title=f"🌙 {safe} · {'意向已截止' if expired else '今晚先揪人'}", colour=0x4087DE)
+    embed.description = ('本晚意向已結束。想另約時間，可開啟新的約局。' if expired else
+        f"有興趣 {1 + len(row['members'])} 人（包括發起人）\n時間待定 · 有其他人表態後，由原發起人設定時間。\n"
+        '有興趣不等於報名；正式約局後請自行按卡報名。')
+    embed.set_footer(text='不公開興趣名單 · 不會開啟語音房或發送提醒')
+    embed.add_field(name='截止時間', value=f"<t:{row['expires']}:f>（香港／台灣時間 04:00）", inline=False)
+    return embed
+
+
+async def destination(cog, i, channel_id):
+    from cogs.squad_plans import allowed
+    from features.squad_chat_prompt import configured_game
+    if i.guild is None or i.channel_id != channel_id:
+        raise AccessError('wrong_source')
+    member, channel = await fresh_source(i.guild, i.user.id, channel_id)
+    if not allowed(SimpleNamespace(guild_id=i.guild_id, user=member, channel=channel)):
+        raise AccessError('denied')
+    game = configured_game(cog, channel)
+    if not game:
+        raise AccessError('route_changed')
+    bot_member = copy(await i.guild.fetch_member(cog.bot.user.id))
+    bot_member.guild = channel.guild
+    perms = channel.permissions_for(bot_member)
+    if not all(getattr(perms, field, False) for field in
+               ('view_channel', 'send_messages', 'embed_links', 'read_message_history')):
+        raise AccessError('bot_denied')
+    return member, channel, game
+
+
+async def authorize(cog, i, key, *, owner=False, public=False):
+    row = cog.book.interest(key)
+    if (not row or row['guild'] != i.guild_id or row['channel'] != i.channel_id
+            or owner and row['owner'] != i.user.id
+            or public and getattr(i.message, 'id', None) != row['message']):
+        raise AccessError('wrong_source')
+    member, channel, game = await destination(cog, i, row['channel'])
+    if game != row['game'] or not row.get('message'):
+        raise AccessError('source_changed')
+    message = await channel.fetch_message(row['message'])
+    if message.author.id != cog.bot.user.id:
+        raise AccessError('wrong_author')
+    return row, member, channel, message
+
+
+async def reply(i, content, **kwargs):
+    await i.edit_original_response(content=content, allowed_mentions=NONE, **kwargs)
+
+
+async def open_interest(cog, i, channel, *, prompt_id, expires):
+    """Called after the prompt owner/route check and ephemeral defer."""
+    try:
+        if type(prompt_id) is not int or prompt_id <= 0:
+            raise ValueError('原提示無法核對，未發出意向卡。')
+        async with cog.lock:
+            _, channel, game = await destination(cog, i, channel.id)
+            if cog.book.clock() >= expires:
+                await reply(i, '提示已到期；請重新開啟約局。', view=None)
+                return
+            row, created = cog.book.begin_interest(guild=i.guild_id, channel=channel.id,
+                owner=i.user.id, prompt=prompt_id, game=game, analytics_test=test_channel(channel))
+            if created:
+                message = await channel.send(embed=interest_card(row), view=InterestView(cog, row),
+                    allowed_mentions=NONE, silent=True)
+                cog.book.publish_interest(row['id'], message.id)
+                row = cog.book.interest(row['id'])
+        content = (f"[查看原卡]({url(row)}) · 已計入發起人；其他人可自行表態。" if row.get('message') else
+                   '這個提示已有發送紀錄，但未能核實結果；不會重發，請查看原頻道。')
+        await reply(i, content, view=None)
+    except FAILURES:
+        await reply(i, '未能確認意向卡已發布；不會重發同一提示，請查看原頻道或稍後再查。', view=None)
+
+
+async def refresh_interest(cog, row):
+    """Only edits a known message. Call under cog.lock, including recovery."""
+    from cogs.squad_plans import PlanView, card
+    from features.squad_chat_prompt import configured_game
+    if not row.get('message') or row['status'] == 'converted':
+        return False
+    was_conversion = row['status'] == 'converting'
+    try:
+        channel = await cog.bot.fetch_channel(row['channel'])
+        if channel.guild.id != row['guild'] or configured_game(cog, channel) != row['game']:
+            raise AccessError('route_changed')
+        if row['status'] == 'converting':
+            # A restart must not complete a conversion after its owner lost access.
+            probe = SimpleNamespace(guild=channel.guild, guild_id=row['guild'],
+                channel_id=row['channel'], user=SimpleNamespace(id=row['owner']))
+            _, channel, _ = await destination(cog, probe, row['channel'])
+        message = await channel.fetch_message(row['message'])
+        if message.author.id != cog.bot.user.id:
+            raise AccessError('wrong_author')
+        cog.book.expire_interests()
+        row = cog.book.interest(row['id'])
+        if row['status'] == 'converting':
+            # Editing the known message is retry-safe even after a lost response.
+            plan = row['pending']
+            await message.edit(content=None, embed=card(plan, channel.guild),
+                               view=PlanView(cog, plan), allowed_mentions=NONE)
+            cog.book.finish_interest_plan(row['id'])
+        else:
+            await message.edit(content=None, embed=interest_card(row), view=InterestView(cog, row), allowed_mentions=NONE)
+            cog.book.clean_interest(row['id'], row['revision'])
+        return not was_conversion or row['status'] == 'converting'
+    except (discord.NotFound, discord.Forbidden, AccessError):
+        cog.book.clean_interest(row['id'], row['revision'], unavailable='source_unavailable')
+        return False
+    except (discord.HTTPException, discord.RateLimited, OSError, asyncio.TimeoutError, ValueError):
+        # Keep durable work for the normal tick; never send a replacement.
+        return False
+
+
+class InterestView(SafeView):
+    def __init__(self, cog, row):
+        super().__init__(timeout=None)
+        self.cog, self.key = cog, row['id']
+        for action, label in (('join', '我有興趣'), ('leave', '撤回興趣'), ('time', '發起人設定時間')):
+            button = discord.ui.Button(label=label, custom_id=f"interest:{self.key}:{action}",
+                disabled=row['status'] not in {'open', 'posting'})
+            async def callback(i, action=action):
+                await self.handle(i, action)
+            button.callback = callback
+            self.add_item(button)
+        self.add_item(MainMenuButton(row=1))
+
+    async def handle(self, i, action):
+        row = self.cog.book.interest(self.key)
+        # Modal opening is read-only. Do no REST here, preserving Discord's response deadline;
+        # submit and confirmation re-authorize everything using fresh source permissions.
+        if action == 'time':
+            if (not row or row['owner'] != i.user.id or row['guild'] != i.guild_id
+                    or row['channel'] != i.channel_id or row['message'] != getattr(i.message, 'id', None)
+                    or row['status'] != 'open' or self.cog.book.clock() >= row['expires'] or not row['members']):
+                await i.response.send_message('只有原發起人可在有人表態後設定時間；請查看原卡。', ephemeral=True)
+                return
+            from features.squad_interest_card_form import InterestForm
+            await i.response.send_modal(InterestForm(self.cog, i.channel, row))
+            return
+        await i.response.defer(ephemeral=True, thinking=True)
+        try:
+            async with self.cog.lock:
+                await authorize(self.cog, i, self.key, public=True)
+                row = self.cog.book.respond_interest(self.key, i.user.id, join=action == 'join')
+                refreshed = await refresh_interest(self.cog, row)
+            await reply(i, ('已記錄興趣。正式約局後請自行報名。' if action == 'join' else '已撤回興趣。')
+                + ('' if refreshed else ' 原卡顯示暫未確認更新，稍後會重試更新同一張卡。'))
+        except FAILURES as exc:
+            await reply(i, str(exc) if isinstance(exc, ValueError) else '無法核對原卡或權限，未更改興趣。')
