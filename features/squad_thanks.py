@@ -85,6 +85,8 @@ class Thanks(SafeView):
                     '💛 隊友讚賞\n可選一位隊友或感謝全場：',
                     '💛 隊友讚賞\n可以揀一位今局隊友，或者一次過多謝全場：')
                 body += '\n「' + THANKS + '」\n\n'
+                sent_count = len(sent)
+                body += words(i, f'你已讚賞 {sent_count} 位隊友。\n', f'你已經讚咗 {sent_count} 位隊友。\n')
                 body += words(i, f'你在本局收到 {count} 份讚賞。', f'你今局收到 {count} 份讚賞。')
                 body += words(i, '\n只在私人頁面查看；不發通知、不加分，也不公開排名。',
                               '\n只喺私人頁面睇；唔發通知、唔加分，亦唔公開排名。')

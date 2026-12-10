@@ -241,6 +241,12 @@ class ThanksTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(self.result()['view'])
             self.assertEqual(store.thanks(self.source)[1], set())
 
+    async def test_reopen_shows_sent_separately_from_received(self):
+        store.thanks(self.source, 11)
+        await self.open()
+        self.assertIn('你已讚賞 1 位隊友', self.result()['content'])
+        self.assertIn('收到 0 份讚賞', self.result()['content'])
+
     async def test_return_received_appreciation(self):
         store.thanks(replace(self.source, owner=11), 10)
         view = await self.open()
