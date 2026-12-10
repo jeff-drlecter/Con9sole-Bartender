@@ -1,15 +1,13 @@
 import asyncio
-import json
 import tempfile
 import threading
 import types
 import unittest
-from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
-from cogs import activity_reminder as ar, confession as cf, tempvc as tv
+from cogs import confession as cf, tempvc as tv
 from cogs.teams import TeamState
 from core.sqlite_storage import connect_sqlite
 from features import team_storage as ts, menu_stats as stats
@@ -42,44 +40,6 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(first, *rest)
         self.assertEqual(created, [1,2])
         self.assertFalse(cog._creating_for_members)
-
-    async def test_reminder_id_survives_removal_and_retry_is_bounded(self):
-        cog = object.__new__(ar.ActivityReminder)
-        cog.sent_cache = {}; cog._save = lambda: None
-        first = datetime(2026,11,4,10,tzinfo=ar.TZ)
-        a = ar.Activity('a','game',1,2,[ar.Schedule([2],'10:00'),ar.Schedule([2],'11:00')])
-        channel = MagicMock(spec=discord.TextChannel); channel.send = AsyncMock()
-        role = types.SimpleNamespace(id=2, mention='role')
-        await cog._send_if_needed(None, channel, role, a, 0, first, 'start')
-        a.schedules.pop(0)
-        await cog._send_if_needed(None, channel, role, a, 0, first+timedelta(hours=1), 'start')
-        self.assertEqual(channel.send.await_count,2)
-        cog.sent_cache = {}; cog.activities = {'a':a}
-        guild = types.SimpleNamespace(get_channel=lambda _:channel, get_role=lambda _:role)
-        cog.bot = types.SimpleNamespace(is_ready=lambda:True,get_guild=lambda _:guild)
-        channel.send.reset_mock(); channel.send.side_effect = [RuntimeError('offline'), None]
-        for minute in (0,1,2,3):
-            with patch.object(ar,'_now',return_value=first+timedelta(hours=1,minutes=minute)):
-                await ar.ActivityReminder._tick.coro(cog)
-        self.assertEqual(channel.send.await_count,2)
-        cog.sent_cache = {}; channel.send.reset_mock()
-        with patch.object(ar,'_now',return_value=first+timedelta(hours=1,minutes=3)):
-            await ar.ActivityReminder._tick.coro(cog)
-        channel.send.assert_not_awaited()
-
-    async def test_legacy_reminders_backed_up_and_sent_cache_migrated(self):
-        with tempfile.TemporaryDirectory() as d:
-            p=Path(d)/'reminders.json'; today=ar._now().date().isoformat()
-            raw={'activities':[{'id':'a','name':'game','channel_id':1,'ping_role_id':2,'schedules':[{'weekdays':[2],'time_hhmm':'10:00'}]}], 'sent_cache':{f'a|0|{today}|start':'sent'}}
-            p.write_text(json.dumps(raw)); original=p.read_bytes()
-            cog=object.__new__(ar.ActivityReminder); cog.data_file=str(p); cog.data_dir=d
-            cog._load()
-            sid=cog.activities['a'].schedules[0].id
-            self.assertIn(f'a|{sid}|{today}|start:10:00',cog.sent_cache)
-            backups=list(Path(d).glob('*.pre-schedule-ids.*'))
-            self.assertEqual(len(backups),1); self.assertEqual(backups[0].read_bytes(),original)
-            cog._load(); self.assertEqual(cog.activities['a'].schedules[0].id,sid)
-            self.assertEqual(len(list(Path(d).glob('*.pre-schedule-ids.*'))),1)
 
     async def test_bad_team_preserved_and_good_team_loads(self):
         with tempfile.TemporaryDirectory() as d, patch.object(ts,'STATS_DB',Path(d)/'db'):

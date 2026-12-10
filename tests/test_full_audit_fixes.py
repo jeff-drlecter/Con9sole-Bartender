@@ -17,7 +17,6 @@ from cogs import duplicate
 from features.update_publisher import AnnouncementDraft
 from features import drink_storage as storage, drink_leaderboard as leaderboard, menu_stats
 from cogs.twitch_relay import split_payload
-from cogs import activity_reminder as ar
 
 
 class FullAuditFixes(unittest.IsolatedAsyncioTestCase):
@@ -97,13 +96,6 @@ class FullAuditFixes(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(duplicate.log,level='ERROR'),self.assertRaises(RuntimeError):
             await duplicate.add_new_game(MagicMock(),guild,'fc')
         guild.create_category.assert_not_awaited(); guild.create_role.assert_not_awaited()
-
-    async def test_removed_schedule_snapshot_is_ignored(self):
-        cog=object.__new__(ar.ActivityReminder); cog.sent_cache={}
-        schedule=ar.Schedule([2],'12:00'); activity=ar.Activity('a','game',1,2,[])
-        channel=types.SimpleNamespace(send=AsyncMock())
-        await cog._send_if_needed(None,channel,types.SimpleNamespace(id=2),activity,schedule,ar._now(),'start')
-        channel.send.assert_not_awaited()
 
     async def test_unicode_chunks_preserve_text_and_byte_limit(self):
         text='廣東話🎮'*1000

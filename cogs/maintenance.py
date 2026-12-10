@@ -17,7 +17,7 @@ from features.permission_audit import overwrite_rows, permissions, role_permissi
 
 log = logging.getLogger(__name__)
 EXPECTED = ('Menu', 'Drink', 'Cheers', 'DailyBar', 'CommunityLevels', 'SquadCards',
-            'TempVC', 'RoleManager', 'ActivityReminder', 'UpdatePublisher',
+            'TempVC', 'RoleManager', 'SquadPlans', 'UpdatePublisher',
             'Confession', 'TwitchRelay', 'TitleRoles', 'BotHealth')
 LABELS = {'roles': '角色權限', 'channels': '頻道設定', 'automod': 'AutoMod 設定', 'bots': '核心 Bot 角色'}
 

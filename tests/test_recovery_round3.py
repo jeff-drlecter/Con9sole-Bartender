@@ -2,13 +2,10 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import discord
 from core.json_storage import load_json_object
 from cogs.squad_cards import SquadCards
-from cogs import activity_reminder as reminders
 
 
 class JsonReadProtection(unittest.TestCase):
@@ -61,32 +58,3 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs('cogs.squad_cards',level='ERROR'):
             await cog.reconcile()
         self.assertEqual(cog.render.await_count,3)
-
-    async def test_late_pre_reminder_uses_remaining_time_and_only_target_role(self):
-        cog = object.__new__(reminders.ActivityReminder)
-        cog.sent_cache = {}; cog._save = MagicMock()
-        event = datetime(2026,11,4,12,tzinfo=reminders.TZ)
-        activity = reminders.Activity('a','game @everyone <@456>',1,2,[reminders.Schedule([2],'12:00')])
-        role = types.SimpleNamespace(id=2,mention='<@&2>'); channel = types.SimpleNamespace(send=AsyncMock())
-        with patch.object(reminders,'_now',return_value=event-timedelta(minutes=3)):
-            await cog._send_if_needed(None,channel,role,activity,0,event,'pre')
-        call = channel.send.call_args
-        self.assertIn('仲有 **3 分鐘**',call.args[0])
-        self.assertEqual(call.kwargs['allowed_mentions'].to_dict(),{'roles':[2],'parse':[]})
-        cog.sent_cache = {}
-        with patch.object(reminders,'_now',return_value=event):
-            await cog._send_if_needed(None,channel,role,activity,0,event,'pre')
-        self.assertEqual(channel.send.await_count,1)
-
-    async def test_midnight_save_failure_does_not_stop_due_reminder(self):
-        cog = object.__new__(reminders.ActivityReminder)
-        now = datetime(2026,11,4,0,tzinfo=reminders.TZ)
-        activity = reminders.Activity('a','game',1,2,[reminders.Schedule([2],'00:00')])
-        channel = MagicMock(spec=discord.TextChannel)
-        guild = types.SimpleNamespace(get_channel=lambda _:channel,get_role=lambda _:object())
-        cog.bot = types.SimpleNamespace(is_ready=lambda:True,get_guild=lambda _:guild)
-        cog.activities = {'a':activity}; cog._save = MagicMock(side_effect=OSError('disk busy'))
-        cog._prune_cache = MagicMock(); cog._send_if_needed = AsyncMock()
-        with patch.object(reminders,'_now',return_value=now), self.assertLogs(reminders.log,level='ERROR'):
-            await reminders.ActivityReminder._tick.coro(cog)
-        cog._send_if_needed.assert_awaited_once()

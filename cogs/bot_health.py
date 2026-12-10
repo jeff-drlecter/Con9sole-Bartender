@@ -82,7 +82,7 @@ class BotHealth(commands.Cog):
         for name,label in (
             ('Menu','主選單'),('Drink','酒吧／收藏'),('Cheers',wording_text(interaction.user, '打氣')),('DailyBar','每日任務'),
             ('CommunityLevels','會員等級'),('SquadCards','招募／足跡卡'),('TempVC','小隊語音房'),
-            ('RoleManager','角色工具'),('ActivityReminder','活動提醒'),('UpdatePublisher','更新公告'),
+            ('RoleManager','角色工具'),('SquadPlans','玩家約局'),('UpdatePublisher','更新公告'),
             ('Confession','匿名投稿'),('TwitchRelay','直播轉發')):
             cog=self.bot.get_cog(name)
             text='已載入' if cog else '未載入'

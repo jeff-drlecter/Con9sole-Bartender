@@ -2,7 +2,6 @@ import types
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from cogs.activity_reminder import Activity, ActivityReminder, Schedule
 from cogs.squad_cards import SquadCards
 from cogs import twitch_relay
 
@@ -58,34 +57,3 @@ class ReviewRegressions(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(kwargs["allowed_mentions"].to_dict(), {"parse": []})
             finally:
                 await relay.cog_unload()
-
-    async def test_activity_lists_split_without_losing_content(self):
-        for count, name_length in ((1, 10), (15, 40), (35, 40), (1, 4500)):
-            with self.subTest(count=count, name_length=name_length):
-                cog = object.__new__(ActivityReminder)
-                cog.activities = {
-                    str(i): Activity(str(i), "A" * name_length, 123456789012345678,
-                                     123456789012345678, [Schedule(list(range(7)), "20:00")])
-                    for i in range(count)
-                }
-                interaction = types.SimpleNamespace(
-                    response=types.SimpleNamespace(send_message=AsyncMock()),
-                    followup=types.SimpleNamespace(send=AsyncMock()),
-                )
-                await ActivityReminder.activity_list.callback(cog, interaction)
-                initial = interaction.response.send_message.call_args
-                followups = interaction.followup.send.call_args_list
-                calls = [initial, *followups]
-                for call in calls:
-                    self.assertTrue(0 < len(call.args[0]) <= 2000)
-                    self.assertTrue(call.kwargs["ephemeral"])
-                actual = "".join(call.args[0] for call in (followups or [initial]))
-                lines = []
-                for activity in cog.activities.values():
-                    lines.extend([
-                        f"**{activity.name}**  （ID: `{activity.id}`）",
-                        f"- 頻道：<#{activity.channel_id}>",
-                        f"- Tag：<@&{activity.ping_role_id}>",
-                        f"- 時段 #1：{cog._format_schedule(activity.schedules[0])}", "",
-                    ])
-                self.assertEqual(actual, "\n".join(lines).strip())

@@ -164,6 +164,16 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.destination.send = AsyncMock(return_value=NS(id=99))
         self.cog.destination = AsyncMock(return_value=self.destination)
 
+    async def test_health_ignores_retired_reminder_and_detects_missing_plans(self):
+        cog = Mock()
+        cog.last_error = None
+        missing = {'ActivityReminder'}
+        self.bot.get_cog.side_effect = lambda name: None if name in missing else cog
+        with patch('cogs.maintenance.storage_health', return_value={}):
+            self.assertEqual(await Maintenance.health(self.cog, self.guild), [])
+            missing.add('SquadPlans')
+            self.assertEqual(await Maintenance.health(self.cog, self.guild), ['SquadPlans：未載入'])
+
     async def test_private_alert_once_and_no_blind_retry(self):
         self.destination.send.side_effect = TimeoutError()
         await self.cog.check(self.guild, background=True)

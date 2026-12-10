@@ -41,6 +41,35 @@ Admin `/reload` always syncs the guild. If Discord's command list was changed ex
 
 After syncing the Welcome verification message command, grant the configured Helper role access to that single command in Discord Integrations. [Setup and acceptance](WELCOME_VERIFICATION.md)
 
+### Retiring the legacy weekly activity reminder
+
+The admin-only `/activity_add`, `/activity_add_time`, `/activity_set`,
+`/activity_remove_time`, `/activity_delete` and `/activity_list` commands and their
+minute timer are removed through normal startup command sync. The separate
+`/約局` signup, room, plan, reminder and recovery lifecycle is unchanged.
+
+The existing Fly predeploy idle checks execute the candidate readiness script on
+the running image before backup and again immediately before replacement. While
+`/app/cogs/activity_reminder.py` exists, require
+`legacy_activity_state=checked_read_only`, `legacy_activity_records=0` and
+`legacy_activity_slots=0`, alongside all existing gates. The script reads only
+`ACTIVITY_REMINDER_PATH` (default `/data/activity_reminders.json`) and prints
+aggregate counts, never names, IDs or schedules. Inline `python -c` uses Docker
+WORKDIR `/app`; it does not rely on `__file__`.
+
+If either count is nonzero or the file/image cannot be verified, stop deployment
+and ask the owner how to preserve or migrate the activity. Do not clear records
+or bypass the gate. A past zero count is not fresh evidence. The check is
+point-in-time, not a lock: avoid legacy admin changes during cutover.
+
+Keep old JSON and migration backups on the volume and in normal release backups;
+no migration or deletion occurs. After retirement, readiness reports
+`legacy_activity_state=retired` without opening the archive, so future releases
+need no empty file. A rollback to old code re-enables the timer against preserved
+data and needs review. After an authorized release, verify the six commands are
+absent and `/約局` still opens; offline tests cannot prove Discord's live command
+registry or delivery.
+
 ## Rollback decision
 
 Rollback when a new release repeatedly crashes, cannot log in to Discord, loses a core command, or produces data-write errors. Do not roll back merely for a cosmetic issue that can be fixed forward safely.
@@ -65,7 +94,7 @@ Then run `/ping`, `/menu`, and the feature affected by the incident.
 ## Persistent data
 
 - `/data/drink_state.json`: cooldown and recent-drink state.
-- `/data/activity_reminders.json`: activity schedules and sent cache.
+- `/data/activity_reminders.json`: retired weekly activity schedules and sent cache; retained as archival data, not read or rewritten by the Bot.
 - `/data/community_stats.sqlite3`: drink events, menu usage, and daily bar data.
 - `/data/game_announcements.json`: newly created games awaiting a manual Update Publisher post.
 - `*.corrupt.<timestamp>`: preserved malformed JSON awaiting manual inspection.
