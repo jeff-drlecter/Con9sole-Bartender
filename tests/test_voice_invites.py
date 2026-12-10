@@ -1,5 +1,6 @@
 """Synthetic Discord fixtures: no live bot, credentials, or production state."""
 import asyncio
+from contextlib import contextmanager
 import json
 import tempfile
 import types
@@ -18,6 +19,16 @@ N = types.SimpleNamespace
 
 
 class VoiceShareTests(unittest.IsolatedAsyncioTestCase):
+    @contextmanager
+    def expected_card_error(self, expected):
+        """Check deliberate failures locally so CI still highlights unexpected errors."""
+        with self.assertLogs('cogs.squad_cards', level='ERROR') as captured:
+            yield
+        actual = [r.exc_info[0] if r.exc_info else None for r in captured.records]
+        self.assertEqual(actual, [expected], captured.output)
+        if expected is RuntimeError:
+            self.assertIn('Squad card send uncertain', str(captured.records[0].exc_info[1]))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -104,7 +115,8 @@ class VoiceShareTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_create_survives_reload_and_is_never_replayed(self):
         self.voice.create_invite.side_effect = asyncio.TimeoutError()
-        await self.ready()
+        with self.expected_card_error(asyncio.TimeoutError):
+            await self.ready()
         self.cog.state = json.loads(Path(self.cog.path).read_text())
         self.voice.create_invite.side_effect = None
         await self.cog.share_voice(self.interaction(),10)
@@ -117,11 +129,14 @@ class VoiceShareTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_send_never_creates_second_invite_or_message(self):
         self.destination.send.side_effect = asyncio.TimeoutError()
-        session = await self.ready()
+        with self.expected_card_error(asyncio.TimeoutError):
+            session = await self.ready()
         self.assertIsNotNone(squad_interest.uncertain_card(session['id']))
         self.cog.state = json.loads(Path(self.cog.path).read_text())
-        await self.cog.share_voice(self.interaction(),10)
-        await self.sweep()
+        with self.expected_card_error(RuntimeError):
+            await self.cog.share_voice(self.interaction(),10)
+        with self.expected_card_error(RuntimeError):
+            await self.sweep()
         self.voice.create_invite.assert_awaited_once(); self.destination.send.assert_awaited_once()
 
     async def test_end_grace_revoke_retry_reload_keeps_only_personal_menu(self):
@@ -260,7 +275,10 @@ class VoiceShareTests(unittest.IsolatedAsyncioTestCase):
         leave=asyncio.create_task(self.cog.on_voice_state_update(self.member,N(channel=self.voice),N(channel=None)))
         await asyncio.sleep(0); self.now=1032; self.voice.members=[self.member]
         join=asyncio.create_task(self.cog.on_voice_state_update(self.member,N(channel=None),N(channel=self.voice)))
-        await asyncio.sleep(0); self.now=1040; release.set(); await asyncio.gather(sweep,leave,join)
+        await asyncio.sleep(0); self.now=1040
+        with self.expected_card_error(invites.PresenceChanged):
+            release.set()
+            await asyncio.gather(sweep,leave,join)
         self.destination.send.assert_not_awaited(); self.voice.create_invite.assert_not_awaited()
         self.now=1062; await self.sweep()
         self.destination.send.assert_awaited_once(); self.voice.create_invite.assert_awaited_once()
@@ -274,7 +292,7 @@ class VoiceShareTests(unittest.IsolatedAsyncioTestCase):
                 entered.set(); await release.wait()
             return await real_stats(function,*args,**kwargs)
         self.now=1030
-        with patch.object(cards,'run_stats',side_effect=delayed):
+        with patch.object(cards,'run_stats',side_effect=delayed), self.expected_card_error(invites.PresenceChanged):
             sweep=asyncio.create_task(self.sweep()); await entered.wait()
             self.now=1031; self.voice.members=[]
             leave=asyncio.create_task(self.cog.on_voice_state_update(self.member,N(channel=self.voice),N(channel=None)))
