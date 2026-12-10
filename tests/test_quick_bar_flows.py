@@ -362,7 +362,7 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         from contextlib import nullcontext
         for route in ("drink", "cheers", "leaderboard", "confession"):
             for threaded in (False, True):
-                for failure in (TimeoutError("lost response"), OSError("connection lost"), aiohttp.ClientConnectionError("lost connection"), discord.Forbidden(MagicMock(status=403, reason="Forbidden"), "missing permissions")):
+                for failure in (TimeoutError("lost response"), OSError("connection lost"), aiohttp.ClientConnectionError("lost connection"), aiohttp.ClientPayloadError("truncated response"), discord.Forbidden(MagicMock(status=403, reason="Forbidden"), "missing permissions")):
                     with self.subTest(route=route, threaded=threaded, failure=type(failure).__name__):
                         i = interaction(channel=MagicMock(spec=discord.Thread) if threaded else None)
                         i.channel.send.side_effect = failure

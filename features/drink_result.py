@@ -71,7 +71,7 @@ async def acknowledge_social_result(interaction: discord.Interaction) -> None:
         pass
 
 
-PUBLIC_DELIVERY_ERRORS = (discord.HTTPException, TimeoutError, OSError, aiohttp.ClientConnectionError)
+PUBLIC_DELIVERY_ERRORS = (discord.HTTPException, TimeoutError, OSError, aiohttp.ClientError)
 
 
 async def report_social_delivery_failure(
