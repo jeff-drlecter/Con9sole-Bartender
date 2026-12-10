@@ -79,6 +79,14 @@ class RulesUITests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(inter.response.defer.call_args.kwargs['ephemeral'])
             self.assertEqual(inter.edit_original_response.call_args.kwargs['allowed_mentions'], ui.NONE)
 
+    async def test_interest_preview_describes_opt_in_card(self):
+        self.store.save(12, '晚點開團', 'interest')
+        form = ui.PreviewForm(self.ctx, 12)
+        form.phrase._value = '晚點開團'
+        interaction = self.inter()
+        await form.on_submit(interaction)
+        self.assertIn('先揪人，時間再夾', interaction.edit_original_response.call_args.kwargs['content'])
+
     async def test_member_helper_hidden_and_forged_entry_denied(self):
         for helper in (False, True):
             member = self.member(20)

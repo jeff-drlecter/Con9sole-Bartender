@@ -11,7 +11,7 @@ from core.ui import SafeView, SafeModal
 from features.squad_phrase_rules import get_rules, normalize, validate, Rule
 
 NONE = discord.AllowedMentions.none()
-LABELS = {'ask': '約一局', 'join': '查看可加入約局', 'recruit': '招募', 'interest': '下次有局通知我'}
+LABELS = {'ask': '約一局', 'join': '查看可加入約局', 'recruit': '招募', 'interest': '先揪人，時間再夾'}
 DENIED = '目前無法核對管理員或遊戲分區權限；請重新開啟自己的管理工具。'
 
 
@@ -283,5 +283,5 @@ async def open_assistant(i, ctx=None):
     ctx = ctx or Context(i.user.id, i.guild_id)
     await i.response.defer(ephemeral=True, thinking=True)
     if (await check(ctx, i))[0]:
-        await i.edit_original_response(content='**組隊助手**\n管理完整短句、動作及遊戲範圍。只儲存明確設定的規則，不讀取或保存一般聊天。',
+        await i.edit_original_response(content='**組隊助手**\n管理完整短句、動作及遊戲範圍。只儲存明確設定的規則，不保存玩家的聊天內容。',
             view=AssistantView(ctx), allowed_mentions=NONE)
