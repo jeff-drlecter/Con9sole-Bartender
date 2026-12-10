@@ -94,6 +94,8 @@ class Prompts:
                 or now - message.created_at.timestamp() > 120):
             return
         channel, author = message.channel, message.author
+        if self.channels.get(channel.id, 0) > now or self.users.get(author.id, 0) > now:
+            return
         if not configured_game(cog, channel):
             return
         i = SimpleNamespace(guild_id=message.guild.id, user=author, channel=channel)
