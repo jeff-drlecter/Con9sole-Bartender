@@ -38,6 +38,24 @@ class UnifiedMenuTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("image", panel["embed"].to_dict())
         inter.channel.send.assert_not_called()
 
+    async def test_helper_replaces_illustrated_private_menu_even_on_access_loss(self):
+        from core.private_source import SourceUnavailable
+        cog = Menu(MagicMock())
+        for denied in (False, True):
+            inter = interaction()
+            inter.type = discord.InteractionType.component
+            inter.message.flags = discord.MessageFlags(ephemeral=True)
+            resolve = AsyncMock(return_value=(inter.user, None, None),
+                                side_effect=SourceUnavailable() if denied else None)
+            with patch("core.newcomer_routes.Source.resolve", resolve), \
+                    patch("core.newcomer_routes.support_destination", new=AsyncMock(return_value=None)):
+                await cog.open_support_menu(inter)
+            panel = inter.edit_original_response.await_args.kwargs
+            self.assertEqual(panel["attachments"], [])
+            self.assertIsNone(panel["embed"])
+            self.assertEqual(panel["view"] is None, denied)
+            inter.channel.send.assert_not_called()
+
     async def test_previous_deployed_ids_and_each_section_remain_persistent(self):
         cog = MagicMock()
         home = HomeMenuView(cog, include_admin=True)
