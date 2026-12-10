@@ -743,6 +743,11 @@ class SquadPlans(commands.Cog):
             notice = p.get('assembly', {}).get('due', {}).get('message')
             if notice:
                 self.bot.add_view(AssemblyView(self, p), message_id=notice)
+        from features.squad_interest_card import InterestView
+        self.book.expire_interests()
+        for row in self.book.interests(statuses={'open', 'converting'}):
+            if row.get('message'):
+                self.bot.add_view(InterestView(self, row), message_id=row['message'])
         self.tick.start()
 
     def cog_unload(self):
@@ -797,6 +802,10 @@ class SquadPlans(commands.Cog):
         try:
             async with self.lock:
                 self.book.expire()
+                from features.squad_interest_card import refresh_interest
+                self.book.expire_interests()
+                for row in self.book.interests(dirty_only=True):
+                    await refresh_interest(self, row)
                 for p in self.book.all():
                     if p.get('community_rooms_pending'):
                         await sync_community_rooms(self, p)

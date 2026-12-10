@@ -1,0 +1,418 @@
+"""Synthetic public callbacks -> private modal/preview -> same-message formal plan."""
+import asyncio
+import copy
+import json
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace as N
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import config
+import discord
+from cogs.squad_plans import PlanView, SquadPlans
+from features.plan_services import AccessError
+from features.squad_interest_card import InterestView, interest_card, open_interest
+from features.squad_interest_card_form import InterestDraft, InterestForm
+from features.squad_plans import HK, PlanBook
+
+
+class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / 'plans.json'
+        self.now = datetime(2026, 12, 15, 20, 0, tzinfo=HK).timestamp()
+        self.book = PlanBook(self.path, clock=lambda: self.now)
+        self.owner = N(id=2, bot=False, roles=[], display_name='Synthetic owner', name='synthetic')
+        self.guild = N(id=config.GUILD_ID, me=N(id=9), fetch_member=AsyncMock(return_value=N(id=9)))
+        self.channel = MagicMock(spec=discord.TextChannel)
+        self.channel.id, self.channel.guild = 30, self.guild
+        self.channel.name = 'fc-吹水組隊💬'
+        self.channel.category_id, self.channel.category = 50, N(name='EA SPORTS FC synthetic test')
+        self.channel.permissions_for.return_value = N(view_channel=True, send_messages=True,
+                                                      read_message_history=True, embed_links=True)
+        self.message = N(id=300, author=N(id=9), content='', edit=AsyncMock())
+        self.channel.send = AsyncMock(return_value=self.message)
+        self.channel.fetch_message = AsyncMock(return_value=self.message)
+        self.routes = {'50': 30}
+        self.bot = N(user=N(id=9), fetch_channel=AsyncMock(return_value=self.channel),
+            get_channel=lambda id: self.channel, add_view=MagicMock(), is_ready=lambda: True,
+            get_cog=lambda name: N(state={'settings': {'routes': self.routes}}) if name == 'SquadCards' else None)
+        self.cog = N(book=self.book, bot=self.bot, lock=asyncio.Lock(),
+            delivery=MagicMock(), tick=MagicMock(), refresh=AsyncMock(), assembly_delivery=N(tick=AsyncMock()))
+        p = patch('features.squad_interest_card.fresh_source', new=AsyncMock(side_effect=self.fresh_source))
+        self.fresh = p.start()
+        self.addCleanup(p.stop)
+        p = patch('cogs.squad_plans.allowed', return_value=True)
+        self.allowed = p.start()
+        self.addCleanup(p.stop)
+
+    async def fresh_source(self, guild, actor, channel):
+        return (self.owner if actor == 2 else N(id=actor, roles=[], bot=False)), self.channel
+
+    def interaction(self, actor=2, **changes):
+        data = dict(guild=self.guild, guild_id=self.guild.id, channel=self.channel, channel_id=30,
+            user=self.owner if actor == 2 else N(id=actor, roles=[], bot=False), message=self.message,
+            response=N(defer=AsyncMock(), send_message=AsyncMock(), send_modal=AsyncMock(),
+                       edit_message=AsyncMock(), is_done=lambda: False),
+            edit_original_response=AsyncMock(), followup=N(send=AsyncMock()))
+        data.update(changes)
+        return N(**data)
+
+    async def opened(self, prompt=100):
+        click = self.interaction()
+        await open_interest(self.cog, click, self.channel, prompt_id=prompt)
+        return self.cog.book.interests()[-1]
+
+    async def click(self, action, actor=3, row=None, **changes):
+        row = row or self.cog.book.interests()[0]
+        view = InterestView(self.cog, row)
+        i = self.interaction(actor, **changes)
+        button = next(b for b in view.children if b.custom_id.endswith(':' + action))
+        await button.callback(i)
+        return i
+
+    async def preview(self, row=None):
+        row = row or self.cog.book.interests()[0]
+        i = await self.click('time', actor=2, row=row)
+        modal = i.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, InterestForm)
+        self.assertEqual(modal.party.default, '1')
+        self.assertEqual(modal.mode.default, '')
+        self.assertIn('2130', modal.start.placeholder)
+        modal.game._value, modal.start._value, modal.mode._value = row['game'], '2130', 'PS5 / Clubs'
+        modal.party._value, modal.missing._value = '1', '2'
+        submit = self.interaction()
+        await modal.on_submit(submit)
+        draft = submit.edit_original_response.await_args.kwargs['view']
+        self.assertIsInstance(draft, InterestDraft)
+        self.assertIn('興趣名單不會轉為報名', draft.summary())
+        return draft
+
+    async def reload(self):
+        self.book = self.cog.book = PlanBook(self.path, clock=lambda: self.now)
+        await SquadPlans.cog_load(self.cog)
+
+    async def tick(self):
+        await SquadPlans.tick.coro(self.cog)
+
+    async def test_complete_real_callback_lifecycle_same_card_no_rsvp_no_pings(self):
+        row = await self.opened()
+        self.assertEqual(self.book.all(), [])
+        self.assertTrue(row['analytics_test'])
+        self.assertEqual(self.channel.send.await_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertTrue(self.channel.send.await_args.kwargs['silent'])
+        await self.click('join', 3)
+        await self.click('join', 4)
+        await self.click('leave', 3)
+        self.assertEqual(self.book.interest(row['id'])['members'], [4])
+        public = interest_card(self.book.interest(row['id'])).to_dict()
+        self.assertIn('有興趣 2 人', public['description'])
+        self.assertNotIn('Synthetic', json.dumps(public))
+        self.assertNotIn('<@', json.dumps(public))
+        self.assertEqual(self.book.all(), [])
+        draft = await self.preview()
+        self.assertEqual(self.book.all(), [])
+        await draft.confirm.callback(self.interaction())
+        plan = self.book.get(row['id'])
+        self.assertEqual(plan['message'], self.message.id)
+        self.assertEqual(plan['party'], 1)
+        self.assertEqual(plan['capacity'], 3)
+        self.assertEqual(plan['members'], [])
+        self.assertEqual(plan['reminders'], [])
+        self.assertTrue(plan['analytics_test'])
+        for field in ('voice', 'assembly', 'delivery'):
+            self.assertNotIn(field, plan)
+        self.assertIsInstance(self.message.edit.await_args.kwargs['view'], PlanView)
+        self.assertEqual(self.message.edit.await_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertEqual(self.book.interest(row['id'])['status'], 'converted')
+        await draft.confirm.callback(self.interaction())
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(len(self.book.all()), 1)
+        await self.reload()
+        restored = [call.args[0] for call in self.bot.add_view.call_args_list]
+        self.assertTrue(any(isinstance(v, PlanView) for v in restored))
+        self.assertFalse(any(isinstance(v, InterestView) for v in restored))
+        # The standard RSVP callback works after conversion; prior interest was never RSVP.
+        view = PlanView(self.cog, self.book.get(row['id']))
+        with patch('features.plan_services.source', new=AsyncMock(return_value=(N(id=4), self.channel))):
+            await view.children[0].callback(self.interaction(4))
+        self.assertEqual(self.book.get(row['id'])['members'], [4])
+        self.assertEqual(self.book.get(row['id'])['reminders'], [])
+
+    async def test_same_prompt_concurrent_click_and_restart_never_resends(self):
+        await asyncio.gather(*(open_interest(self.cog, self.interaction(), self.channel, prompt_id=100) for _ in range(8)))
+        self.assertEqual(len(self.book.interests()), 1)
+        self.channel.send.assert_awaited_once()
+        await self.reload()
+        self.assertTrue(any(isinstance(call.args[0], InterestView) for call in self.bot.add_view.call_args_list))
+        await open_interest(self.cog, self.interaction(), self.channel, prompt_id=100)
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(self.book.all(), [])
+
+    async def test_lost_send_and_receipt_write_response_never_reposts(self):
+        self.channel.send.side_effect = OSError('lost response')
+        row = await self.opened()
+        self.assertEqual(row['status'], 'posting')
+        self.assertIsNone(row['message'])
+        await self.reload()
+        self.channel.send.side_effect = None
+        await self.opened()
+        self.channel.send.assert_awaited_once()
+        await self.tick()
+        self.assertEqual(self.book.all(), [])
+        self.channel.send.reset_mock()
+        with patch.object(self.book, 'publish_interest', side_effect=OSError('disk full')):
+            await self.opened(prompt=101)
+        await self.reload()
+        await self.opened(prompt=101)
+        self.channel.send.assert_awaited_once()
+
+    async def test_many_voluntary_members_repeat_join_leave_is_idempotent(self):
+        row = await self.opened()
+        await asyncio.gather(*(self.click('join', actor) for actor in range(3, 13)))
+        await asyncio.gather(*(self.click('join', 3) for _ in range(4)))
+        self.assertEqual(len(self.book.interest(row['id'])['members']), 10)
+        await asyncio.gather(*(self.click('leave', 3) for _ in range(4)))
+        self.assertEqual(len(self.book.interest(row['id'])['members']), 9)
+        await self.click('join', 2)
+        self.assertNotIn(2, self.book.interest(row['id'])['members'])
+        self.assertIn('有興趣 10 人', self.message.edit.await_args.kwargs['embed'].description)
+
+    async def test_owner_time_requires_interest_and_private_preview(self):
+        await self.opened()
+        first = await self.click('time', 2)
+        first.response.send_modal.assert_not_awaited()
+        await self.click('join', 3)
+        other = await self.click('time', 3)
+        other.response.send_modal.assert_not_awaited()
+        await self.preview()
+        self.assertEqual(self.book.all(), [])
+        self.assertEqual(self.book.interests()[0]['status'], 'open')
+
+    async def test_withdraw_after_preview_rejects_confirmation(self):
+        row = await self.opened()
+        await self.click('join', 3)
+        draft = await self.preview()
+        await self.click('leave', 3)
+        await draft.confirm.callback(self.interaction())
+        self.assertEqual(self.book.all(), [])
+        self.assertEqual(self.book.interest(row['id'])['status'], 'open')
+        # Even join again must not revive an old consent snapshot.
+        await self.click('join', 3)
+        await draft.confirm.callback(self.interaction())
+        self.assertEqual(self.book.all(), [])
+
+    async def test_two_owner_previews_concurrent_one_conversion(self):
+        await self.opened()
+        await self.click('join', 3)
+        a, b = await self.preview(), await self.preview()
+        edits = self.message.edit.await_count
+        await asyncio.gather(a.confirm.callback(self.interaction()), b.confirm.callback(self.interaction()))
+        self.assertEqual(len(self.book.all()), 1)
+        self.assertEqual(self.message.edit.await_count, edits + 1)
+        self.channel.send.assert_awaited_once()
+
+    async def test_lost_edit_restarts_reconcile_original_without_formal_side_effects(self):
+        row = await self.opened()
+        await self.click('join', 3)
+        draft = await self.preview()
+        self.message.edit.side_effect = OSError('response lost')
+        await draft.confirm.callback(self.interaction())
+        self.assertEqual(self.book.all(), [])
+        self.assertEqual(self.book.interest(row['id'])['status'], 'converting')
+        await self.reload()
+        self.message.edit.side_effect = None
+        await self.tick()
+        self.assertEqual(len(self.book.all()), 1)
+        self.assertEqual(self.book.get(row['id'])['members'], [])
+        self.assertIsInstance(self.message.edit.await_args.kwargs['view'], PlanView)
+        self.channel.send.assert_awaited_once()
+        self.cog.assembly_delivery.tick.assert_not_awaited()
+
+    async def test_successful_edit_lost_disk_commit_recover_same_id(self):
+        row = await self.opened()
+        await self.click('join', 3)
+        draft = await self.preview()
+        with patch.object(self.book, 'finish_interest_plan', side_effect=OSError('disk full')):
+            await draft.confirm.callback(self.interaction())
+        self.assertEqual(self.book.all(), [])
+        self.assertIsInstance(self.message.edit.await_args.kwargs['view'], PlanView)
+        await self.reload()
+        await self.tick()
+        self.assertEqual(len(self.book.all()), 1)
+        self.assertEqual(self.book.all()[0]['id'], row['id'])
+        self.channel.send.assert_awaited_once()
+
+    async def test_midnight_keeps_night_at_four_expires_and_old_clicks_rejected(self):
+        row = await self.opened()
+        await self.click('join', 3)
+        self.now = datetime(2026, 12, 16, 0, 30, tzinfo=HK).timestamp()
+        await self.reload()
+        self.assertEqual(self.book.interest(row['id'])['status'], 'open')
+        self.now = row['expires']
+        await self.reload()
+        await self.tick()
+        expired = self.book.interest(row['id'])
+        self.assertEqual(expired['status'], 'expired')
+        self.assertEqual(expired['members'], [])
+        self.assertTrue(all(b.disabled for b in self.message.edit.await_args.kwargs['view'].children if b.custom_id.startswith('interest:')))
+        self.assertFalse(self.message.edit.await_args.kwargs['view'].children[-1].disabled)
+        await self.click('join', 4)
+        await self.click('time', 2)
+        await self.opened()
+        self.assertEqual(self.book.all(), [])
+        self.channel.send.assert_awaited_once()
+
+    async def test_pending_conversion_expired_start_never_backfills(self):
+        row = await self.opened()
+        await self.click('join', 3)
+        draft = await self.preview()
+        self.message.edit.side_effect = OSError('offline')
+        await draft.confirm.callback(self.interaction())
+        self.now = draft.data['start']
+        await self.reload()
+        self.message.edit.side_effect = None
+        await self.tick()
+        self.assertEqual(self.book.all(), [])
+        self.assertEqual(self.book.interest(row['id'])['status'], 'expired')
+        self.channel.send.assert_awaited_once()
+
+    async def test_wrong_channel_owner_source_author_permission_route_fail_closed(self):
+        row = await self.opened()
+        for changes in (dict(channel_id=31), dict(guild_id=42), dict(message=N(id=99))):
+            await self.click('join', 3, **changes)
+            self.assertEqual(self.book.interest(row['id'])['members'], [])
+        self.message.author.id = 10
+        await self.click('join', 3)
+        self.message.author.id = 9
+        self.fresh.side_effect = AccessError('denied')
+        await self.click('join', 3)
+        self.fresh.side_effect = self.fresh_source
+        self.allowed.return_value = False
+        await self.click('join', 3)
+        self.allowed.return_value = True
+        self.routes.clear()
+        await self.click('join', 3)
+        self.assertEqual(self.book.interest(row['id'])['members'], [])
+        self.assertEqual(self.book.all(), [])
+
+    async def test_confirmation_ownership_revocation_and_deleted_source(self):
+        await self.opened()
+        await self.click('join', 3)
+        draft = await self.preview()
+        await draft.confirm.callback(self.interaction(3))
+        self.assertEqual(self.book.all(), [])
+        self.fresh.side_effect = AccessError('denied')
+        await draft.confirm.callback(self.interaction())
+        self.assertEqual(self.book.all(), [])
+        self.fresh.side_effect = self.fresh_source
+        self.channel.fetch_message.side_effect = discord.NotFound(N(status=404, reason='gone'), 'gone')
+        await draft.confirm.callback(self.interaction())
+        self.assertEqual(self.book.all(), [])
+
+    async def test_pending_conversions_share_existing_owner_three_plan_limit(self):
+        for offset in range(3):
+            row = await self.opened(prompt=100 + offset)
+            await self.click('join', 3, row=row)
+            draft = await self.preview(row=row)
+            self.message.edit.side_effect = OSError('response lost')
+            await draft.confirm.callback(self.interaction())
+            self.message.edit.side_effect = None
+        self.assertEqual(self.book.pending_interest_count(self.guild.id, 2), 3)
+        with self.assertRaisesRegex(ValueError, '3個'):
+            self.book.create(guild=self.guild.id, channel=30, owner=2, game='EA SPORTS FC',
+                             mode='', start=self.now+100, party=1, capacity=None)
+        row = await self.opened(prompt=104)
+        await self.click('join', 3, row=row)
+        draft = await self.preview(row=row)
+        await draft.confirm.callback(self.interaction())
+        self.assertEqual(self.book.pending_interest_count(self.guild.id, 2), 3)
+        self.assertEqual(self.book.interest(row['id'])['status'], 'open')
+
+    async def test_state_failure_never_accepts_interest_or_sends(self):
+        with patch.object(self.book, '_write', side_effect=OSError('disk full')):
+            await open_interest(self.cog, self.interaction(), self.channel, prompt_id=100)
+        self.channel.send.assert_not_awaited()
+        self.assertEqual(self.book.interests(), [])
+
+    async def test_idle_expiry_does_not_copy_write_whole_book(self):
+        with patch('features.squad_interest_card_state.copy.deepcopy', side_effect=AssertionError('unnecessary copy')):
+            self.book.expire_interests()
+        await self.opened()
+        with patch('features.squad_interest_card_state.copy.deepcopy', side_effect=AssertionError('unnecessary copy')):
+            self.book.expire_interests()
+
+    async def test_corrupt_interest_preserves_original(self):
+        await self.opened()
+        state = copy.deepcopy(self.book.state)
+        state['interests'][next(iter(state['interests']))]['members'] = [2]
+        self.path.write_text(json.dumps(state))
+        before = self.path.read_bytes()
+        with self.assertRaises(ValueError):
+            PlanBook(self.path)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    async def test_expired_card_menu_dispatches_after_restart_without_historical_views(self):
+        from core.card_navigation import MAIN_MENU_ID
+        from cogs.member_entry import MemberEntry
+        from discord.ui.view import ViewStore
+        row = await self.opened()
+        self.now = row['expires']
+        await self.reload()
+        self.assertFalse(any(isinstance(call.args[0], InterestView) for call in self.bot.add_view.call_args_list))
+        await self.tick()
+        view = self.message.edit.await_args.kwargs['view']
+        self.assertEqual(view.children[-1].custom_id, MAIN_MENU_ID)
+        store = ViewStore(MagicMock())
+        bot = MagicMock()
+        bot.add_view.side_effect = store.add_view
+        await MemberEntry(bot).cog_load()
+        i = self.interaction(4)
+        i.data = {}
+        handled = asyncio.Event()
+        menu = N(open_main_menu=AsyncMock(side_effect=lambda *_: handled.set()))
+        i.client = N(get_cog=lambda name: menu)
+        store.dispatch_view(2, MAIN_MENU_ID, i)
+        await asyncio.wait_for(handled.wait(), timeout=2)
+        menu.open_main_menu.assert_awaited_once_with(i)
+
+    async def test_filtered_storage_query_does_not_copy_finished_receipts(self):
+        row = await self.opened()
+        self.now = row['expires']
+        await self.reload()
+        await self.tick()
+        with patch('features.squad_interest_card_state.copy.deepcopy', side_effect=AssertionError('copied history')):
+            self.assertEqual(self.book.interests(statuses={'open', 'converting'}), [])
+            self.assertEqual(self.book.interests(dirty_only=True), [])
+
+    async def test_conversion_crossing_start_during_transport_never_commits_past_plan(self):
+        row = await self.opened()
+        await self.click('join', 3)
+        draft = await self.preview()
+        async def late_edit(**kwargs):
+            self.now = draft.data['start']
+        self.message.edit.side_effect = late_edit
+        await draft.confirm.callback(self.interaction())
+        self.assertEqual(self.book.all(), [])
+        self.message.edit.side_effect = None
+        await self.tick()
+        self.assertEqual(self.book.interest(row['id'])['status'], 'expired')
+        self.assertEqual(self.book.all(), [])
+        self.channel.send.assert_awaited_once()
+
+    async def test_conversion_crossing_cutoff_during_permission_fetch_expires_original(self):
+        row = await self.opened()
+        await self.click('join', 3)
+        draft = await self.preview()
+        async def late_fetch(channel_id):
+            self.now = row['expires']
+            return self.channel
+        self.bot.fetch_channel.side_effect = late_fetch
+        await draft.confirm.callback(self.interaction())
+        self.assertEqual(self.book.all(), [])
+        self.assertEqual(self.book.interest(row['id'])['status'], 'expired')
+        self.assertIn('意向已截止', self.message.edit.await_args.kwargs['embed'].title)
+        self.channel.send.assert_awaited_once()
