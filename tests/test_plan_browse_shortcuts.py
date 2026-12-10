@@ -49,6 +49,23 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
     def button(result, label):
         return next(b for b in result['view'].children if b.label == label)
 
+    async def test_tonight_direct_menu_is_private_and_does_not_register(self):
+        self.plan(game='Ready')
+        self.plan(game='Over', status='ended')
+        i = self.interaction()
+        menu = PlanMenu(self.cog, 2)
+        self.assertEqual([len(row['components']) for row in menu.to_components()], [3, 3])
+        with patch('cogs.squad_plans.can_read', return_value=True):
+            self.assertTrue(await menu.interaction_check(i))
+            self.assertFalse(await menu.interaction_check(self.interaction(owner=3)))
+        await menu.tonight.callback(i)
+        i.response.defer.assert_awaited_once_with(ephemeral=True)
+        result = i.edit_original_response.await_args.kwargs
+        self.assertTrue(result['view'].tonight)
+        self.assertEqual(len(result['embed'].fields), 1)
+        self.assertIn('Ready', result['embed'].fields[0].name)
+        self.assertTrue(all(not p['members'] for p in self.book.all()))
+
     async def test_existing_menu_then_one_click_space_checks_latest_cards(self):
         available = self.plan(game='有位')
         self.plan(game='不限', capacity=None)

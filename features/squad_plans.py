@@ -18,6 +18,17 @@ from features import plan_assembly_state as assembly_state
 from features.community_directory import stable_key
 
 HK = ZoneInfo('Asia/Hong_Kong')
+
+
+def tonight_end(now: float) -> int:
+    """Exclusive 04:00 Hong Kong boundary; midnight keeps the current night."""
+    local = datetime.fromtimestamp(now, HK)
+    end = local.replace(hour=4, minute=0, second=0, microsecond=0)
+    if local >= end:
+        end += timedelta(days=1)
+    return int(end.timestamp())
+
+
 ACTIVE = {'open', 'due', 'gathering', 'live'}
 
 

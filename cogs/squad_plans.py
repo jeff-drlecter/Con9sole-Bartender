@@ -628,9 +628,14 @@ class PlanMenu(SafeView):
         from features.plan_browse_ui import browse
         await browse(self.cog,interaction)
 
-    @discord.ui.button(label='我的約局')
+    @discord.ui.button(label='我的約局', row=1)
     async def mine(self, interaction, button):
         await self.cog.my_plans(interaction)
+
+    @discord.ui.button(label='今晚有空', emoji='🌙', row=1)
+    async def tonight(self, interaction, button):
+        from features.plan_browse_ui import browse
+        await browse(self.cog, interaction, tonight=True)
 
     @discord.ui.button(label='✨ 今晚玩什麼？', row=1)
     async def ideas(self, interaction, button):
@@ -679,9 +684,9 @@ class SquadPlans(commands.Cog):
             return
         from features.language_preferences import language
         view = PlanMenu(self, interaction.user.id)
-        description = '現在找隊友、約定時間，或繼續已有的約局。'
+        description = '「今晚有空」只篩選有空位的約局，不會公開你的狀態。想找靈感，選「今晚玩什麼？」。'
         if language(interaction.user) == 'hk':
-            description = '而家搵隊友、約定時間，或者繼續已有嘅約局。'
+            description = '「今晚有空」只會篩選仲有位嘅約局，唔會公開你嘅狀態。想搵靈感就揀「今晚玩咩好？」。'
             view.now.label, view.mine.label = '而家玩', '我嘅約局'
             view.ideas.label = '✨ 今晚玩咩好？'
         embed = discord.Embed(title='🎮 約一局', description=description, color=0x4087DE)

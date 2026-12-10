@@ -1,5 +1,6 @@
 """Private, freshly queried pages; original cards retain the signup controls."""
-from datetime import datetime, timedelta
+from datetime import datetime
+from features.squad_plans import HK, tonight_end
 import math
 import discord
 from core.ui import SafeView, SafeModal
@@ -54,16 +55,6 @@ def can_pick(cog, row, actor):
     return actor != plan['owner'] and actor not in confirmed(plan)
 
 
-def tonight_end(now: float) -> int:
-    """Exclusive 04:00 Hong Kong boundary; midnight keeps the current night."""
-    from features.squad_plans import HK
-    local = datetime.fromtimestamp(now, HK)
-    end = local.replace(hour=4, minute=0, second=0, microsecond=0)
-    if local >= end:
-        end += timedelta(days=1)
-    return int(end.timestamp())
-
-
 def tonight_pick(cog, row, actor, now, end):
     """Only future, verified slots; even an unconfirmed RSVP is already joined."""
     start = row.get('start')
@@ -96,7 +87,6 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,rep
     if game:filters.append('遊戲：'+clipped(game,80))
     if space:filters.append('尚有空位（不包括進行中房間）')
     if tonight:
-        from features.squad_plans import HK
         filters.append('今晚有空 · 截至 '+datetime.fromtimestamp(end,HK).strftime('%d/%m 04:00')+' UTC+8（不含截止時間）')
     if filters:embed.description='篩選：'+' · '.join(filters)
     for r in rows[page*10:page*10+10]:
@@ -144,7 +134,7 @@ class BrowsePages(SafeView):
             b.callback=callback;self.add_item(b)
         b=discord.ui.Button(label='篩選遊戲',row=1);b.callback=self.filter;self.add_item(b)
         b=discord.ui.Button(label='尚有空位',style=discord.ButtonStyle.primary if space else discord.ButtonStyle.secondary,row=1);b.callback=self.available;self.add_item(b)
-        b=discord.ui.Button(label='清除篩選',disabled=not (game or space or self.tonight),row=1);b.callback=self.clear;self.add_item(b)
+        b=discord.ui.Button(label='清除篩選',disabled=not (game or space or self.tonight),row=1 if mine else 3);b.callback=self.clear;self.add_item(b)
         if random_pick:
             b=discord.ui.Button(label='🎲 隨機挑一局',row=2);b.callback=self.pick;self.add_item(b)
         if empty:
@@ -154,7 +144,7 @@ class BrowsePages(SafeView):
                 self.ideas_button.callback=self.ideas;self.add_item(self.ideas_button)
         b=discord.ui.Button(label='返回主選單',row=2);b.callback=self.back;self.add_item(b)
         if not mine:
-            b=discord.ui.Button(label='今晚有空',style=discord.ButtonStyle.primary if self.tonight else discord.ButtonStyle.secondary,row=3)
+            b=discord.ui.Button(label='今晚有空',style=discord.ButtonStyle.primary if self.tonight else discord.ButtonStyle.secondary,row=1)
             b.callback=self.available_tonight;self.add_item(b)
     async def interaction_check(self,i):
         if i.user.id==self.owner and i.guild_id==self.guild:return True
@@ -194,7 +184,6 @@ class BrowsePages(SafeView):
         embed=discord.Embed(title=words(i,'🎲 不如玩這一局？','🎲 不如玩呢一局？'),
             description=f"{clipped(row['game'],120)}{mode}\n<t:{int(row['start'])}:f> · {slots}\n[前往原卡查看及報名]({row['url']})")
         if self.tonight:
-            from features.squad_plans import HK
             embed.description+='\n今晚有空 · 截至 '+datetime.fromtimestamp(end,HK).strftime('%d/%m 04:00')+' UTC+8（不含截止時間）'
         embed.set_footer(text=words(i,'未代你報名 · 名額以原卡最新狀態為準','未幫你報名 · 名額以原卡最新狀態為準'))
         await i.edit_original_response(content=None,embed=embed,view=self,allowed_mentions=discord.AllowedMentions.none())
