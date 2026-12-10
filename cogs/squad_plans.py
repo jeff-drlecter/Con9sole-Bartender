@@ -435,12 +435,12 @@ class ReminderView(SafeView):
             self.add_item(button)
 
 
-async def open_creation(interaction, cog, channel, *, instant=False, seed=None):
+async def open_creation(interaction, cog, channel, *, instant=False):
     if instant:
         await interaction.response.send_message(private_copy(interaction.user, '選擇尚欠人數；下一步可修改遊戲、平台／模式及原有人數。'),
             view=InstantChoices(cog, channel, interaction.user.id), ephemeral=True)
     else:
-        await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(cog, channel, seed=seed)))
+        await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(cog, channel)))
 
 
 class InstantChoices(SafeView):

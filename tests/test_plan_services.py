@@ -315,6 +315,27 @@ class Services(unittest.IsolatedAsyncioTestCase):
         self.source.side_effect = replace
         self.assertEqual(await query(self.cog, self.guild, 2), [])
 
+    async def test_channel_filter_applies_to_modern_and_legacy_without_changing_default(self):
+        local = self.create(2)
+        other = self.create(2)
+        self.book.state['plans'][other]['channel'] = 31
+        def old(mid, channel):
+            return N(guild_id=self.guild.id, leader_id=2, join_now=[], join_later=[], mode='PC',
+                     message_id=mid, channel_id=channel, cancelled=False)
+        teams = N(states={11: old(11,30), 12: old(12,31)}, is_state_expired=lambda obj: False)
+        self.cog.bot.get_cog = lambda _: teams
+        channel = N(fetch_message=AsyncMock(return_value=N(author=N(id=9))))
+        with patch('features.plan_services.fresh_source', new=AsyncMock(return_value=(None,channel))) as fresh:
+            for scope, expected in ((30,{local,'legacy:11'}), (31,{other,'legacy:12'}),
+                                    (32,set()), (None,{local,other,'legacy:11','legacy:12'})):
+                with self.subTest(scope=scope):
+                    fresh.reset_mock()
+                    kwargs = {} if scope is None else dict(channel_id=scope)
+                    rows = await query(self.cog,self.guild,2,mine=True,**kwargs)
+                    self.assertEqual({row['id'] for row in rows},expected)
+                    self.assertEqual({call.args[2] for call in fresh.await_args_list},
+                                     {30,31} if scope is None else {scope} if expected else set())
+
     async def test_legacy_card_removed_during_fetch_and_foreign_author_are_excluded(self):
         def old(mid):
             return N(guild_id=self.guild.id, leader_id=2, join_now=[], join_later=[], mode='PC',

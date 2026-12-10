@@ -105,7 +105,8 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIn('想約一局找隊友嗎？', m.reply.await_args.args[0])
         self.assertEqual([b.label for b in view.children], ['是，幫我約一局', '查看今晚約局'])
         click = self.interaction()
-        await view.draft.callback(click)
+        with patch('cogs.squad_plans.open_creation', side_effect=AssertionError('must open form directly')):
+            await view.draft.callback(click)
         modal = click.response.send_modal.await_args.args[0]
         self.assertIsInstance(modal, PlanForm)
         self.assertEqual(modal.game.default, 'EA SPORTS FC')

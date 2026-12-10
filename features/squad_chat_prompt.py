@@ -157,9 +157,10 @@ class PromptView(SafeView):
         except (AccessError, discord.HTTPException, OSError, TimeoutError):
             await self.denied(i)
             return
-        from cogs.squad_plans import open_creation
+        from cogs.squad_plans import PlanForm
+        from features.wording import modal_copy
         seed = {'missing': self.request.missing} if self.request.missing is not None else None
-        await open_creation(i, self.cog, channel, seed=seed)
+        await i.response.send_modal(modal_copy(i.user, PlanForm(self.cog, channel, seed=seed)))
 
     @discord.ui.button(label='查看今晚約局')
     async def browse(self, i, button):
