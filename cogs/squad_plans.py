@@ -129,13 +129,14 @@ def card(plan, guild=None, *, community=None):
         state += '・報名名額已滿'
     safe = discord.utils.escape_markdown
     embed = discord.Embed(title=f"📅 {safe(plan['game'])} · {state}", colour=0x5865F2)
-    embed.description = f"🕙 <t:{plan['start']}:F> · <t:{plan['start']}:R>\n🎮 平台／模式：{safe(plan['mode']) if plan['mode'] else '未填寫'}"
+    embed.description = f"🕙 <t:{plan['start']}:F> · <t:{plan['start']}:R>"
     if plan.get('play_style') in PLAY_STYLES:
         embed.add_field(name='約局風格', value=PLAY_STYLES[plan['play_style']], inline=False)
     target = f"／{plan['capacity']}" if plan['capacity'] is not None else ''
     if plan['status'] in ACTIVE:
         remaining = max(0, plan['capacity'] - total) if plan['capacity'] is not None else None
         embed.description += f'\n🙋 尚欠 {remaining} 人' if remaining is not None else '\n🙋 招募人數不限'
+    embed.description += f"\n🎮 平台／模式：{safe(plan['mode']) if plan['mode'] else '未填寫'}"
     embed.add_field(name=f'👥 預計 {total}{target} 人',
                     value=f"發起人原有 {plan['party']} 人（包括自己）\n按卡確認 {len(accepted)} 人 · 稍後到 {len(set(accepted) & set(plan.get('late', [])))} 人"
                     + (f"\n待重新確認 {len(plan.get('unconfirmed', []))} 人" if plan.get('unconfirmed') else ''), inline=False)

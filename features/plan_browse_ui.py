@@ -97,8 +97,7 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
         embed.description+='\n'+words(i, '按「篩選遊戲」選擇今晚想玩的遊戲，或選「新手友善」找適合新手加入的局。',
                                        '按「揀遊戲篩選」揀今晚想玩嘅遊戲，或者揀「新手友善」搵適合新手加入嘅局。')
     for r in rows[page*10:page*10+10]:
-        detail=f"{clipped(r['mode'],160)} · {states.get(r['status'],'狀態待核對')}\n"
-        if r.get('play_style') in PLAY_STYLES:detail+=PLAY_STYLES[r['play_style']]+'\n'
+        detail=''
         if r['start']:detail+=f"<t:{int(r['start'])}:f>"
         if 'total' in r:detail+=f" · 預計 {r['total']} 人"
         detail+='\n'
@@ -110,10 +109,12 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
             else:detail+='空位待核對\n'
         elif r['status'] in {'open','due','gathering'} and r.get('url'):
             detail+='報名狀態待核對\n'
+        detail+=f"{clipped(r['mode'],160)} · {states.get(r['status'],'狀態待核對')}\n"
+        if r.get('play_style') in PLAY_STYLES:detail+=PLAY_STYLES[r['play_style']]+'\n'
         link_label='前往原卡報名' if can_pick(cog,r,i.user.id) else '查看原卡'
         detail+=f"[{link_label}]({r['url']})" if r['url'] else states.get(r['availability'],'來源目前無法使用')
         # Ten bounded fields plus title/filter/footer stay below Discord's 6,000 total.
-        embed.add_field(name=clipped(f"{labels[r['group']]} · {r['game']}",120),value=detail[:440],inline=False)
+        embed.add_field(name=clipped(f"{r['game']} · {labels[r['group']]}",120),value=detail[:440],inline=False)
     if not rows:
         empty=words(i,'目前沒有符合篩選的約局，可清除篩選或發起約局。','暫時冇符合篩選嘅約局，可以清除篩選或發起約局。') if filters else words(i,'目前沒有可顯示的約局，可以發起約局，找隊友一起玩。','暫時冇可顯示嘅約局，可以發起約局，搵隊友一齊玩。')
         embed.description=((embed.description+'\n\n') if embed.description else '')+empty

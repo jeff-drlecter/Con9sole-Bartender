@@ -82,6 +82,19 @@ class ReunionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.reunion(self.source, self.until), (False, 2, set()))
         self.assertEqual(store.reunion(self.peer, self.until)[2], set())
 
+    async def test_new_ticket_preserves_private_reunion_entry_and_legacy_title_still_works(self):
+        for title in ('🏁 本局已結束，下次再戰！', '🎟️ 本局紀念票 · 已結束'):
+            with self.subTest(title=title):
+                self.i.message.embeds[0].title = title
+                view = await self.open()
+                self.assertIsNotNone(view)
+                self.assertNotIn('Player 11', self.result()['content'])
+                self.assertEqual(store.reunion(self.source, self.until), (False, 0, set()))
+
+    async def test_new_ticket_rebook_uses_same_game_mode_without_publishing(self):
+        self.i.message.embeds[0].title = '🎟️ 本局紀念票 · 已結束'
+        await self.test_rebook_enters_normal_private_preview_without_booking_or_names()
+
     async def test_no_button_for_guests_active_cards_or_legacy_names(self):
         self.i.user = self.people[12]
         self.assertIsNone(await self.panel())

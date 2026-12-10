@@ -310,7 +310,7 @@ class FootprintView(SafeView):
             self.lock = cog.lock if cog is not None else asyncio.Lock()
             self.topic = dict(value, label=value['label'].split(' · ', 1)[0])
             self.add_topic_buttons(value, ended=ended)
-        button = MainMenuButton(row=0)
+        button = MainMenuButton(row=1 if ended and value else 0)
         if legacy_menu:
             # Dispatch old footprint buttons after restart without rendering a
             # second menu button on new cards or requiring the old game/room.
@@ -318,26 +318,26 @@ class FootprintView(SafeView):
         self.add_item(button)
 
     def add_topic_buttons(self, value, *, ended):
+        if ended:
+            button = discord.ui.Button(label='📅 再約一局', style=discord.ButtonStyle.primary,
+                                       custom_id=f"squad-next-plan:{value['id']}", row=0)
+            button.callback = self.create_next
+            self.add_item(button)
         for kind, label, prefix in (("once", "🙋 下次通知我", "squad-interest"),
                                      ("always", "🔔 每次通知我", "squad-interest-always")):
-            button = discord.ui.Button(label=label, style=discord.ButtonStyle.primary,
-                                       custom_id=f"{prefix}:{value['id']}", row=0)
+            button = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary,
+                                       custom_id=f"{prefix}:{value['id']}", row=1 if ended else 0)
             async def choose(interaction, choice=kind):
                 await self.toggle(interaction, choice)
             button.callback = choose
             self.add_item(button)
-        button = discord.ui.Button(label='👥 本局參與者', custom_id=f"squad-participants:{value['id']}", row=1)
+        button = discord.ui.Button(label='👥 本局參與者', custom_id=f"squad-participants:{value['id']}", row=0 if ended else 1)
         button.callback = self.show_participants
         self.add_item(button)
         button = discord.ui.Button(label="🔔 下次通知名單", style=discord.ButtonStyle.secondary,
                                    custom_id=f"squad-interest-roster:{value['id']}", row=1)
         button.callback = self.show_roster
         self.add_item(button)
-        if ended:
-            button = discord.ui.Button(label='📅 發起下次', style=discord.ButtonStyle.secondary,
-                                       custom_id=f"squad-next-plan:{value['id']}", row=1)
-            button.callback = self.create_next
-            self.add_item(button)
 
     async def show_participants(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -922,7 +922,7 @@ class SquadCards(commands.Cog):
         mode = discord.utils.escape_markdown(session.get("mode", ""))
         missing = session.get("missing")
         if ended:
-            title, colour = "🏁 本局已結束，下次再戰！", 0x808080
+            title, colour = "🎟️ 本局紀念票 · 已結束", 0x4087DE
         elif missing is not None and missing > 0:
             title, colour = f"🙌 缺 {missing} 人，歡迎加入！", 0x57F287
         else:
@@ -931,13 +931,18 @@ class SquadCards(commands.Cog):
         game_mode = " · ".join(part for part in (game, mode) if part)
         if game_mode:
             lines.append(f"🎮 {game_mode}")
-        lines.append(f"👥 {'累計曾到場 ' if ended else '目前在房 '}{len(names)} 人")
         if ended:
             minutes = max(0, int((session["ended"] - session["started"]) // 60))
             hours, remaining = divmod(minutes, 60)
             duration = f"{hours} 小時 {remaining} 分鐘" if hours else f"{remaining} 分鐘"
-            lines.append(f"⏱️ <t:{int(session['started'])}:t> – <t:{int(session['ended'])}:t> · {duration}")
+            lines.append(f"⏱️ <t:{int(session['started'])}:f> – <t:{int(session['ended'])}:t> · {duration}")
+            lines.append(f"👥 累計曾到場 {len(names)} 人（不重複）")
         else:
+            if session.get('started') is not None:
+                lines.append(f"🕙 <t:{int(session['started'])}:f> 開始")
+            if missing is not None and missing > 0:
+                lines.append(f"🙋 尚欠 {missing} 人")
+            lines.append(f"👥 目前在房 {len(names)} 人")
             lines.append(f"📍 <#{channel.id}>")
         embed = discord.Embed(title=title, description="\n".join(lines), colour=colour)
         if not ended and session.get('community_key'):

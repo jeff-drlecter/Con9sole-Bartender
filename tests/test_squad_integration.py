@@ -299,6 +299,42 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
                      participants={'10':'A','11':'B'})
         return cog,original,destination,session
 
+    async def test_closeout_entry_renders_ticket_and_first_action_opens_private_rebook(self):
+        cog, original, destination, session = self.footprint_fixture()
+        session.update(game='EA FC', mode='Clubs 球會', interest_topic=self.topic)
+        destination.fetch_message = AsyncMock(return_value=original)
+        cog.bot.get_channel.return_value = destination
+        await cog.render(None, session, ended=True)
+        await cog.render(None, session, ended=True)
+        destination.send.assert_awaited_once()
+        result = destination.send.call_args.kwargs
+        embed, view = result['embed'], result['view']
+        self.assertEqual(embed.title, '🎟️ 本局紀念票 · 已結束')
+        self.assertEqual(embed.description.splitlines(), [
+            '🎮 EA FC · Clubs 球會', '⏱️ <t:100:f> – <t:200:t> · 1 分鐘',
+            '👥 累計曾到場 2 人（不重複）'])
+        self.assertIn('不代表同時遊玩', embed.footer.text)
+        self.assertFalse(embed.fields)
+        self.assertNotIn('<@', str(embed.to_dict()))
+        self.assertEqual(result['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertEqual(squad_participants.get(501, 1, 30)['names'], {'10': 'A', '11': 'B'})
+        inter = interaction()
+        inter.permissions = discord.Permissions(view_channel=True)
+        inter.message.embeds = [embed]
+        inter.channel = MagicMock(spec=discord.TextChannel)
+        inter.channel.id = 30
+        inter.channel.category = None
+        with patch('cogs.squad_plans.allowed', return_value=True), \
+             patch('cogs.squad_plans.squad_channel', return_value=True):
+            await view.children[0].callback(inter)
+        form = inter.response.send_modal.call_args.args[0]
+        self.assertEqual(form.game.default, 'EA FC')
+        self.assertEqual(form.mode.default, 'Clubs 球會')
+        self.assertFalse(form.start.default)
+        inter.channel.send.assert_not_called()
+        self.assertEqual(store.preferences(self.scope), {})
+        self.addCleanup(view.stop)
+
     async def test_separate_footprint_retry_reuses_post_and_redirects_notice(self):
         self.reserve();rev=store.claim_delivery('s',self.scope,0)
         store.finish_delivery('s',self.scope,0,message_id=500,expected_revision=rev)
