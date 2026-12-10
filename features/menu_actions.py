@@ -4,6 +4,7 @@ import logging
 
 import discord
 
+from features.card_art import banner_file
 from features.language_preferences import localize_menu
 from features.member_hints import add_member_hint
 from core.safe_send import send_or_followup
@@ -34,16 +35,18 @@ def is_private_component(interaction: discord.Interaction) -> bool:
             and message is not None and message.flags.ephemeral)
 
 
-async def show_private_menu(interaction: discord.Interaction, *, embed=None, view=None, content=None) -> None:
+async def show_private_menu(interaction: discord.Interaction, *, embed=None, view=None, content=None, banner=None) -> None:
     """Navigate in place only on private panels. Shared cards always open a private reply."""
+    artwork = banner_file(embed, banner, interaction) if embed is not None and banner else None
     if is_private_component(interaction):
+        attachments = [artwork] if artwork else []
         if not interaction.response.is_done():
-            await interaction.response.edit_message(content=content, embed=embed, view=view, attachments=[])
+            await interaction.response.edit_message(content=content, embed=embed, view=view, attachments=attachments)
             return
         if interaction.response.type == discord.InteractionResponseType.deferred_message_update:
-            await interaction.edit_original_response(content=content, embed=embed, view=view, attachments=[])
+            await interaction.edit_original_response(content=content, embed=embed, view=view, attachments=attachments)
             return
-    await send_or_followup(interaction, content=content, embed=embed, view=view, ephemeral=True)
+    await send_or_followup(interaction, content=content, embed=embed, view=view, file=artwork, ephemeral=True)
 
 
 async def open_quick_bar_menu(
@@ -56,7 +59,7 @@ async def open_quick_bar_menu(
     embed, view = localize_menu(interaction.user, build_quick_bar_embed(interaction.user), QuickBarView(cog, include_admin=ephemeral and can_use_admin(interaction.user)))
     if ephemeral:
         await add_member_hint(cog.bot, interaction, embed, context='menu', private=True)
-        await show_private_menu(interaction, embed=embed, view=view)
+        await show_private_menu(interaction, embed=embed, view=view, banner="classic")
     else:
         await send_or_followup(interaction, embed=embed, view=view)
 

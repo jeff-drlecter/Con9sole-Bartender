@@ -120,7 +120,8 @@ class Menu(commands.Cog):
         await self.record_usage(f"menu_{section}", interaction.user.id, interaction.guild_id)
         from features.language_preferences import localize_menu
         embed, view = localize_menu(interaction.user, build_section_embed(section), SectionMenuView(self, section))
-        await show_private_menu(interaction, embed=embed, view=view)
+        banner = {"entertainment": "arcade", "social": "coast"}.get(section)
+        await show_private_menu(interaction, embed=embed, view=view, banner=banner)
 
     async def open_entertainment_menu(self, interaction: discord.Interaction) -> None:
         await self._open_section(interaction, "entertainment")

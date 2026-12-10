@@ -203,10 +203,13 @@ class LanguageView(discord.ui.View):
                 selected = {r.id for r in fresh.roles} & {r.id for r in roles.values()}
                 if selected != {roles[code].id}:
                     raise ValueError("未能確認設定，請重新開啟語境選單再試。")
+                from features.card_art import banner_file
                 from features.menu_embeds import build_quick_bar_embed
                 from features.menu_views import QuickBarView
                 from features.menu_helpers import can_use_admin
                 embed, view = localize_menu(fresh, build_quick_bar_embed(fresh), QuickBarView(interaction.client.get_cog("Menu"), include_admin=can_use_admin(fresh)))
-                await interaction.followup.send("已切換香港語境。" if code == "hk" else "已切換為台灣用語。", embed=embed, view=view, ephemeral=True)
+                artwork = banner_file(embed, "classic", interaction)
+                await interaction.followup.send("已切換香港語境。" if code == "hk" else "已切換為台灣用語。",
+                                                embed=embed, view=view, ephemeral=True, files=[artwork] if artwork else [])
             except (ValueError, discord.HTTPException) as exc:
                 await interaction.followup.send(f"設定未完成：{exc}", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())

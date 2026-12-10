@@ -49,7 +49,7 @@ async def show_next_steps(i, *, reason='no_destination', replace=False, return_t
         kwargs=dict(content=text(member,reason),embed=None,view=NextSteps(source,member,return_to),allowed_mentions=discord.AllowedMentions.none())
     except SourceUnavailable:
         kwargs=dict(content=text(i.user,'denied'),embed=None,view=None,allowed_mentions=discord.AllowedMentions.none())
-    if replace:await i.edit_original_response(**kwargs)
+    if replace:await i.edit_original_response(**kwargs, attachments=[])
     else:await i.followup.send(**kwargs,ephemeral=True)
 
 
@@ -81,7 +81,7 @@ async def show_route(i,action,*,source=None,return_to=None,replace=False):
         kwargs=dict(content=content,embed=None,view=NextSteps(source,member,return_to),allowed_mentions=discord.AllowedMentions.none())
     except SourceUnavailable:
         kwargs=dict(content=text(i.user,'denied'),embed=None,view=None,allowed_mentions=discord.AllowedMentions.none())
-    if replace:await i.edit_original_response(**kwargs)
+    if replace:await i.edit_original_response(**kwargs, attachments=[])
     else:await i.followup.send(**kwargs,ephemeral=True)
 
 
@@ -106,7 +106,7 @@ class NextSteps(SafeView):
         if not i.response.is_done():await i.response.defer(ephemeral=True)
         try:await self.source.resolve(i)
         except SourceUnavailable:
-            await i.edit_original_response(content=text(i.user,'denied'),embed=None,view=None);return
+            await i.edit_original_response(content=text(i.user,'denied'),embed=None,view=None,attachments=[]);return
         if self.return_to:await self.return_to(i);return
         menu=i.client.get_cog('Menu')
         if menu:await menu.open_main_menu(i)
