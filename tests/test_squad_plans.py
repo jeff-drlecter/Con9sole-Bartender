@@ -35,6 +35,24 @@ class ScheduledSquadTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 parse_start(value, self.now)
 
+    def test_compact_clock_uses_the_current_hong_kong_calendar_day(self):
+        from datetime import timezone
+        midnight = datetime(2027, 1, 1, 0, 0, tzinfo=HK)
+        for raw, hour, minute in [('2130', 21, 30), ('21:30', 21, 30),
+                                  ('930', 9, 30), ('０００１', 0, 1)]:
+            with self.subTest(raw=raw):
+                self.assertEqual(parse_start(raw, midnight.astimezone(timezone.utc)),
+                                 int(midnight.replace(hour=hour, minute=minute).timestamp()))
+        now = datetime(2026, 12, 31, 21, 30, tzinfo=HK)
+        for raw in ('2130', '21:29'):
+            with self.assertRaisesRegex(ValueError, '明天'):
+                parse_start(raw, now)
+        self.assertEqual(parse_start('明天 2130', now),
+                         int(midnight.replace(hour=21, minute=30).timestamp()))
+        for raw in ('', '21', '2400', '2160', '12345', '21:3'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                parse_start(raw, now)
+
     def test_party_includes_host_and_capacity_is_optional(self):
         self.assertEqual(counts('3', '2'), (3, 5))
         self.assertEqual(counts('1', ''), (1, None))
