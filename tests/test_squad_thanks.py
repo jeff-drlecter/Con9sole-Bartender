@@ -224,6 +224,16 @@ class ThanksTests(unittest.IsolatedAsyncioTestCase):
         await next(b for b in view.children if isinstance(b, discord.ui.Button) and b.label == '重新整理').callback(self.i)
         self.assertIn('0 份', self.result()['content'])
 
+    async def test_return_received_appreciation(self):
+        store.thanks(replace(self.source, owner=11), 10)
+        view = await self.open()
+        button = next(b for b in view.children if getattr(b, 'label', '') == '回讚（1 人）')
+        await button.callback(self.i)
+        self.assertEqual(store.thanks(self.source)[1], {11})
+        self.assertFalse(any(getattr(b, 'label', '') == '回讚（1 人）' for b in view.children))
+        await button.callback(self.i)
+        self.assertIn('新增 0 份', self.result()['content'])
+
     async def test_whole_team_across_pages_and_repeated_click(self):
         for uid in range(12, 35):
             player = member(uid, guild=self.guild)

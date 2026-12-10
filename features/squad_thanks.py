@@ -87,7 +87,7 @@ class Thanks(SafeView):
                 body += words(i, '\n只在私人頁面查看；不發通知、不加分，也不公開排名。',
                               '\n只喺私人頁面睇；唔發通知、唔加分，亦唔公開排名。')
                 candidates = [(uid, name) for uid, name in names.items() if uid not in sent]
-                self.controls(i, candidates, delta)
+                self.controls(i, candidates, delta, received)
                 if not candidates:
                     body += words(i, '\n目前沒有可讚賞的隊友。', '\n暫時冇可讚賞嘅隊友。')
                 kwargs = dict(content=body, embed=None, view=self)
@@ -96,7 +96,7 @@ class Thanks(SafeView):
                 kwargs = dict(content=text(i.user, 'denied'), embed=None, view=None)
             await i.edit_original_response(**kwargs, allowed_mentions=discord.AllowedMentions.none())
 
-    def controls(self, i, candidates, delta):
+    def controls(self, i, candidates, delta, received):
         self.clear_items()
         pages = max(1, (len(candidates) + 19) // 20)
         self.page = max(0, min(self.page + delta, pages - 1))
@@ -124,16 +124,10 @@ class Thanks(SafeView):
             select.callback = choose
             self.add_item(select)
             group = frozenset(uid for uid, _ in candidates)
-            everyone = discord.ui.Button(label=words(i, '讚賞全場', '讚全場'), emoji='💛', row=1)
-
-            async def thank_group(interaction):
-                if not await check(interaction, self.source):
-                    return
-                await interaction.response.defer(ephemeral=True)
-                await self.render(interaction, group=group)
-
-            everyone.callback = thank_group
-            self.add_item(everyone)
+            self.group_button( group, words(i, '讚賞全場', '讚全場'))
+            returned = group.intersection(received)
+            if returned:
+                self.group_button( returned, f'回讚（{len(returned)} 人）')
         for key, change, disabled in [('previous', -1, self.page == 0),
                                       ('next', 1, self.page == pages - 1), ('refresh', 0, False)]:
             button = discord.ui.Button(label=text(i.user, key), disabled=disabled, row=1)
@@ -147,3 +141,15 @@ class Thanks(SafeView):
             button.callback = move
             self.add_item(button)
         self.add_item(MainMenuButton(row=2))
+
+    def group_button(self, recipients, label):
+        button = discord.ui.Button(label=label, emoji='💛', row=1)
+
+        async def send(interaction):
+            if not await check(interaction, self.source):
+                return
+            await interaction.response.defer(ephemeral=True)
+            await self.render(interaction, group=recipients)
+
+        button.callback = send
+        self.add_item(button)
