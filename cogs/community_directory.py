@@ -176,11 +176,12 @@ class CommunityDirectory(commands.Cog):
             return
         if self.directory.get(key) != card:
             raise DirectoryError('公會資料剛有更新，請重新開啟公會卡。')
-        embed = discord.Embed(title=safe_text(card['name']))
-        embed.add_field(name='遊戲', value=safe_text(card['game']))
-        embed.add_field(name='招募狀態', value=STATUSES[card['status']])
-        embed.add_field(name='聯絡 PIC', value=pic, inline=False)
-        embed.add_field(name='公開簡介', value=safe_text(card['notes']) or '尚未填寫公開簡介。', inline=False)
+        notes = safe_text(card['notes']) or '尚未填寫公開簡介。'
+        # Escaped 700-character notes fit the embed description, but can exceed a field.
+        embed = discord.Embed(title=safe_text(card['name']), description=(
+            f"🎮 {safe_text(card['game'])} · **{STATUSES[card['status']]}**\n"
+            f"**聯絡 PIC**　{pic}\n\n**公開簡介**\n{notes}"
+        ))
         embed.add_field(name='公會代碼', value=card['key'], inline=False)
         embed.set_footer(text=('已封存 · ' if card['archived'] else '') + '公開公會資料 · PIC 標示不授予管理權限 · 本回覆只有你看得到')
         view = DirectoryView(self, interaction.user.id)

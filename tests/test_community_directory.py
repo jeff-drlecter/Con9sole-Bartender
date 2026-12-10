@@ -234,15 +234,15 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
             inter.guild.fetch_member.side_effect = err
             await self.call('show', inter, key='team-a')
             embed = inter.followup.send.call_args.kwargs['embed']
-            fields = {field.name: field.value for field in embed.fields}
-            self.assertIn(text, fields['聯絡 PIC'])
-            self.assertIn('<@200>', fields['聯絡 PIC'])
+            contact, notes = embed.description.split('**公開簡介**')
+            self.assertIn(text, contact)
+            self.assertIn('<@200>', contact)
             self.assertNotIn('@everyone', embed.title)
-            self.assertNotIn('<@200>', fields['公開簡介'])
+            self.assertNotIn('<@200>', notes)
             self.assertEqual(self.path.read_bytes(), before)
 
     async def test_member_entry_prioritizes_game_recruitment_and_pic_before_long_notes(self):
-        notes = '公開公會簡介' * 100
+        notes = ('**PC**／🎮' * 88)[:700]
         await self.create(notes=notes, status='closed')
         self.actor = member(verified=True)
         inter = self.interaction()
@@ -259,10 +259,13 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         opened = self.interaction()
         await select.callback(opened)
         embed = opened.followup.send.call_args.kwargs['embed']
-        self.assertIsNone(embed.description)
-        self.assertEqual([field.name for field in embed.fields],
-                         ['遊戲', '招募狀態', '聯絡 PIC', '公開簡介', '公會代碼'])
-        self.assertEqual(embed.fields[3].value, notes)
+        overview, rendered_notes = embed.description.split('**公開簡介**\n')
+        self.assertIn('Example · **暫停招募**', overview.splitlines()[0])
+        self.assertIn('聯絡 PIC**　<@200>', overview.splitlines()[1])
+        self.assertEqual(rendered_notes, discord.utils.escape_markdown(notes))
+        self.assertGreater(len(rendered_notes), 1024)
+        self.assertLessEqual(len(embed.description.encode('utf-16-le')) // 2, 4096)
+        self.assertEqual(embed.fields[0].value, 'team-a')
         self.assertTrue(opened.followup.send.call_args.kwargs['ephemeral'])
         self.assertEqual(opened.followup.send.call_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
 
