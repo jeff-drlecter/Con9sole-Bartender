@@ -1,11 +1,7 @@
 """Private member card styling and anniversaries based on the current guild membership."""
 import asyncio
-import logging
 from calendar import monthrange
 from datetime import date, datetime
-from functools import cache
-from io import BytesIO
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import discord
@@ -13,6 +9,7 @@ import discord
 import config
 from core.card_navigation import MainMenuButton, MainMenuView
 from core.ui import SafeView
+from features.card_art import banner_file
 from features.community_levels import CARD_STYLES, level_for, rank_name
 from features.menu_actions import is_private_component
 
@@ -54,37 +51,15 @@ async def show_anniversary(inter):
                                       view=menu, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
-BANNER_DIR = Path(__file__).resolve().parents[1] / "assets" / "member_cards"
-BANNER_DESCRIPTIONS = {
-    "classic": "夕陽下的海港吧台上放著遊戲手把和冰檸檬茶。",
-    "arcade": "紫色霓虹映照著街機搖桿和發光按鍵。",
-    "coast": "晴朗海岸的長椅上放著掌上遊戲機，遠處有一艘渡輪。",
-}
-
-
-@cache
-def _banner_bytes(style):
-    return (BANNER_DIR / f"{style}.jpg").read_bytes()
-
-
 def style_attachments(embed, style, inter):
-    """Decorate a fresh card and return its matching Discord uploads."""
     if style not in CARD_STYLES:
         style = "classic"
     label, colour = CARD_STYLES[style]
     embed.colour = colour
     if style != "classic":
         embed.set_author(name=label)
-    if not getattr(getattr(inter, "app_permissions", None), "attach_files", False):
-        return []
-    try:
-        artwork = _banner_bytes(style)
-    except OSError:
-        logging.getLogger(__name__).exception("Member card banner unavailable: %s", style)
-        return []
-    filename = f"con9sole-{style}.jpg"
-    embed.set_image(url=f"attachment://{filename}")
-    return [discord.File(BytesIO(artwork), filename=filename, description=BANNER_DESCRIPTIONS[style])]
+    artwork = banner_file(embed, style, inter)
+    return [artwork] if artwork else []
 
 
 def member_here(inter):

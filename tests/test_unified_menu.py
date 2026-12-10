@@ -1,4 +1,6 @@
 import unittest
+
+import discord
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from cogs.menu import Menu
@@ -8,6 +10,34 @@ from quick_bar_fakes import interaction
 
 
 class UnifiedMenuTests(unittest.IsolatedAsyncioTestCase):
+    async def test_private_home_and_sections_replace_art_in_one_panel(self):
+        cog = Menu(MagicMock())
+        cog.record_usage = AsyncMock()
+        inter = interaction()
+        inter.app_permissions = discord.Permissions(attach_files=True)
+        with patch("features.menu_actions.record_usage", new=AsyncMock()), \
+                patch("features.menu_actions.add_member_hint", new=AsyncMock()):
+            await cog.open_main_menu(inter)
+        home = inter.response.send_message.await_args.kwargs
+        self.assertTrue(home["ephemeral"])
+        self.assertEqual(home["file"].filename, "con9sole-classic.jpg")
+        self.assertEqual(home["embed"].image.url, "attachment://con9sole-classic.jpg")
+
+        inter.type = discord.InteractionType.component
+        inter.message.flags = discord.MessageFlags(ephemeral=True)
+        for section, style in (("entertainment", "arcade"), ("social", "coast"), ("info", None)):
+            inter.response.is_done.return_value = False
+            await cog._open_section(inter, section)
+            panel = inter.response.edit_message.await_args.kwargs
+            if style:
+                banner, = panel["attachments"]
+                self.assertEqual(banner.filename, f"con9sole-{style}.jpg")
+                self.assertEqual(panel["embed"].image.url, f"attachment://{banner.filename}")
+            else:
+                self.assertEqual(panel["attachments"], [])
+                self.assertNotIn("image", panel["embed"].to_dict())
+        inter.channel.send.assert_not_called()
+
     async def test_previous_deployed_ids_and_each_section_remain_persistent(self):
         cog = MagicMock()
         home = HomeMenuView(cog, include_admin=True)

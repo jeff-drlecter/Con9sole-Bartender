@@ -33,9 +33,9 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
         for can_attach in (True, False):
             click.app_permissions.attach_files = can_attach
             embed = discord.Embed(title="玩家名片")
-            with patch("features.member_keepsake._banner_bytes", side_effect=OSError) as read:
+            with patch("features.card_art._banner_bytes", side_effect=OSError) as read:
                 if can_attach:
-                    with self.assertLogs("features.member_keepsake", level="ERROR"):
+                    with self.assertLogs("features.card_art", level="ERROR"):
                         self.assertEqual(style_attachments(embed, "arcade", click), [])
                 else:
                     self.assertEqual(style_attachments(embed, "arcade", click), [])
