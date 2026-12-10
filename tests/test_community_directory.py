@@ -364,7 +364,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.kwargs['allowed_mentions'].to_dict(), {'parse': []})
         return inter
 
-    async def test_both_slash_groups_bind_same_callbacks_and_keep_old_parameters(self):
+    async def test_guild_commands_keep_chinese_parameters_after_reload(self):
         from discord.ext import commands
         guild = discord.Object(config.GUILD_ID)
         async with commands.Bot(command_prefix='!', intents=discord.Intents.none()) as bot:
@@ -372,15 +372,19 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
             for phase in ['load', 'reload']:
                 if phase == 'reload':
                     await bot.reload_extension('cogs.community_directory')
-                en = bot.tree.get_command('community', guild=guild)
-                zh = bot.tree.get_command('公會', guild=guild)
+                self.assertIsNone(bot.tree.get_command('community', guild=guild))
+                directory = bot.tree.get_command('公會', guild=guild)
                 self.assertIsNone(bot.tree.get_command('公會'))
-                for chinese, english in [('列表', 'list'), ('查看', 'show'), ('建立', 'create'),
-                                         ('編輯', 'edit'), ('封存', 'archive'), ('還原', 'restore')]:
-                    self.assertIs(zh.get_command(chinese).callback, en.get_command(english).callback)
-                    self.assertIs(zh.get_command(chinese).binding, bot.get_cog('CommunityDirectory'))
-                    self.assertTrue(all(p.display_name == p.name for p in en.get_command(english).parameters))
-                    self.assertTrue(all(p.display_name != p.name for p in zh.get_command(chinese).parameters))
+                expected = {
+                    '列表': ['頁數', '已封存'], '查看': ['代碼'],
+                    '建立': ['代碼', '名稱', '遊戲', '聯絡人', '簡介', '招募狀態'],
+                    '編輯': ['代碼', '名稱', '遊戲', '聯絡人', '簡介', '清空簡介', '招募狀態'],
+                    '封存': ['代碼'], '還原': ['代碼'],
+                }
+                self.assertEqual({cmd.name for cmd in directory.commands}, set(expected))
+                for cmd in directory.commands:
+                    self.assertIs(cmd.binding, bot.get_cog('CommunityDirectory'))
+                    self.assertEqual([p.display_name for p in cmd.parameters], expected[cmd.name])
 
     async def test_owner_private_selection_pagination_and_role_revocation(self):
         for index in range(12):
@@ -450,7 +454,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.directory.get('old-key'), dict(key='old-key', name='Renamed',
                          game='New game', notes='', pic_id=301, status='closed', archived=False))
         self.actor = member(admin=True)
-        card = await self.call('show_zh', key='old-key')
+        card = await self.call('show', key='old-key')
         view = card.followup.send.call_args.kwargs['view']
         self.actor = member(helper=True)
         await self.click(view, '封存公會')
@@ -458,7 +462,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         self.actor = member(admin=True)
         await self.click(view, '封存公會')
         self.assertTrue(self.cog.directory.get('old-key')['archived'])
-        entry = await self.call('list_zh')
+        entry = await self.call('list_cards')
         archived = await self.click(entry.followup.send.call_args.kwargs['view'], '已封存公會')
         select = archived.followup.send.call_args.kwargs['view'].children[0]
         self.assertEqual([o.value for o in select.options], ['old-key'])
@@ -553,7 +557,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
 
         # A slash or registry invocation never claims a GUI source to edit.
         slash = component()
-        await self.call('list_zh', slash)
+        await self.call('list_cards', slash)
         slash.edit_original_response.assert_not_awaited()
         self.assertTrue(slash.followup.send.call_args.kwargs['ephemeral'])
         self.actor = member()

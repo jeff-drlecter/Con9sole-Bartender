@@ -3,10 +3,8 @@ from __future__ import annotations
 import logging
 
 import discord
-from discord import app_commands
 from discord.ext import commands
 
-from config import GUILD_ID
 from core.safe_send import send_or_followup
 from features.daily_bar import (
     build_daily_bar_embed,
@@ -127,11 +125,6 @@ class DailyBar(commands.Cog):
         await send_or_followup(interaction, embed=embed, view=view, ephemeral=True)
 
     async def menu_entry(self, interaction: discord.Interaction) -> None:
-        await self._send_daily_bar(interaction)
-
-    @app_commands.guilds(discord.Object(id=GUILD_ID))
-    @app_commands.command(name="daily_bar", description="查看今日吧枱任務")
-    async def daily_bar(self, interaction: discord.Interaction) -> None:
         await self._send_daily_bar(interaction)
 
 
