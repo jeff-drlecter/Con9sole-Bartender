@@ -370,7 +370,7 @@ class CommunityLevels(commands.Cog):
             crossed=([new] if self.cfg['announcement_mode']=='all' else [level for level,_ in due if notified<level<=new])
             channel=member.guild.get_channel(self.cfg['announcement_channel'])
             if crossed and isinstance(channel,discord.TextChannel):
-                name=REWARD_NAMES.get(max(crossed),'會員')
+                rank_promotion = any(level > 1 and level > notified for level, _ in due)
                 try:
                     major=any(notified < level <= new for level in REWARD_NAMES if level>1)
                     me=getattr(member.guild,'me',None)
@@ -383,12 +383,13 @@ class CommunityLevels(commands.Cog):
                     ping=bool(self.cfg['announcement_ping'] and major and not silent_rank)
                     if major:
                         payload=dict(content=member.mention if ping else None,
-                            embed=build_level_notice_embed(self.cfg,member,new,max(level for level in REWARD_NAMES if notified<level<=new)))
+                            embed=build_level_notice_embed(self.cfg,member,new,max(level for level in REWARD_NAMES if notified<level<=new),
+                                rank_promotion=rank_promotion))
                     else:
                         name=discord.utils.escape_mentions(discord.utils.escape_markdown(member.display_name))
                         text=render_notice(self.cfg,member,new,max(crossed))
                         body=re.sub(r'<@!?'+str(member.id)+r'>',lambda _:name,text)
-                        footer=f'\n-# {LEVEL_NOTICE_NOTE}'
+                        footer=f'\n-# {LEVEL_NOTICE_NOTE}' if rank_promotion else ''
                         payload=dict(content=body[:1900-len(footer)]+footer)
                     await channel.send(**payload,**({'silent':True} if silent_rank else {}),
                         allowed_mentions=discord.AllowedMentions(users=[member] if ping else False,roles=False,everyone=False,replied_user=False))
@@ -669,11 +670,18 @@ class CommunityLevels(commands.Cog):
     @levels.command(name='rank',description='查看等級、升級進度及 XP 來源')
     async def rank(self,inter:discord.Interaction,member:discord.Member|None=None):
         await inter.response.defer(ephemeral=True,thinking=True)
-        await inter.followup.send(**await self.member_card(inter,member),ephemeral=True,
+        card = await self.member_card(inter, member)
+        files = card.pop("attachments")
+        await inter.followup.send(**card, files=files, ephemeral=True,
                                   allowed_mentions=discord.AllowedMentions.none())
+
+    async def card_style_entry(self, inter):
+        from features.member_keepsake import open_style
+        await open_style(self, inter)
 
     async def member_card(self,inter,member=None):
         """Build the existing private card for rank/menu and check-in replies."""
+        from features.community_levels import next_rank
         target=member or inter.user
         p=await asyncio.to_thread(self.ledger.profile,inter.guild_id,target.id)
         position=await asyncio.to_thread(self.ledger.rank_position,inter.guild_id,target.id)
@@ -681,10 +689,25 @@ class CommunityLevels(commands.Cog):
         earned=p['total']-threshold(level)
         required=threshold(level+1)-threshold(level)
         filled=min(10,earned*10//required)
-        e=discord.Embed(title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡') if target.id==inter.user.id else '🎖️ 會員卡',description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,}',color=0xe5b65b)
+        e=discord.Embed(title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡') if target.id==inter.user.id else '🎖️ 會員卡',description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,} XP\n距離 Lv.{level+1} 還差 **{required-earned:,} XP**',color=0xe5b65b)
+        from features.member_keepsake import HONG_KONG, anniversary, style_attachments
+        style = await asyncio.to_thread(self.ledger.card_style, inter.guild_id, target.id)
+        if target.id == inter.user.id:
+            milestone = anniversary(getattr(target, 'joined_at', None), datetime.now(HONG_KONG).date())
+            if milestone:
+                e.add_field(name='🎂 本次入會周年', value=milestone, inline=False)
+        avatar=getattr(target,'display_avatar',None)
+        if isinstance(avatar,discord.Asset):
+            e.set_thumbnail(url=avatar.url)
         title=rank_name(p['total'])
         if title:
             e.add_field(name='等級稱號',value=title)
+        upcoming=next_rank(p['total'])
+        if upcoming:
+            next_level,next_title,remaining=upcoming
+            e.add_field(name='下一個不同稱號',value=f'Lv.{next_level} · {next_title}\n還差 {remaining:,} XP',inline=False)
+        else:
+            e.add_field(name='等級稱號進度',value='已達目前最後一個稱號，仍可繼續累積 XP 及升級。',inline=False)
         e.add_field(name='總榜排名',value=str(position) if position else '未上榜')
         e.add_field(name='XP 來源',value=f"文字 {p['text']:,}｜互動 {p['activity']:,}｜語音 {p['voice']:,}\n匯入基準 {p['imported']:,}\n調整通知偏好不計 EXP",inline=False)
         # Never look up a private coin balance when viewing another member.
@@ -698,7 +721,10 @@ class CommunityLevels(commands.Cog):
             except Exception:
                 log.exception('Could not load own member card coin balance')
             e.add_field(name='🪙 俱樂部幣餘額',value=coins,inline=False)
-        e.set_footer(text=f'模式：{self.cfg["mode"]}｜'+('已正式接管；管理調整另計' if self.cfg['mode']=='active' else '試行／暫停資料；管理調整另計'))
+        note='依自己的步調參與，等級不代表遊戲實力。'
+        if self.cfg['mode']!='active':
+            note+='目前為試行／暫停資料，進度可能調整。'
+        e.set_footer(text=note+'管理調整另計。')
         from features.collection_milestones import collection_snapshot
         from features.drink_views import MemberCardView
         try:
@@ -712,7 +738,8 @@ class CommunityLevels(commands.Cog):
         except Exception:
             log.exception('Could not load member card collection')
             e.add_field(name='🍾 酒吧收藏',value=wording_text(getattr(inter, "user", None), '暫時讀取唔到，請稍後再試。'),inline=False)
-        return dict(embed=e,view=wording_view(inter.user, MemberCardView()))
+        return dict(embed=e, view=wording_view(inter.user, MemberCardView()),
+                    attachments=style_attachments(e, style, inter))
 
     @levels.command(name='leaderboard',description='查看總榜或香港時間每週榜')
     async def leaderboard(self,inter:discord.Interaction,weekly:bool=False,page:app_commands.Range[int,1,10000]=1,period:str|None=None):

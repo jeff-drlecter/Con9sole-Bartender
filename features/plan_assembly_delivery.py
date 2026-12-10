@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import discord
 
 import config
+from core.card_navigation import MainMenuView
 from features.plan_assembly_state import room_available, unopened
 from features.plan_delivery import card_url
 from features.plan_services import AccessError
@@ -222,7 +223,7 @@ class AssemblyDelivery:
                 return
             content = f'有隊友提醒發起人開啟約局語音。\n原約局：<{card_url(p)}>'
             content, mentions = _with_mentions(content, [p['owner']])
-            view = None
+            view = MainMenuView()
         else:
             content, mentions = _with_mentions(_text(p, mode), ids if now <= p['start'] + FIVE_MINUTES else [])
             view = _view(self.cog, p)
@@ -245,7 +246,7 @@ class AssemblyDelivery:
         elif kind == 'due':
             # An occurrence changed while Discord was acknowledging the POST.
             try:
-                await msg.edit(content=CLOSED_TEXT, view=None, allowed_mentions=NONE)
+                await msg.edit(content=CLOSED_TEXT, view=MainMenuView(), allowed_mentions=NONE)
             except NETWORK_ERRORS:
                 pass
 
@@ -259,7 +260,7 @@ class AssemblyDelivery:
             if not latest or mid not in latest['assembly']['retired']:
                 return
             if self._owned(p, msg, mid) and mid != p['message']:
-                await msg.edit(content=CLOSED_TEXT, view=None, allowed_mentions=NONE)
+                await msg.edit(content=CLOSED_TEXT, view=MainMenuView(), allowed_mentions=NONE)
         except discord.NotFound:
             pass  # Channel or message is gone.
         except (AccessError, *NETWORK_ERRORS):
@@ -300,7 +301,7 @@ class AssemblyDelivery:
             if self.book.get(p['id']) != p or self._render_key(p, self.book.clock()) != signature:
                 return
             content = CLOSED_TEXT if mode == 'closed' else _text(p, mode)
-            view = None if mode == 'closed' else _view(self.cog, p)
+            view = MainMenuView() if mode == 'closed' else _view(self.cog, p)
             components = view.to_components() if view else []
             if msg.content != content or [c.to_dict() for c in msg.components] != components:
                 await msg.edit(content=content, view=view, allowed_mentions=NONE)

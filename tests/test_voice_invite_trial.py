@@ -172,7 +172,7 @@ class TrialTests(unittest.IsolatedAsyncioTestCase):
                 f.destination.category_id=21
             return result
         f.now=1030
-        with patch.object(cards,'run_stats',side_effect=drift):
+        with patch.object(cards,'run_stats',side_effect=drift), f.expected_card_error(trial.TrialDenied):
             await f.sweep()
         session=f.cog.state['sessions']['10']
         self.assertIsNone(squad_interest.uncertain_card(session['id']))

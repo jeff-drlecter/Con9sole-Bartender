@@ -10,6 +10,7 @@ from discord.ext import commands
 import config
 from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
 from core.storage_paths import DATA_DIR
+from core.card_navigation import MainMenuButton
 from features.community_directory import Directory, DirectoryError, DirectoryUnavailable, STATUSES, public_text
 from features.community_directory_ui import DirectoryForm, DirectoryView
 
@@ -113,6 +114,7 @@ class CommunityDirectory(commands.Cog):
 
     async def saved_reply(self, interaction, key, content):
         view = DirectoryView(self, interaction.user.id)
+        view.add_item(MainMenuButton())
         view.button('查看公會卡', partial(view.navigate, render=self.render_card, key=key))
         view.button('返回目錄', partial(view.navigate, render=self.render_directory))
         await self.reply(interaction, content, view=view)
@@ -131,10 +133,10 @@ class CommunityDirectory(commands.Cog):
         if page > pages:
             raise DirectoryError(f'目前只有 {pages} 頁，請重新選擇頁數。')
         embed = discord.Embed(title='已封存公會' if archived else '公會目錄',
-                              description='選擇下方公會，或用 /公會 查看 輸入代碼開啟公會卡。\nPIC 是聯絡人；此標示不授予管理權限。')
+                              description='先看遊戲與招募狀態，再選擇公會查看聯絡 PIC。\n也可用 /公會 查看 輸入代碼；PIC 是聯絡人，不代表管理權限。')
         visible = cards[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
         for card in visible:
-            embed.add_field(name=safe_text(card['name']), value=f"代碼：`{card['key']}`\n{safe_text(card['game'])} · {STATUSES[card['status']]}\nPIC：<@{card['pic_id']}>", inline=False)
+            embed.add_field(name=safe_text(card['name']), value=f"🎮 {safe_text(card['game'])} · **{STATUSES[card['status']]}**\nPIC：<@{card['pic_id']}>\n代碼：`{card['key']}`", inline=False)
         if not cards:
             embed.description += '\n目前沒有公會。'
         embed.set_footer(text=f'第 {page}／{pages} 頁 · 共 {len(cards)} 個')
@@ -170,11 +172,13 @@ class CommunityDirectory(commands.Cog):
             return
         if self.directory.get(key) != card:
             raise DirectoryError('公會資料剛有更新，請重新開啟公會卡。')
-        embed = discord.Embed(title=safe_text(card['name']), description=safe_text(card['notes']) or '尚未填寫公開簡介。')
-        embed.add_field(name='公會代碼', value=card['key'])
-        embed.add_field(name='遊戲', value=safe_text(card['game']))
-        embed.add_field(name='招募狀態', value=STATUSES[card['status']])
-        embed.add_field(name='聯絡 PIC', value=pic, inline=False)
+        notes = safe_text(card['notes']) or '尚未填寫公開簡介。'
+        # Escaped 700-character notes fit the embed description, but can exceed a field.
+        embed = discord.Embed(title=safe_text(card['name']), description=(
+            f"🎮 {safe_text(card['game'])} · **{STATUSES[card['status']]}**\n"
+            f"**聯絡 PIC**　{pic}\n\n**公開簡介**\n{notes}"
+        ))
+        embed.add_field(name='公會代碼', value=card['key'], inline=False)
         embed.set_footer(text=('已封存 · ' if card['archived'] else '') + '公開公會資料 · PIC 標示不授予管理權限 · 本回覆只有你看得到')
         view = DirectoryView(self, interaction.user.id)
         view.card_controls(card, viewer)

@@ -166,6 +166,8 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         session['missing'] = 2
         await scope['render'](cog, channel, session)
         self.assertEqual(embeds[-1].title, '🙌 缺 2 人，歡迎加入！')
+        self.assertEqual(embeds[-1].description.splitlines()[:2],
+                         ['🕙 <t:1000:f> 開始', '🙋 尚欠 2 人'])
         session['missing'] = 0
         await scope['render'](cog, channel, session)
         self.assertEqual(embeds[-1].title, '🟢 組隊中 · 歡迎加入')
@@ -174,11 +176,13 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertIn('🎮 Clubs Rush', embeds[-1].description)
         self.assertEqual(embeds[-1].fields, [])
         await scope['render'](cog, channel, session, ended=True)
-        self.assertEqual(embeds[-1].title, '🏁 本局已結束，下次再戰！')
+        self.assertEqual(embeds[-1].title, '🎟️ 本局紀念票 · 已結束')
         self.assertIn('🎮 Clubs Rush', embeds[-1].description)
         self.assertEqual(embeds[-1].fields, [])
         self.assertIn('16 分鐘', embeds[-1].description)
         self.assertIn('累計曾到場 2 人', embeds[-1].description)
+        self.assertIn('（不重複）', embeds[-1].description)
+        self.assertTrue(embeds[-1].description.splitlines()[1].startswith('⏱️ <t:1000:f>'))
         self.assertIn('不代表同時遊玩', embeds[-1].footer.text)
         self.assertNotIn('A、B', embeds[-1].description)
         self.assertLessEqual(len(embeds[-1].description.splitlines()), 3)

@@ -120,10 +120,19 @@ class Menu(commands.Cog):
         await self.record_usage(f"menu_{section}", interaction.user.id, interaction.guild_id)
         from features.language_preferences import localize_menu
         embed, view = localize_menu(interaction.user, build_section_embed(section), SectionMenuView(self, section))
-        await show_private_menu(interaction, embed=embed, view=view)
+        banner = {"entertainment": "arcade", "social": "coast"}.get(section)
+        await show_private_menu(interaction, embed=embed, view=view, banner=banner)
 
     async def open_entertainment_menu(self, interaction: discord.Interaction) -> None:
         await self._open_section(interaction, "entertainment")
+
+    async def anniversary_entry(self, interaction):
+        from features.member_keepsake import show_anniversary
+        await show_anniversary(interaction)
+
+    async def weekly_recap_entry(self, interaction):
+        from features.club_weekly_recap import open_weekly_recap
+        await open_weekly_recap(interaction)
 
     async def open_records_menu(self, interaction: discord.Interaction) -> None:
         await self._open_section(interaction, "records")
@@ -147,6 +156,10 @@ class Menu(commands.Cog):
         from core.newcomer_routes import show_route
         await show_route(interaction, "help", return_to=self.open_main_menu,
                          replace=is_private_component(interaction))
+
+    async def open_search_from_button(self, interaction: discord.Interaction) -> None:
+        from features.menu_search import MenuSearchModal
+        await interaction.response.send_modal(MenuSearchModal(self))
 
     async def open_help_from_button(self, interaction: discord.Interaction) -> None:
         await run_open_help_menu(self, interaction)

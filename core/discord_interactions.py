@@ -26,3 +26,35 @@ async def require_public_send(interaction: discord.Interaction) -> bool:
         )
         return False
     return True
+
+
+async def require_bot_embed_send(
+    interaction: discord.Interaction,
+    *,
+    channel: discord.abc.Messageable | None = None,
+) -> bool:
+    """Check the bot's own public-embed permissions, including redirected posts."""
+    channel = channel or interaction.channel
+    if channel is interaction.channel:
+        permissions = getattr(interaction, "app_permissions", None)
+    else:
+        bot_member = getattr(interaction.guild, "me", None)
+        permissions = channel.permissions_for(bot_member) if bot_member is not None else None
+    if not isinstance(permissions, discord.Permissions):
+        permissions = discord.Permissions.none()
+    send_permission = (
+        "send_messages_in_threads" if isinstance(channel, discord.Thread) else "send_messages"
+    )
+    missing = [label for flag, label in (
+        ("view_channel", "檢視頻道"),
+        (send_permission, "在討論串傳送訊息" if isinstance(channel, discord.Thread) else "傳送訊息"),
+        ("embed_links", "嵌入連結"),
+    ) if not getattr(permissions, flag)]
+    if missing:
+        await send_or_followup(
+            interaction,
+            content="助手未有目標頻道所需權限：" + "、".join(missing) + "。未有發送結果，請聯絡管理員。",
+            ephemeral=True,
+        )
+        return False
+    return True

@@ -233,6 +233,7 @@ class LevelAuditTests(unittest.IsolatedAsyncioTestCase):
         sent=channel.send.call_args.kwargs
         self.assertIsNone(sent['content'])
         self.assertIsInstance(sent['embed'],discord.Embed)
+        self.assertEqual(sent['embed'].footer.text.count(levels.LEVEL_NOTICE_NOTE), 1)
         self.assertIn('等級15',sent['embed'].description)
         self.assertEqual(sent['allowed_mentions'].to_dict(),{'parse':[]})
 
@@ -267,7 +268,35 @@ class LevelAuditTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('embed',sent)
         self.assertNotIn('<@10>',sent['content'])
         self.assertEqual(sent['allowed_mentions'].to_dict(),{'parse':[]})
-        self.assertIn('Lv.16',sent['content'])
+        self.assertEqual(sent['content'], '恭喜 player Lv.16')
+        self.assertNotIn('file', sent)
+        self.assertNotIn('files', sent)
+        # Retrying the same earned level after restart keeps a single simple
+        # notice, rather than adding a second celebratory card.
+        self.cog.ledger = Ledger(self.cog.ledger.path)
+        await self.cog.apply_rewards(self.member,(threshold(15),threshold(16)))
+        self.assertEqual(channel.send.await_count, 1)
+
+    async def test_saved_generic_template_at_level_three(self):
+        import json
+        import sqlite3
+        channel = self.announcement_channel()
+        with sqlite3.connect(self.cog.ledger.path) as db:
+            saved = dict(self.cog.cfg, announcement_template='恭喜 {user.ping} 升級! 依家你係 等級{level}')
+            db.execute('UPDATE settings SET value=? WHERE guild=1', (json.dumps(saved),))
+        self.cog.cfg = self.cog.ledger.settings(1)
+        self.member.display_name = 'Kamijou Touma'
+        self.total(threshold(3))
+        await self.cog.apply_rewards(self.member, (threshold(2), threshold(3)))
+        sent = channel.send.call_args.kwargs
+        self.assertEqual(sent['content'], '恭喜 Kamijou Touma 升到 Lv.3！')
+        self.assertEqual(sent['allowed_mentions'].to_dict(), {'parse': []})
+
+    async def test_unmapped_milestone_keeps_card_without_rank_note(self):
+        channel = self.announcement_channel()
+        self.total(threshold(10))
+        await self.cog.apply_rewards(self.member, (threshold(9), threshold(10)))
+        self.assertNotIn(levels.LEVEL_NOTICE_NOTE, channel.send.call_args.kwargs['embed'].footer.text)
 
     async def test_ordinary_notice_caps_final_text_after_name_expansion(self):
         channel=self.announcement_channel()
@@ -277,7 +306,7 @@ class LevelAuditTests(unittest.IsolatedAsyncioTestCase):
         await self.cog.apply_rewards(self.member,(threshold(15),threshold(16)))
         text=channel.send.call_args.kwargs['content']
         self.assertLessEqual(len(text),1900)
-        self.assertTrue(text.endswith('\n-# 等級記錄你在這裡參與的點滴。每位玩家都同樣重要，祝你繼續玩得開心！'))
+        self.assertNotIn(levels.LEVEL_NOTICE_NOTE,text)
         self.assertNotIn('<@10>',text)
 
     async def test_ordinary_notice_does_not_require_embed_links(self):

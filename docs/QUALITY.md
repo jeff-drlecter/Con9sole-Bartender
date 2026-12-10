@@ -7,6 +7,10 @@
 | 會員、Helper、Admin、私人名單及通知中心 | `core/permissions.py` 分配工具權限，`core/private_source.py` 重查操作者及來源，`features/private_roster_views.py`、`features/notification_center.py` 處理 callback | `members` |
 | 語音房、招募卡、足跡卡、舊按鈕重啟後註冊 | `cogs/squad_cards.py` 的 `add_view`、`features/squad_interest.py` 的訂閱及發送收據；歡迎選單另見 `cogs/member_entry.py` | `plans`；歡迎選單見 `tests/test_welcome_verification.py` |
 | 預約、加入／退出、發起人通知、Discord Event | `cogs/squad_plans.py` 接互動，`features/squad_plans.py` 的 `PlanBook` 寫 JSON，`features/plan_delivery_ui.py` 接收設定，`features/plan_delivery.py` 管理活動及通知狀態 | `plans` |
+| 今晚有空、同遊戲配對、新手友善 | `features/plan_browse_ui.py` 提供香港時間 04:00 前有位約局篩選；只瀏覽不登記。`features/tonight_matching_ui.py` 讓會員選擇遊戲並確認登記，同頻道同遊戲的登記會員可互見，允許撤回並於 04:00 到期。 | `plans` |
+| 足跡再約及隊友讚賞 | 從已結束足跡的「本局參與者」開啟。雙方自選再玩後，`features/squad_reunion.py` 可建立私人再約草稿；`features/squad_thanks.py` 與 `features/squad_participants.py` 核實雙方成員與當局來源，只記一次固定讚賞。 | `plans` |
+| 每週俱樂部回顧 | `features/club_weekly_recap.py` 於會員要求時提供上一完整香港週、本人仍有權查看來源的足跡。另計有真人到場、來源及語音房對全員與查閱者均可讀的不同公開場次。公共核權逾時或超出上限時標示未知，保留個人回顧。管理員的 D1–D7 再次到場統計另見 `features/observed_returns.py`。 | `growth` |
+| 入會周年及會員卡 | `features/member_keepsake.py` 以本次加入日期計算周年（UTC+8；2 月 29 日在平年按 2 月 28 日計）。卡面風格按伺服器及本人儲存。分享名片只使用暱稱、頭像、等級、等級稱號及風格。 | `growth` |
 | EXP、排行榜、回鍋、稱號角色 | `features/community_levels.py` 的 SQLite 帳本，`cogs/community_levels.py` 的升級公告，`features/title_roles.py` 及 `cogs/title_roles.py` 的稱號同步 | `growth` |
 | 每日簽到、俱樂部幣及靜音回條 | `cogs/daily_checkin.py` 核對簽到頻道及 Verified 身分，`features/daily_checkin.py` 保存每日入帳及買大細每局的結算，會員卡與私人遊戲選單共用餘額；骰局入口見 `features/club_games_ui.py`。21 點的扣注、派彩與恢復由 `features/club_blackjack.py` 處理，私人操作見 `features/club_blackjack_ui.py` | `growth` |
 | 香港／台灣語言及中性預設 | `features/language_preferences.py` 從 Discord 身份組讀取偏好，`features/notification_words.py` 管理通知文案 | `locale` |
@@ -17,6 +21,10 @@
 管理工具的「調整俱樂部幣」在 `features/admin_coin_ui.py` 核對操作者及所選會員，按簽到帳本的可用餘額作私人預覽。確認會重查權限、餘額及 21 點預留款，帳本保存操作者、對象、原因、加減額、時間、前後餘額及收據。重複確認取回同一筆收據。以 `growth` 測試組驗證。
 
 買大細與 21 點在開局交易記錄來源。只有指定伺服器的「每日簽到-俱樂部娛樂」會建立靜音旁觀卡。21 點在其他頻道續玩仍沿用開局時的公開或私人狀態。旁觀卡隱藏餘額及未揭的莊家暗牌，操作留在私人選單。收據及傳送恢復見 `features/club_spectators.py` 及 `tests/test_club_spectators.py`。
+
+主選單的「搜尋功能」從目前的會員選單建立索引，支援港、台用語與常用別名。搜尋只顯示私人操作路徑，不會啟用功能。入口與可見範圍由 `tests/test_member_menu_search.py` 驗證。
+
+21 點的私人操作卡及指定頻道旁觀卡使用 `features/club_table.py` 離線繪製牌桌，只傳入已公開的手牌、明牌點數與暗牌標記。缺少附加檔案權限或繪圖失敗時保留文字，更新原訊息時清除舊圖。只有明確拒絕上載才改用純文字重試，回應不明時不補發。「牌桌示範」使用固定牌序，可試要牌、停牌及重試，不開局、不扣幣、不建立旁觀卡。繪圖同時最多兩張，忙碌時即時保留文字及按鈕。「規則提示」只回覆持牌者，不執行牌局動作。用 `python scripts/verify.py growth` 驗證。
 
 買大細及 21 點結算後的「再玩一局」會重新開啟該遊戲，讓玩家自行選擇下一局注碼。鬥大點數由 `features/club_duel_ui.py` 處理邀請及應邀權限，`features/club_duels.py` 保存邀請與兩名玩家共用的結算收據。兩人各擲一顆六面骰，贏家從另一人取得約定注碼，平手維持原餘額。以 `python scripts/verify.py growth` 驗證重複點擊、逾期及錢包一致性。
 
@@ -68,3 +76,27 @@ python scripts/verify.py all
 | High | `features/notification_center.py` 的 `game_rows` 仍會為詳細清單處理全部訂閱，每項最多檢查 20 張卡。測量多頁合成資料嘅 REST 次數，再將可見性檢查限於當頁；翻頁同撤權測試須通過 | 中／減少高訂閱量時等待及限流風險 |
 | Medium | `bot.py` 的 `setup_hook` 會記錄 guild 指令同步例外，但可繼續啟動。加模擬同步失敗測試及健康狀態，區分指令同步失敗同 Bot 可連線 | 中／更快發現選單與註冊版本不一致 |
 | Low | `docs/COMMUNITY_LEVELS.md:67` 寫離會保留 XP，容易同現行回鍋初始化規則混讀。按 `test_level_membership.py` 核對並標出歷史規則及適用版本 | 低／避免下一次修改採用過時規格 |
+
+## 會員體驗準則
+
+Con9sole 的初心是連結玩家，讓第一次來的人找到玩伴，也讓打過一局的人願意再約。設計會員功能時，按實際操作檢視以下六點。
+
+| 原則 | 驗收時從玩家角度問 |
+| --- | --- |
+| 方便 | 手機上可否從當前卡片直接進入下一步？返回或重新整理能否保留有用的選擇？ |
+| 清晰 | 我能否分辨招募中、已滿、已結束和暫時讀取失敗？按下按鈕前，是否知道誰會看到、誰會收到通知？ |
+| 有利社群發展 | 功能有沒有幫玩家找到合適隊友、再次相約，或讓開發者獲得試玩回饋？成效可先看匿名彙總的成局及再次參與情況，不為此新增個人追蹤。 |
+| 貼心 | 沒有合適的局、權限被收回或操作失敗時，是否提供可行下一步？提醒由會員選擇，可隨時取消。 |
+| 專業 | 遊戲專名、平台、模式、時區及數值是否準確？公開文字採中性繁中，私人回覆依會員語言偏好。 |
+| 兼顧成熟電競玩家與新手 | 熟手能否快速篩選遊戲、模式、時間及空位？第一次使用的人能否在不懂術語的情況下完成同一流程？社群等級不等於競技實力。 |
+
+私人主選單、俱樂部娛樂、社群資訊及會員名片共用 `features/card_art.py` 的 4:1 小橫幅。選圖時先考慮玩家要做的下一步：牌局以牌面為主，招募卡先顯示時間、空位及加入按鈕，設定、確認與錯誤訊息保留簡短文字。狀態、金額及操作應可單憑文字讀懂。新增卡面時檢查手機截圖、圖片替代文字、無附件權限時的顯示，以及返回選單後會否殘留上一頁的圖片。
+
+例如，玩家打開約局清單後，先看清楚哪些局仍在招募。可以篩選或私下挑選一局，看到時間和模式，再由本人到原卡決定是否報名。沒有合適的局時，可清除篩選或自行發起。重現過的錯誤加入相應測試，另行記錄真人介面尚未驗證的部分。
+
+### 約局探索及隊友圖示驗收
+
+- 從私人「約一局」開啟「今晚玩什麼？」。只有內建的多人遊戲可提供圖片、連結及草稿名稱。沿用遊戲情報的 Steam 快取，按有日期的有效名次排序，無資料時顯示俱樂部選介。這不是本社群的遊玩人數。圖片來自 Steam，載入失敗仍可閱讀及操作。
+- 「公海約局草稿」僅在有唯一可用的公海吹水頻道時提供。開表單及預覽不發布，檢查目的地後才可確認。測試時停在私人預覽。
+- 私人名單只讀目前伺服器的頭像快取，沒有頭像時保留識別及狀態。每頁最多六人，翻頁重查原卡和權限。公開卡不列名單。測試使用合成帳戶。
+- Python 3.11 跑 `python -m unittest discover -s tests -p 'test_plan*.py'`，覆蓋篩選、推薦、暫時失敗、跨頻道草稿、頭像及權限撤回。

@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
@@ -6,6 +7,7 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
+from PIL import Image
 
 import config
 from cogs.daily_checkin import DailyCheckin
@@ -40,6 +42,67 @@ class BlackjackMenuTests(unittest.IsolatedAsyncioTestCase):
         await button.callback(inter)
         inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         return inter.edit_original_response.call_args.kwargs
+
+    async def test_illustration_changes_only_with_visible_cards_and_rules_are_private(self):
+        from features.club_blackjack_ui import show_hand
+
+        store = BlackjackStore(self.cog.store.path)
+        with patch("features.club_blackjack._new_deck", return_value=["A♠","10♥","6♦","7♦","3♥"]):
+            hand = store.begin(1, 7, 40, 3)
+        inter = self.interaction(41)
+        inter.app_permissions = discord.Permissions(attach_files=True)
+        await show_hand(inter, store, hand)
+        payload = inter.edit_original_response.call_args.kwargs
+        picture, = payload["attachments"]
+        self.assertEqual(picture.filename, "con9sole-21.png")
+        self.assertNotIn("7♦", picture.description)
+        with Image.open(BytesIO(picture.fp.getvalue())) as image:
+            self.assertEqual((image.format, image.size, image.info), ("PNG", (880, 400), {}))
+            image.verify()
+        view = payload["view"]
+        help_click = self.interaction(42)
+        await view.rules.callback(help_click)
+        reply = help_click.response.send_message.call_args
+        self.assertTrue(reply.kwargs["ephemeral"])
+        self.assertEqual(reply.kwargs["allowed_mentions"].to_dict()["parse"], [])
+        self.assertIn("1 倍", reply.args[0])
+        self.assertNotIn("7♦", reply.args[0])
+        self.assertEqual(store.active(1, 7), hand)
+        other = self.interaction(43)
+        other.user = NS(id=111)
+        await view.rules.callback(other)
+        self.assertNotIn("1 倍", other.response.send_message.call_args.args[0])
+        revoked = self.interaction(44)
+        revoked.permissions.view_channel = False
+        await view.rules.callback(revoked)
+        self.assertNotIn("1 倍", revoked.response.send_message.call_args.args[0])
+        stand = self.interaction(45)
+        stand.app_permissions = inter.app_permissions
+        await view.stand.callback(stand)
+        final = stand.edit_original_response.call_args.kwargs
+        self.assertIn("7♦", final["content"])
+        self.assertNotEqual(picture.fp.getvalue(), final["attachments"][0].fp.getvalue())
+        self.assertEqual(self.cog.store.balance(1, 7), 10)
+
+    async def test_missing_permission_or_render_failure_removes_any_previous_picture(self):
+        from features.club_blackjack_ui import show_hand
+
+        store = BlackjackStore(self.cog.store.path)
+        with patch("features.club_blackjack._new_deck", return_value=["8♦","2♥","6♦","7♦","8♠"]):
+            hand = store.begin(1, 7, 45, 1)
+        inter = self.interaction(46)
+        with patch("features.club_table.render_table", side_effect=OSError("fixture")) as draw:
+            await show_hand(inter, store, hand)
+            draw.assert_not_called()
+            inter.app_permissions = discord.Permissions(attach_files=True)
+            with self.assertLogs("features.club_table", level="WARNING"):
+                await show_hand(inter, store, hand)
+            draw.assert_called_once_with(("2♥",), ("8♦", "6♦"), True, 2, 14)
+        for call in inter.edit_original_response.await_args_list:
+            self.assertEqual(call.kwargs["attachments"], [])
+            self.assertIn("暗牌", call.kwargs["content"])
+            self.assertNotIn("7♦", call.kwargs["content"])
+        self.assertEqual(self.cog.store.balance(1, 7), 9)
 
     async def test_enter_hit_resume_and_stand_without_revealing_hole_card_or_double_charge(self):
         lobby = await self.open(20)

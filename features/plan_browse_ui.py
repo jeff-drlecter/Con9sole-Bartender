@@ -1,9 +1,13 @@
 """Private, freshly queried pages; original cards retain the signup controls."""
+from datetime import datetime
+from features.squad_plans import HK, tonight_end
+import math
 import discord
 from core.ui import SafeView, SafeModal
 from features.plan_services import query, fresh_source, AccessError
 from features.plan_community import add_draft_picker, draft_line
 from features.language_preferences import language
+from features.squad_plans import PLAY_STYLES
 
 
 def words(i,neutral,hk):return hk if language(i.user)=='hk' else neutral
@@ -16,51 +20,217 @@ async def next_steps(i):
     else:await newcomer_routes.show_route(i,'games')
 
 
-async def browse(cog,i,*,mine=False,page=0,game='',replace=False):
+def clipped(value, limit):
+    text = discord.utils.escape_mentions(discord.utils.escape_markdown(str(value)))
+    return text if len(text) <= limit else text[:limit - 1].rstrip('\\') + '…'
+
+
+def accepting(cog, row):
+    """A freshly authorized card, still within its signup window; never a live room."""
+    if row.get('availability') != 'available' or not row.get('url'):
+        return False
+    if row.get('status') not in {'open', 'due', 'gathering'}:
+        return False
+    from features.squad_plans import deadline
+    plan = cog.book.get(row['id'])
+    return bool(plan and plan['status'] == row['status']
+                and plan.get('revision',0) == row.get('revision')
+                and cog.book.clock() <= deadline(plan))
+
+
+def has_space(cog, row):
+    if not accepting(cog, row):
+        return False
+    # An absent legacy capacity is unknown, not an unlimited recruitment card.
+    if 'capacity' not in row or 'remaining' not in row:
+        return False
+    return (row['capacity'] is None and row['remaining'] is None
+            or type(row['remaining']) is int and row['remaining'] > 0)
+
+
+def can_pick(cog, row, actor):
+    if not has_space(cog, row):
+        return False
+    from features.squad_plans import confirmed
+    plan = cog.book.get(row['id'])
+    return actor != plan['owner'] and actor not in confirmed(plan)
+
+
+def tonight_pick(cog, row, actor, now, end):
+    """Only future, verified slots; even an unconfirmed RSVP is already joined."""
+    start = row.get('start')
+    if type(start) not in (int, float) or not math.isfinite(start) or not now < start < end:
+        return False
+    if not can_pick(cog, row, actor):
+        return False
+    return actor not in cog.book.get(row['id'])['members']
+
+
+async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beginner=False,replace=False):
+    tonight = tonight and not mine
     if not i.response.is_done():await i.response.defer(ephemeral=True)
     unavailable=False
     try:
         rows=await query(cog,i.guild,i.user.id,mine=mine,game=game)
     except (AccessError,discord.HTTPException,OSError):
         rows=[];unavailable=True
+    if space:
+        rows=[r for r in rows if has_space(cog,r)]
+    if beginner:
+        rows=[r for r in rows if r.get('play_style') == 'beginner']
+    now = cog.book.clock()
+    end = tonight_end(now)
+    if tonight:
+        rows=[r for r in rows if tonight_pick(cog,r,i.user.id,now,end)]
     page=max(0,min(page,(max(1,len(rows))-1)//10))
     embed=discord.Embed(title=words(i,'我的約局' if mine else '看看現有約局','我嘅約局' if mine else '睇吓現有約局'))
     states=dict(open='預約中',due='待開局',gathering='集合中',live='進行中',ended='已結束',cancelled='已取消',expired='未開局',history='歷史紀錄',card_deleted='原卡已刪除',source_deleted='來源已刪除',temporary_failure='暫時無法核對',unknown_result='發送結果待核對',source_mismatch='原卡不符',posting='發送結果待核對')
     labels={0:'進行中',1:'即將開始',2:'歷史／來源狀態'}
+    filters=[]
+    if game:filters.append('遊戲：'+clipped(game,80))
+    if beginner:filters.append('🌱 新手友善')
+    if space:filters.append('尚有空位（不包括進行中房間）')
+    if tonight:
+        filters.append('今晚有空 · 截至 '+datetime.fromtimestamp(end,HK).strftime('%d/%m 04:00')+' UTC+8（不含截止時間）')
+    if filters:embed.description='篩選：'+' · '.join(filters)
+    if tonight and not game:
+        embed.description+='\n'+words(i, '按「篩選遊戲」選擇今晚想玩的遊戲，或選「新手友善」找適合新手加入的局。',
+                                       '按「揀遊戲篩選」揀今晚想玩嘅遊戲，或者揀「新手友善」搵適合新手加入嘅局。')
     for r in rows[page*10:page*10+10]:
-        safe=lambda value:discord.utils.escape_mentions(discord.utils.escape_markdown(str(value)))
-        slot='不限' if r.get('remaining') is None else str(r['remaining'])
-        detail=f"{safe(r['mode'])} · {safe(states.get(r['status'],'狀態待核對'))}\n"
-        if r['start']:detail+=f"<t:{int(r['start'])}:f> · 預計 {r.get('total','未知')} 人 · 尚欠 {slot} 人\n"
-        detail+=f"[前往原卡報名]({r['url']})" if r['url'] else safe(states.get(r['availability'],'來源目前無法使用'))
-        embed.add_field(name=f"{labels[r['group']]} · {safe(r['game'])}"[:256],value=detail[:1024],inline=False)
-    if not rows:embed.description=words(i,'目前沒有可顯示的約局。','暫時冇可顯示嘅約局。')
+        detail=''
+        if r['start']:detail+=f"<t:{int(r['start'])}:f>"
+        if 'total' in r:detail+=f" · 預計 {r['total']} 人"
+        detail+='\n'
+        if r['status']=='live':detail+='房間空位未核對\n'
+        elif accepting(cog,r):
+            if 'capacity' in r and r['capacity'] is None:detail+='招募人數不限\n'
+            elif type(r.get('remaining')) is int:
+                detail+=f"尚有 {r['remaining']} 個名額\n" if r['remaining']>0 else '報名已滿額\n'
+            else:detail+='空位待核對\n'
+        elif r['status'] in {'open','due','gathering'} and r.get('url'):
+            detail+='報名狀態待核對\n'
+        detail+=f"{clipped(r['mode'],160)} · {states.get(r['status'],'狀態待核對')}\n"
+        if r.get('play_style') in PLAY_STYLES:detail+=PLAY_STYLES[r['play_style']]+'\n'
+        link_label='前往原卡報名' if can_pick(cog,r,i.user.id) else '查看原卡'
+        detail+=f"[{link_label}]({r['url']})" if r['url'] else states.get(r['availability'],'來源目前無法使用')
+        # Ten bounded fields plus title/filter/footer stay below Discord's 6,000 total.
+        embed.add_field(name=clipped(f"{r['game']} · {labels[r['group']]}",120),value=detail[:440],inline=False)
+    if not rows:
+        empty=words(i,'目前沒有符合篩選的約局，可清除篩選或發起約局。','暫時冇符合篩選嘅約局，可以清除篩選或發起約局。') if filters else words(i,'目前沒有可顯示的約局，可以發起約局，找隊友一起玩。','暫時冇可顯示嘅約局，可以發起約局，搵隊友一齊玩。')
+        embed.description=((embed.description+'\n\n') if embed.description else '')+empty
     if unavailable:embed.description=words(i,'暫時無法核對約局；這不代表沒有約局。請重新整理。','暫時核對唔到約局；唔代表冇約局。請重新整理。')
-    embed.set_footer(text=f'{page+1}/{max(1,(len(rows)+9)//10)} · 報名不等於到場')
-    view=BrowsePages(cog,i.user.id,i.guild_id,mine,page,game,len(rows))
+    embed.set_footer(text=f'{page+1}/{max(1,(len(rows)+9)//10)} · 名額以原卡最新狀態為準 · 報名不等於到場')
+    view=BrowsePages(cog,i.user.id,i.guild_id,mine,page,game,len(rows),space=space,tonight=tonight,beginner=beginner,empty=not rows and not unavailable,random_pick=sum(can_pick(cog,r,i.user.id) for r in rows)>=2)
     if language(i.user)=='hk':
         view.children[3].label='揀遊戲篩選'
+    if view.ideas_button is not None:
+        view.ideas_button.label=words(i,'✨ 今晚玩什麼？','✨ 今晚玩咩好？')
     await i.edit_original_response(content=None,embed=embed,view=view,allowed_mentions=discord.AllowedMentions.none())
 
 
 class BrowsePages(SafeView):
-    def __init__(self,cog,owner,guild,mine,page,game,total):
+    def __init__(self,cog,owner,guild,mine,page,game,total,*,space=False,tonight=False,beginner=False,empty=False,random_pick=False):
         super().__init__(timeout=180)
         self.cog,self.owner,self.guild,self.mine,self.page,self.game=cog,owner,guild,mine,page,game
+        self.beginner=beginner
+        self.space=space
+        self.tonight=tonight and not mine
+        self.ideas_button=None
         for label,offset in [('上一頁',-1),('刷新',0),('下一頁',1)]:
-            b=discord.ui.Button(label=label,disabled=(offset<0 and page==0) or (offset>0 and (page+1)*10>=total))
+            b=discord.ui.Button(label=label,disabled=(offset<0 and page==0) or (offset>0 and (page+1)*10>=total),row=0)
             async def callback(i,offset=offset):
                 if not await self.interaction_check(i):return
-                await browse(cog,i,mine=mine,page=page+offset,game=game,replace=True)
+                await browse(cog,i,mine=mine,page=page+offset,game=game,space=space,tonight=self.tonight,beginner=self.beginner,replace=True)
             b.callback=callback;self.add_item(b)
-        b=discord.ui.Button(label='篩選遊戲');b.callback=self.filter;self.add_item(b)
-        b=discord.ui.Button(label='返回主選單',row=1);b.callback=self.back;self.add_item(b)
+        b=discord.ui.Button(label='篩選遊戲',row=1);b.callback=self.filter;self.add_item(b)
+        b=discord.ui.Button(label='尚有空位',style=discord.ButtonStyle.primary if space else discord.ButtonStyle.secondary,row=1);b.callback=self.available;self.add_item(b)
+        b=discord.ui.Button(label='清除篩選',disabled=not (game or space or self.tonight or beginner),row=1 if mine else 3);b.callback=self.clear;self.add_item(b)
+        b=discord.ui.Button(label='🌱 新手友善',style=discord.ButtonStyle.primary if beginner else discord.ButtonStyle.secondary,row=3)
+        b.callback=self.novice;self.add_item(b)
+        if random_pick:
+            b=discord.ui.Button(label='🎲 隨機挑一局',row=2);b.callback=self.pick;self.add_item(b)
+        if empty:
+            b=discord.ui.Button(label='發起約局',style=discord.ButtonStyle.success,row=2);b.callback=self.create;self.add_item(b)
+            if not mine:
+                self.ideas_button=discord.ui.Button(label='✨ 今晚玩什麼？',row=2)
+                self.ideas_button.callback=self.ideas;self.add_item(self.ideas_button)
+        b=discord.ui.Button(label='返回主選單',row=2);b.callback=self.back;self.add_item(b)
+        if not mine:
+            b=discord.ui.Button(label='今晚有空',style=discord.ButtonStyle.primary if self.tonight else discord.ButtonStyle.secondary,row=1)
+            b.callback=self.available_tonight;self.add_item(b)
+        if self.tonight:
+            b=discord.ui.Button(label='登記今晚有空', row=3)
+            b.callback=self.match_players;self.add_item(b)
+    async def match_players(self,i):
+        if not await self.interaction_check(i):return
+        from features.tonight_matching_ui import open_matching
+        await open_matching(self.cog,i)
+
     async def interaction_check(self,i):
         if i.user.id==self.owner and i.guild_id==self.guild:return True
         await i.response.send_message(words(i,'請開啟自己的約局選單。','請開啟自己嘅約局選單。'),ephemeral=True);return False
     async def filter(self,i):
         if not await self.interaction_check(i):return
         await i.response.send_modal(GameFilter(self,i.user))
+
+    async def available(self,i):
+        if not await self.interaction_check(i):return
+        await browse(self.cog,i,mine=self.mine,game=self.game,space=not self.space,tonight=self.tonight,beginner=self.beginner)
+
+    async def available_tonight(self,i):
+        if not await self.interaction_check(i):return
+        await browse(self.cog,i,mine=self.mine,game=self.game,space=self.space,tonight=not self.tonight,beginner=self.beginner)
+
+    async def novice(self,i):
+        if not await self.interaction_check(i):return
+        await browse(self.cog,i,mine=self.mine,game=self.game,space=self.space,tonight=self.tonight,beginner=not self.beginner)
+
+    async def pick(self,i):
+        if not await self.interaction_check(i):return
+        await i.response.defer(ephemeral=True)
+        try:
+            rows=await query(self.cog,i.guild,i.user.id,mine=self.mine,game=self.game)
+        except (AccessError,discord.HTTPException,OSError):
+            await i.edit_original_response(content=words(i,'暫時無法核對約局；請重新整理。','暫時核對唔到約局，請重新整理。'),embed=None,view=self,allowed_mentions=discord.AllowedMentions.none())
+            return
+        choices=[r for r in rows if can_pick(self.cog,r,i.user.id)]
+        if self.beginner:
+            choices=[r for r in choices if r.get('play_style') == 'beginner']
+        if self.tonight:
+            now=self.cog.book.clock()
+            end=tonight_end(now)
+            choices=[r for r in choices if tonight_pick(self.cog,r,i.user.id,now,end)]
+        if not choices:
+            await i.edit_original_response(content=words(i,'目前沒有可核對為尚有空位的約局，請重新整理或清除篩選。','暫時冇核對到尚有空位嘅約局，請重新整理或清除篩選。'),embed=None,view=self,allowed_mentions=discord.AllowedMentions.none())
+            return
+        from random import choice
+        row=choice(choices)
+        mode = ' · ' + clipped(row['mode'], 120) if row['mode'] else ''
+        slots = '招募人數不限' if row['remaining'] is None else f"尚有 {row['remaining']} 個名額"
+        embed=discord.Embed(title=words(i,'🎲 不如玩這一局？','🎲 不如玩呢一局？'),
+            description=f"{clipped(row['game'],120)}{mode}\n<t:{int(row['start'])}:f> · {slots}\n[前往原卡查看及報名]({row['url']})")
+        if row.get('play_style') in PLAY_STYLES:embed.description+='\n'+PLAY_STYLES[row['play_style']]
+        if self.tonight:
+            embed.description+='\n今晚有空 · 截至 '+datetime.fromtimestamp(end,HK).strftime('%d/%m 04:00')+' UTC+8（不含截止時間）'
+        embed.set_footer(text=words(i,'未代你報名 · 名額以原卡最新狀態為準','未幫你報名 · 名額以原卡最新狀態為準'))
+        await i.edit_original_response(content=None,embed=embed,view=self,allowed_mentions=discord.AllowedMentions.none())
+
+    async def clear(self,i):
+        if not await self.interaction_check(i):return
+        await browse(self.cog,i,mine=self.mine)
+
+    async def create(self,i):
+        if not await self.interaction_check(i):return
+        await self.cog.choose_destination(i)
+
+    async def ideas(self,i):
+        if not await self.interaction_check(i):return
+        from cogs.squad_plans import can_read
+        if not can_read(i):
+            await i.response.send_message(words(i,'請重新開啟自己的約局選單。','請重新開啟自己嘅約局選單。'),ephemeral=True)
+            return
+        from features.plan_inspiration import inspire
+        await inspire(self.cog,i)
 
     async def back(self,i):
         if not await self.interaction_check(i):return
@@ -76,7 +246,7 @@ class GameFilter(SafeModal):
         self.add_item(self.game)
     async def on_submit(self,i):
         if not await self.view.interaction_check(i):return
-        await browse(self.view.cog,i,mine=self.view.mine,game=self.game.value.strip())
+        await browse(self.view.cog,i,mine=self.view.mine,game=self.game.value.strip(),space=self.view.space,tonight=self.view.tonight,beginner=self.view.beginner)
 
 
 class InstantDraft(SafeView):

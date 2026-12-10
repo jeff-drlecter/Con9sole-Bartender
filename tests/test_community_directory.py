@@ -234,11 +234,40 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
             inter.guild.fetch_member.side_effect = err
             await self.call('show', inter, key='team-a')
             embed = inter.followup.send.call_args.kwargs['embed']
-            self.assertIn(text, embed.fields[-1].value)
-            self.assertIn('<@200>', embed.fields[-1].value)
+            contact, notes = embed.description.split('**公開簡介**')
+            self.assertIn(text, contact)
+            self.assertIn('<@200>', contact)
             self.assertNotIn('@everyone', embed.title)
-            self.assertNotIn('<@200>', embed.description)
+            self.assertNotIn('<@200>', notes)
             self.assertEqual(self.path.read_bytes(), before)
+
+    async def test_member_entry_prioritizes_game_recruitment_and_pic_before_long_notes(self):
+        notes = ('**PC**／🎮' * 88)[:700]
+        await self.create(notes=notes, status='closed')
+        self.actor = member(verified=True)
+        inter = self.interaction()
+        await self.cog.menu_entry(inter)
+        panel = inter.followup.send.call_args.kwargs
+        lines = panel['embed'].fields[0].value.splitlines()
+        self.assertIn('Example', lines[0])
+        self.assertIn('暫停招募', lines[0])
+        self.assertEqual(lines[1], 'PIC：<@200>')
+        self.assertIn('team-a', lines[2])
+        select = panel['view'].children[0]
+        self.assertEqual(select.options[0].description, 'Example · 暫停招募')
+        select._values = ['team-a']
+        opened = self.interaction()
+        await select.callback(opened)
+        embed = opened.followup.send.call_args.kwargs['embed']
+        overview, rendered_notes = embed.description.split('**公開簡介**\n')
+        self.assertIn('Example · **暫停招募**', overview.splitlines()[0])
+        self.assertIn('聯絡 PIC**　<@200>', overview.splitlines()[1])
+        self.assertEqual(rendered_notes, discord.utils.escape_markdown(notes))
+        self.assertGreater(len(rendered_notes), 1024)
+        self.assertLessEqual(len(embed.description.encode('utf-16-le')) // 2, 4096)
+        self.assertEqual(embed.fields[0].value, 'team-a')
+        self.assertTrue(opened.followup.send.call_args.kwargs['ephemeral'])
+        self.assertEqual(opened.followup.send.call_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
 
     async def test_show_and_restore_reject_concurrent_change(self):
         await self.create()
@@ -407,7 +436,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         created = await self.submit(form, **fields)
         card = await self.click(created.followup.send.call_args.kwargs['view'], '查看公會卡')
         view = card.followup.send.call_args.kwargs['view']
-        self.assertEqual([item.label for item in view.children], ['返回目錄', '編輯公會／交接 PIC'])
+        self.assertEqual([item.label for item in view.children], ['開主選單', '返回目錄', '編輯公會／交接 PIC'])
         launch = await self.click(view, '編輯公會／交接 PIC')
         edit = launch.response.send_modal.call_args.args[0]
         self.assertEqual(len(edit.to_dict()['components']), 5)

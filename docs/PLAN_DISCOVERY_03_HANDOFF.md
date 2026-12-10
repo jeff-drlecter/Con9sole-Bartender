@@ -12,7 +12,7 @@ checkout 及上層沒有 AGENTS.md，遵循 Jeff 提供指引。已讀 02 分支
 
 `bot.get_cog('SquadPlans').personal_reminders_v1`，version=1。
 
-- `list_for_member(guild, actor_id)` → `{complete: bool, rows: [...], reason?: code}`。
+- `list_for_member(guild, actor_id)` → `{complete: bool, rows: [...], reason?: code}`。「本局提醒」略過已結束、已取消、已逾期或已歸入歷史且本人沒有提醒可撤回的紀錄。仍有提醒可取消時保留原卡核權。這項篩選不會刪除「我的約局」歷史。
 - `read_for_member(guild, actor_id, plan_id)` → `{status: ok, row: ...}` 或 denied/unavailable + reason。
 - `set_for_member(guild, actor_id, plan_id, enabled=bool, expected_version=str)` → updated/conflict/denied/unavailable、reason、成功時 version。
 - row：id/game/start/status/enabled/can_enable/can_disable/version/url，沒有其他成員 ID 或提醒意願。
