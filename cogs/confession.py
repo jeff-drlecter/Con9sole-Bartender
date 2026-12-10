@@ -9,7 +9,8 @@ from discord.ext import commands
 
 import config
 from core.action_guard import claim_action
-from core.discord_interactions import require_public_send
+from core.discord_interactions import require_bot_embed_send, require_public_send
+from features.drink_result import PUBLIC_DELIVERY_ERRORS, report_social_delivery_failure
 
 
 CONFESSION_COLOR = 0x2B2D31
@@ -120,6 +121,9 @@ class Confession(commands.Cog):
             )
             return
 
+        if not await require_bot_embed_send(interaction, channel=target):
+            return
+
         embed = discord.Embed(
             title="🕯️ 無名告白",
             description=content,
@@ -129,8 +133,8 @@ class Confession(commands.Cog):
 
         try:
             await target.send(embed=embed, silent=True, allowed_mentions=discord.AllowedMentions.none())
-        except discord.HTTPException:
-            await interaction.followup.send("未能確認投稿結果，請先查看頻道，避免重複投稿。", ephemeral=True)
+        except PUBLIC_DELIVERY_ERRORS as error:
+            await report_social_delivery_failure(interaction, error, result="投稿")
             return
 
         touch_cooldown(interaction.user.id)

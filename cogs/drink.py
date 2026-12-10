@@ -13,7 +13,7 @@ from features.menu_stats import run_stats
 from features.member_activity import credit_success
 from features.member_hints import add_member_hint
 from core.action_guard import claim_action
-from core.discord_interactions import require_public_send
+from core.discord_interactions import require_bot_embed_send, require_public_send
 from core.safe_send import send_or_followup
 from data.drink_data import (
     ICON_MAP,
@@ -49,7 +49,12 @@ from features.drink_storage import (
     init_drink_events_db,
     record_drink_event,
 )
-from features.drink_result import acknowledge_social_result, send_social_result
+from features.drink_result import (
+    PUBLIC_DELIVERY_ERRORS,
+    acknowledge_social_result,
+    report_social_delivery_failure,
+    send_social_result,
+)
 from features.drink_views import (
     DrinkCollectionView,
     DrinkResultView,
@@ -150,6 +155,8 @@ class Drink(commands.Cog):
                 return False
             if not await require_public_send(interaction):
                 return False
+            if not await require_bot_embed_send(interaction):
+                return False
             is_gift = to is not None and to.id != interaction.user.id
             if to is not None and to.bot:
                 await send_or_followup(
@@ -193,17 +200,10 @@ class Drink(commands.Cog):
                     view=DrinkResultView(),
                     recipient=to,
                 )
-            except discord.HTTPException:
-                log.exception(
-                    "Drink result delivery failed: interaction=%s", interaction.id
-                )
-                # No cooldown, draw history or drink event is committed on delivery failure.
-                try:
-                    await interaction.edit_original_response(
-                        content="未能確認送酒結果，請先查看頻道，避免重複叫酒。"
-                    )
-                except discord.HTTPException:
-                    pass
+            except PUBLIC_DELIVERY_ERRORS as error:
+                log.exception("Drink result delivery failed: interaction=%s", interaction.id)
+                # Never award or automatically resend an unconfirmed result.
+                await report_social_delivery_failure(interaction, error, result="送酒")
                 return False
             usage_feature = "drink_gift" if is_gift else "drink"
             if is_gift:
@@ -384,6 +384,8 @@ class Drink(commands.Cog):
     async def drink_leaderboard(self, interaction: discord.Interaction) -> None:
         if not await require_public_send(interaction):
             return
+        if not await require_bot_embed_send(interaction):
+            return
         await interaction.response.defer(thinking=True, ephemeral=True)
         await self._record_usage(interaction, feature="drink_leaderboard")
         embed = await run_stats(build_drink_leaderboard_embed,
@@ -399,10 +401,8 @@ class Drink(commands.Cog):
                 interaction, embed=embed, view=view_copy(interaction.user, view)
             )
             await acknowledge_social_result(interaction)
-        except discord.HTTPException:
-            await interaction.edit_original_response(
-                content="未能確認排行榜結果，請先查看頻道。"
-            )
+        except PUBLIC_DELIVERY_ERRORS as error:
+            await report_social_delivery_failure(interaction, error, result="排行榜")
 
 
 async def setup(bot: commands.Bot) -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import aiohttp
 import discord
 
 from features.menu_helpers import build_menu_file
@@ -67,4 +68,24 @@ async def acknowledge_social_result(interaction: discord.Interaction) -> None:
         )
     except Exception:
         # The public result is confirmed; never resend it or lose its progress.
+        pass
+
+
+PUBLIC_DELIVERY_ERRORS = (discord.HTTPException, TimeoutError, OSError, aiohttp.ClientConnectionError)
+
+
+async def report_social_delivery_failure(
+    interaction: discord.Interaction, error: BaseException, *, result: str
+) -> None:
+    """A definite rejection differs from an unconfirmed send; never retry either."""
+    if isinstance(error, discord.Forbidden):
+        content = f"Discord 已拒絕助手發送{result}（權限不足）。請聯絡管理員確認頻道權限。"
+    else:
+        content = f"未能確認{result}結果，訊息可能已送出；請先查看頻道，避免重複送出。"
+    try:
+        await interaction.edit_original_response(
+            content=content, allowed_mentions=discord.AllowedMentions.none()
+        )
+    except PUBLIC_DELIVERY_ERRORS:
+        # Reporting is best-effort and must never lead to another public attempt.
         pass

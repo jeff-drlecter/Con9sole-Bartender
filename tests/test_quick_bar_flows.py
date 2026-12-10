@@ -4,6 +4,7 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
 import discord
 from quick_bar_fakes import interaction as base_interaction, member
 
@@ -15,6 +16,7 @@ from features.member_picker import MemberPicker
 
 def interaction(*args, **kwargs):
     result = base_interaction(*args, **kwargs)
+    result.app_permissions = discord.Permissions(view_channel=True, send_messages=True, send_messages_in_threads=True, embed_links=True)
     result.public_message = MagicMock(spec=discord.Message)
     result.public_message.edit = AsyncMock()
     result.channel.send = AsyncMock(return_value=result.public_message)
@@ -305,6 +307,119 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         i = interaction(can_send=False)
         await Drink.drink_leaderboard.callback(self.cog, i)
         i.channel.send.assert_not_awaited()
+
+
+    async def run_public_entry(self, route, i):
+        if route == "drink":
+            await Drink.drink.callback(self.cog, i)
+        elif route == "cheers":
+            cog = Cheers(MagicMock())
+            cog._record_usage = AsyncMock()
+            cog._complete_daily_bar = AsyncMock()
+            await Cheers.cheers.callback(cog, i)
+        elif route == "leaderboard":
+            with patch("cogs.drink.run_stats", new=AsyncMock(return_value=discord.Embed(title="榜"))):
+                await Drink.drink_leaderboard.callback(self.cog, i)
+        else:
+            from cogs.confession import Confession, ConfessionModal
+            cog = Confession(MagicMock())
+            cog._target_channel = AsyncMock(return_value=i.channel)
+            modal = ConfessionModal(cog)
+            modal.confession._value = "synthetic anonymous text"
+            await modal.on_submit(i)
+
+    async def test_public_callbacks_check_each_bot_permission_normal_and_thread(self):
+        for route in ("drink", "cheers", "leaderboard", "confession"):
+            for threaded in (False, True):
+                send_flag = "send_messages_in_threads" if threaded else "send_messages"
+                for missing in ("view_channel", send_flag, "embed_links"):
+                    with self.subTest(route=route, threaded=threaded, missing=missing):
+                        i = interaction(channel=MagicMock(spec=discord.Thread) if threaded else None)
+                        setattr(i.app_permissions, missing, False)
+                        with (
+                            patch("cogs.cheers.get_cheers_retry_after", return_value=0),
+                            patch("cogs.confession.get_retry_after", return_value=0),
+                            patch("cogs.cheers.touch_cheers_cooldown") as cheer_touch,
+                            patch("cogs.confession.touch_cooldown") as confession_touch,
+                            patch("cogs.drink.credit_success", new=AsyncMock()) as drink_credit,
+                            patch("cogs.cheers.credit_success", new=AsyncMock()) as cheer_credit,
+                        ):
+                            await self.run_public_entry(route, i)
+                        i.channel.send.assert_not_awaited()
+                        response = i.followup.send.await_args if route == "confession" else i.response.send_message.await_args
+                        self.assertTrue(response.kwargs["ephemeral"])
+                        self.assertIn("助手未有", response.kwargs["content"])
+                        expected = {"view_channel": "檢視頻道", "send_messages": "傳送訊息", "send_messages_in_threads": "在討論串傳送訊息", "embed_links": "嵌入連結"}[missing]
+                        self.assertIn(expected, response.kwargs["content"])
+                        self.record.assert_not_called()
+                        self.touch.assert_not_called()
+                        cheer_touch.assert_not_called()
+                        confession_touch.assert_not_called()
+                        drink_credit.assert_not_awaited()
+                        cheer_credit.assert_not_awaited()
+
+    async def test_public_callbacks_distinguish_forbidden_from_uncertain_transport(self):
+        from contextlib import nullcontext
+        for route in ("drink", "cheers", "leaderboard", "confession"):
+            for threaded in (False, True):
+                for failure in (TimeoutError("lost response"), OSError("connection lost"), aiohttp.ClientConnectionError("lost connection"), discord.Forbidden(MagicMock(status=403, reason="Forbidden"), "missing permissions")):
+                    with self.subTest(route=route, threaded=threaded, failure=type(failure).__name__):
+                        i = interaction(channel=MagicMock(spec=discord.Thread) if threaded else None)
+                        i.channel.send.side_effect = failure
+                        with (
+                            patch("cogs.cheers.get_cheers_retry_after", return_value=0),
+                            patch("cogs.confession.get_retry_after", return_value=0),
+                            patch("cogs.cheers.touch_cheers_cooldown") as cheer_touch,
+                            patch("cogs.confession.touch_cooldown") as confession_touch,
+                            patch("cogs.drink.credit_success", new=AsyncMock()) as drink_credit,
+                            patch("cogs.cheers.credit_success", new=AsyncMock()) as cheer_credit,
+                            self.assertLogs("con9sole-bartender." + route, level="ERROR") if route in ("drink", "cheers") else nullcontext(),
+                        ):
+                            await self.run_public_entry(route, i)
+                        i.channel.send.assert_awaited_once()
+                        i.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
+                        feedback = i.edit_original_response.await_args.kwargs["content"]
+                        if isinstance(failure, discord.Forbidden):
+                            self.assertIn("權限不足", feedback)
+                            self.assertNotIn("可能已送出", feedback)
+                        else:
+                            self.assertIn("訊息可能已送出", feedback)
+                            self.assertIn("請先查看頻道", feedback)
+                            self.assertIn("避免重複", feedback)
+                        self.assertEqual(i.edit_original_response.await_args.kwargs["allowed_mentions"].to_dict(), discord.AllowedMentions.none().to_dict())
+                        self.record.assert_not_called()
+                        self.touch.assert_not_called()
+                        self.history.assert_not_called()
+                        cheer_touch.assert_not_called()
+                        confession_touch.assert_not_called()
+                        drink_credit.assert_not_awaited()
+                        cheer_credit.assert_not_awaited()
+                        self.assertEqual(list(self.cog.user_recent_draws[i.user.id]), [])
+
+    async def test_member_permission_denial_still_precedes_bot_send_for_all_entries(self):
+        for route in ("drink", "cheers", "leaderboard", "confession"):
+            with self.subTest(route=route):
+                i = interaction(can_send=False)
+                await self.run_public_entry(route, i)
+                i.channel.send.assert_not_awaited()
+                self.assertIn("你未有", i.response.send_message.await_args.kwargs["content"])
+
+    async def test_confession_redirect_uses_destination_bot_permissions(self):
+        from cogs.confession import Confession, ConfessionModal
+        i = interaction()
+        destination = MagicMock(spec=discord.TextChannel)
+        destination.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True, embed_links=False)
+        cog = Confession(MagicMock())
+        cog._target_channel = AsyncMock(return_value=destination)
+        modal = ConfessionModal(cog)
+        modal.confession._value = "synthetic anonymous text"
+        with patch("cogs.confession.get_retry_after", return_value=0), patch("cogs.confession.touch_cooldown") as touch:
+            await modal.on_submit(i)
+        destination.permissions_for.assert_called_once_with(i.guild.me)
+        destination.send.assert_not_awaited()
+        i.channel.send.assert_not_awaited()
+        self.assertIn("嵌入連結", i.followup.send.await_args.kwargs["content"])
+        touch.assert_not_called()
 
 
 class PickerTests(unittest.IsolatedAsyncioTestCase):
