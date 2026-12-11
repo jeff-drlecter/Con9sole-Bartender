@@ -220,6 +220,9 @@ class RebookEntry(SafeView):
         form = RebookForm(self.plans, self.channel, seed=dict(game='', mode='', party=1))
         form.game.default = None
         form.game.required = False
-        form.children[0].text = '遊戲（留空沿用原局）'
-        form.children[2].text = '平台／模式（留空沿用原局）'
+        for field in form.children:
+            if field.component is form.game:
+                field.text = '遊戲（留空沿用原局）'
+            elif field.component is form.mode:
+                field.text = '平台／模式（留空沿用原局）'
         await i.response.send_modal(modal_copy(i.user, form))

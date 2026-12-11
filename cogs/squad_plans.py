@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from core import squad_modes
 from core.card_navigation import MainMenuButton, MainMenuView
 from core.channel_names import plain_channel_name, is_squad_chat_name
 from features.wording import modal_copy as wording_modal, view_copy as wording_view
@@ -67,11 +68,11 @@ def allowed(interaction, channel=None):
 
 def game_hint(channel):
     name = getattr(getattr(channel, 'category', None), 'name', '')
-    for fragment, label in [('GTA', 'GTA'), ('NBA 2K', 'NBA 2K'),
+    for fragment, label in [('TFT', squad_modes.TFT), ('聯盟戰棋', squad_modes.TFT), ('GTA', 'GTA'), ('NBA 2K27', 'NBA 2K27'), ('NBA 2K', 'NBA 2K'),
                             ('EA SPORTS FC', 'EA SPORTS FC'), ('Helldivers', 'Helldivers 2'),
-                            ('Monster Hunter', 'Monster Hunter'), ('Battlefield', 'Battlefield 6'),
+                            ('魔物獵人', 'Monster Hunter'), ('Monster Hunter', 'Monster Hunter'), ('Battlefield', 'Battlefield 6'),
                             ('Delta Force', 'Delta Force'), ('Apex', 'Apex Legends'),
-                            ('First Descendant', 'The First Descendant'), ('Where Winds Meet', 'Where Winds Meet')]:
+                            ('First Descendant', 'The First Descendant'), ('燕雲十六聲', 'Where Winds Meet'), ('Where Winds Meet', 'Where Winds Meet')]:
         if fragment.casefold() in name.casefold():
             return label
     return ''
@@ -178,18 +179,25 @@ class PlanForm(SafeModal):
         self.game = discord.ui.TextInput(default=plan['game'] if plan else (seed or {}).get('game', game_hint(channel)), max_length=80)
         self.start = discord.ui.TextInput(placeholder='2130 或 21:30；其他日子例如「明天 21:30」',
             default=datetime.fromtimestamp(plan['start'], HK).strftime('%Y-%m-%d %H:%M') if plan else (seed or {}).get('start'), max_length=30)
-        self.mode = discord.ui.TextInput(placeholder='例如 PS5／Clubs、PC／征服、跨平台／REC',
+        self.mode = discord.ui.TextInput(placeholder=('可加上伺服器及牌階，例如 TW／金牌' if game_hint(channel) == squad_modes.TFT
+            else '例如 PS5／Clubs、PC／征服、跨平台／REC'),
             default=plan['mode'] if plan else (seed or {}).get('mode', ''), required=False, max_length=80)
         self.party = discord.ui.TextInput(default=str(plan['party']) if plan else str((seed or {}).get('party', 1)), max_length=2)
         self.missing = discord.ui.TextInput(required=False, max_length=2,
             default=str(plan['capacity'] - plan['party']) if plan and plan['capacity'] else str((seed or {}).get('missing', '')))
         action = ('送出後會更新原卡。' if plan else
                   '送出後會先顯示私人預覽，確認後才會發布。' if not confirmed else None)
-        self.add_item(discord.ui.Label(text='遊戲', component=self.game, description=action))
+        # A seeded historical plan may use a more specific game title.
+        category_game = game_hint(channel)
+        if not category_game:
+            self.add_item(discord.ui.Label(text='遊戲', component=self.game, description=action))
+        else:
+            self.title = f'{self.title} · {category_game}'
         if not instant or plan:
             self.add_item(discord.ui.Label(text='開始時間（24 小時制）', component=self.start,
                                            description='只填時間即為今天。香港／台灣時間（UTC+8），可預約未來 14 天。'))
-        self.add_item(discord.ui.Label(text='平台／模式（選填）', component=self.mode))
+        self.add_item(discord.ui.Label(text='平台／模式（選填）', component=self.mode,
+                                       description=action if category_game else None))
         self.add_item(discord.ui.Label(text='已有人數（包括自己）', component=self.party))
         self.add_item(discord.ui.Label(text='尚欠人數（選填，留空不限）', component=self.missing))
 
@@ -436,15 +444,42 @@ class ReminderView(SafeView):
 
 
 async def open_creation(interaction, cog, channel, *, instant=False):
-    if instant:
+    game = game_hint(channel)
+    if game in squad_modes.PLAN_MODES:
+        view = GameModeChoices(cog, channel, interaction.user.id, instant, game)
+        await interaction.response.send_message(f"{game} · 選擇組隊玩法", view=view, ephemeral=True)
+    elif instant:
         await interaction.response.send_message(private_copy(interaction.user, '選擇尚欠人數；下一步可修改遊戲、平台／模式及原有人數。'),
             view=InstantChoices(cog, channel, interaction.user.id), ephemeral=True)
     else:
         await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(cog, channel)))
 
 
+class GameModeChoices(SafeView):
+    def __init__(self, cog, channel, owner, instant, game):
+        super().__init__(timeout=180)
+        for mode in (*squad_modes.PLAN_MODES[game], ""):
+            button = discord.ui.Button(label=mode or "自訂玩法")
+
+            async def choose(i, mode=mode):
+                if i.user.id != owner or not allowed(i, channel):
+                    await i.response.send_message("請重新開啟自己的約局選單。", ephemeral=True)
+                    return
+                if instant and mode != squad_modes.DOUBLE_UP:
+                    view = InstantChoices(cog, channel, owner, mode=mode)
+                    await i.response.send_message("選擇尚欠人數", view=view, ephemeral=True)
+                    return
+                seed = dict(game=game, mode=mode, party=1,
+                            missing=1 if mode == squad_modes.DOUBLE_UP else "")
+                form = PlanForm(cog, channel, instant=instant, seed=seed)
+                await i.response.send_modal(wording_modal(i.user, form))
+
+            button.callback = choose
+            self.add_item(button)
+
+
 class InstantChoices(SafeView):
-    def __init__(self, cog, channel, owner):
+    def __init__(self, cog, channel, owner, *, mode=""):
         super().__init__(timeout=180)
         for missing in (1, 2, 3, None):
             button = discord.ui.Button(label=f'欠 {missing} 人' if missing else '自訂')
@@ -452,7 +487,7 @@ class InstantChoices(SafeView):
                 if i.user.id != owner or not allowed(i, channel):
                     await i.response.send_message(private_copy(i.user, '請重新開啟自己的約局選單。'), ephemeral=True)
                     return
-                seed = dict(game=game_hint(channel), mode='', party=1, missing=missing or '')
+                seed = dict(game=game_hint(channel), mode=mode, party=1, missing=missing or '')
                 if missing is None:
                     from features.plan_browse_ui import draft_form
                     await i.response.send_modal(wording_modal(i.user, draft_form(cog,channel,owner,seed)))

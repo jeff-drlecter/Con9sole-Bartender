@@ -57,13 +57,37 @@ async def main():
         assert [o.value for o in picker.children[0].options] == ['2']
         assert i.response.send_message.call_args.kwargs['ephemeral']
 
+        # Destination is TFT even when the menu was opened in the welcome channel.
+        target.category = N(name='🎮｜聯盟戰棋 TFT')
+        picker.children[0]._values = ['2']
+        await picker.children[0].callback(i)
+        modes = i.response.send_message.call_args.kwargs['view']
+        assert i.response.send_message.call_args.kwargs['ephemeral']
+        assert modes.children[0].label == '雙人搭檔（Double Up）'
+        other = interaction(source, guild)
+        other.user = N(id=123)
+        await modes.children[0].callback(other)
+        other.response.send_modal.assert_not_awaited()
+        await modes.children[0].callback(i)
+        duo = i.response.send_modal.call_args.args[0]
+        assert duo.party.value == duo.missing.value == '1'
+        assert duo.game.value == '聯盟戰棋 TFT' and duo.mode.value == modes.children[0].label
+        assert '遊戲' not in [field.text for field in duo.children]
+        assert not cog.book.all()
+        target.send.assert_not_awaited()
+
+        target.category = N(name='EA SPORTS FC')
         direct = interaction(target, guild)
         await SquadPlans.choose_destination(cog, direct)
+        fc_modes = direct.response.send_message.call_args.kwargs['view']
+        assert 'Clubs 球會' == fc_modes.children[0].label
+        assert not any('搭檔' in button.label for button in fc_modes.children)
+        await fc_modes.children[0].callback(direct)
         assert isinstance(direct.response.send_modal.call_args.args[0], PlanForm)
 
         form = direct.response.send_modal.call_args.args[0]
         assert '2130' in form.start.placeholder
-        for field, value in ((form.game, 'FC'), (form.start, '2130'), (form.party, '1')):
+        for field, value in ((form.start, '2130'), (form.party, '1')):
             field._value = value
         from datetime import datetime
         from features.squad_plans import HK
@@ -84,6 +108,7 @@ async def main():
         assert posted['embed'].fields[1].value == '姐夫（jefframe）'
         stored = PlanBook(cog.book.path).all()[0]
         assert stored['channel'] == target.id and stored['owner'] == host.id
+        assert stored['game'] == 'EA SPORTS FC' and stored['mode'] == 'Clubs 球會'
         assert stored['start'] == expected
         assert stored['owner_label'] == '姐夫（jefframe）'
 

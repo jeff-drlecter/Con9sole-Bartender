@@ -1,4 +1,5 @@
 """Exercise the production state machine without Discord/network dependencies."""
+from core import squad_modes
 import ast
 import asyncio
 import pathlib
@@ -197,7 +198,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                     for n in c.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'edit')
         submit = next(n for c in parsed.body if isinstance(c, ast.ClassDef) and c.name == 'Details'
                       for n in c.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'on_submit')
-        scope = dict(sync_mode_name=Mock(), humans=namespace['humans'],
+        scope = dict(squad_modes=squad_modes, sync_mode_name=Mock(), humans=namespace['humans'],
                      is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'),
                      Details=lambda *args: object(), RecruitmentChoices=lambda *args: object())
         scope.update(wording_text=__import__("features.wording", fromlist=["text"]).text, wording_view=__import__("features.wording", fromlist=["view_copy"]).view_copy)
@@ -231,7 +232,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         parsed = ast.parse(source.read_text())
         method = next(n for c in parsed.body if isinstance(c, ast.ClassDef) and c.name == 'RecruitmentChoices'
                       for n in c.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'set_count')
-        scope = dict(sync_mode_name=Mock(), humans=namespace['humans'], is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'))
+        scope = dict(squad_modes=squad_modes, sync_mode_name=Mock(), humans=namespace['humans'], is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'))
         scope.update(wording_text=__import__("features.wording", fromlist=["text"]).text, wording_view=__import__("features.wording", fromlist=["view_copy"]).view_copy)
         exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), 'exec'), scope)
         for kind, in_call, active, allowed in [
@@ -264,7 +265,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                        isinstance(n, ast.FunctionDef) and n.name == 'game_profile' or
                        isinstance(n, ast.Assign) and any(isinstance(a, ast.Name) and a.id in
                        ('GAME_LABELS', 'MODE_PRESETS') for a in n.targets)]
-        scope = dict(sync_mode_name=Mock(), humans=namespace['humans'], is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'))
+        scope = dict(squad_modes=squad_modes, sync_mode_name=Mock(), humans=namespace['humans'], is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'))
         scope.update(wording_text=__import__("features.wording", fromlist=["text"]).text, wording_view=__import__("features.wording", fromlist=["view_copy"]).view_copy)
         exec(compile(ast.Module(body=definitions, type_ignores=[]), str(source), 'exec'), scope)
         method = next(n for c in parsed.body if isinstance(c, ast.ClassDef) and c.name == 'ModePicker'
@@ -306,7 +307,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                  isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in names or
                  isinstance(n, ast.Assign) and any(isinstance(a, ast.Name) and a.id in
                  ('GAME_LABELS', 'MODE_PRESETS') for a in n.targets)]
-        scope = dict(discord=discord)
+        scope = dict(squad_modes=squad_modes, discord=discord)
         scope.update(wording_text=__import__("features.wording", fromlist=["text"]).text, wording_view=__import__("features.wording", fromlist=["view_copy"]).view_copy)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), scope)
         channel = types.SimpleNamespace(category=types.SimpleNamespace(name='NBA 2K'))
