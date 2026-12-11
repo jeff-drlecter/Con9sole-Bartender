@@ -90,6 +90,15 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False):
         async with cog.lock:
             _, channel, game = await destination(cog, i, channel.id, **({'welcome': True} if welcome else {}))
             from features.welcome_fc_pilot import pilot_active
+            if welcome:
+                from features.welcome_fc_pilot import authorize as welcome_authorize, current_interests, query_interests
+                checked = await query_interests(cog, i, channel)
+                _, channel, _ = await welcome_authorize(cog, i, channel.id)
+                existing = current_interests(cog, checked, i.guild_id, channel.id)
+                if existing:
+                    await reply(i, text(f"已有仍在揪人的 FC 意向卡：[查看原卡]({url(existing[0])})。未建立新卡。",
+                        f"已有仲揪緊人嘅 FC 意向卡：[睇原卡]({url(existing[0])})。未開新卡。"), view=None)
+                    return
             if cog.book.clock() >= expires or welcome and not pilot_active():
                 await reply(i, text('提示已到期；請重新開啟約局。', '提示已到期；請重新開約局。'), view=None)
                 return

@@ -52,6 +52,33 @@ async def authorize(cog, i, channel_id=None):
     return member, channel, 'EA SPORTS FC'
 
 
+def current_interests(cog, checked, guild, channel):
+    rows = []
+    for key, message in checked:
+        row = cog.book.interest(key)
+        if (row and row['guild'] == guild and row['channel'] == channel
+                and row['game'] == 'EA SPORTS FC' and row['message'] == message
+                and row['status'] == 'open' and cog.book.clock() < row['expires']):
+            rows.append(row)
+    return rows
+
+
+async def query_interests(cog, i, channel):
+    from features.plan_services import source
+    checked = []
+    for row in cog.book.interests(statuses={'open'}):
+        if not current_interests(cog, [(row['id'], row['message'])], i.guild_id, channel.id):
+            continue
+        try:
+            await source(cog, i.guild, i.user.id, row)
+        except AccessError as exc:
+            if exc.reason == 'temporary_failure':
+                raise
+            continue
+        checked.append((row['id'], row['message']))
+    return checked
+
+
 async def unavailable(i):
     await i.edit_original_response(content=words(i,
         'FC 試行已結束或暫時無法核對入口及權限。請從主選單開啟約局；未替你報名或開啟通知。',
@@ -70,10 +97,12 @@ async def open_tonight(i, *, current=None):
             current.check(i)
         _, channel, _ = await authorize(cog, i, current.channel if current else None)
         rows = await query(cog, i.guild, i.user.id, channel_id=channel.id)
+        checked_interests = await query_interests(cog, i, channel)
         await authorize(cog, i, channel.id)
         if current is not None:
             current.check(i)
         now = cog.book.clock()
+        interests = current_interests(cog, checked_interests, i.guild_id, channel.id)
         rows = [r for r in rows if tonight_pick(cog, r, i.user.id, now, tonight_end(now))
                 and cog.book.get(r['id'])['channel'] == channel.id
                 and r['url'] == f"https://discord.com/channels/{i.guild_id}/{channel.id}/{cog.book.get(r['id'])['message']}"]
@@ -85,15 +114,22 @@ async def open_tonight(i, *, current=None):
         places = '招募人數不限' if row['remaining'] is None else f"尚有 {row['remaining']} 個名額"
         embed.add_field(name=clipped(row['game'], 80), inline=False,
             value=f"<t:{int(row['start'])}:f> · {places}\n{clipped(row['mode'], 100)}\n[查看原卡及報名]({row['url']})")
-    embed.description = (words(i, f'找到 {len(rows)} 個今晚可加入的 FC 約局，顯示前 10 個。',
-        f'搵到 {len(rows)} 個今晚仲有位嘅 FC 約局，顯示頭 10 個。') if rows else words(i,
-        '目前沒有核對到今晚可加入的 FC 約局。可選「先揪人，時間再夾」：在 FC 組隊頻道建立靜默意向卡，其他人可自行表態並撤回；不等於報名。',
-        '暫時未搵到今晚仲有位嘅 FC 局。可揀「先揪人，時間再夾」：喺 FC 組隊頻道開靜默意向卡，其他人可自己表態同撤回；唔等於報名。'))
+    for row in interests[:10]:
+        url = f"https://discord.com/channels/{i.guild_id}/{channel.id}/{row['message']}"
+        embed.add_field(name='🌙 FC · 今晚先揪人', inline=False,
+            value=f"有興趣 {1 + len(row['members'])} 人（包括發起人） · 時間待定\n"
+                  f"<t:{int(row['expires'])}:f> 截止 · 表態不等於報名\n[查看原意向卡]({url})")
+    embed.description = (words(i,
+        f'找到 {len(rows)} 個今晚可加入的 FC 約局、{len(interests)} 張仍在揪人的意向卡，各顯示前 10 項。',
+        f'搵到 {len(rows)} 個今晚仲有位嘅 FC 約局、{len(interests)} 張仲揪緊人嘅意向卡，各顯示頭 10 項。')
+        if rows or interests else words(i,
+        '目前沒有核對到今晚可加入的 FC 約局或意向卡。可選「先揪人，時間再夾」：在 FC 組隊頻道建立靜默意向卡，其他人可自行表態並撤回；不等於報名。',
+        '暫時未搵到今晚仲有位嘅 FC 局或意向卡。可揀「先揪人，時間再夾」：喺 FC 組隊頻道開靜默意向卡，其他人可自己表態同撤回；唔等於報名。'))
     embed.set_footer(text=words(i, '截至下個香港／台灣時間 04:00 · 名額以原卡為準 · 未報名或開啟通知',
         '截至下個香港／台灣時間 04:00 · 名額以原卡為準 · 未報名或開通知'))
     view = WelcomeTonightView(cog, i.user.id, channel.id, # A Welcome reopen keeps one receipt per member/channel/night across restarts.
         prompt_id=current.prompt_id if current else int(tonight_end(now)),
-        expires=current.expires if current else time.time() + 600, empty=not rows)
+        expires=current.expires if current else time.time() + 600, empty=not rows and not interests)
     view.refresh.label = words(i, '重新查看今晚約局', '再睇今晚有咩局')
     await i.edit_original_response(content=None, embed=embed, view=view, allowed_mentions=NONE)
 

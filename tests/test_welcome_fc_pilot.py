@@ -190,3 +190,51 @@ class WelcomePilot(unittest.IsolatedAsyncioTestCase):
         self.channel.permissions_for.return_value.embed_links = False
         await view.gather.callback(self.interaction())
         self.channel.send.assert_not_awaited()
+
+    def existing_interest(self, *, channel=30, owner=55, message=910):
+        row, _ = self.book.begin_interest(guild=self.guild.id, channel=channel, owner=owner,
+            prompt=123+message, game='EA SPORTS FC')
+        self.book.publish_interest(row['id'],message)
+        return row['id']
+
+    async def test_existing_intent_link_suppresses_new_card_and_excludes_other_sources(self):
+        self.existing_interest()
+        self.existing_interest(channel=31,message=911)
+        expired = self.existing_interest(message=912)
+        self.book.state['interests'][expired]['expires'] = self.now
+        result = await self.open()
+        self.assertEqual(len(result['embed'].fields),1)
+        self.assertIn('/30/910',result['embed'].fields[0].value)
+        self.assertIn('時間待定',result['embed'].fields[0].value)
+        self.assertIn('表態不等於報名',result['embed'].fields[0].value)
+        self.assertNotIn('先揪人，時間再夾',[b.label for b in result['view'].children])
+        self.channel.send.assert_not_awaited()
+
+    async def test_existing_own_intent_keeps_source_link_instead_of_duplicate_offer(self):
+        self.existing_interest(owner=self.user.id)
+        result = await self.open()
+        self.assertEqual(len(result['embed'].fields),1)
+        self.assertNotIn('先揪人，時間再夾',[b.label for b in result['view'].children])
+
+    async def test_intent_source_failure_conversion_and_replacement_rechecked(self):
+        key = self.existing_interest()
+        self.source.side_effect = AccessError('temporary_failure')
+        result = await self.open()
+        self.assertIsNone(result['view'])
+        for mutation in ({'status':'converted'}, {'message':999}):
+            self.book.state['interests'][key].update(status='open',message=910)
+            async def mutate(*args):
+                self.book.state['interests'][key].update(mutation)
+            self.source.side_effect = mutate
+            result = await self.open()
+            self.assertFalse(result['embed'].fields)
+        self.channel.send.assert_not_awaited()
+
+    async def test_intent_created_after_empty_preview_prevents_new_card(self):
+        view = (await self.open())['view']
+        self.existing_interest()
+        i = self.interaction()
+        await view.gather.callback(i)
+        self.channel.send.assert_not_awaited()
+        self.assertIn('/30/910',i.edit_original_response.await_args.kwargs['content'])
+        self.assertIn('未建立新卡',i.edit_original_response.await_args.kwargs['content'])
