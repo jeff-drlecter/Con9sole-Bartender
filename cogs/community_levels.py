@@ -738,7 +738,7 @@ class CommunityLevels(commands.Cog):
         except Exception:
             log.exception('Could not load member card collection')
             e.add_field(name='🍾 酒吧收藏',value=wording_text(getattr(inter, "user", None), '暫時讀取唔到，請稍後再試。'),inline=False)
-        return dict(embed=e, view=wording_view(inter.user, MemberCardView()),
+        return dict(embed=e, view=wording_view(inter.user, MemberCardView(owner_id=inter.user.id if target.id == inter.user.id else None)),
                     attachments=style_attachments(e, style, inter))
 
     @levels.command(name='leaderboard',description='查看總榜或香港時間每週榜')

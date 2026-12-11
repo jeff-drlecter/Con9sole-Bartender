@@ -236,6 +236,8 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
                 banner, = sent['files']
                 self.assertEqual(sent['embed'].image.url, f'attachment://{banner.filename}')
                 self.assertEqual(sent['allowed_mentions'].to_dict()['parse'],[])
+                from features.game_id_ui import ManageButton
+                self.assertTrue(any(isinstance(b, ManageButton) and b.owner == 10 for b in sent['view'].children))
                 fields={field.name:field.value for field in sent['embed'].fields}
                 self.assertEqual(fields['🪙 俱樂部幣餘額'],'5 俱樂部幣')
                 self.assertEqual(sent['embed'].thumbnail.url,self.member.display_avatar.url)
@@ -273,9 +275,25 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('試行',card['embed'].footer.text)
             from features.drink_views import MemberCardView
             from features.wording import view_copy
-            expected=view_copy(self.member,MemberCardView())
-            self.assertEqual([(child.label,child.cog_name,child.method,child.row) for child in card['view'].children],
-                             [(child.label,child.cog_name,child.method,child.row) for child in expected.children])
+            expected=view_copy(self.member,MemberCardView(owner_id=self.member.id))
+            self.assertEqual([(child.label,getattr(child,"cog_name",None),getattr(child,"method",None),child.row) for child in card['view'].children],
+                             [(child.label,getattr(child,"cog_name",None),getattr(child,"method",None),child.row) for child in expected.children])
+
+    async def test_member_card_own_entry_and_other_card_never_load_private_ids(self):
+        from features.game_id_ui import ManageButton
+        self.member.mention = '<@10>'
+        self.cog.bot.get_cog = lambda name: None
+        other = types.SimpleNamespace(id=11, mention='<@11>', joined_at=None)
+        inter = types.SimpleNamespace(guild_id=1, guild=self.guild, user=self.member)
+        with patch('features.collection_milestones.collection_snapshot', return_value={
+                'names': [], 'awards': [], 'selected': None}), \
+                patch('features.game_ids.own', side_effect=AssertionError('private ID lookup')):
+            own = await self.cog.member_card(inter)
+            foreign = await self.cog.member_card(inter, other)
+        self.assertEqual([b.owner for b in own['view'].children if isinstance(b, ManageButton)], [10])
+        self.assertFalse(any(isinstance(b, ManageButton) for b in foreign['view'].children))
+        self.assertNotIn('PSN', str(own['embed'].to_dict()))
+        self.assertNotIn('EA ID', str(foreign['embed'].to_dict()))
 
     async def test_avatar_uses_existing_asset_or_default_without_lookup(self):
         self.member.mention='<@10>'
@@ -335,6 +353,8 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent['embed'].thumbnail.url,self.member.display_avatar.url)
         self.assertIn('距離 Lv.1 還差 **1 XP**',sent['embed'].description)
         self.assertEqual(sent['allowed_mentions'].to_dict()['parse'],[])
+        from features.game_id_ui import ManageButton
+        self.assertTrue(any(isinstance(b, ManageButton) and b.owner == 10 for b in sent['view'].children))
         channel.send.assert_not_awaited()
         self.assertEqual(self.cog.ledger.profile(1,10)['total'],0)
         self.assertEqual(checkin.store.balance(1,10),10)

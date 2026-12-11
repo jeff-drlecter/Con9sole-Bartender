@@ -371,8 +371,11 @@ class MemberNavigationView(SafeView):
 
 
 class MemberCardView(MemberNavigationView):
-    def __init__(self):
+    def __init__(self, owner_id=None):
         super().__init__(current='card')
+        if owner_id is not None:
+            from features.game_id_ui import ManageButton
+            self.add_item(ManageButton(owner_id))
         self.add_item(FeatureButton(label='酒吧紀錄',emoji='📊',cog='Drink',method='stats_entry',row=0))
         self.add_item(FeatureButton(label='管理稱號',emoji='🏅',cog='TitleRoles',method='menu_entry',row=0))
 
