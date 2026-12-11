@@ -118,3 +118,7 @@ Follow 發送明確收到 Discord HTTP 429 時，兩份 posting 收據以同一�
 九個遊戲共檢查十個來源（八個 Steam 發行商來源、燕雲港澳台、EA FC 官方 RSS）。每輪結束以 `Official update poll complete sources=10 failed=0` 記錄檢查結果。這只代表該輪沒有來源級錯誤，不能證明所有文章已收到或完成發送。遇到 `Skipped malformed Steam records` 時，按遊戲名稱及略過數量核對上游格式；同一批有效項目仍會處理。整批資料格式錯誤會計入失敗，下一個來源繼續。手動核對時先查收據及 Discord 原帖，切勿因讀取失敗而清除收據或重設開始時間。
 
 離線驗證用 `python -m unittest discover -s tests -p 'test_automatic_updates.py'`，包括來源失敗、同批有效文章、重複輪詢及正常關閉。
+
+### 聯盟戰棋 TFT
+
+每小時讀取 Riot 英文及[繁中版本公告索引](https://teamfighttactics.leagueoflegends.com/zh-tw/news/tags/patch-notes/)。只接納符合版本網址的官方公告，發送官方繁中標題、導言及全文連結至 `1580883422228774983`。索引結構失效會記錄錯誤。繁中尚未發布時翻譯英文標題及導言，共用每月 45 萬字元上限。第一次啟用前的文章只作基線。英文與繁中網址共用版本收據；已有可核實的英文 Follow 原帖時沿用靜音回覆及共用翻譯額度。

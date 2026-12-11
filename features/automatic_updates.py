@@ -11,7 +11,7 @@ import discord
 import config
 from core import fc_news
 from core.automatic_updates import (
-    ea_notices, APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
+    RIOT, TFT, TFT_INDEX, TFT_EN_INDEX, tft_notices, ea_notices, APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
 )
 from core.fc27_publication import BOT_ID, ReviewError
 from core.gta_translation import HONG_KONG, OFFICIAL_UPDATE_CHANNELS, LOCAL_LINK, english_prose, source_text
@@ -20,8 +20,8 @@ from features.fc27_publisher import message_text
 
 async def fetch(session, name, store):
     ea = name == fc_news.RSS
-    url = fc_news.RSS if ea else HMT_URL if name == HMT else STEAM_NEWS
-    params = None if ea or name == HMT else {"appid": str(APPS[name]), "count": "50",
+    url = fc_news.RSS if ea else TFT_EN_INDEX if name == TFT_EN_INDEX else TFT_INDEX if name == TFT else HMT_URL if name == HMT else STEAM_NEWS
+    params = None if ea or name in (HMT, TFT, TFT_EN_INDEX) else {"appid": str(APPS[name]), "count": "50",
                                        "feeds": "steam_community_announcements", "maxlength": "0"}
     async with session.get(url, params=params, allow_redirects=False, timeout=aiohttp.ClientTimeout(total=20)) as response:
         if response.status != 200:
@@ -31,6 +31,10 @@ async def fetch(session, name, store):
             body.extend(block)
             if len(body) > 2_000_000:
                 raise ValueError("Oversized publisher index")
+    if name == TFT_EN_INDEX:
+        return tft_notices(body, "en-us")
+    if name == TFT:
+        return tft_notices(body)
     if ea:
         return [item for item in ea_notices(body) if item.published > store.fc_started
                 and not await asyncio.to_thread(store.seen, item.channel,
@@ -281,9 +285,10 @@ async def deliver(cog, job):
             content += f"\n\n官方來源：<{item.url}>"
     else:
         text = re.sub(r"@\S+|https?://\S+", "", item.title + "\n" + item.excerpt).strip()
-        # Only the verified HMT website copy is already Chinese; channel alone
-        # never determines the language of a Discord Follow payload.
-        if OFFICIAL_UPDATE_CHANNELS[item.channel] != HMT:
+        # English Follow bodies use the translation queue above.
+        official_chinese = (OFFICIAL_UPDATE_CHANNELS[item.channel] == HMT or
+                            (OFFICIAL_UPDATE_CHANNELS[item.channel] == TFT and item.url.startswith(RIOT + "/zh-tw/")))
+        if not official_chinese:
             translated, ticket = await asyncio.to_thread(store.translation, item.url, text, time.time(),
                                                          provider_available=True, channel_id=item.channel)
             if ticket:

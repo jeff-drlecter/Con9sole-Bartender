@@ -82,7 +82,7 @@ class FeedTests(unittest.TestCase):
             self.assertIsNone(store.next(new.published + 7200))
 
     def test_nine_destinations_and_game_and_publisher_scope(self):
-        self.assertEqual(set(APPS) | {HMT}, set(OFFICIAL_UPDATE_CHANNELS.values()))
+        self.assertEqual(set(APPS) | {HMT, "聯盟戰棋 TFT"}, set(OFFICIAL_UPDATE_CHANNELS.values()))
         for game in APPS:
             data = payload(game, "December Patch Notes")
             with self.subTest(game=game):

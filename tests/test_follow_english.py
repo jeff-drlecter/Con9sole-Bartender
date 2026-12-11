@@ -40,7 +40,7 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
         with connect_sqlite(self.path) as db:
             return db.execute(f'SELECT {fields} FROM {table}').fetchall()
 
-    async def test_all_nine_channels_translate_new_english_promos_once_without_patch_url(self):
+    async def test_all_configured_channels_translate_new_english_promos_once_without_patch_url(self):
         for sequence,game in enumerate(OFFICIAL_UPDATE_CHANNELS.values(),1):
             with self.subTest(game=game):
                 self.messages.clear()
@@ -61,7 +61,7 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
                 await self.intake(msg)
                 await self.send()
                 self.channel.send.assert_awaited_once()
-        self.assertEqual(len(self.rows('posts')),9)
+        self.assertEqual(len(self.rows('posts')),len(OFFICIAL_UPDATE_CHANNELS))
         self.assertTrue(all(stage=='sent' and body=='' for stage,body in self.rows('posts','stage,body')))
 
     async def test_wwm_english_fixes_without_url_translate_every_paragraph(self):

@@ -19,6 +19,11 @@ APPS = {"EA SPORTS FC": 4080220, "Apex Legends": 1172470, "NBA 2K": 4356430,
         "Delta Force": 2507950, "GTA": 3240220}
 HMT = "Where Winds Meet"
 HMT_URL = "https://www.wherewindsmeetgame.com/hmt/news/"
+TFT = "聯盟戰棋 TFT"
+RIOT = "https://teamfighttactics.leagueoflegends.com"
+TFT_INDEX = RIOT + "/zh-tw/news/tags/patch-notes/"
+TFT_EN_INDEX = RIOT + "/en-us/news/tags/patch-notes/"
+TFT_PATCH = re.compile(r"/(?:zh-tw|en-us)/news/game-updates/teamfight-tactics-patch-(\d{1,3})-(\d{1,2})(?:-notes)?/?")
 DESTINATIONS = {name: cid for cid, name in OFFICIAL_UPDATE_CHANNELS.items()}
 UPDATE = re.compile(r"patch notes?|hotfix|title update|latest update|game update|update summary|"
                     r"balance adjustments|bug fixes|maintenance update|版本更新|更新公告|版本内[容]|版本內容", re.I)
@@ -52,6 +57,12 @@ def current_article(name, title, url):
         return ""
     app = APPS.get(name)
     parsed = urlsplit(url)
+    if name == TFT:
+        patch = TFT_PATCH.fullmatch(parsed.path)
+        if parsed.scheme != "https" or parsed.netloc != urlsplit(RIOT).netloc or not patch:
+            return ""
+        versions = set(re.findall(r"(?<![\d.])" + NUMBER + r"(?![\d.])", title))
+        return RIOT + parsed.path if not versions or versions == {".".join(patch.groups())} else ""
     steam = re.fullmatch(rf"/(?:news/app/{app}/view|(?:app|games|ogg)/{app}/announcements/detail)/(\d+)/?", parsed.path)
     if (app and parsed.netloc in {"store.steampowered.com", "steamcommunity.com"} and steam
             and ((parsed.netloc == "store.steampowered.com") == parsed.path.startswith("/news/app/"))):
@@ -88,6 +99,12 @@ def identities(name, title, article="", *, steam=False):
     # its linked publisher article identify the release being announced.
     article = current_article(name, title, article)
     combined = title + "\n" + article
+    if name == TFT:
+        patch = TFT_PATCH.fullmatch(urlsplit(article).path)
+        if patch:
+            return ("tft:" + ".".join(patch.groups()),)
+        versions = re.findall(r"(?:teamfight tactics|tft)\s+patch\s+(\d+\.\d+)(?![.\w])", title, re.I)
+        return ("tft:" + versions[0],) if len(versions) == 1 else ()
     if name == "Apex Legends":
         keys = apex_updates.relay_keys(combined, VERSION)
     elif name == "EA SPORTS FC":
@@ -141,6 +158,31 @@ def identities(name, title, article="", *, steam=False):
     if title_alias and (re.search(r"\d", title) or len(title.split()) >= 5):
         keys.add(title_alias)
     return tuple(sorted(keys))
+
+
+def tft_notices(body, locale="zh-tw"):
+    data = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', body.decode(), re.S)
+    if not data:
+        raise ValueError("Riot patch index missing")
+    blades = json.loads(data[1])["props"]["pageProps"]["page"]["blades"]
+    notices = []
+    for blade in blades:
+        for item in blade.get("items", []):
+            if not any(tag.get("machineName") == "patch_notes" for tag in item.get("tags", [])):
+                continue
+            path = item["action"]["payload"]["url"]
+            title = item["title"]
+            url = current_article(TFT, title, RIOT + path)
+            if not url or not path.startswith(f"/{locale}/"):
+                continue
+            stamp = datetime.fromisoformat(item["publishedAt"].replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                raise ValueError("Missing Riot publication timezone")
+            notices.append(Notice(DESTINATIONS[TFT], identities(TFT, title, url), title,
+                                  excerpt(item["description"]["body"], ea_patch=True), url, stamp.timestamp()))
+    if not notices:
+        raise ValueError("No verified TFT patch articles")
+    return notices
 
 
 def dated_keys(keys, stamp):

@@ -170,7 +170,7 @@ class GTATranslation(commands.Cog):
 
     @tasks.loop(hours=1)
     async def poll_publishers(self):
-        sources = (*DESTINATIONS, fc_news.RSS)
+        sources = (automatic_updates.TFT_EN_INDEX, *DESTINATIONS, fc_news.RSS)
         failed = 0
         for name in sources:
             try:
