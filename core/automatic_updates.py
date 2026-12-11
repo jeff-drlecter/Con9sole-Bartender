@@ -45,6 +45,11 @@ class Notice:
     follow_kind: str = ""  # english, source_only, or chinese; websites leave this empty.
 
 
+def riot_chinese(item):
+    return (item.channel == DESTINATIONS[TFT] and bool(item.excerpt)
+            and item.url.startswith(RIOT + "/zh-tw/") and bool(current_article(TFT, item.title, item.url)))
+
+
 def fc_editions(title):
     versions = mentioned_versions(title)
     for value in re.findall(r"\bFC[™®]?\s*27\s+(?:\|\s*)?(?:Title Update\s+)?v(?:ersion\s+|\.\s*)?(" + VERSION + r")(?![\d.])", title, re.I):
@@ -185,8 +190,11 @@ def _riot_articles(payload, locale):
             stamp = datetime.fromisoformat(item["publishedAt"].replace("Z", "+00:00"))
             if stamp.tzinfo is None:
                 raise ValueError("Missing Riot publication timezone")
+            summary = excerpt(item["description"]["body"], ea_patch=True)
+            if not summary:
+                raise ValueError("Missing Riot patch description")
             notices.append(Notice(DESTINATIONS[TFT], identities(TFT, title, url), title,
-                                  excerpt(item["description"]["body"], ea_patch=True), url, stamp.timestamp()))
+                                  summary, url, stamp.timestamp()))
     if not notices:
         raise ValueError("No verified TFT patch articles")
     return notices

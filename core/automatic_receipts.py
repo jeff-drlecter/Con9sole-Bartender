@@ -2,7 +2,7 @@
 from dataclasses import asdict, replace
 import json
 
-from core.automatic_updates import RIOT, Notice
+from core.automatic_updates import Notice, riot_chinese
 from core.fc27_publication import Receipts
 from core.gta_translation import MAX_ATTEMPTS, TFT_CHANNEL_ID, TranslationQueue
 from core.sqlite_storage import connect_sqlite
@@ -67,8 +67,7 @@ class AutomaticReceipts(Receipts):
                     # Prefer canonical website metadata, but never lose a queued
                     # Follow's complete text when the feed arrives second.
                     preferred = item
-                    if (item.channel == TFT_CHANNEL_ID and existing.url.startswith(RIOT + "/zh-tw/")
-                            and item.url.startswith(RIOT + "/en-us/") and not existing.follow_kind):
+                    if riot_chinese(existing) and not riot_chinese(item):
                         preferred = existing
                     merged = replace(preferred, body=existing.body, follow_source=existing.follow_source, follow_kind=existing.follow_kind)
                 elif existing.follow_kind == "source_only" and item.follow_kind == "english":

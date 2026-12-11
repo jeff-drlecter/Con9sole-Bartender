@@ -11,7 +11,7 @@ import discord
 import config
 from core import fc_news
 from core.automatic_updates import (
-    RIOT, TFT, TFT_INDEX, TFT_EN_INDEX, tft_notices, ea_notices, APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
+    riot_chinese, TFT, TFT_INDEX, TFT_EN_INDEX, tft_notices, ea_notices, APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
 )
 from core.fc27_publication import BOT_ID, ReviewError
 from core.gta_translation import HONG_KONG, OFFICIAL_UPDATE_CHANNELS, LOCAL_LINK, english_prose, source_text
@@ -261,7 +261,14 @@ async def deliver(cog, job):
         await asyncio.to_thread(store.finish, key, "held", from_stage="pending")
         return
     follow_job = None
-    if item.follow_kind == "english":
+    if (OFFICIAL_UPDATE_CHANNELS[item.channel] == TFT and not riot_chinese(item)
+            and any(alias.startswith("tft:") for alias in aliases)):
+        # A Discord relay can arrive before the hourly website poll.
+        for official in await fetch(cog.session, TFT, store):
+            if aliases.intersection(official.keys) and official.published <= time.time():
+                await asyncio.to_thread(store.observe, official, now=time.time())
+                return
+    if item.follow_kind == "english" and not riot_chinese(item):
         follow_job = await asyncio.to_thread(store.follow_job, key, item, parent, time.time())
         if follow_job is None:
             return
@@ -287,7 +294,7 @@ async def deliver(cog, job):
         text = re.sub(r"@\S+|https?://\S+", "", item.title + "\n" + item.excerpt).strip()
         # English Follow bodies use the translation queue above.
         official_chinese = (OFFICIAL_UPDATE_CHANNELS[item.channel] == HMT or
-                            (OFFICIAL_UPDATE_CHANNELS[item.channel] == TFT and item.url.startswith(RIOT + "/zh-tw/")))
+                            riot_chinese(item))
         if not official_chinese:
             translated, ticket = await asyncio.to_thread(store.translation, item.url, text, time.time(),
                                                          provider_available=True, channel_id=item.channel)
