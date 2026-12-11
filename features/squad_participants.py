@@ -118,6 +118,30 @@ def thanks(source, recipient=None):
     return bool(created), sent, received
 
 
+def thanks_status(source):
+    """Read one consistent receipt snapshot; refreshing never calls a writer."""
+    initialize()
+    with connect_sqlite(STATS_DB) as conn:
+        conn.execute('BEGIN')
+        row = conn.execute(
+            'SELECT names FROM squad_participant_snapshots WHERE message_id=? AND guild_id=? AND channel_id=?',
+            (source.message, source.guild, source.channel)).fetchone()
+        people = json.loads(row[0]) if row else {}
+        if str(source.owner) not in people:
+            raise ValueError('Unavailable participant')
+        return _thanks_counts(conn, source, people)
+
+
+def _thanks_counts(conn, source, people):
+    sent = {uid for uid, in conn.execute(
+        'SELECT recipient_id FROM squad_thanks WHERE message_id=? AND sender_id=?',
+        (source.message, source.owner)) if str(uid) in people}
+    received = {uid for uid, in conn.execute(
+        'SELECT sender_id FROM squad_thanks WHERE message_id=? AND recipient_id=?',
+        (source.message, source.owner)) if str(uid) in people}
+    return sent, received
+
+
 def thanks_many(source, recipients):
     """Card-bound fixed appreciation, durable across retries and restarts.
 
@@ -141,10 +165,5 @@ def thanks_many(source, recipients):
             created += conn.execute(
                 'INSERT OR IGNORE INTO squad_thanks VALUES(?,?,?,?)',
                 (source.message, source.owner, recipient, int(time.time()))).rowcount
-        sent = {uid for uid, in conn.execute(
-            'SELECT recipient_id FROM squad_thanks WHERE message_id=? AND sender_id=?',
-            (source.message, source.owner)) if str(uid) in people}
-        received = {uid for uid, in conn.execute(
-            'SELECT sender_id FROM squad_thanks WHERE message_id=? AND recipient_id=?',
-            (source.message, source.owner)) if str(uid) in people}
+        sent, received = _thanks_counts(conn, source, people)
         return created, sent, received

@@ -1,5 +1,6 @@
 """Fixed appreciation within a private, verified ended-squad participant flow."""
 import asyncio
+import re
 import sqlite3
 import time
 
@@ -7,8 +8,8 @@ import discord
 
 from core.card_navigation import MainMenuButton
 from core.permissions import is_verified_member
-from core.private_source import SourceUnavailable, fresh_access, visible_people
-from core.ui import SafeView
+from core.private_source import Source, SourceUnavailable, fresh_access, visible_people
+from core.ui import SafeView, report_ui_error
 from features import squad_participants
 from features.menu_stats import run_stats
 from features.notification_words import text
@@ -16,6 +17,46 @@ from features.plan_browse_ui import words
 from features.squad_reunion import check, eligible as reunion_eligible
 
 THANKS = '謝謝你一起玩，讓這一局更開心！'
+REFRESH_ID = re.compile(r'sqt:r:(?P<owner>[1-9][0-9]{0,19}):(?P<guild>[1-9][0-9]{0,19}):'
+                        r'(?P<channel>[1-9][0-9]{0,19}):(?P<message>[1-9][0-9]{0,19})')
+
+
+async def route_refresh(i):
+    """Read-only recovery, dispatched once by Bot even without a surviving View.
+
+    Old random component IDs carry no source and cannot safely be recovered;
+    those panels must be reopened from the public footprint.
+    """
+    data = getattr(i, 'data', None)
+    if (getattr(i, 'type', None) != discord.InteractionType.component
+            or not isinstance(data, dict) or data.get('component_type') != 2):
+        return
+    custom_id = data.get('custom_id', '')
+    match = REFRESH_ID.fullmatch(custom_id) if isinstance(custom_id, str) else None
+    if match is None:
+        return
+    source = Source(**{key: int(value) for key, value in match.groupdict().items()})
+    if not await check(i, source):
+        return
+    await i.response.defer(ephemeral=True)
+    try:
+        await Thanks(source).render(i)
+    except Exception as exc:
+        await report_ui_error(i, exc)
+
+
+class RefreshThanks(discord.ui.Button):
+    def __init__(self, source, label):
+        super().__init__(label=label, row=1,
+                         custom_id=f'sqt:r:{source.owner}:{source.guild}:{source.channel}:{source.message}')
+
+    def is_dispatchable(self):
+        # The global route owns dispatch, including while the view is live.
+        # Expiring this View must neither unregister it nor run two callbacks.
+        return False
+
+    async def callback(self, interaction):
+        await route_refresh(interaction)
 
 
 def eligible(source, member, message):
@@ -70,7 +111,9 @@ class Thanks(SafeView):
                         raise SourceUnavailable()
                 await self.resolve(i)
                 receipt = ''
-                if group is None:
+                if group is None and recipient is None:
+                    sent, received = await run_stats(squad_participants.thanks_status, self.source)
+                elif group is None:
                     created, sent, received = await run_stats(squad_participants.thanks, self.source, recipient)
                 else:
                     created, sent, received = await run_stats(squad_participants.thanks_many, self.source, targets)
@@ -133,7 +176,7 @@ class Thanks(SafeView):
             if returned:
                 self.group_button(returned, f'回讚（{len(returned)} 人）')
         for key, change, disabled in [('previous', -1, self.page == 0),
-                                      ('next', 1, self.page == pages - 1), ('refresh', 0, False)]:
+                                      ('next', 1, self.page == pages - 1)]:
             button = discord.ui.Button(label=text(i.user, key), disabled=disabled, row=1)
 
             async def move(interaction, change=change):
@@ -144,6 +187,7 @@ class Thanks(SafeView):
 
             button.callback = move
             self.add_item(button)
+        self.add_item(RefreshThanks(self.source, text(i.user, 'refresh')))
         self.add_item(MainMenuButton(row=2))
 
     def group_button(self, recipients, label):
