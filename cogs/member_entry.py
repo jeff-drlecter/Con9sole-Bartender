@@ -66,6 +66,9 @@ class MemberEntryView(SafeView):
             self.add_item(button)
 
         if welcome:
+            from features.welcome_fc_pilot import WelcomeTonightEntry, pilot_active
+            if pilot_active():
+                self.add_item(WelcomeTonightEntry().children[0])
             invite = discord.ui.Button(label='邀請朋友', emoji='🤝', style=discord.ButtonStyle.primary,
                                        custom_id='entry:invite:v2', row=1)
             invite.callback = self.invite
@@ -123,6 +126,9 @@ class MemberEntry(commands.Cog):
 
     async def cog_load(self):
         self.bot.tree.add_command(self.message_menu, guild=discord.Object(id=config.GUILD_ID))
+        from features.welcome_fc_pilot import WelcomeTonightEntry, pilot_active
+        if not pilot_active():
+            self.bot.add_view(WelcomeTonightEntry())
         self.bot.add_view(MemberEntryView(previous=True))
         self.bot.add_view(MemberEntryView(welcome=True))
         self.bot.add_view(MemberEntryView(legacy=True))

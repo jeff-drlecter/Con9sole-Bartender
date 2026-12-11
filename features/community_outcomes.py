@@ -49,6 +49,9 @@ class Outcomes:
             ''')
             from features.observed_returns import migrate
             migrate(db)
+            columns = {row[1] for row in db.execute('PRAGMA table_info(outcome_sessions)')}
+            if 'recorded_game' not in columns:
+                db.execute('ALTER TABLE outcome_sessions ADD COLUMN recorded_game TEXT')
             db.execute('INSERT OR IGNORE INTO outcome_meta VALUES(?,?)', ('since', self.clock()))
             db.execute('INSERT OR IGNORE INTO outcome_meta VALUES(?,?)', ('natural_since', self.clock()))
             db.execute('INSERT OR IGNORE INTO outcome_meta VALUES(?,?)', ('coplay_since', self.clock()))
@@ -72,12 +75,17 @@ class Outcomes:
         now = self.clock()
         with connect_sqlite(self.path) as db:
             db.execute('BEGIN IMMEDIATE')
-            previous = db.execute('SELECT source_channel,voice_channel,origin FROM outcome_sessions WHERE guild=? AND session=?', (guild,session)).fetchone()
+            previous = db.execute('SELECT source_channel,voice_channel,origin,recorded_game FROM outcome_sessions WHERE guild=? AND session=?', (guild,session)).fetchone()
             if source and previous:
                 if previous[0] is None:
                     return  # Preserve all legacy rows; today's source cannot explain old attendance.
-                if previous != (source['channel'],source['voice'],source['origin']):
+                if previous[:3] != (source['channel'],source['voice'],source['origin']):
                     raise ValueError('Session source changed; observation is unknown')
+                if previous[3] and 'game' in source and previous[3] != source['game']:
+                    # A mixed/changed-game session cannot provide a reliable
+                    # first-game anchor. Invalidate, never reattribute history.
+                    db.execute('UPDATE outcome_sessions SET recorded_game=NULL WHERE guild=? AND session=?',
+                               (guild,session))
             db.execute('''INSERT INTO outcome_sessions (guild,session,plan,first_seen,test) VALUES(?,?,?,?,?)
                 ON CONFLICT(guild,session) DO UPDATE SET
                 plan=COALESCE(outcome_sessions.plan,excluded.plan),
@@ -91,6 +99,11 @@ class Outcomes:
                     AND NOT EXISTS (SELECT 1 FROM outcome_attendance WHERE guild=? AND session=?)''',
                     (source['channel'],source['voice'],source['origin'],source.get('plan_origin'),
                      guild,session,now,guild,session))
+                # Game attribution is prospective and immutable. Today's route or
+                # plan must never relabel an earlier person's attendance.
+                if previous is None and 'game' in source:
+                    db.execute('UPDATE outcome_sessions SET recorded_game=? WHERE guild=? AND session=?',
+                               (source.get('game'),guild,session))
             db.executemany('INSERT OR IGNORE INTO outcome_attendance VALUES(?,?,?,?)',
                           [(guild, session, m.id, now) for m in members if not m.bot])
             day = datetime.fromtimestamp(now, HK).date().isoformat()
