@@ -81,6 +81,21 @@ def eligible(member, channel, cfg):
     return not ids.intersection(cfg['excluded_channels'])
 
 
+def guide_starter_id(message):
+    """Only the actual human starter of an allowlisted public game-guide forum."""
+    thread = message.channel
+    if (not isinstance(thread, discord.Thread) or thread.type != discord.ChannelType.public_thread or
+            not isinstance(thread.parent, discord.ForumChannel) or
+            thread.parent.id not in config.GAME_GUIDE_FORUM_IDS or
+            thread.parent_id != thread.parent.id or
+            thread.guild.id != config.GUILD_ID or thread.parent.guild.id != config.GUILD_ID or
+            message.id != thread.id or message.author.id != thread.owner_id or
+            not isinstance(message.author, discord.Member) or message.author.bot or
+            message.webhook_id or message.type != discord.MessageType.default):
+        return None
+    return thread.id
+
+
 def afk_id(guild):
     return getattr(guild.afk_channel,'id',None)
 
@@ -155,7 +170,7 @@ class CommunityLevels(commands.Cog):
 
     async def cog_load(self):
         self.ledger=await asyncio.to_thread(Ledger)
-        self.cfg=await asyncio.to_thread(self.ledger.settings,config.GUILD_ID)
+        self.cfg=await asyncio.to_thread(self.ledger.start_guide_bonus,config.GUILD_ID,time.time())
         self.history_audit=await asyncio.to_thread(HistoryAudit)
         self.voice_tick.add_exception_type(sqlite3.OperationalError)
         self.voice_tick.start()
@@ -197,7 +212,7 @@ class CommunityLevels(commands.Cog):
         e.set_footer(text='已正式接管等級、角色及公告。' if cfg['mode']=='active' else ('已完成實測；接管前需停用 Amari 派角色及公告。' if REPLACEMENT_READY else '試行驗收中；基線已搬遷，正式角色及公告尚未開啟。'))
         return e
 
-    async def credit(self,member,channel,source,event,now=None):
+    async def credit(self,member,channel,source,event,now=None,*,guide_thread=None):
         if not member or member.guild.id!=config.GUILD_ID or self.cfg['mode']=='off' or not eligible(member,channel,self.cfg):
             return
         multiplier=self.cfg['booster_multiplier'] if member.premium_since else 1
@@ -213,9 +228,13 @@ class CommunityLevels(commands.Cog):
                     return
             result=await asyncio.to_thread(self.ledger.award,config.GUILD_ID,member.id,source,event,
                                           stamp,multiplier=multiplier)
+            normal_result=result
+            if guide_thread is not None and source=='text':
+                bonus=await asyncio.to_thread(self.ledger.guide_bonus,config.GUILD_ID,member.id,guide_thread,stamp)
+                if bonus:result=(result[0] if result else bonus[0],bonus[1])
         if result and self.cfg['mode']=='active':
             from features.daily_bar import get_daily_bar_task
-            if source in ('text', 'voice') and get_daily_bar_task(member.guild.id,
+            if normal_result and source in ('text', 'voice') and get_daily_bar_task(member.guild.id,
                     now=datetime.fromtimestamp(stamp, timezone.utc)).key == source:
                 from types import SimpleNamespace
                 try:
@@ -411,7 +430,26 @@ class CommunityLevels(commands.Cog):
             content=message.content.strip()
             if not content and not message.attachments:
                 return
-            await self.credit(message.author,message.channel,'text',f'm:{message.id}',message.created_at.timestamp())
+            await self.credit(message.author,message.channel,'text',f'm:{message.id}',message.created_at.timestamp(),
+                              guide_thread=guide_starter_id(message))
+
+    @commands.Cog.listener()
+    async def on_thread_create(self,thread):
+        # discord.py dispatches this only for newly_created, not old thread joins.
+        # Forum starter messages are not guaranteed to arrive via on_message.
+        if (self.cfg['mode']=='off' or thread.guild.id!=config.GUILD_ID or
+                thread.type!=discord.ChannelType.public_thread or
+                not isinstance(thread.parent,discord.ForumChannel) or
+                thread.parent_id not in config.GAME_GUIDE_FORUM_IDS or
+                thread.created_at.timestamp()<self.cfg.get('guide_bonus_started_at',float('inf'))):
+            return
+        try:
+            message=thread.starter_message or await thread.fetch_message(thread.id)
+        except discord.HTTPException:
+            log.warning('Could not inspect new game-guide starter; no guide XP awarded')
+            return
+        if guide_starter_id(message) is not None:
+            await self.on_message(message)
 
     async def observe_battle(self,message):
         if not original_bot_message(message):
