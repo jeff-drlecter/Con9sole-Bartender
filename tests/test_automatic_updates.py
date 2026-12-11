@@ -155,7 +155,7 @@ class AutomaticFlow(unittest.IsolatedAsyncioTestCase):
             if name == HMT:
                 raise ValueError("never log raw input")
             return []
-        sources = [*DESTINATIONS, pilot.fc_news.RSS]
+        sources = [pilot.automatic_updates.TFT_EN_INDEX, *DESTINATIONS, pilot.fc_news.RSS]
         with patch.object(pilot.automatic_updates, "fetch", side_effect=read), patch.object(
                 pilot.time, "time", return_value=NOW), self.assertLogs(pilot.log, level="INFO") as log:
             for _ in range(2):
