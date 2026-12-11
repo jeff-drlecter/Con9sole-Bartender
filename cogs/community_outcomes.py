@@ -73,6 +73,8 @@ class CommunityOutcomes(commands.Cog):
             return
         samples = {}
         now = time.time()
+        trial_start = getattr(config, 'FC_WELCOME_PILOT_START', 0)
+        record_trial = type(trial_start) is int and trial_start > 0 and trial_start <= now <= trial_start+28*86400
         locations = {m.id: c.id for c in getattr(guild, "voice_channels", []) for m in c.members if not m.bot}
         for key, session in list(cards.state['sessions'].items()):
             channel = guild.get_channel(int(key))
@@ -81,13 +83,17 @@ class CommunityOutcomes(commands.Cog):
             if not channel or channel == guild.afk_channel or origin not in ('linked', 'natural'):
                 continue
             contract = source_contract(p) if p else None
+            source = dict(channel=contract['source']['channel'] if contract else channel.id,
+                          voice=channel.id, origin=origin, plan_origin=contract['origin'] if contract else None)
+            if record_trial:
+                from features.fc_welcome_metrics import observed_game
+                source['game'] = observed_game(p, session, channel, cards)
             samples[(guild.id, session['id'], channel.id)] = {m.id for m in channel.members if not m.bot}
             await asyncio.to_thread(self.store.observe, guild.id, session['id'], p['id'] if p else None,
                 list(channel.members), test=bool(test_channel(channel) or channel.id in self.excluded
                     or (p and (p.get('analytics_test') or p.get('test') or p.get('is_test')
                                or test_channel(guild.get_channel(p['channel'])) or p['channel'] in self.excluded))),
-                source=dict(channel=contract['source']['channel'] if contract else channel.id, voice=channel.id, origin=origin,
-                            plan_origin=contract['origin'] if contract else None))
+                source=source)
         for (gid, sid, voice), qualified in self.coplay.sample(samples, locations, now):
             await asyncio.to_thread(self.store.mark_coplay, gid, sid, voice, qualified)
         if getattr(self, 'run_id', None):
@@ -142,7 +148,7 @@ class CommunityOutcomes(commands.Cog):
             return
         view=discord.ui.View(timeout=180)
         for label, method in [('約局成效','report'),('首次觀察／再次到場','returns_report'),
-                              ('成員／觀測基線','baseline_report')]:
+                              ('成員／觀測基線','baseline_report'),('FC 新人試行','fc_trial_report')]:
             button=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary)
             async def choose(i, method=method):
                 if i.user.id!=inter.user.id or i.guild_id!=inter.guild_id:
@@ -223,6 +229,37 @@ class CommunityOutcomes(commands.Cog):
                                           allowed_mentions=discord.AllowedMentions.none())
                 return
             await inter.followup.send(chunk,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+    async def fc_trial_report(self, inter: discord.Interaction):
+        """Existing private Admin menu only; no census, send or reward side effect."""
+        from features.fc_welcome_metrics import report, render
+        await inter.response.defer(ephemeral=True, thinking=True)
+        if not await self.authorized(inter):
+            await inter.followup.send(wording_text(inter.user, '只限本伺服器管理員。'), ephemeral=True,
+                                      allowed_mentions=discord.AllowedMentions.none())
+            return
+        try:
+            start = getattr(config, 'FC_WELCOME_PILOT_START', 0)
+            # Off/scheduled reports need no referral store and never create one.
+            invites = self.bot.get_cog('Invites')
+            referrals = getattr(getattr(invites, 'store', None), 'path', None)
+            output = await asyncio.to_thread(report, self.store.path, referrals, inter.guild_id,
+                                             start, time.time(), excluded_channels=self.excluded)
+            output = render(output, language(inter.user))
+        except Exception:
+            log.warning('FC welcome trial metrics unavailable; no missing counts inferred')
+            output = wording_text(inter.user, '試行統計來源暫時無法核實；缺漏未當作零，沒有回填資料。')
+        chunks = ['']
+        for line in output.splitlines():
+            if len(chunks[-1])+len(line)+1 > 1900:
+                chunks.append('')
+            chunks[-1] += ('\n' if chunks[-1] else '')+line
+        for chunk in chunks:
+            if not await self.authorized(inter):
+                await inter.followup.send(wording_text(inter.user, '權限已改變，統計未送出。'), ephemeral=True,
+                                          allowed_mentions=discord.AllowedMentions.none())
+                return
+            await inter.followup.send(chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.guilds(discord.Object(id=config.GUILD_ID))
     @app_commands.default_permissions(manage_guild=True)
