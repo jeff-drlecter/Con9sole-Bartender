@@ -442,6 +442,8 @@ class RecruitmentCommunityTests(_RoomFixture):
             await custom.on_submit(self.interaction())
             await self.drain()
             self.assertEqual(self.channel.name, '自訂 模式．Entry Level')
+            # The custom game changed: reopen settings instead of reusing a stale selector.
+            picker = ModePicker(self.squad, '42', self.session, 'fc')
             picker._values = ['__none__']
             await picker.callback(self.interaction())
             await self.drain()

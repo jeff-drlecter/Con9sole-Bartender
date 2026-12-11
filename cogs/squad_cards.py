@@ -49,27 +49,17 @@ MODE_PRESETS = squad_modes.MODE_PRESETS
 
 
 def game_profile(channel, session):
-    if session.get("profile") == "other":
-        return ""
-    if session.get("profile") in GAME_LABELS:
-        return session["profile"]
-    name = str(getattr(getattr(channel, "category", None), "name", "")).casefold()
-    if "tft" in name or "聯盟戰棋" in name:
-        return "tft"
-    if "2k" in name:
-        return "2k"
-    if "fc" in name:
-        return "fc"
-    return ""
+    return squad_modes.voice_profile(channel, session)
 
 
 class ModePicker(discord.ui.Select):
     def __init__(self, cog, key, session, profile):
         self.cog, self.key, self.session, self.profile = cog, key, session, profile
+        self.context = squad_modes.recruitment_context(cog.bot.get_channel(int(key)), session)
         options = [discord.SelectOption(label="未定／唔填", value="__none__")]
         options += [discord.SelectOption(label=mode, value=mode,
                                         default=mode == session.get("mode"))
-                    for mode in MODE_PRESETS.get(profile, ())]
+                    for mode in MODE_PRESETS.get(profile, squad_modes.PLAN_MODES.get(profile, ()))]
         options.append(discord.SelectOption(label="自訂模式", value="__custom__"))
         super().__init__(placeholder="玩咩模式？（選填）", options=options, row=1)
 
@@ -83,7 +73,8 @@ class ModePicker(discord.ui.Select):
             if session is not self.session or session.get("ended") is not None or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
                 await interaction.response.send_message(wording_text(getattr(interaction, "user", None), "呢場已結束，或者你冇修改權限。"), ephemeral=True)
                 return
-            if self.profile != game_profile(channel, session):
+            if (self.profile != game_profile(channel, session)
+                    or self.context != squad_modes.recruitment_context(channel, session)):
                 await interaction.response.send_message("遊戲設定已改，請重新開啟招募設定。", ephemeral=True)
                 return
             await interaction.response.send_modal(wording_modal(interaction.user, Details(self.cog, self.key, session)))
@@ -98,13 +89,25 @@ class ModePicker(discord.ui.Select):
             if session is not self.session or session.get("ended") is not None or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
                 await interaction.followup.send(wording_text(getattr(interaction, "user", None), "呢場已結束，或者你冇修改權限。"), ephemeral=True)
                 return
-            if self.profile != game_profile(channel, session):
+            if (self.profile != game_profile(channel, session)
+                    or self.context != squad_modes.recruitment_context(channel, session)):
                 await interaction.followup.send("遊戲設定已改，請重新開啟招募設定。", ephemeral=True)
                 return
+            # Preserve this session's established notification scope before saving
+            # a category-derived display name; never migrate subscriptions.
+            if squad_modes.category_game(channel):
+                topic = interest_topic(channel, session)
+                if topic:
+                    session.setdefault("interest_topic", topic)
             session["mode"] = "" if value == "__none__" else value
+            if self.profile == "tft" and value == squad_modes.DOUBLE_UP:
+                session["missing"] = 1
+            if squad_modes.category_game(channel):
+                session["game"] = squad_modes.category_voice_game(channel, session)
             sync_mode_name(self.cog, channel, session)
             if self.profile:
                 session["profile"] = self.profile
+            self.context = squad_modes.recruitment_context(channel, session)
             session["dirty"] = True
             self.cog.save()
             await self.cog.render(channel, session, manual_refresh=True)
@@ -124,8 +127,11 @@ class GamePicker(discord.ui.Select):
         async with self.cog.lock:
             session = self.cog.state["sessions"].get(self.key)
             channel = self.cog.bot.get_channel(int(self.key))
-            if session is not self.session or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
+            if session is not self.session or session.get("ended") is not None or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
                 await interaction.followup.send(wording_text(getattr(interaction, "user", None), "呢場已結束，或者你冇修改權限。"), ephemeral=True)
+                return
+            if squad_modes.category_game(channel):
+                await interaction.followup.send("遊戲分類已確定，請重新開啟招募設定。", ephemeral=True)
                 return
             profile = self.values[0]
             if profile == "other":
@@ -151,7 +157,12 @@ class Details(discord.ui.Modal, title="組隊狀態"):
     def __init__(self, cog, key, session):
         super().__init__()
         self.cog, self.key, self.session = cog, key, session
+        channel = cog.bot.get_channel(int(key))
+        self.context = squad_modes.recruitment_context(channel, session)
+        self.category_game = squad_modes.category_game(channel)
         self.game.default = session.get("game", "")
+        if self.category_game:
+            self.remove_item(self.game)
         self.mode.default = session.get("mode", "")
         self.missing.default = "" if not session.get("missing") else str(session["missing"])
 
@@ -167,7 +178,17 @@ class Details(discord.ui.Modal, title="組隊狀態"):
             if session is not self.session or session.get("ended") is not None or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
                 await interaction.followup.send(wording_text(getattr(interaction, "user", None), "呢場已結束，或者你冇修改權限（需為在場成員、Admin 或 Helper）。"), ephemeral=True)
                 return
-            session.update(game=str(self.game.value).strip(), mode=str(self.mode.value).strip(),
+            if self.context != squad_modes.recruitment_context(channel, session):
+                await interaction.followup.send("遊戲設定已改，請重新開啟招募設定。", ephemeral=True)
+                return
+            game = (squad_modes.category_voice_game(channel, session) if self.category_game
+                    else str(self.game.value).strip())
+            if self.category_game:
+                topic = interest_topic(channel, session)
+                if topic:
+                    session.setdefault("interest_topic", topic)
+                session["profile"] = game_profile(channel, session)
+            session.update(game=game, mode=str(self.mode.value).strip(),
                            missing=int(value) if value else None)
             sync_mode_name(self.cog, channel, session)
             session["dirty"] = True
@@ -183,7 +204,8 @@ class RecruitmentChoices(discord.ui.View):
         self.community_source = (session.get('id'), session.get('destination'), session.get('message'),
                                  session.get('community_key'), session.get('community_revision', 0))
         profile = game_profile(cog.bot.get_channel(int(key)), session)
-        self.add_item(GamePicker(cog, key, session, profile))
+        if not squad_modes.category_game(cog.bot.get_channel(int(key))):
+            self.add_item(GamePicker(cog, key, session, profile))
         self.add_item(ModePicker(cog, key, session, profile))
         for count in (1, 2, 3, None):
             button = discord.ui.Button(
@@ -208,7 +230,7 @@ class RecruitmentChoices(discord.ui.View):
         async with self.cog.lock:
             session = self.cog.state["sessions"].get(self.key)
             channel = self.cog.bot.get_channel(int(self.key))
-            if session is not self.session or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
+            if session is not self.session or session.get("ended") is not None or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
                 await interaction.followup.send(wording_text(getattr(interaction, "user", None), "呢場已結束，或者你冇修改權限。"), ephemeral=True)
                 return
             session["missing"] = value
@@ -222,7 +244,7 @@ class RecruitmentChoices(discord.ui.View):
     async def details(self, interaction):
         session = self.cog.state["sessions"].get(self.key)
         channel = self.cog.bot.get_channel(int(self.key))
-        if session is not self.session or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
+        if session is not self.session or session.get("ended") is not None or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
             await interaction.response.send_message(wording_text(getattr(interaction, "user", None), "呢場已結束，或者你冇修改權限。"), ephemeral=True)
             return
         await interaction.response.send_modal(wording_modal(interaction.user, Details(self.cog, self.key, session)))
@@ -237,12 +259,7 @@ def interest_topic(channel, session):
         return session["interest_topic"]
     if channel is None and session.get('last_interest_topic'):
         return session['last_interest_topic']
-    profile = game_profile(channel, session)
-    game = session.get("game") or GAME_LABELS.get(profile, "")
-    if not game:
-        category = getattr(channel, "category", None)
-        game = getattr(category, "name", "")
-    return squad_interest.topic(config.GUILD_ID, game)
+    return squad_interest.topic(config.GUILD_ID, squad_modes.voice_topic_game(channel, session))
 
 
 INTEREST_FIELD = "🙋 下次叫埋"
@@ -502,7 +519,7 @@ class CardView(FootprintView):
     async def edit(self, interaction):
         session = self.cog.state["sessions"].get(self.key)
         channel = self.cog.bot.get_channel(int(self.key))
-        if session is not self.session or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
+        if session is not self.session or session.get("ended") is not None or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
             await interaction.response.send_message(wording_text(getattr(interaction, "user", None), "只限呢個 call 嘅在場成員、Admin 或 Helper 修改。"), ephemeral=True)
             return
         await interaction.response.send_message(
@@ -940,7 +957,7 @@ class SquadCards(commands.Cog):
         if requires_confirmation(channel, session):
             session['fc_notification_gate'] = True
         profile = game_profile(channel, session)
-        game_label=session.get("game") or GAME_LABELS.get(profile, "") or (session.get('last_game_label','') if channel is None else '')
+        game_label=session.get("game") or GAME_LABELS.get(profile, profile) or (session.get('last_game_label','') if channel is None else '')
         if channel is not None:session['last_game_label']=game_label
         game = discord.utils.escape_markdown(game_label)
         mode = discord.utils.escape_markdown(session.get("mode", ""))

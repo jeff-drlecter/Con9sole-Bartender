@@ -67,15 +67,7 @@ def allowed(interaction, channel=None):
 
 
 def game_hint(channel):
-    name = getattr(getattr(channel, 'category', None), 'name', '')
-    for fragment, label in [('TFT', squad_modes.TFT), ('聯盟戰棋', squad_modes.TFT), ('GTA', 'GTA'), ('NBA 2K27', 'NBA 2K27'), ('NBA 2K', 'NBA 2K'),
-                            ('EA SPORTS FC', 'EA SPORTS FC'), ('Helldivers', 'Helldivers 2'),
-                            ('魔物獵人', 'Monster Hunter'), ('Monster Hunter', 'Monster Hunter'), ('Battlefield', 'Battlefield 6'),
-                            ('Delta Force', 'Delta Force'), ('Apex', 'Apex Legends'),
-                            ('First Descendant', 'The First Descendant'), ('燕雲十六聲', 'Where Winds Meet'), ('Where Winds Meet', 'Where Winds Meet')]:
-        if fragment.casefold() in name.casefold():
-            return label
-    return ''
+    return squad_modes.category_game(channel)
 
 
 def squad_channel(channel):
