@@ -42,12 +42,10 @@ def sync_mode_name(cog, channel, session):
 
 
 # Shared labels are kept separate from version-specific options.
-GAME_LABELS = {"fc": "EA SPORTS FC", "2k": "NBA 2K", "2k27": "NBA 2K27"}
-MODE_PRESETS = {
-    "fc": ("Clubs 球會", "Clubs Rush", "UT Rush", "合作賽季", "友誼賽"),
-    "2k": ("REC", "Park", "The Theatre", "MyTEAM 合作"),
-    "2k27": ("REC", "Park", "The Theatre", "Crew HQ", "MyTEAM 合作", "Street Kings 打電腦"),
-}
+from core import squad_modes
+
+GAME_LABELS = squad_modes.GAME_LABELS
+MODE_PRESETS = squad_modes.MODE_PRESETS
 
 
 def game_profile(channel, session):
@@ -56,6 +54,8 @@ def game_profile(channel, session):
     if session.get("profile") in GAME_LABELS:
         return session["profile"]
     name = str(getattr(getattr(channel, "category", None), "name", "")).casefold()
+    if "tft" in name or "聯盟戰棋" in name:
+        return "tft"
     if "2k" in name:
         return "2k"
     if "fc" in name:
