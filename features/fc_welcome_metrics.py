@@ -51,7 +51,8 @@ def report(outcomes_path, referrals_path, guild, start, as_of, *, excluded_chann
     Denominators are distinct first-recorded, fresh non-Bot joins, irrespective of
     clicks, RSVP, interests or EXP. Earlier joins/rejoins cannot become newcomers.
     Only complete 7-day windows enter each denominator; successful pending windows
-    are shown separately. An unknown earlier attendance cannot anchor a repeat.
+    are shown separately. An unknown earlier attendance or coverage gap from
+    joining to first observation cannot anchor a repeat.
     """
     if type(start) is not int or start < 0 or not isinstance(as_of, (int, float)) or not math.isfinite(as_of):
         raise ValueError('Explicit nonnegative epoch start and finite as_of required')
@@ -119,7 +120,7 @@ def report(outcomes_path, referrals_path, guild, start, as_of, *, excluded_chann
         if not events:
             continue
         anchor,sid = events[0]
-        if any(stamp <= anchor for stamp in uncertain):
+        if not covered(intervals, joined, anchor) or any(stamp <= anchor for stamp in uncertain):
             anchors_unknown += 1
             continue
         mature = through >= anchor+7*DAY
@@ -155,7 +156,7 @@ def render(result, code='neutral'):
         metric = result[key]
         rate = f"觀測比率 {metric['rate']:.1%}" if metric['rate'] is not None else '覆蓋不足／無成熟樣本，不提供確定比率'
         lines.append(f"{label}：已觀測 {metric['numerator']}／成熟分母 {metric['denominator']}；待到期 {metric['pending']}（已有觀測 {metric['pending_success']}）；完整記錄覆蓋 {metric['covered']}。{rate}。")
-    lines += [f"遊戲／來源未知到場 {result['unknown_attendance']} 筆；首次錨點未知 {result['unknown_first_anchor']}，不納入再次到場分母。",
+    lines += [f"遊戲／來源未知到場 {result['unknown_attendance']} 筆；首次錨點未知 {result['unknown_first_anchor']}（包括加入至首次觀測前的覆蓋缺口），不納入再次到場分母。",
         '14 日只停止收新加入批次，最後一位仍可完成兩段各 7×24 小時觀察；窗口左含右不含，第 7 日同一時刻不計。',
         '只計已記錄、首次加入且 fresh 的非 Bot 帳戶；已知舊成員及重入不重新計。不是獨立真人普查。',
         '到場＝已觀測來源可核實的 FC session 語音出席，不代表完成遊戲、報名、按鈕點擊或 EXP；同場重入不計再次到場。',

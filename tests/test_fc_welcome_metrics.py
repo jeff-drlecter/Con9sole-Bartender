@@ -59,6 +59,7 @@ class TrialMetricsTests(unittest.TestCase):
         self.assertIsNone(result['first']['rate'])
 
     def test_two_rolling_windows_mature_separately_and_followup_beyond_trial(self):
+        self.cover()
         self.join(1,13*DAY,code='observed')
         self.see(1,'first',20*DAY-1)         # Just before join+7d accepted.
         self.see(1,'first',21*DAY)           # Same session re-entry never repeat.
@@ -68,7 +69,6 @@ class TrialMetricsTests(unittest.TestCase):
         at_first = self.query(20)
         self.assertEqual((at_first['first']['numerator'],at_first['first']['denominator']), (1,1))
         self.assertEqual((at_first['repeat']['denominator'],at_first['repeat']['pending']), (0,1))
-        self.cover()
         final = self.query(28)
         self.assertEqual((final['repeat']['numerator'],final['repeat']['denominator']), (1,1))
         self.assertEqual(final['first']['rate'],1)
@@ -77,6 +77,7 @@ class TrialMetricsTests(unittest.TestCase):
         self.assertEqual(self.query(40)['observed_through'],self.start+28*DAY)
 
     def test_immature_successes_do_not_inflate_mature_denominators(self):
+        self.cover()
         self.join(1); self.join(2,6*DAY)
         self.see(1,'first',DAY)
         self.see(2,'second',6*DAY)
@@ -123,11 +124,35 @@ class TrialMetricsTests(unittest.TestCase):
     def test_coverage_gaps_keep_observed_lower_bound_and_unknown_rate(self):
         self.join(1); self.see(1,'fc',DAY); self.see(1,'fc-again',2*DAY)
         result = self.query()
-        self.assertEqual(result['repeat']['numerator'],1)
+        self.assertEqual(result['first']['numerator'],1)
+        self.assertEqual(result['unknown_first_anchor'],1)
+        self.assertEqual(result['repeat']['numerator'],0)
+        self.assertEqual(result['repeat']['denominator'],0)
         self.assertEqual(result['repeat']['covered'],0)
         self.assertIsNone(result['repeat']['rate'])
         self.cover()
         self.assertEqual(self.query()['repeat']['rate'],1)
+
+    def test_gap_before_first_excludes_anchor_even_when_full_repeat_window_covered(self):
+        self.join(1)
+        self.see(1,'first-observed',DAY)
+        self.see(1,'another-observed',2*DAY)
+        with connect_sqlite(self.outcomes.path) as db:
+            db.execute('INSERT INTO outcome_coverage VALUES(?,?,?,?)',
+                       (1,'only_after_first',self.start+DAY,self.start+8*DAY))
+        result = self.query()
+        self.assertEqual(result['first']['numerator'],1)
+        self.assertEqual(result['unknown_first_anchor'],1)
+        self.assertEqual(result['repeat']['denominator'],0)
+        self.assertEqual(result['repeat']['numerator'],0)
+        self.assertIsNone(result['repeat']['rate'])
+        self.assertIn('首次觀測前的覆蓋缺口',render(result))
+        # Continuity before the first observation must also be evidenced.
+        self.cover()
+        trusted = self.query()
+        self.assertEqual(trusted['unknown_first_anchor'],0)
+        self.assertEqual(trusted['repeat']['denominator'],1)
+        self.assertEqual(trusted['repeat']['rate'],1)
 
     def test_off_future_missing_sources_and_read_only_no_rewards(self):
         missing = self.root/'missing.sqlite3'
