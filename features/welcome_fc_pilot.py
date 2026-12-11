@@ -12,6 +12,7 @@ from features.squad_plans import tonight_end
 
 DURATION = 14 * 86400
 BUTTON_ID = 'entry:fc-tonight:v1'
+FC_GAME = 'EA SPORTS FC'
 NONE = discord.AllowedMentions.none()
 FAILURES = (AccessError, discord.HTTPException, OSError, TimeoutError, ValueError)
 
@@ -28,7 +29,7 @@ def fc_channel(cog, guild):
     from features.squad_chat_prompt import configured_game
     channels = [c for c in guild.text_channels
                 if c.id == getattr(config, 'FC_WELCOME_PILOT_CHANNEL_ID', 0)
-                and configured_game(cog, c) == 'EA SPORTS FC']
+                and configured_game(cog, c) == FC_GAME]
     if len(channels) != 1:
         raise AccessError('route_unavailable')
     return channels[0]
@@ -46,10 +47,28 @@ async def authorize(cog, i, channel_id=None):
         raise AccessError('route_changed')
     member, channel = await fresh_source(i.guild, i.user.id, channel.id)
     if (not pilot_active() or fc_channel(cog, i.guild).id != channel.id
-            or configured_game(cog, channel) != 'EA SPORTS FC'
+            or configured_game(cog, channel) != FC_GAME
             or not allowed(SimpleNamespace(guild_id=i.guild_id, user=member, channel=channel))):
         raise AccessError('denied')
-    return member, channel, 'EA SPORTS FC'
+    return member, channel, FC_GAME
+
+
+async def query_plans(cog, i, channel):
+    return await query(cog, i.guild, i.user.id, game=FC_GAME, channel_id=channel.id)
+
+
+def current_plans(cog, checked, guild, channel, actor):
+    """Exact canonical game and source after all awaits, not channel/name inference."""
+    now = cog.book.clock()
+    rows = []
+    for row in checked:
+        plan = cog.book.get(row['id'])
+        if (plan and plan['guild'] == guild and plan['channel'] == channel
+                and plan['game'] == FC_GAME and row['game'] == FC_GAME
+                and row['url'] == f"https://discord.com/channels/{guild}/{channel}/{plan['message']}"
+                and tonight_pick(cog, row, actor, now, tonight_end(now))):
+            rows.append(row)
+    return rows
 
 
 def current_interests(cog, checked, guild, channel):
@@ -57,7 +76,7 @@ def current_interests(cog, checked, guild, channel):
     for key, message in checked:
         row = cog.book.interest(key)
         if (row and row['guild'] == guild and row['channel'] == channel
-                and row['game'] == 'EA SPORTS FC' and row['message'] == message
+                and row['game'] == FC_GAME and row['message'] == message
                 and row['status'] == 'open' and cog.book.clock() < row['expires']):
             rows.append(row)
     return rows
@@ -96,16 +115,14 @@ async def open_tonight(i, *, current=None):
         if current is not None:
             current.check(i)
         _, channel, _ = await authorize(cog, i, current.channel if current else None)
-        rows = await query(cog, i.guild, i.user.id, channel_id=channel.id)
+        rows = await query_plans(cog, i, channel)
         checked_interests = await query_interests(cog, i, channel)
         await authorize(cog, i, channel.id)
         if current is not None:
             current.check(i)
         now = cog.book.clock()
         interests = current_interests(cog, checked_interests, i.guild_id, channel.id)
-        rows = [r for r in rows if tonight_pick(cog, r, i.user.id, now, tonight_end(now))
-                and cog.book.get(r['id'])['channel'] == channel.id
-                and r['url'] == f"https://discord.com/channels/{i.guild_id}/{channel.id}/{cog.book.get(r['id'])['message']}"]
+        rows = current_plans(cog, rows, i.guild_id, channel.id, i.user.id)
     except FAILURES:
         await unavailable(i)
         return
@@ -127,9 +144,10 @@ async def open_tonight(i, *, current=None):
         '暫時未搵到今晚仲有位嘅 FC 局或意向卡。可揀「先揪人，時間再夾」：喺 FC 組隊頻道開靜默意向卡，其他人可自己表態同撤回；唔等於報名。'))
     embed.set_footer(text=words(i, '截至下個香港／台灣時間 04:00 · 名額以原卡為準 · 未報名或開啟通知',
         '截至下個香港／台灣時間 04:00 · 名額以原卡為準 · 未報名或開通知'))
-    view = WelcomeTonightView(cog, i.user.id, channel.id, # A Welcome reopen keeps one receipt per member/channel/night across restarts.
+    # A Welcome reopen keeps one receipt per member/channel/night across restarts.
+    view = WelcomeTonightView(cog, i.user.id, channel.id,
         prompt_id=current.prompt_id if current else int(tonight_end(now)),
-        expires=current.expires if current else time.time() + 600, empty=not rows and not interests)
+        expires=current.expires if current else min(time.time() + 600, tonight_end(now)), empty=not rows and not interests)
     view.refresh.label = words(i, '重新查看今晚約局', '再睇今晚有咩局')
     await i.edit_original_response(content=None, embed=embed, view=view, allowed_mentions=NONE)
 
@@ -143,7 +161,8 @@ class WelcomeTonightView(SafeView):
             self.remove_item(self.gather)
 
     def check(self, i):
-        if i.user.id != self.owner or self.is_finished() or time.time() >= self.expires:
+        if (i.user.id != self.owner or self.is_finished() or time.time() >= self.expires
+                or self.prompt_id != int(tonight_end(self.cog.book.clock()))):
             raise AccessError('expired')
 
     @discord.ui.button(label='重新查看今晚約局')

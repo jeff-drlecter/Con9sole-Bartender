@@ -238,3 +238,67 @@ class WelcomePilot(unittest.IsolatedAsyncioTestCase):
         self.channel.send.assert_not_awaited()
         self.assertIn('/30/910',i.edit_original_response.await_args.kwargs['content'])
         self.assertIn('未建立新卡',i.edit_original_response.await_args.kwargs['content'])
+
+    async def test_same_channel_non_fc_plan_is_not_discovered(self):
+        for game in ('Apex Legends', 'EA SPORTS FC / Apex'):
+            self.plan(game=game)
+        result = await self.open()
+        self.assertFalse(result['embed'].fields)
+        self.assertIn('先揪人，時間再夾',[b.label for b in result['view'].children])
+        self.channel.send.assert_not_awaited()
+
+    async def test_new_fc_plan_after_empty_preview_prevents_intent_send(self):
+        view = (await self.open())['view']
+        key = self.plan()
+        i = self.interaction()
+        await view.gather.callback(i)
+        self.channel.send.assert_not_awaited()
+        self.assertIn(str(self.book.get(key)['message']),i.edit_original_response.await_args.kwargs['content'])
+        self.assertIn('未建立新卡',i.edit_original_response.await_args.kwargs['content'])
+
+    async def test_four_am_boundary_requires_new_private_page(self):
+        cutoff = tonight_end(self.now)
+        self.now = cutoff - 60
+        view = (await self.open())['view']
+        self.now = cutoff + 60
+        for button in (view.refresh,view.gather):
+            i = self.interaction()
+            await button.callback(i)
+            self.assertIsNone(i.edit_original_response.await_args.kwargs['view'])
+        self.channel.send.assert_not_awaited()
+        fresh = (await self.open())['view']
+        self.assertEqual(fresh.prompt_id,tonight_end(self.now))
+
+    async def test_plan_game_changed_during_final_authorization_is_not_shown(self):
+        key = self.plan()
+        calls = 0
+        async def change_game(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                self.book.state['plans'][key]['game'] = 'Apex Legends'
+            return self.user,self.channel
+        self.pilot_source.side_effect = change_game
+        result = await self.open()
+        self.assertFalse(result['embed'].fields)
+        self.channel.send.assert_not_awaited()
+
+    async def test_four_am_crossed_during_permission_lookup_never_sends(self):
+        cutoff = tonight_end(self.now)
+        self.now = cutoff - 60
+        view = (await self.open())['view']
+        async def cross_boundary(*args):
+            self.now = cutoff
+            return N(id=9)
+        self.guild.fetch_member.side_effect = cross_boundary
+        await view.gather.callback(self.interaction())
+        self.channel.send.assert_not_awaited()
+        self.assertFalse(self.book.interests())
+
+    async def test_new_plan_check_failure_does_not_create_interest(self):
+        view = (await self.open())['view']
+        self.plan()
+        self.source.side_effect = AccessError('temporary_failure')
+        await view.gather.callback(self.interaction())
+        self.channel.send.assert_not_awaited()
+        self.assertFalse(self.book.interests())
