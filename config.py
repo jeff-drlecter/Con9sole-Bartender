@@ -1,6 +1,10 @@
 import os
 from typing import List, Optional
 
+# Fixed UTC Unix timestamp. Missing or malformed configuration disables the trial.
+_fc_start = os.getenv("FC_WELCOME_PILOT_START", "").strip()
+FC_WELCOME_PILOT_START = int(_fc_start) if _fc_start.isascii() and _fc_start.isdecimal() and len(_fc_start) <= 10 else 0
+
 # ====== 伺服器 / 模板設定 ======
 GUILD_ID: int = 626378673523785731                     # 伺服器 ID
 DAILY_CHECKIN_CHANNEL_ID: int = 1577421807307325543    # 每日簽到-俱樂部娛樂
