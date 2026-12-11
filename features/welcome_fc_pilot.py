@@ -106,7 +106,9 @@ async def unavailable(i):
 
 
 async def open_tonight(i, *, current=None):
-    await i.response.defer(ephemeral=True)
+    # Component updates edit their source. Only reuse a page Discord marks private.
+    private_page = current is not None and getattr(getattr(getattr(i, "message", None), "flags", None), "ephemeral", False)
+    await i.response.defer(ephemeral=True, thinking=not private_page)
     cog = i.client.get_cog('SquadPlans')
     if cog is None:
         await unavailable(i)
