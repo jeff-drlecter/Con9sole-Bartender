@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 import unittest
 from pathlib import Path
@@ -28,6 +29,15 @@ class RiotUpdates(unittest.TestCase):
             self.assertIsNone(store.next(item.published + 10000))
             self.assertEqual(AutomaticReceipts(db, item.published + 5000).tft_started, item.published + 1)
 
+        with TemporaryDirectory() as folder:
+            store = AutomaticReceipts(Path(folder) / "news.db", item.published - 1)
+            english = replace(item, url=item.url.replace("/zh-tw/", "/en-us/"))
+            for source in (english, item, english):
+                store.observe(source, now=item.published)
+            self.assertEqual(store.next(item.published + 1000)[1].url, item.url)
+
     def test_changed_index_fails_visibly(self):
         with self.assertRaises(ValueError):
             tft_notices(b"<html></html>")
+        with self.assertRaises(ValueError):
+            tft_notices(b'<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"page":{"blades":[null]}}}}</script>')

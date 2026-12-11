@@ -164,7 +164,14 @@ def tft_notices(body, locale="zh-tw"):
     data = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', body.decode(), re.S)
     if not data:
         raise ValueError("Riot patch index missing")
-    blades = json.loads(data[1])["props"]["pageProps"]["page"]["blades"]
+    try:
+        return _riot_articles(json.loads(data[1]), locale)
+    except (AttributeError, TypeError, KeyError) as exc:
+        raise ValueError("Malformed Riot patch index") from exc
+
+
+def _riot_articles(payload, locale):
+    blades = payload["props"]["pageProps"]["page"]["blades"]
     notices = []
     for blade in blades:
         for item in blade.get("items", []):
