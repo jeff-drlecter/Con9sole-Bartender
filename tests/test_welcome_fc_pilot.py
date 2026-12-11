@@ -41,8 +41,18 @@ class WelcomePilot(unittest.IsolatedAsyncioTestCase):
         i = i or self.interaction()
         button = next(b for b in MemberEntryView(welcome=True).children if b.custom_id == pilot.BUTTON_ID)
         await button.callback(i)
-        i.response.defer.assert_awaited_once_with(ephemeral=True)
+        i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         return i.edit_original_response.await_args.kwargs
+
+    async def test_refresh_only_updates_an_ephemeral_source(self):
+        view = (await self.open())['view']
+        for ephemeral in (False, True):
+            i = self.interaction()
+            i.message = N(flags=N(ephemeral=ephemeral))
+            await view.refresh.callback(i)
+            i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=not ephemeral)
+            self.assertIsNotNone(i.edit_original_response.await_args.kwargs['view'])
+        self.channel.send.assert_not_awaited()
 
     async def test_window_off_future_boundary_restart_and_old_buttons(self):
         for start, now, enabled in ((0,10000,False), (10001,10000,False),
