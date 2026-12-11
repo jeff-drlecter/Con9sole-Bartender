@@ -1,0 +1,138 @@
+"""Time-boxed Welcome discovery; private links, no implicit signup or reminders."""
+import math
+import time
+from types import SimpleNamespace
+
+import discord
+import config
+from core.ui import SafeView
+from features.plan_browse_ui import clipped, tonight_pick, words
+from features.plan_services import AccessError, fresh_source, query
+from features.squad_plans import tonight_end
+
+DURATION = 14 * 86400
+BUTTON_ID = 'entry:fc-tonight:v1'
+NONE = discord.AllowedMentions.none()
+FAILURES = (AccessError, discord.HTTPException, OSError, TimeoutError, ValueError)
+
+
+def pilot_active(now=None):
+    # Explicit deployment configuration: process restarts never reset the window.
+    start = getattr(config, 'FC_WELCOME_PILOT_START', 0)
+    now = time.time() if now is None else now
+    return (type(start) in (int, float) and math.isfinite(start) and start > 0
+            and start <= now < start + DURATION)
+
+
+def fc_channel(cog, guild):
+    from features.squad_chat_prompt import configured_game
+    channels = [c for c in guild.text_channels
+                if c.id == getattr(config, 'FC_WELCOME_PILOT_CHANNEL_ID', 0)
+                and configured_game(cog, c) == 'EA SPORTS FC']
+    if len(channels) != 1:
+        raise AccessError('route_unavailable')
+    return channels[0]
+
+
+async def authorize(cog, i, channel_id=None):
+    from cogs.squad_plans import allowed
+    from features.squad_chat_prompt import configured_game
+    if (not pilot_active() or i.guild_id != config.GUILD_ID or i.guild is None
+            or i.channel_id != config.WELCOME_CHANNEL_ID):
+        raise AccessError('pilot_unavailable')
+    await fresh_source(i.guild, i.user.id, i.channel_id)
+    channel = fc_channel(cog, i.guild)
+    if channel_id is not None and channel.id != channel_id:
+        raise AccessError('route_changed')
+    member, channel = await fresh_source(i.guild, i.user.id, channel.id)
+    if (not pilot_active() or fc_channel(cog, i.guild).id != channel.id
+            or configured_game(cog, channel) != 'EA SPORTS FC'
+            or not allowed(SimpleNamespace(guild_id=i.guild_id, user=member, channel=channel))):
+        raise AccessError('denied')
+    return member, channel, 'EA SPORTS FC'
+
+
+async def unavailable(i):
+    await i.edit_original_response(content=words(i,
+        'FC 試行已結束或暫時無法核對入口及權限。請從主選單開啟約局；未替你報名或開啟通知。',
+        'FC 試行已完結，或者暫時核對唔到入口同權限。請由主選單開約局；未幫你報名或開通知。'),
+        embed=None, view=None, allowed_mentions=NONE)
+
+
+async def open_tonight(i, *, current=None):
+    await i.response.defer(ephemeral=True)
+    cog = i.client.get_cog('SquadPlans')
+    if cog is None:
+        await unavailable(i)
+        return
+    try:
+        if current is not None:
+            current.check(i)
+        _, channel, _ = await authorize(cog, i, current.channel if current else None)
+        rows = await query(cog, i.guild, i.user.id, channel_id=channel.id)
+        await authorize(cog, i, channel.id)
+        if current is not None:
+            current.check(i)
+        now = cog.book.clock()
+        rows = [r for r in rows if tonight_pick(cog, r, i.user.id, now, tonight_end(now))
+                and cog.book.get(r['id'])['channel'] == channel.id
+                and r['url'] == f"https://discord.com/channels/{i.guild_id}/{channel.id}/{cog.book.get(r['id'])['message']}"]
+    except FAILURES:
+        await unavailable(i)
+        return
+    embed = discord.Embed(title=words(i, '🎮 FC 今晚玩什麼？', '🎮 FC 今晚有咩玩？'), colour=0x4087DE)
+    for row in rows[:10]:
+        places = '招募人數不限' if row['remaining'] is None else f"尚有 {row['remaining']} 個名額"
+        embed.add_field(name=clipped(row['game'], 80), inline=False,
+            value=f"<t:{int(row['start'])}:f> · {places}\n{clipped(row['mode'], 100)}\n[查看原卡及報名]({row['url']})")
+    embed.description = (words(i, f'找到 {len(rows)} 個今晚可加入的 FC 約局，顯示前 10 個。',
+        f'搵到 {len(rows)} 個今晚仲有位嘅 FC 約局，顯示頭 10 個。') if rows else words(i,
+        '目前沒有核對到今晚可加入的 FC 約局。可選「先揪人，時間再夾」：在 FC 組隊頻道建立靜默意向卡，其他人可自行表態並撤回；不等於報名。',
+        '暫時未搵到今晚仲有位嘅 FC 局。可揀「先揪人，時間再夾」：喺 FC 組隊頻道開靜默意向卡，其他人可自己表態同撤回；唔等於報名。'))
+    embed.set_footer(text=words(i, '截至下個香港／台灣時間 04:00 · 名額以原卡為準 · 未報名或開啟通知',
+        '截至下個香港／台灣時間 04:00 · 名額以原卡為準 · 未報名或開通知'))
+    view = WelcomeTonightView(cog, i.user.id, channel.id, # A Welcome reopen keeps one receipt per member/channel/night across restarts.
+        prompt_id=current.prompt_id if current else int(tonight_end(now)),
+        expires=current.expires if current else time.time() + 600, empty=not rows)
+    view.refresh.label = words(i, '重新查看今晚約局', '再睇今晚有咩局')
+    await i.edit_original_response(content=None, embed=embed, view=view, allowed_mentions=NONE)
+
+
+class WelcomeTonightView(SafeView):
+    def __init__(self, cog, owner, channel, *, prompt_id, expires, empty):
+        super().__init__(timeout=600)
+        self.cog, self.owner, self.channel = cog, owner, channel
+        self.prompt_id, self.expires = prompt_id, expires
+        if not empty:
+            self.remove_item(self.gather)
+
+    def check(self, i):
+        if i.user.id != self.owner or self.is_finished() or time.time() >= self.expires:
+            raise AccessError('expired')
+
+    @discord.ui.button(label='重新查看今晚約局')
+    async def refresh(self, i, button):
+        await open_tonight(i, current=self)
+
+    @discord.ui.button(label='先揪人，時間再夾', style=discord.ButtonStyle.primary)
+    async def gather(self, i, button):
+        await i.response.defer(ephemeral=True, thinking=True)
+        try:
+            self.check(i)
+            _, channel, _ = await authorize(self.cog, i, self.channel)
+            self.check(i)
+        except FAILURES:
+            await unavailable(i)
+            return
+        from features.squad_interest_card import open_interest
+        await open_interest(self.cog, i, channel, prompt_id=self.prompt_id,
+            expires=self.expires, welcome=True)
+
+
+class WelcomeTonightEntry(SafeView):
+    """Register even when disabled: old public controls fail closed after cutoff."""
+    def __init__(self):
+        super().__init__(timeout=None)
+        button = discord.ui.Button(label='今晚有咩玩？', emoji='🎮', custom_id=BUTTON_ID, row=2)
+        button.callback = open_tonight
+        self.add_item(button)

@@ -32,18 +32,24 @@ def interest_card(row):
     return embed
 
 
-async def destination(cog, i, channel_id):
+async def destination(cog, i, channel_id, *, welcome=False):
     from cogs.squad_plans import allowed
     from features.squad_chat_prompt import configured_game
-    if i.guild is None or i.channel_id != channel_id:
-        raise AccessError('wrong_source')
-    member, channel = await fresh_source(i.guild, i.user.id, channel_id)
+    if welcome:
+        from features.welcome_fc_pilot import authorize
+        member, channel, _ = await authorize(cog, i, channel_id)
+    else:
+        if i.guild is None or i.channel_id != channel_id:
+            raise AccessError('wrong_source')
+        member, channel = await fresh_source(i.guild, i.user.id, channel_id)
     if not allowed(SimpleNamespace(guild_id=i.guild_id, user=member, channel=channel)):
         raise AccessError('denied')
     game = configured_game(cog, channel)
     if not game:
         raise AccessError('route_changed')
     bot_member = copy(await i.guild.fetch_member(cog.bot.user.id))
+    if welcome:
+        member, channel, game = await authorize(cog, i, channel_id)
     bot_member.guild = channel.guild
     perms = channel.permissions_for(bot_member)
     if not all(getattr(perms, field, False) for field in
@@ -71,15 +77,21 @@ async def reply(i, content, **kwargs):
     await i.edit_original_response(content=content, allowed_mentions=NONE, **kwargs)
 
 
-async def open_interest(cog, i, channel, *, prompt_id, expires):
+async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False):
     """Called after the prompt owner/route check and ephemeral defer."""
+    from features.plan_browse_ui import words
+
+    def text(neutral, hk):
+        return words(i, neutral, hk) if welcome else neutral
+
     try:
         if type(prompt_id) is not int or prompt_id <= 0:
             raise ValueError('原提示無法核對，未發出意向卡。')
         async with cog.lock:
-            _, channel, game = await destination(cog, i, channel.id)
-            if cog.book.clock() >= expires:
-                await reply(i, '提示已到期；請重新開啟約局。', view=None)
+            _, channel, game = await destination(cog, i, channel.id, **({'welcome': True} if welcome else {}))
+            from features.welcome_fc_pilot import pilot_active
+            if cog.book.clock() >= expires or welcome and not pilot_active():
+                await reply(i, text('提示已到期；請重新開啟約局。', '提示已到期；請重新開約局。'), view=None)
                 return
             row, created = cog.book.begin_interest(guild=i.guild_id, channel=channel.id,
                 owner=i.user.id, prompt=prompt_id, game=game, analytics_test=test_channel(channel))
@@ -88,11 +100,14 @@ async def open_interest(cog, i, channel, *, prompt_id, expires):
                     allowed_mentions=NONE, silent=True)
                 cog.book.publish_interest(row['id'], message.id)
                 row = cog.book.interest(row['id'])
-        content = (f"[查看原卡]({url(row)}) · 已計入發起人；其他人可自行表態。" if row.get('message') else
-                   '這個提示已有發送紀錄，但未能核實結果；不會重發，請查看原頻道。')
+        content = (text(f"[查看原卡]({url(row)}) · 已計入發起人；其他人可自行表態。",
+                        f"[睇原卡]({url(row)}) · 已計入發起人；其他人可以自己表態。") if row.get('message') else
+                   text('這個提示已有發送紀錄，但未能核實結果；不會重發，請查看原頻道。',
+                        '呢個提示已有發送紀錄，但未核實到結果；唔會重發，請睇原頻道。'))
         await reply(i, content, view=None)
     except FAILURES:
-        await reply(i, '未能確認意向卡已發布；不會重發同一提示，請查看原頻道或稍後再查。', view=None)
+        await reply(i, text('未能確認意向卡已發布；不會重發同一提示，請查看原頻道或稍後再查。',
+            '未確認到意向卡已發布；唔會重發同一提示，請睇原頻道或稍後再查。'), view=None)
 
 
 async def refresh_interest(cog, row):
