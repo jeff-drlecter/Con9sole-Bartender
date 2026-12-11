@@ -5,10 +5,11 @@ import sqlite3
 import time
 import uuid
 from dataclasses import dataclass
+from copy import copy
 
 import discord
 import config
-from core.private_source import Source, SourceUnavailable, fresh_access
+from core.private_source import Source, SourceUnavailable
 from core.ui import SafeModal, SafeView
 from features import game_ids
 from features.menu_stats import run_stats
@@ -93,7 +94,10 @@ class Manage(PrivateView):
 
         async def choose(i):
             try:
-                await self.resolve(i)
+                # The modal is blank and reveals/writes nothing. Avoid REST
+                # before its three-second response deadline; submit defers first
+                # and performs the full fresh authorization before any save.
+                self.current(i)
                 provider = picker.values[0]
                 if provider not in game_ids.PROVIDERS:
                     raise SourceUnavailable()
@@ -103,10 +107,17 @@ class Manage(PrivateView):
         picker.callback = choose
         self.add_item(picker)
 
-    async def resolve(self, i):
-        if time.monotonic() >= self.expires:
+    def current(self, i):
+        if (time.monotonic() >= self.expires or i.user.id != self.source.owner
+                or i.user.bot or i.guild_id != config.GUILD_ID
+                or i.guild_id != self.source.guild or i.guild is None
+                or i.guild.id != self.source.guild or i.channel_id != self.source.channel):
             raise SourceUnavailable()
+
+    async def resolve(self, i):
+        self.current(i)
         await own_access(i, self.source)
+        self.current(i)
 
     async def render(self, i, note=''):
         try:
@@ -150,7 +161,10 @@ class Ticket:
 
     def current(self, i, ids):
         session = self.cog.state['sessions'].get(self.key)
-        if (i.guild_id != config.GUILD_ID or i.guild is None or i.guild.unavailable
+        if (i.user.id != self.source.owner or i.user.bot
+                or i.guild_id != self.source.guild or i.channel_id != self.source.channel
+                or i.guild_id != config.GUILD_ID or i.guild is None
+                or i.guild.id != self.source.guild or i.guild.unavailable
                 or not self.cog.bot.is_ready() or self.cog._game_id_boot != self.boot
                 or session is not self.session or session.get('ended') is not None
                 or (session.get('id'), session.get('destination'), session.get('message')) != self.identity
@@ -159,6 +173,10 @@ class Ticket:
         channel = self.cog.bot.get_channel(int(self.key))
         if not isinstance(channel, discord.VoiceChannel) or channel.guild.id != self.source.guild:
             raise SourceUnavailable()
+        destination = i.guild.get_channel_or_thread(self.source.channel)
+        if (not isinstance(destination, (discord.TextChannel, discord.Thread))
+                or destination.id != self.source.channel or destination.guild.id != self.source.guild):
+            raise SourceUnavailable()
         epochs = getattr(self.cog, '_game_id_epochs', {})
         for uid in ids:
             member = i.guild.get_member(uid)
@@ -166,22 +184,79 @@ class Ticket:
                     or getattr(getattr(member, 'voice', None), 'channel', None) != channel
                     or epochs.get((self.source.guild, uid), 0) != self.epochs.get((self.source.guild, uid), 0)):
                 raise SourceUnavailable()
+            # Recheck known gateway changes after every blocking wait. REST
+            # snapshot validation below remains required even if cache allows.
+            dp, vp = destination.permissions_for(member), channel.permissions_for(member)
+            if (not dp.view_channel or not dp.read_message_history
+                    or not vp.view_channel or not vp.read_message_history or not vp.connect):
+                raise SourceUnavailable()
         return channel
 
     async def resolve(self, i, partner=None):
+        """One permission snapshot per operation; never reused by another click.
+
+        Ordinary text sources need one roles fetch, two channel fetches, one
+        member fetch per participant and one message fetch (six for a pair).
+        Fresh roles and overwrites are bound to copied objects, not gateway state.
+        """
         ids = [self.source.owner] + ([partner] if partner is not None else [])
         if partner == self.source.owner:
             raise SourceUnavailable()
         self.current(i, ids)
-        _, _, message = await self.source.resolve(i)
-        controls = {getattr(child, 'custom_id', None) for row in message.components for child in row.children}
-        if message.id != self.source.message or f'squad-game-ids:{self.identity[0]}' not in controls:
-            raise SourceUnavailable()
-        for uid in ids:
-            await fresh_access(i.guild, uid, self.source.channel)
-            member, voice = await fresh_access(i.guild, uid, int(self.key))
-            if not isinstance(voice, discord.VoiceChannel) or not voice.permissions_for(member).connect:
+        try:
+            values = await asyncio.gather(
+                i.guild.fetch_roles(), i.guild.fetch_channel(self.source.channel),
+                i.guild.fetch_channel(int(self.key)),
+                *(i.guild.fetch_member(uid) for uid in ids), return_exceptions=True)
+            if any(isinstance(value, BaseException) for value in values):
                 raise SourceUnavailable()
+            self.current(i, ids)
+            roles, destination, voice, *members = values
+            if (not isinstance(destination, (discord.TextChannel, discord.Thread))
+                    or not isinstance(voice, discord.VoiceChannel)
+                    or destination.id != self.source.channel or voice.id != int(self.key)
+                    or destination.guild.id != self.source.guild or voice.guild.id != self.source.guild):
+                raise SourceUnavailable()
+            snapshot = copy(i.guild)
+            snapshot._roles = {role.id: role for role in roles}
+            destination, voice = copy(destination), copy(voice)
+            destination.guild = voice.guild = snapshot
+            parent = None
+            if isinstance(destination, discord.Thread):
+                parent = copy(await i.guild.fetch_channel(destination.parent_id))
+                self.current(i, ids)
+                if (not isinstance(parent, discord.TextChannel)
+                        or parent.id != destination.parent_id or parent.guild.id != self.source.guild):
+                    raise SourceUnavailable()
+                parent.guild = snapshot
+                snapshot._channels = dict(getattr(i.guild, '_channels', {}))
+                snapshot._channels[parent.id] = parent
+            for uid, fetched in zip(ids, members):
+                if fetched.id != uid or fetched.bot or fetched.guild.id != self.source.guild:
+                    raise SourceUnavailable()
+                member = copy(fetched)
+                member.guild = snapshot
+                for channel in (destination, voice, parent):
+                    if channel is not None:
+                        permissions = channel.permissions_for(member)
+                        if not permissions.view_channel or not permissions.read_message_history:
+                            raise SourceUnavailable()
+                if not voice.permissions_for(member).connect:
+                    raise SourceUnavailable()
+                if parent is not None and destination.is_private():
+                    membership = await destination.fetch_member(uid)
+                    self.current(i, ids)
+                    if membership.id != uid:
+                        raise SourceUnavailable()
+            message = await destination.fetch_message(self.source.message)
+            self.current(i, ids)
+            controls = {getattr(child, 'custom_id', None) for row in message.components for child in row.children}
+            if (message.id != self.source.message or message.author.id != self.cog.bot.user.id
+                    or message.author.id != i.client.user.id
+                    or f'squad-game-ids:{self.identity[0]}' not in controls):
+                raise SourceUnavailable()
+        except (discord.HTTPException, OSError) as exc:
+            raise SourceUnavailable() from exc
         return self.current(i, ids)
 
     def scope(self, partner):
@@ -211,37 +286,43 @@ class Exchange(PrivateView):
         self.page = 0
         self.lock = asyncio.Lock()
 
-    async def resolve(self, i):
+    def current(self, i, partner=None):
         if time.monotonic() >= self.expires:
             raise SourceUnavailable()
-        return await self.ticket.resolve(i, self.partner)
+        ids = [self.ticket.source.owner] + ([partner] if partner is not None else [])
+        return self.ticket.current(i, ids)
+
+    async def resolve(self, i, partner=None):
+        self.current(i, partner)
+        result = await self.ticket.resolve(i, partner)
+        self.current(i, partner)
+        return result
 
     async def render(self, i, *, consent=False, expected=None, withdraw=False, pair=None, selected_partner=None, selected_provider=None):
         async with self.lock:
             try:
-                if selected_partner is not None:
-                    await self.ticket.resolve(i, selected_partner)
-                    self.partner = selected_partner
-                if selected_provider is not None:
-                    if selected_provider not in game_ids.PROVIDERS:
-                        raise SourceUnavailable()
-                    self.provider = selected_provider
-                if pair is not None and pair != (self.partner, self.provider):
+                partner = selected_partner if selected_partner is not None else self.partner
+                provider = selected_provider if selected_provider is not None else self.provider
+                if ((provider is not None and provider not in game_ids.PROVIDERS)
+                        or (pair is not None and pair != (partner, provider))):
                     raise SourceUnavailable()
-                channel = await self.resolve(i)
+                # Validate the selected pair once, then keep it immutable while
+                # this operation holds the view lock. No duplicate owner checks.
+                channel = await self.resolve(i, partner)
+                self.partner, self.provider = partner, provider
                 status = None
-                if self.partner and self.provider:
+                if partner and provider:
                     status = await run_stats(game_ids.exchange, self.ticket.source.guild,
-                        self.ticket.scope(self.partner), self.ticket.source.owner, self.partner,
-                        self.provider, consent=consent, expected=expected, withdraw=withdraw)
-                    await self.resolve(i)
-                    # Authorization awaits must not retain a handle snapshot that
-                    # was edited/deleted while those REST checks were in flight.
+                        self.ticket.scope(partner), self.ticket.source.owner, partner,
+                        provider, consent=consent, expected=expected, withdraw=withdraw)
+                    self.current(i, partner)
+                    # Re-read the transactional handle revisions after a consent
+                    # write; edits/deletes while awaiting storage must not reveal
+                    # a previous grant. Permission REST reads are not repeated.
                     if status['state'] != 'changed':
                         status = await run_stats(game_ids.exchange, self.ticket.source.guild,
-                            self.ticket.scope(self.partner), self.ticket.source.owner,
-                            self.partner, self.provider)
-                    self.ticket.current(i, [self.ticket.source.owner, self.partner])
+                            self.ticket.scope(partner), self.ticket.source.owner, partner, provider)
+                    self.current(i, partner)
                 body = '🤝 互加好友（私人）\n只選一位目前同場隊友及一個平台。雙方各自同意後，才可互相查看該平台 ID。\n不發私訊或通知；請對方自行開啟原招募卡的「互加好友」，選擇你及同一平台。'
                 if self.partner:
                     name = escaped(i.guild.get_member(self.partner).display_name)

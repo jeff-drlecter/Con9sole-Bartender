@@ -104,6 +104,7 @@ class UITests(unittest.IsolatedAsyncioTestCase):
             db.save(1, uid, 'ea', f'Synthetic_{uid}')
         self.voice.members = list(self.users.values())
         self.guild.get_member.side_effect = self.users.get
+        self.guild.get_channel_or_thread.side_effect = lambda cid: {20:self.voice,100:self.dest}.get(cid)
         self.guild.fetch_member = AsyncMock(side_effect=self.users.get)
         self.guild.fetch_channel = AsyncMock(side_effect=lambda cid: {20:self.voice,100:self.dest}[cid])
         permissions = discord.Permissions(view_channel=True, read_message_history=True, connect=True)
@@ -278,19 +279,147 @@ class UITests(unittest.IsolatedAsyncioTestCase):
         _, second = await self.open(11); self.addCleanup(second.stop)
         await self.select(second, 0, '10', 11)
         await self.action(second, '同意與這位隊友互加', 11)
-        original = first.resolve
+        from features.game_id_ui import run_stats
         calls = 0
-        async def race(i):
+        async def race(function, *args, **kwargs):
             nonlocal calls
-            result = await original(i)
-            calls += 1
-            if calls == 2:
-                db.save(1, 11, 'ea', '')
+            result = await run_stats(function, *args, **kwargs)
+            if function is db.exchange:
+                calls += 1
+                if calls == 1:
+                    db.save(1, 11, 'ea', '')
             return result
-        with patch.object(first, 'resolve', side_effect=race):
+        with patch('features.game_id_ui.run_stats', side_effect=race):
             i = await self.action(first, '重新查看')
         self.assertNotIn('Synthetic', i.edit_original_response.call_args.kwargs['content'])
         self.assertIn('尚未準備好', i.edit_original_response.call_args.kwargs['content'])
+
+    async def test_blank_modal_responds_without_rest_and_submit_reauthorizes_after_defer(self):
+        from features.game_id_ui import Manage
+        from core.private_source import Source
+        view = Manage(Source(10, 1, 100)); self.addCleanup(view.stop)
+        picker = view.children[0]; picker._values = ['ea']
+        i = self.click()
+        with patch.object(db, 'own', side_effect=AssertionError('no ID prefill')):
+            await picker.callback(i)
+        modal = i.response.send_modal.call_args.args[0]
+        self.assertIsNone(modal.value.default)
+        for fetch in (self.guild.fetch_roles, self.guild.fetch_member, self.guild.fetch_channel, self.dest.fetch_message):
+            fetch.assert_not_awaited()
+        modal.value._value = 'Attempted'
+        submitted = self.click()
+        async def denied_roles():
+            self.assertTrue(submitted.response.is_done())
+            raise OSError('unavailable')
+        with patch.object(self.guild, 'fetch_roles', side_effect=denied_roles):
+            await modal.on_submit(submitted)
+        self.assertEqual(db.own(1, 10)['ea'][0], 'Synthetic_10')
+        self.assertIsNone(submitted.edit_original_response.call_args.kwargs['view'])
+        for mutation in ('owner', 'channel', 'guild', 'expiry'):
+            click = self.click()
+            if mutation == 'owner': click.user = self.users[11]
+            elif mutation == 'channel': click.channel_id = 101
+            elif mutation == 'guild': click.guild = N(id=2)
+            else: view.expires = 0
+            await picker.callback(click)
+            click.response.send_modal.assert_not_awaited()
+
+    async def test_pair_selection_confirm_refresh_use_exactly_one_six_fetch_snapshot(self):
+        _, view = await self.open(); self.addCleanup(view.stop)
+        fetches = (self.guild.fetch_roles, self.guild.fetch_member,
+                   self.guild.fetch_channel, self.dest.fetch_message)
+        for action in ('select', 'confirm', 'refresh'):
+            for fetch in fetches: fetch.reset_mock()
+            if action == 'select': i = await self.select(view, 0, '11')
+            else: i = await self.action(view, '同意與這位隊友互加' if action == 'confirm' else '重新查看')
+            self.assertIsNotNone(i.edit_original_response.call_args.kwargs['view'])
+            self.assertEqual([fetch.await_count for fetch in fetches], [1, 2, 2, 1])
+            self.assertEqual({c.args[0] for c in self.guild.fetch_member.await_args_list}, {10, 11})
+            self.assert_private(i)
+
+    async def test_permission_snapshot_is_fresh_per_click_and_never_overwrites_gateway(self):
+        _, view = await self.open(); self.addCleanup(view.stop)
+        await self.select(view, 0, '11')
+        old_roles = self.guild._roles
+        fresh_voice = MagicMock(spec=discord.VoiceChannel)
+        fresh_voice.id, fresh_voice.guild = 20, self.guild
+        fresh_voice.permissions_for.return_value = discord.Permissions(view_channel=True, read_message_history=True, connect=False)
+        self.guild.fetch_channel.side_effect = lambda cid: self.dest if cid == 100 else fresh_voice
+        i = await self.action(view, '同意與這位隊友互加')
+        self.assertIsNone(i.edit_original_response.call_args.kwargs['view'])
+        self.assertIs(self.guild._roles, old_roles)
+        self.assertIs(fresh_voice.guild, self.guild)
+        self.assertEqual(db.exchange(1, view.ticket.scope(11), 10, 11, 'ea')['state'], 'ready')
+
+    async def test_departure_permission_loss_and_source_change_during_snapshot_are_denied(self):
+        for change in ('leave', 'permission', 'source'):
+            _, view = await self.open(); self.addCleanup(view.stop)
+            await self.select(view, 0, '11')
+            async def fetch_message(mid):
+                if change == 'leave': presence_changed(self.cog, 1, 11)
+                elif change == 'permission': self.dest.permissions_for.return_value.view_channel = False
+                else: self.session['message'] = 999
+                return self.message
+            with patch.object(self.dest, 'fetch_message', side_effect=fetch_message), patch.object(db, 'exchange', wraps=db.exchange) as exchange:
+                i = await self.action(view, '同意與這位隊友互加')
+            exchange.assert_not_called()
+            self.assertIsNone(i.edit_original_response.call_args.kwargs['view'])
+            self.dest.permissions_for.return_value.view_channel = True
+            self.session['message'] = 500
+
+    async def test_real_discord_permissions_use_fetched_roles_without_mutating_cache(self):
+        client = discord.Client(intents=discord.Intents.none())
+        state = client._connection
+        allowed = discord.Permissions(view_channel=True, read_message_history=True, connect=True).value
+        guild = discord.Guild(state=state, data={'id':'1','name':'fixture','owner_id':'999',
+            'roles':[{'id':'1','name':'@everyone','permissions':'0'},
+                     {'id':'77','name':'Member','permissions':str(allowed)}]})
+        destination = discord.TextChannel(state=state, guild=guild, data={
+            'id':'100','name':'source','type':0,'position':0,'permission_overwrites':[]})
+        voice = discord.VoiceChannel(state=state, guild=guild, data={
+            'id':'20','name':'voice','type':2,'position':0,'bitrate':64000,'user_limit':0,'permission_overwrites':[]})
+        users = {uid: discord.Member(state=state, guild=guild, data={
+            'user':{'id':str(uid),'username':'fixture','discriminator':'0','avatar':None},
+            'roles':['77'],'joined_at':None,'flags':0}) for uid in (10, 11)}
+        guild._members.update(users)
+        guild._channels.update({100:destination,20:voice})
+        guild._voice_states.update({uid:N(channel=voice) for uid in users})
+        self.bot.get_channel.return_value = voice
+        i = interaction(users[10], guild=guild, channel=destination)
+        i.client, i.message = self.bot, self.message
+        ticket = Ticket.create(self.cog, '20', self.session, i)
+        self.assertTrue(voice.permissions_for(users[11]).connect)
+        revoked = discord.Role(guild=guild, state=state, data={'id':'77','name':'Member','permissions':'0'})
+        with patch.object(discord.Guild, 'fetch_roles', AsyncMock(return_value=[guild.default_role, revoked])), \
+                patch.object(discord.Guild, 'fetch_member', AsyncMock(side_effect=users.get)), \
+                patch.object(discord.Guild, 'fetch_channel', AsyncMock(side_effect=lambda cid:guild.get_channel(cid))), \
+                patch.object(discord.TextChannel, 'fetch_message', AsyncMock(return_value=self.message)):
+            from core.private_source import SourceUnavailable
+            with self.assertRaises(SourceUnavailable):
+                await ticket.resolve(i, 11)
+        self.assertTrue(voice.permissions_for(users[11]).connect)
+        self.assertTrue(destination.permissions_for(users[10]).view_channel)
+
+    async def test_private_thread_requires_fresh_parent_and_each_membership(self):
+        parent = self.dest
+        thread = MagicMock(spec=discord.Thread)
+        thread.id, thread.parent_id, thread.guild = 100, 101, self.guild
+        parent.id = 101
+        thread.permissions_for.return_value = discord.Permissions(view_channel=True, read_message_history=True)
+        thread.fetch_message = AsyncMock(return_value=self.message)
+        thread.is_private.return_value = True
+        thread.fetch_member = AsyncMock(side_effect=lambda uid: N(id=uid))
+        self.dest = thread
+        self.guild.fetch_channel.side_effect = lambda cid: {20:self.voice,100:thread,101:parent}[cid]
+        _, view = await self.open(); self.addCleanup(view.stop)
+        thread.fetch_member.reset_mock()
+        i = await self.select(view, 0, '11')
+        self.assertIsNotNone(i.edit_original_response.call_args.kwargs['view'])
+        self.assertEqual({c.args[0] for c in thread.fetch_member.await_args_list}, {10, 11})
+        thread.fetch_member.side_effect = discord.NotFound(N(status=404, reason='gone'), {'message':'gone'})
+        i = await self.action(view, '同意與這位隊友互加')
+        self.assertIsNone(i.edit_original_response.call_args.kwargs['view'])
+        self.assertEqual(db.exchange(1, view.ticket.scope(11), 10, 11, 'ea')['state'], 'ready')
 
     async def test_gateway_disconnect_listener_invalidates_existing_ticket(self):
         from cogs.squad_cards import SquadCards
