@@ -127,7 +127,8 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cog.ledger.card_style(1, other.id), "classic")
         preview = selection(member)
         preview.app_permissions = discord.Permissions(attach_files=True)
-        with patch.object(cog, "member_card", side_effect=AssertionError("loaded private member card")):
+        with patch.object(cog, "member_card", side_effect=AssertionError("loaded private member card")), \
+                patch("features.game_ids.own", side_effect=AssertionError("loaded private game IDs")):
             self.assertTrue(await view.interaction_check(preview))
             await view.share.callback(preview)
         preview.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)

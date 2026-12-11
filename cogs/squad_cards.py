@@ -503,6 +503,13 @@ class CardView(FootprintView):
                                    custom_id=f"squad:{session['id']}", row=0)
         button.callback = self.edit
         self.add_item(button)
+        exchange = discord.ui.Button(label='互加好友', style=discord.ButtonStyle.secondary,
+                                     custom_id=f"squad-game-ids:{session['id']}", row=2)
+        async def open_game_ids(interaction):
+            from features.game_id_ui import open_exchange
+            await open_exchange(cog, key, session, interaction)
+        exchange.callback = open_game_ids
+        self.add_item(exchange)
         from features.squad_notify_confirm import requires_confirmation, open_confirmation
         if requires_confirmation(cog.bot.get_channel(int(key)), session):
             notify = discord.ui.Button(label='📣 通知隊友', style=discord.ButtonStyle.primary,
@@ -1179,6 +1186,9 @@ class SquadCards(commands.Cog):
 
     @commands.Cog.listener()
     async def on_disconnect(self):
+        # Missed voice events cannot preserve reciprocal ID consent.
+        self._game_id_boot = uuid.uuid4().hex
+        self._game_id_epochs = {}
         voice_invites.observe_connection(self, connected=False)
         async with self.lock:
             for session in self.state['sessions'].values():
@@ -1525,6 +1535,8 @@ class SquadCards(commands.Cog):
         if member.guild.id != config.GUILD_ID or before.channel == after.channel:
             return
         if not member.bot:
+            from features.game_id_ui import presence_changed
+            presence_changed(self, member.guild.id, member.id)
             voice_invites.observe_voice(self, before.channel, after.channel)
         if before.channel:
             self.arrivals.pop((before.channel.id, member.id), None)
