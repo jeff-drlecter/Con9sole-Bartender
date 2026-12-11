@@ -67,3 +67,17 @@ class ActivationTests(unittest.TestCase):
         with self.assertRaises(ValueError):commit(self.ledger,1,changes,self.members,evidence,1010,self.preview)
         self.assertEqual(self.ledger.settings(1)['mode'],'preview')
         with connect_sqlite(self.ledger.path) as db:self.assertEqual(db.execute('SELECT count(*) FROM role_jobs').fetchone()[0],0)
+
+    def test_legacy_saved_mapping_and_drill_remain_ready_without_retired_role(self):
+        mapping={**self.cfg['rewards'],'75':750}
+        drill={**self.cfg['role_drill'],'mapping':mapping,'roles':[50]}
+        cfg=self.ledger.configure(1,rewards=mapping,role_drill=drill)
+        self.assertEqual(readiness(self.ledger,1,cfg,1010)['role_drill'],'drill')
+        self.ledger.adjust(1,10,99,109555-25,'synthetic original XP',1001)
+        plan=role_plan(self.ledger,1,mapping,self.members)
+        self.assertNotIn('75',plan['mapping'])
+        row=next(r for r in plan['rows'] if r['user']==10)
+        self.assertEqual(row['target'],[500])
+        for rewards in (mapping,self.cfg['rewards']):
+            bad={**cfg,'rewards':rewards,'role_drill':{**drill,'roles':[750]}}
+            with self.assertRaises(ValueError):readiness(self.ledger,1,bad,1010)

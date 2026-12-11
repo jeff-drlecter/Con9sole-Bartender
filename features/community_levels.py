@@ -20,11 +20,11 @@ LEGACY_LEVEL_TEMPLATES = {'5': '🌱 {user} 升至 Lv.{level}，成為【俱樂�
 LEGACY_REWARD_NAMES = {5:'俱樂部新秀',10:'俱樂部熟客',15:'活躍會員',30:'常駐會員',50:'高級會員',75:'資深會員',
                        100:'核心會員',150:'白金會員',200:'黑金會員',300:'榮譽會員',400:'傳奇會員'}
 REWARD_NAMES = {1:'俱樂部新朋友',5:'俱樂部新秀',10:'俱樂部熟客',15:'俱樂部會員',30:'俱樂部會員',
-                **{level:f'★{star}｜俱樂部會員' for star,level in enumerate(range(50,401,50),1)},
-                75:'★1｜俱樂部會員'}
+                **{level:f'★{star}｜俱樂部會員' for star,level in enumerate(range(50,401,50),1)}}
+RETIRED_REWARD_LEVELS = frozenset({75})
 LEGACY_REWARD_LEVELS = frozenset(LEGACY_REWARD_NAMES) - {10}
 STAR_REWARD_LEVELS = frozenset(REWARD_NAMES) - {1,10}
-REWARD_LEVEL_SETS = tuple(levels | extra for levels in (LEGACY_REWARD_LEVELS,STAR_REWARD_LEVELS)
+REWARD_LEVEL_SETS = tuple(levels | extra for levels in (LEGACY_REWARD_LEVELS - RETIRED_REWARD_LEVELS,STAR_REWARD_LEVELS)
                           for extra in (frozenset(),frozenset({10}),frozenset({1}),frozenset({1,10})))
 LEVEL_TEMPLATES = {str(level):f'🎖️ {{user}} 達到 Lv.{{level}}，目前的等級稱號為【{name}】！'
                    for level,name in REWARD_NAMES.items()}
@@ -40,6 +40,19 @@ DEFAULTS = dict(mode='off', text_cooldown=60, activity_cooldown=60,
                 level_templates=LEVEL_TEMPLATES,clear_on_leave=True)
 
 
+def effective_rewards(rewards):
+    """Current rank policy, without rewriting historical persisted reward rows."""
+    return {int(level): int(rid) for level, rid in rewards.items()
+            if int(level) not in RETIRED_REWARD_LEVELS}
+
+
+def preserve_retired_rewards(existing, current):
+    """Explicit sync replaces active mappings but retains retired source evidence."""
+    return {**{str(level): rid for level, rid in existing.items()
+               if int(level) in RETIRED_REWARD_LEVELS},
+            **{str(level): rid for level, rid in current.items()}}
+
+
 def settings_defaults(saved):
     value = {**DEFAULTS, **saved}
     if value['announcement_template'] == LEGACY_ANNOUNCEMENT_TEMPLATE:
@@ -48,6 +61,8 @@ def settings_defaults(saved):
     for key in ('10','250','350'):
         templates.setdefault(key, LEVEL_TEMPLATES[key])
     for key, stock in LEGACY_LEVEL_TEMPLATES.items():
+        if int(key) in RETIRED_REWARD_LEVELS:
+            continue
         if templates.get(key) == stock or (key == '5' and templates.get(key) == LEGACY_LEVEL5_TEMPLATE):
             templates[key] = LEVEL_TEMPLATES[key]
     value['level_templates'] = templates
@@ -501,7 +516,8 @@ LEVEL_NOTICE_NOTE = "等級記錄你在這裡參與的點滴。每位玩家都�
 
 def render_notice(cfg,member,level,milestone):
     import discord
-    template=cfg['level_templates'].get(str(milestone),cfg['announcement_template'])
+    template=(cfg['announcement_template'] if milestone in RETIRED_REWARD_LEVELS else
+              cfg['level_templates'].get(str(milestone),cfg['announcement_template']))
     return template.replace('{user.ping}',member.mention).replace('{user}',discord.utils.escape_mentions(discord.utils.escape_markdown(member.display_name))).replace('{level}',str(level))[:1900]
 
 

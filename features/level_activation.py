@@ -2,16 +2,20 @@
 import json
 import re
 from core.sqlite_storage import connect_sqlite
-from features.community_levels import REWARD_LEVEL_SETS,level_for
+from features.community_levels import REWARD_LEVEL_SETS,effective_rewards,level_for
 from features.level_migration import digest
 
 
 def readiness(ledger,guild,cfg,now):
-    expected={str(k):int(v) for k,v in cfg['rewards'].items()}
+    expected={str(k):v for k,v in effective_rewards(cfg['rewards']).items()}
     if set(expected) not in ({str(k) for k in levels} for levels in REWARD_LEVEL_SETS):
         raise ValueError('All configured reward mappings are required')
     drill=cfg.get('role_drill',{})
-    if not (drill.get('state')=='restored' and drill.get('remove_observed') and drill.get('remove_succeeded') and drill.get('mapping')==expected):
+    drill_mapping=effective_rewards(drill.get('mapping',{}))
+    retired_drill_ids=set(drill.get('mapping',{}).values())-set(drill_mapping.values())
+    if not (drill.get('state')=='restored' and drill.get('remove_observed') and drill.get('remove_succeeded')
+            and {str(k):v for k,v in drill_mapping.items()}==expected
+            and not retired_drill_ids.intersection(drill.get('roles',[]))):
         raise ValueError('A verified actual role removal/restore drill is required')
     if (cfg['text_cooldown'],cfg['activity_cooldown'],cfg['activity_daily_cap'],cfg['voice_interval'],cfg['voice_xp'])!=(60,60,0,300,25):
         raise ValueError('Rates differ from the verified original policy')
@@ -32,7 +36,7 @@ def readiness(ledger,guild,cfg,now):
 
 
 def role_plan(ledger,guild,rewards,members):
-    mapping={int(level):int(rid) for level,rid in rewards.items()};inverse={rid:level for level,rid in mapping.items()}
+    mapping=effective_rewards(rewards);inverse={rid:level for level,rid in mapping.items()}
     with connect_sqlite(ledger.path) as db:
         baseline=db.execute("SELECT manifest FROM hybrid_plans WHERE guild=? AND state='applied'",(guild,)).fetchall()
         if len(baseline)!=1:raise ValueError('One verified baseline is required for the role plan')
