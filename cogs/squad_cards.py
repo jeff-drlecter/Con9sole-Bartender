@@ -334,10 +334,34 @@ class FootprintView(SafeView):
         button = discord.ui.Button(label='👥 本局參與者', custom_id=f"squad-participants:{value['id']}", row=0 if ended else 1)
         button.callback = self.show_participants
         self.add_item(button)
+        if ended:
+            for action, label, callback in (
+                ('thanks', '💛 隊友讚賞', self.show_thanks),
+                ('reunion', '🤝 今晚再玩？', self.show_reunion),
+            ):
+                button = discord.ui.Button(label=label, custom_id=f"squad-{action}:{value['id']}", row=0)
+                button.callback = callback
+                self.add_item(button)
         button = discord.ui.Button(label="🔔 下次通知名單", style=discord.ButtonStyle.secondary,
                                    custom_id=f"squad-interest-roster:{value['id']}", row=1)
         button.callback = self.show_roster
         self.add_item(button)
+
+    async def show_thanks(self, interaction):
+        from features.squad_thanks import Thanks
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await Thanks(self.ticket_source(interaction)).render(interaction)
+
+    async def show_reunion(self, interaction):
+        from features.squad_reunion import Reunion
+        from features.squad_plans import tonight_end
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await Reunion(self.ticket_source(interaction), tonight_end(time.time())).render(interaction)
+
+    @staticmethod
+    def ticket_source(interaction):
+        from core.private_source import Source
+        return Source(interaction.user.id, interaction.guild_id, interaction.channel_id, interaction.message.id)
 
     async def show_participants(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)

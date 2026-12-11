@@ -521,7 +521,7 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         plans.menu_entry.assert_not_awaited()
         self.assertEqual(store.preferences(self.scope),{})
         self.assertTrue(view.is_persistent())
-        self.assertEqual(len(view.children),6)
+        self.assertEqual(len(view.children),8)
         view.stop()
 
     async def test_footprint_next_plan_rechecks_destination_permission(self):

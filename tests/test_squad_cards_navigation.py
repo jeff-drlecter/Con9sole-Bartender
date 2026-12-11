@@ -79,8 +79,8 @@ class SquadCardNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first['label'], '📅 再約一局')
         self.assertEqual(first['style'], discord.ButtonStyle.primary.value)
         self.assertEqual(first['custom_id'], f"squad-next-plan:{self.topic['id']}")
-        self.assertEqual([len(row['components']) for row in rows], [2, 4])
-        self.assertEqual(len(view.children), 6)
+        self.assertEqual([len(row['components']) for row in rows], [4, 4])
+        self.assertEqual(len(view.children), 8)
         self.assertTrue(view.is_persistent())
         # Live room controls still lead with join/settings and do not offer a
         # misleading rebook action before the session has closed.
@@ -103,7 +103,7 @@ class SquadCardNavigationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ids, {'squad-main-menu', f'squad-main-menu:{topic_id}',
                               f'squad-interest:{topic_id}', f'squad-interest-always:{topic_id}',
                               f'squad-participants:{topic_id}', f'squad-interest-roster:{topic_id}',
-                              f'squad-next-plan:{topic_id}'})
+                              f'squad-next-plan:{topic_id}', f'squad-thanks:{topic_id}', f'squad-reunion:{topic_id}'})
         bot.get_channel.assert_not_called()
         for view in views:
             self.addCleanup(view.stop)
