@@ -198,7 +198,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                     for n in c.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'edit')
         submit = next(n for c in parsed.body if isinstance(c, ast.ClassDef) and c.name == 'Details'
                       for n in c.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'on_submit')
-        scope = dict(squad_modes=squad_modes, sync_mode_name=Mock(), humans=namespace['humans'],
+        scope = dict(squad_modes=squad_modes, interest_topic=lambda *args: None, sync_mode_name=Mock(), humans=namespace['humans'],
                      is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'),
                      Details=lambda *args: object(), RecruitmentChoices=lambda *args: object())
         scope.update(wording_text=__import__("features.wording", fromlist=["text"]).text, wording_view=__import__("features.wording", fromlist=["view_copy"]).view_copy)
@@ -216,6 +216,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                     bot=types.SimpleNamespace(get_channel=lambda _: channel),
                     lock=asyncio.Lock(), save=lambda: None, render=AsyncMock())
                 view = types.SimpleNamespace(cog=cog, key='10', session=session,
+                    context=squad_modes.recruitment_context(channel, session), category_game='',
                     game=types.SimpleNamespace(value='Game'), mode=types.SimpleNamespace(value='Custom mode'), missing=types.SimpleNamespace(value='2'))
                 inter = types.SimpleNamespace(user=user,
                     response=types.SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock(),
@@ -232,7 +233,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         parsed = ast.parse(source.read_text())
         method = next(n for c in parsed.body if isinstance(c, ast.ClassDef) and c.name == 'RecruitmentChoices'
                       for n in c.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'set_count')
-        scope = dict(squad_modes=squad_modes, sync_mode_name=Mock(), humans=namespace['humans'], is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'))
+        scope = dict(squad_modes=squad_modes, interest_topic=lambda *args: None, sync_mode_name=Mock(), humans=namespace['humans'], is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'))
         scope.update(wording_text=__import__("features.wording", fromlist=["text"]).text, wording_view=__import__("features.wording", fromlist=["view_copy"]).view_copy)
         exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), 'exec'), scope)
         for kind, in_call, active, allowed in [
@@ -265,7 +266,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                        isinstance(n, ast.FunctionDef) and n.name == 'game_profile' or
                        isinstance(n, ast.Assign) and any(isinstance(a, ast.Name) and a.id in
                        ('GAME_LABELS', 'MODE_PRESETS') for a in n.targets)]
-        scope = dict(squad_modes=squad_modes, sync_mode_name=Mock(), humans=namespace['humans'], is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'))
+        scope = dict(squad_modes=squad_modes, interest_topic=lambda *args: None, sync_mode_name=Mock(), humans=namespace['humans'], is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'))
         scope.update(wording_text=__import__("features.wording", fromlist=["text"]).text, wording_view=__import__("features.wording", fromlist=["view_copy"]).view_copy)
         exec(compile(ast.Module(body=definitions, type_ignores=[]), str(source), 'exec'), scope)
         method = next(n for c in parsed.body if isinstance(c, ast.ClassDef) and c.name == 'ModePicker'
@@ -286,7 +287,8 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                     cog = types.SimpleNamespace(state={'sessions': {'10': session} if active else {}},
                         bot=types.SimpleNamespace(get_channel=lambda _: channel),
                         lock=asyncio.Lock(), save=lambda: None, render=AsyncMock())
-                    view = types.SimpleNamespace(cog=cog, key='10', session=session, profile='fc', values=[selected])
+                    view = types.SimpleNamespace(cog=cog, key='10', session=session, profile='fc', values=[selected],
+                        context=squad_modes.recruitment_context(channel, session))
                     inter = types.SimpleNamespace(user=user,
                         response=types.SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
                         followup=types.SimpleNamespace(send=AsyncMock()))
@@ -310,7 +312,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         scope = dict(squad_modes=squad_modes, discord=discord)
         scope.update(wording_text=__import__("features.wording", fromlist=["text"]).text, wording_view=__import__("features.wording", fromlist=["view_copy"]).view_copy)
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), scope)
-        channel = types.SimpleNamespace(category=types.SimpleNamespace(name='NBA 2K'))
+        channel = types.SimpleNamespace(category=types.SimpleNamespace(name='自訂遊戲'))
         cog = types.SimpleNamespace(bot=types.SimpleNamespace(get_channel=lambda _: channel))
         for profile in ('fc', '2k', '2k27', 'other'):
             view = scope['RecruitmentChoices'](cog, '10', {'profile': profile})
