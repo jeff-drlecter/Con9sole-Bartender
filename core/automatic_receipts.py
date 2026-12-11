@@ -2,9 +2,9 @@
 from dataclasses import asdict, replace
 import json
 
-from core.automatic_updates import Notice
+from core.automatic_updates import Notice, riot_chinese
 from core.fc27_publication import Receipts
-from core.gta_translation import MAX_ATTEMPTS, TranslationQueue
+from core.gta_translation import MAX_ATTEMPTS, TFT_CHANNEL_ID, TranslationQueue
 from core.sqlite_storage import connect_sqlite
 
 
@@ -13,6 +13,7 @@ class AutomaticReceipts(Receipts):
         super().__init__(path)
         with connect_sqlite(path) as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS tft_news_start (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS fc_news_start (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS auto_start (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS auto_follow_policy (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
@@ -27,6 +28,8 @@ class AutomaticReceipts(Receipts):
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR IGNORE INTO auto_start VALUES (1,?)", (now,))
             db.execute("INSERT OR IGNORE INTO fc_news_start VALUES (1,?)", (now,))
+            db.execute("INSERT OR IGNORE INTO tft_news_start VALUES (1,?)", (now,))
+            self.tft_started = db.execute("SELECT started FROM tft_news_start WHERE singleton=1").fetchone()[0]
             self.fc_started = db.execute("SELECT started FROM fc_news_start WHERE singleton=1").fetchone()[0]
             fresh_policy = db.execute("INSERT OR IGNORE INTO auto_follow_policy VALUES (1,?)", (now,)).rowcount
             if fresh_policy:
@@ -48,7 +51,7 @@ class AutomaticReceipts(Receipts):
             return
         marks = ",".join("?" for _ in item.keys)
         packet = json.dumps(asdict(item), ensure_ascii=False)
-        old = item.published <= self.started or item.follow_kind == "chinese"
+        old = item.published <= (self.tft_started if item.channel == TFT_CHANNEL_ID else self.started) or item.follow_kind == "chinese"
         with connect_sqlite(self.path) as db:
             db.execute("BEGIN IMMEDIATE")
             matches = db.execute(f"SELECT DISTINCT news FROM auto_alias WHERE channel=? AND alias IN ({marks})",
@@ -63,7 +66,10 @@ class AutomaticReceipts(Receipts):
                 if parent is None:
                     # Prefer canonical website metadata, but never lose a queued
                     # Follow's complete text when the feed arrives second.
-                    merged = replace(item, body=existing.body, follow_source=existing.follow_source, follow_kind=existing.follow_kind)
+                    preferred = item
+                    if riot_chinese(existing) and not riot_chinese(item):
+                        preferred = existing
+                    merged = replace(preferred, body=existing.body, follow_source=existing.follow_source, follow_kind=existing.follow_kind)
                 elif existing.follow_kind == "source_only" and item.follow_kind == "english":
                     merged = replace(existing, body=item.body, follow_source=item.follow_source, follow_kind="english")
                 elif existing.follow_source:

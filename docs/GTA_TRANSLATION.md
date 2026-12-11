@@ -2,7 +2,7 @@
 
 俱樂部助手以 [Apps Script 內置 LanguageApp](https://developers.google.com/apps-script/reference/language/language-app) 將官方更新譯成繁體中文。使用個人 Google 帳戶的 Apps Script 配額，毋須開通 Cloud Billing。Bot 直接在相同頻道回覆官方原帖，讀者可以從回覆跳回原文。一般長度直接顯示，超過 Discord 單則訊息長度的全文附為 UTF-8 文字檔。譯文靜音送出並停用提及。
 
-在 `AUTOMATIC_OFFICIAL_UPDATES=1` 的共用流程下，九個頻道的新原生官方 Follow 英文公告都可翻譯，包括 FC Pro、電競、活動、Steam Awards 及沒有版本／官方文章網址的英文修正。FC／Apex 的舊獨立 worker 仍停用，工作由共用自動佇列處理，沒有第二條直接發送路徑。私人 Update Publisher 沿用同一服務、額度及文章收據。未啟用共用自動流程時，舊模式的 FC／Apex 暫停設定不變。
+在 `AUTOMATIC_OFFICIAL_UPDATES=1` 的共用流程下，十個頻道的新原生官方 Follow 英文公告都可翻譯，包括 FC Pro、電競、活動、Steam Awards 及沒有版本／官方文章網址的英文修正。FC／Apex 的舊獨立 worker 仍停用，工作由共用自動佇列處理，沒有第二條直接發送路徑。私人 Update Publisher 沿用同一服務、額度及文章收據。未啟用共用自動流程時，舊模式的 FC／Apex 暫停設定不變。
 
 ## 啟用範圍
 
@@ -19,7 +19,7 @@
 
 ## 核對方法
 
-離線執行 `python -m unittest discover -s tests -p test_gta_translation.py -v`。測試以合成公告、模擬 Google／Discord 及臨時 SQLite 驗證原生回覆、重複轉發、原帖被刪除、九個頻道的派送、併發額度、重啟及跨月。有 Node.js 時亦會執行原版 Code.gs 的驗證、翻譯分段及封頂測試。部署前先用合成英文短句呼叫實際 web app，核對繁中及其數字；只會扣 Apps Script 配額。
+離線執行 `python -m unittest discover -s tests -p test_gta_translation.py -v`。測試以合成公告、模擬 Google／Discord 及臨時 SQLite 驗證原生回覆、重複轉發、原帖被刪除、十個頻道的派送、併發額度、重啟及跨月。有 Node.js 時亦會執行原版 Code.gs 的驗證、翻譯分段及封頂測試。部署前先用合成英文短句呼叫實際 web app，核對繁中及其數字；只會扣 Apps Script 配額。
 
 獲授權啟用後，以一則自然到達的遊戲官方更新核對 Bot 的唯一回覆指向同一頻道的原帖，並對照繁中內容與原文意思。可唯讀查核帳本：
 
@@ -83,11 +83,11 @@ SELECT message_id, stage, attempt FROM posts WHERE stage IN ('posting', 'failed'
 
 確認後，助手只向指定原帖靜音回覆一次，停用提及。原帖失效不會改發獨立訊息。自動翻譯與人工回覆共用來源收據；送出後失去回應時保留 `posting` 供人工核對。瀏覽權限不足或需核對超過 1,000 則訊息時會停止。
 
-## 九個頻道自動整理
+## 十個頻道自動整理
 
-正式設定 `AUTOMATIC_OFFICIAL_UPDATES=1` 時，現有助手接手網站檢查及九個頻道新原生官方 Follow 的處理。網站路徑每小時檢查八款遊戲的 Steam 發行商更新公告，以及燕雲港澳台官網；既有網站來源範圍及每來源每月 6,000 字元限制不變。Follow 路徑不要求版本號、修正標題或已認可網址：有英文正文的宣傳、活動及修正通知亦會完整送譯，不截成兩句摘要。純網址／媒體只有來源連結紀錄，不排翻譯工作，也不會永久阻止之後的合規網站整理；已經是中文的通知不再翻譯。
+正式設定 `AUTOMATIC_OFFICIAL_UPDATES=1` 時，現有助手接手網站檢查及十個頻道新原生官方 Follow 的處理。網站路徑每小時檢查八款遊戲的 Steam 發行商更新公告，以及燕雲港澳台官網；既有網站來源範圍及每來源每月 6,000 字元限制不變。Follow 路徑不要求版本號、修正標題或已認可網址：有英文正文的宣傳、活動及修正通知亦會完整送譯，不截成兩句摘要。純網址／媒體只有來源連結紀錄，不排翻譯工作，也不會永久阻止之後的合規網站整理；已經是中文的通知不再翻譯。
 
-只接受指定伺服器及九個頻道的原生 crossposted webhook 訊息，並要求有效原始訊息 reference。以來源訊息 snowflake 時間判斷啟用前後；來源 ID 缺失或時間在未來時不猜測。**升級不補發**：這版首次啟用時間另外持久保存，已有 `auto_news.pending/held` 及舊 `posts.translate/deliver` 轉為 baseline，保留原來源別名；已送出及結果不明的 posting 收據保留。重新啟動不重設起點。包括舊上游公告延遲轉入、舊燕雲基線和被 hold 的公告，都不會因新規則重播。
+只接受指定伺服器及十個頻道的原生 crossposted webhook 訊息，並要求有效原始訊息 reference。以來源訊息 snowflake 時間判斷啟用前後；來源 ID 缺失或時間在未來時不猜測。**升級不補發**：這版首次啟用時間另外持久保存，已有 `auto_news.pending/held` 及舊 `posts.translate/deliver` 轉為 baseline，保留原來源別名；已送出及結果不明的 posting 收據保留。重新啟動不重設起點。包括舊上游公告延遲轉入、舊燕雲基線和被 hold 的公告，都不會因新規則重播。
 
 網站及 Follow 共用 `auto_news`／別名收據，並使用同一 SQLite `posts` 翻譯佇列及每月 450,000 字元帳本。英文 Follow 沿用原有全文策略及有上限的重試，不受人工摘要專用的每來源 6,000 字元限制；整篇額度不足便延後，不以局部譯文冒充全文。網址先換代號，翻譯後放回原位置。完整正文、embed 標題／描述／欄位會保留；超過 Discord 一則長度的譯文附為 UTF-8 文字檔。只回覆原帖，靜音、停用提及，並使用原帖 ID 作 nonce；原帖失效不改為獨立貼文。
 
@@ -115,6 +115,10 @@ Follow 發送明確收到 Discord HTTP 429 時，兩份 posting 收據以同一�
 
 ### 每小時來源檢查
 
-九個遊戲共檢查十個來源（八個 Steam 發行商來源、燕雲港澳台、EA FC 官方 RSS）。每輪結束以 `Official update poll complete sources=10 failed=0` 記錄檢查結果。這只代表該輪沒有來源級錯誤，不能證明所有文章已收到或完成發送。遇到 `Skipped malformed Steam records` 時，按遊戲名稱及略過數量核對上游格式；同一批有效項目仍會處理。整批資料格式錯誤會計入失敗，下一個來源繼續。手動核對時先查收據及 Discord 原帖，切勿因讀取失敗而清除收據或重設開始時間。
+十個遊戲共檢查十二個來源（八個 Steam 發行商來源、燕雲港澳台、EA FC 官方 RSS、Riot 英文及繁中索引）。每輪結束以 `Official update poll complete sources=12 failed=0` 記錄檢查結果。這只代表該輪沒有來源級錯誤，不能證明所有文章已收到或完成發送。遇到 `Skipped malformed Steam records` 時，按遊戲名稱及略過數量核對上游格式；同一批有效項目仍會處理。整批資料格式錯誤會計入失敗，下一個來源繼續。手動核對時先查收據及 Discord 原帖，切勿因讀取失敗而清除收據或重設開始時間。
 
 離線驗證用 `python -m unittest discover -s tests -p 'test_automatic_updates.py'`，包括來源失敗、同批有效文章、重複輪詢及正常關閉。
+
+### 聯盟戰棋 TFT
+
+每小時讀取 Riot 英文及[繁中版本公告索引](https://teamfighttactics.leagueoflegends.com/zh-tw/news/tags/patch-notes/)。只接納符合版本網址的官方公告，發送官方繁中標題、導言及全文連結至 `1580883422228774983`。索引結構失效會記錄錯誤。繁中尚未發布時翻譯英文標題及導言，共用每月 45 萬字元上限。第一次啟用前的文章只作基線。可識別版本的英文原帖送譯前會再查繁中索引，已有官方繁中則直接靜音回覆官方標題、導言及連結。英文與繁中網址共用版本收據；已有可核實的英文 Follow 原帖時沿用靜音回覆及共用翻譯額度。

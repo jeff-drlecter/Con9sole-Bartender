@@ -40,7 +40,7 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
         with connect_sqlite(self.path) as db:
             return db.execute(f'SELECT {fields} FROM {table}').fetchall()
 
-    async def test_all_nine_channels_translate_new_english_promos_once_without_patch_url(self):
+    async def test_all_configured_channels_translate_new_english_promos_once_without_patch_url(self):
         for sequence,game in enumerate(OFFICIAL_UPDATE_CHANNELS.values(),1):
             with self.subTest(game=game):
                 self.messages.clear()
@@ -61,8 +61,26 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
                 await self.intake(msg)
                 await self.send()
                 self.channel.send.assert_awaited_once()
-        self.assertEqual(len(self.rows('posts')),9)
+        self.assertEqual(len(self.rows('posts')),len(OFFICIAL_UPDATE_CHANNELS))
         self.assertTrue(all(stage=='sent' and body=='' for stage,body in self.rows('posts','stage,body')))
+
+    async def test_tft_relay_checks_for_official_chinese_before_translation(self):
+        game = "聯盟戰棋 TFT"
+        msg = self.relay("Teamfight Tactics Patch 19.1 Notes\nThese are the latest gameplay changes.",game=game)
+        await self.intake(msg)
+        url = "https://teamfighttactics.leagueoflegends.com/zh-tw/news/game-updates/teamfight-tactics-patch-19-1"
+        official = Notice(msg.channel.id, ("tft:19.1",), "《聯盟戰棋》19.1 版本更新", "調整英雄。", url, NOW)
+        self.cog.session = None
+        with patch("features.automatic_updates.fetch", new=AsyncMock(return_value=[official])):
+            await self.send()
+            self.cog.automatic.observe(replace(official, url=url.replace("zh-tw", "en-us")), now=NOW)
+            await self.send()
+        self.cog.translate_reviewed.assert_not_awaited()
+        self.channel.send.assert_awaited_once()
+        args = self.channel.send.call_args
+        self.assertIn("調整英雄。", args.args[0])
+        self.assertTrue(args.kwargs["silent"])
+        self.assertEqual(args.kwargs["reference"].message_id, msg.id)
 
     async def test_wwm_english_fixes_without_url_translate_every_paragraph(self):
         body='Latest fixes\nFixed visibility near the gate.\nOnly on PC, damage changed by 2.5 percent.\nExceptions remain unchanged.'
