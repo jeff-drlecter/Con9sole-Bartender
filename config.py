@@ -2,6 +2,7 @@ import os
 from typing import List, Optional
 
 # Fixed UTC Unix timestamp. Missing or malformed configuration disables the trial.
+FC_WELCOME_PILOT_CHANNEL_ID = 1564314780989268048  # FC 吹水組隊
 _fc_start = os.getenv("FC_WELCOME_PILOT_START", "").strip()
 FC_WELCOME_PILOT_START = int(_fc_start) if _fc_start.isascii() and _fc_start.isdecimal() and len(_fc_start) <= 10 else 0
 
