@@ -1,6 +1,8 @@
 import sqlite3
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from pathlib import Path
 from features.bot_health import database_health,storage_health,review_history
 from features.community_levels import Ledger
@@ -51,12 +53,10 @@ class HealthTests(unittest.TestCase):
 
 class DashboardTests(unittest.IsolatedAsyncioTestCase):
     async def test_refresh_without_level_cog_still_reads_queues(self):
-        from types import SimpleNamespace
-        from unittest.mock import AsyncMock, patch
         from cogs.bot_health import BotHealth
         member=SimpleNamespace(id=7,bot=False)
         bot=SimpleNamespace(get_cog=lambda name:None)
-        inter=SimpleNamespace(guild_id=1,user=member,
+        inter=SimpleNamespace(guild_id=1,user=member,message=SimpleNamespace(flags=SimpleNamespace(ephemeral=True)),
             guild=SimpleNamespace(get_member=lambda uid:member,fetch_member=AsyncMock(return_value=member),fetch_roles=AsyncMock(return_value=[])),
             response=SimpleNamespace(defer=AsyncMock()),
             edit_original_response=AsyncMock(),followup=SimpleNamespace(send=AsyncMock()))
@@ -71,3 +71,107 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('活動提醒', fields)
         self.assertEqual(fields['玩家約局'], '未載入')
         self.assertTrue(any(f.name=='社群紀錄' and '3' in f.value for f in embed.fields))
+
+    def panel(self, *, admin=True, private=True):
+        from cogs.bot_health import BotHealth, HealthView
+
+        user = SimpleNamespace(id=7, bot=False, admin=admin)
+        bot = SimpleNamespace(get_cog=lambda key: cogs.get(key))
+        cogs = {"BotHealth": BotHealth(bot)}
+        inter = SimpleNamespace(
+            client=bot, user=user, guild_id=1, guild=SimpleNamespace(id=1),
+            message=SimpleNamespace(flags=SimpleNamespace(ephemeral=private)),
+            response=SimpleNamespace(defer=AsyncMock(), send_message=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()), edit_original_response=AsyncMock())
+        self.enterContext(patch("config.GUILD_ID", 1))
+        self.enterContext(patch("cogs.bot_health.is_server_admin", lambda m: m is not None and m.admin))
+        self.enterContext(patch("cogs.bot_health.can_use_staff_tool", lambda m, tool: m is not None))
+        self.enterContext(patch("cogs.bot_health.storage_health", return_value={}))
+        return HealthView(user), inter, cogs
+
+    async def click(self, view, inter, label):
+        button = next(item for item in view.children if item.label == label)
+        inter.data = {"custom_id": button.custom_id}
+        if await view.interaction_check(inter):
+            await button.callback(inter)
+
+    async def test_refresh_acknowledges_before_checks_and_limits_admin_embed(self):
+        view, inter, cogs = self.panel()
+        cogs["CommunityAudit"] = SimpleNamespace(
+            store=SimpleNamespace(summary=lambda: ({}, None)),
+            deliver=SimpleNamespace(is_running=lambda: True), last_error="錯" * 7000)
+        cogs["CommunityOutcomes"] = SimpleNamespace(health_status=lambda: {"heartbeat": "心" * 4000})
+        cogs["Maintenance"] = SimpleNamespace(summary=lambda guild: "維" * 2000)
+        cogs["RSSDelivery"] = cogs["StreamAlerts"] = SimpleNamespace(health_snapshot=lambda: {})
+
+        async def current(i):
+            i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=False)
+            return i.user
+
+        with patch("cogs.bot_health.current_member", side_effect=current) as check, \
+                patch("core.delivery_health.format_health", return_value="訊" * 1000), \
+                patch.object(cogs["BotHealth"].resources, "sample", return_value="RAM 可用：5% ⚠️") as sample:
+            await self.click(view, inter, "重新整理")
+        self.assertEqual(check.await_count, 2)
+        sample.assert_called_once()
+        inter.followup.send.assert_not_awaited()
+        embed = inter.edit_original_response.await_args.kwargs["embed"]
+        self.assertIn("RAM 可用", str(embed.to_dict()))
+        self.assertNotIn("錯" * 10, str(embed.to_dict()))
+        self.assertLessEqual(len(embed), 6000)
+        self.assertLessEqual(len(embed.fields), 25)
+        self.assertTrue(all(len(field.value) <= 1024 for field in embed.fields))
+
+    async def test_public_panel_uses_private_reply_and_helper_never_samples(self):
+        view, inter, cogs = self.panel(admin=False, private=False)
+        with patch("cogs.bot_health.current_member", return_value=inter.user), \
+                patch.object(cogs["BotHealth"].resources, "sample") as sample:
+            await self.click(view, inter, "重新整理")
+        sample.assert_not_called()
+        inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        inter.edit_original_response.assert_not_awaited()
+        result = inter.followup.send.await_args.kwargs
+        self.assertTrue(result["ephemeral"])
+        self.assertNotIn("系統資源", str(result["embed"].to_dict()))
+
+    async def test_refresh_admin_demotion_withholds_results(self):
+        view, inter, cogs = self.panel()
+        with patch("cogs.bot_health.current_member", side_effect=[inter.user, SimpleNamespace(admin=False)]), \
+                patch.object(cogs["BotHealth"].resources, "sample", return_value="private"):
+            await self.click(view, inter, "重新整理")
+        self.assertIsNone(inter.edit_original_response.await_args.kwargs["embed"])
+        inter.followup.send.assert_not_awaited()
+
+    async def test_audit_acknowledges_before_checks_and_withholds_after_revocation(self):
+        view, inter, _ = self.panel()
+        for revoked in (False, True):
+            inter.response.defer.reset_mock()
+            inter.followup.send.reset_mock()
+            members = iter([inter.user, None if revoked else inter.user])
+
+            async def current(i):
+                i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+                return next(members)
+
+            with patch("cogs.bot_health.current_member", side_effect=current) as check, \
+                    patch("features.bot_health.review_history", return_value=[]) as read:
+                await self.click(view, inter, "通知操作紀錄")
+            read.assert_called_once()
+            self.assertEqual(check.await_count, 2)
+            inter.edit_original_response.assert_not_awaited()
+            result = inter.followup.send.await_args.kwargs
+            self.assertTrue(result["ephemeral"])
+            self.assertEqual("embed" in result, not revoked)
+
+    async def test_other_owner_wrong_guild_and_revoked_admin_cannot_read_audit(self):
+        view, inter, _ = self.panel()
+        with patch("cogs.bot_health.current_member", return_value=None) as check, \
+                patch("features.bot_health.review_history") as read:
+            for inter.user.id, inter.guild_id in ((8, 1), (7, 2)):
+                await self.click(view, inter, "通知操作紀錄")
+            check.assert_not_awaited()
+            inter.user.id, inter.guild_id = 7, 1
+            await self.click(view, inter, "通知操作紀錄")
+            check.assert_awaited_once()
+            read.assert_not_called()
+            self.assertTrue(inter.followup.send.await_args.kwargs["ephemeral"])
