@@ -179,7 +179,8 @@ class PlanBook(InterestState):
         with self.lock:
             for plan in self.state['plans'].values():
                 if (plan['guild'] == guild and plan.get('message') and not plan.get('instant')
-                        and not plan.get('analytics_test') and plan['status'] not in {'posting', 'cancelled'}
+                        and not any(plan.get(flag) for flag in ('analytics_test', 'test', 'is_test'))
+                        and plan['status'] not in {'posting', 'cancelled'}
                         and since <= plan['start'] <= cutoff):
                     yield plan, datetime.fromtimestamp(plan['start'], HK)
 

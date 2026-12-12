@@ -63,11 +63,28 @@ def lookup(cog, channel, message):
 
 def prune(cog):
     records = cog.state.get('game_id_reunions', {})
-    expired = [key for key, record in records.items() if not active(record)]
+    expired = {key: record for key, record in records.items() if not active(record)}
+    # An uncertain card edit can keep a closed session pending indefinitely.
+    # Its delivery evidence can outlive the 24-hour exchange window.
+    cutoff = time.time() - WINDOW
+    stale = [(session, session['game_id_overlap'])
+             for session in cog.state.get('sessions', {}).values()
+             if 'game_id_overlap' in session and session.get('ended') is not None
+             and session['ended'] <= cutoff]
+    if not (expired or stale):
+        return
+    for session, _ in stale:
+        del session['game_id_overlap']
     for key in expired:
         del records[key]
-    if expired:
+    try:
         cog.save()
+    except OSError:
+        # Leave the cleanup pending for the next tick if the atomic write failed.
+        records.update(expired)
+        for session, proof in stale:
+            session['game_id_overlap'] = proof
+        raise
 
 
 def peers(record, owner):

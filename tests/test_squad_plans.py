@@ -27,6 +27,18 @@ class ScheduledSquadTests(unittest.TestCase):
         self.book.publish(p['id'], 9)
         return p['id']
 
+    def test_legacy_test_flags_do_not_seed_recommendations_after_restart(self):
+        for flag, channel in [('test', 8), ('is_test', 9)]:
+            for day in (1, 2):
+                self.clock = (self.now - timedelta(days=day)).timestamp()
+                key = self.create(channel=channel, mode='Test only')
+                self.book.state['plans'][key].update({flag: True, 'status': 'history'})
+        self.book._write(self.book.state)
+        restored = PlanBook(self.path, self.now.timestamp)
+        self.assertEqual(restored.frequent_channels(1, 3, {8, 9}), [])
+        for channel in (8, 9):
+            self.assertEqual(restored.start_suggestions(1, channel, 3), ([], None))
+
     def test_local_dates_do_not_silently_roll_over(self):
         self.assertEqual(parse_start('今晚22：00', self.now), int(self.clock + 3600))
         self.assertEqual(parse_start('明天22:00', self.now), int(self.clock + 25 * 3600))

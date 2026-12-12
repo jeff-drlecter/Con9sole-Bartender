@@ -129,6 +129,27 @@ class ReunionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(b.custom_id == reunion.CONTROL for b in self.view.children))
         self.assertNotIn('game_id_reunions', self.cog.state)
 
+    async def test_expire_overlap_even_when_card_cleanup_is_pending_after_restart(self):
+        ended = time.time()
+        self.session.update(ended=ended, game_id_overlap=dict(voice=20, groups=[[10, 11]]))
+        self.cog.state['sessions']['21'] = dict(id='active', game_id_overlap=dict(voice=21, groups=[[12, 13]]))
+        self.cog.save()
+        restarted = SquadCards(self.bot)
+        with patch('time.time', return_value=ended + reunion.WINDOW - 1):
+            reunion.prune(restarted)
+            self.assertIn('game_id_overlap', restarted.state['sessions']['20'])
+        with patch('time.time', return_value=ended + reunion.WINDOW):
+            with patch.object(restarted, 'save', side_effect=OSError('busy')):
+                with self.assertRaises(OSError):
+                    reunion.prune(restarted)
+            reunion.prune(restarted)
+            for state in (restarted.state, SquadCards(self.bot).state):
+                pending = state['sessions']['20']
+                self.assertNotIn('game_id_overlap', pending)
+                self.assertEqual(pending['message'], 500)
+                self.assertEqual(pending['ended'], ended)
+                self.assertIn('game_id_overlap', state['sessions']['21'])
+
     async def test_restart_and_refresh_keep_original_end_time_and_expire_open_views(self):
         await self.close([10, 11])
         first = await self.open()
