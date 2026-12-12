@@ -129,9 +129,14 @@ def checked_candidates(ready, free, required, limit, *, mandatory):
     return candidates, projected
 
 
-def reserve_plan(destination, newest, usage, limit):
+def checked_usage(path):
+    usage = shutil.disk_usage(path)
     if not 0 <= usage.free <= usage.total or not usage.total:
         raise ValueError('Invalid volume statistics.')
+    return usage
+
+
+def reserve_plan(destination, newest, usage, limit):
     target = (usage.total * 15 + 99) // 100
     if usage.free * 100 >= usage.total * 10 or limit == 0:
         return [], usage.free, target
@@ -146,7 +151,7 @@ def reserve_plan(destination, newest, usage, limit):
 def prune_checked(destination, candidates, required):
     removed = 0
     for folder in candidates:
-        if shutil.disk_usage(destination).free >= required:
+        if checked_usage(destination).free >= required:
             break
         verified_backup_bytes(folder)
         shutil.rmtree(folder)
@@ -156,14 +161,14 @@ def prune_checked(destination, candidates, required):
 
 
 def ensure_backup_space(destination, required, prune, limit):
-    free = shutil.disk_usage(destination).free
+    free = checked_usage(destination).free
     if free >= required:
         return 0
     if not prune:
         raise ValueError('Insufficient free space for checked backup.')
     candidates, _ = checked_candidates(completed_backups(destination), free, required, limit, mandatory=True)
     removed = prune_checked(destination, candidates, required)
-    if shutil.disk_usage(destination).free < required:
+    if checked_usage(destination).free < required:
         raise ValueError('Insufficient free space after pruning checked backups.')
     return removed
 
@@ -261,7 +266,7 @@ def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve):
     # Extra pruning is allowed only after the new backup and restore succeeded.
     extra = 0
     if maintain_reserve:
-        candidates, _, required = reserve_plan(destination, folder, shutil.disk_usage(destination),
+        candidates, _, required = reserve_plan(destination, folder, checked_usage(destination),
                                                limit - removed)
         extra = prune_checked(destination, candidates, required)
     return folder, dict(manifest, reserve_pruned=extra, prune_limit=limit)
@@ -276,7 +281,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     folder, result = backup(os.getenv('DRINK_DATA_DIR') or '/data', args.target, prune_if_needed=args.prune_if_needed,
                             maintain_reserve=args.maintain_reserve)
-    usage = shutil.disk_usage(folder)
+    usage = checked_usage(folder)
     print(json.dumps(dict(backup_ready=True, target_sha=result['target_sha'],
                          backup_id=folder.name, stores=len(result['files']),
                          consistency=result['consistency'], pruned_backups=result['pruned_backups'] + result['reserve_pruned'],

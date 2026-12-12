@@ -2,17 +2,14 @@
 import argparse
 import json
 from pathlib import Path
-import shutil
 
-from scripts.backup_runtime import completed_backups, next_limit, reserve_plan
+from scripts.backup_runtime import checked_usage, completed_backups, next_limit, reserve_plan
 
 
 def preview(directory):
     if directory.is_symlink() or not directory.is_dir():
         raise ValueError("Expected a release backup directory")
-    usage = shutil.disk_usage(directory)
-    if not 0 <= usage.free <= usage.total or not usage.total:
-        raise ValueError("Invalid volume statistics")
+    usage = checked_usage(directory)
     ready = completed_backups(directory)
     limit = next_limit(directory)
     low = usage.free * 100 < usage.total * 10

@@ -38,7 +38,7 @@ class Preview(unittest.TestCase):
                 partial.mkdir(exist_ok=True)
                 before = self.snapshot()
                 usage = SimpleNamespace(total=1_000_000_000, free=30_000_000)
-                with patch("scripts.backup_headroom.shutil.disk_usage", return_value=usage):
+                with patch("scripts.backup_runtime.shutil.disk_usage", return_value=usage):
                     result = preview(self.directory)
                 self.assertEqual(result["proposed_count"], min(8, count - 4))
                 self.assertTrue(result["estimated_below_trigger"])
@@ -50,7 +50,7 @@ class Preview(unittest.TestCase):
         self.seed(7)
         size = verified_backup_bytes(self.ready[0])
         for free, expected in [(size, 0), (size - 1, 1)]:
-            with patch("scripts.backup_headroom.shutil.disk_usage",
+            with patch("scripts.backup_runtime.shutil.disk_usage",
                        return_value=SimpleNamespace(total=10*size, free=free)):
                 self.assertEqual(preview(self.directory)["proposed_count"], expected)
 
@@ -60,7 +60,7 @@ class Preview(unittest.TestCase):
             file = path / "stores/fixture.json"
             file.write_text("{}")
             before = self.snapshot()
-            with patch("scripts.backup_headroom.shutil.disk_usage",
+            with patch("scripts.backup_runtime.shutil.disk_usage",
                        return_value=SimpleNamespace(total=1_000_000_000, free=0)):
                 with self.assertRaisesRegex(ValueError, "checksum"):
                     preview(self.directory)
@@ -112,6 +112,31 @@ class Preview(unittest.TestCase):
         self.assertEqual((result["pruned_backups"], result["reserve_pruned"]), (1, 7))
         self.assertEqual([p.exists() for p in self.ready], [False]*8 + [True]*3)
         verified_backup_bytes(new)
+
+    def test_invalid_statistics_abort_before_mandatory_or_reserve_deletion(self):
+        self.seed(11)
+        low = SimpleNamespace(total=1_000_000_000, free=30_000_000)
+        short = SimpleNamespace(total=low.total, free=1024*1024)
+        bad = SimpleNamespace(total=0, free=0)
+        for target, readings in [("b", [bad]), ("c", [short, bad]), ("d", [low, low, bad]),
+                                 ("e", [SimpleNamespace(total=10, free=11)])]:
+            with self.subTest(target=target), patch("scripts.backup_runtime.shutil.disk_usage",
+                                                    side_effect=readings):
+                with self.assertRaisesRegex(ValueError, "Invalid volume"):
+                    self.deploy(target)
+                self.assertTrue(all(p.exists() for p in self.ready))
+
+    def test_invalid_statistics_mid_batch_stop_before_second_removal(self):
+        self.seed(11)
+        low = SimpleNamespace(total=1_000_000_000, free=30_000_000)
+        bad = SimpleNamespace(total=0, free=0)
+        with patch("scripts.backup_runtime.shutil.disk_usage", side_effect=[low, low, low, bad]):
+            with self.assertRaisesRegex(ValueError, "Invalid volume"):
+                self.deploy()
+        self.assertEqual([p.exists() for p in self.ready], [False] + [True]*10)
+        with self.pressure():
+            _, retry = self.deploy()
+            self.assertEqual(retry["prune_limit"], 0)
 
     def test_reserve_stops_at_actual_target_and_preserves_floor(self):
         self.seed(6)
