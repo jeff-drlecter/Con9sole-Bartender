@@ -1,9 +1,11 @@
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import config
 from cogs.menu import Menu
 from core.card_navigation import MAIN_MENU_ID
+from features.language_preferences import ROLE_NAMES
 from features.menu_search import find_paths
 from features.menu_views import QuickBarView
 from quick_bar_fakes import interaction
@@ -63,3 +65,41 @@ class SearchInteractionTests(unittest.IsolatedAsyncioTestCase):
             cog.open_main_menu.assert_awaited_once_with(back)
             sub.client.get_cog.assert_not_called()
             inter.channel.send.assert_not_called()
+
+    async def test_member_can_open_private_destination_from_the_result(self):
+        with patch("cogs.menu.init_stats_db"):
+            cog = Menu(MagicMock())
+        search = next(b for b in QuickBarView(cog).children if b.item.id == "menu_search")
+        cases = (
+            ("hk", "我想搵隊友", "bartender:quick:squad_plans", "SquadPlans"),
+            ("tw", "我想找隊友", "bartender:quick:squad_plans", "SquadPlans"),
+            ("neutral", "公會", "bartender:quick:guild_cards", "CommunityDirectory"),
+            ("tw", "每日任務", "bartender:entertainment:daily_bar", "DailyBar"),
+            ("hk", "/daily_bar", "bartender:entertainment:daily_bar", "DailyBar"),
+        )
+        for code, query, custom_id, cog_name in cases:
+            with self.subTest(code=code, query=query):
+                opened = interaction()
+                await search.callback(opened)
+                modal = opened.response.send_modal.await_args.args[0]
+                modal.query._value = query
+                submitted = interaction()
+                if code in ROLE_NAMES:
+                    submitted.user.roles = [SimpleNamespace(
+                        name=ROLE_NAMES[code], managed=False, permissions=SimpleNamespace(value=0)
+                    )]
+                await modal.on_submit(submitted)
+                reply = submitted.response.send_message.await_args
+                self.assertTrue(reply.kwargs["ephemeral"])
+                self.assertFalse(reply.kwargs["allowed_mentions"].to_dict()["parse"])
+                submitted.client.get_cog.assert_not_called()
+                buttons = {b.custom_id: b for b in reply.kwargs["view"].children}
+                self.assertEqual(set(buttons), {custom_id, MAIN_MENU_ID, "bartender:quick:menu_search"})
+
+                self.assertIn(buttons[custom_id].label, reply.args[0])
+                clicked = interaction(user=submitted.user)
+                action = AsyncMock()
+                clicked.client.get_cog.return_value.menu_entry = action
+                await buttons[custom_id].callback(clicked)
+                clicked.client.get_cog.assert_called_once_with(cog_name)
+                action.assert_awaited_once_with(clicked)

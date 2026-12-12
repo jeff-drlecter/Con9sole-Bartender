@@ -1,18 +1,20 @@
 """Private local search over active member-facing menu paths. No action is run by a search."""
 import unicodedata
+from typing import NamedTuple
 
 import discord
 
 from core.card_navigation import MainMenuButton
 from core.ui import SafeModal
-from data.menu_registry import QUICK_MENU_ITEMS, SECTION_MENU_ITEMS
+from data.menu_registry import MenuItem, QUICK_MENU_ITEMS, SECTION_MENU_ITEMS
 from features.language_preferences import language, localize_menu, menu_text
 
 # Only labels/aliases affect matching. Never use admin, retired or member-specific data.
 ALIASES = {
-    "squad_plans": ("今晚有空", "新手友善", "再約隊友", "找隊友", "搵機友", "開局", "約一局", "預約", "lfg"),
+    "squad_plans": ("今晚有空", "新手友善", "再約隊友", "搵隊友", "找隊友", "搵機友", "開局", "約一局", "預約", "lfg"),
     "tempvc": ("語音房", "開咪", "voice"),
     "guild_cards": ("公會卡", "球會", "guild"),
+    "daily_bar": ("每日任務", "每日小任務", "daily_bar"),
     "blackjack": ("廿一點", "二十一點", "21點", "bj", "牌桌示範"),
     "club_games": ("骰寶", "買大小", "骰子"),
     "dice_duel": ("玩家對戰", "鬥骰", "比點數"),
@@ -40,30 +42,47 @@ def _strength(query, labels):
     return int(any(len(label) >= 2 and label in query for label in keys))
 
 
-def find_paths(text, code):
+class SearchMatch(NamedTuple):
+    score: int
+    path: str
+    button: MenuItem | None
+
+
+def _matches(text, code):
     query = _key(text[:80])
     if not query:
         return []
     matches = []
 
-    def visit(items, parent=(), sections=()):
+    def visit(items, parent=(), sections=(), section_button=None):
         for item in items:
             if item.admin_only or item.id in ("quick_bar", "home_menu", "menu_search"):
                 continue
             path = (*parent, menu_text(item.label, code))
             score = _strength(query, (item.label, path[-1], menu_text(item.label, "tw"),
                                       *ALIASES.get(item.id, ())))
+            # Only offer direct buttons that open a private page. Other matches
+            # guide the player to their top-level section, as before.
+            button = section_button
+            if item.id in {"squad_plans", "guild_cards", "daily_bar"}:
+                button = item
+            elif not parent and item.id in SECTION_MENU_ITEMS:
+                button = item
             if score:
-                matches.append((score, " → ".join(path)))
+                matches.append(SearchMatch(score, " → ".join(path), button))
             if item.id in SECTION_MENU_ITEMS and item.id not in sections:
-                visit(SECTION_MENU_ITEMS[item.id], path, (*sections, item.id))
+                visit(SECTION_MENU_ITEMS[item.id], path, (*sections, item.id), button)
 
     visit(QUICK_MENU_ITEMS)
     # Sign-in deliberately stays a channel-bound command and has no menu action.
     score = _strength(query, ("每日簽到", "簽到", "check in", "領幣"))
     if score:
-        matches.append((score, "每日簽到頻道 → `/簽到`"))
-    return [path for _, path in sorted(matches, key=lambda item: -item[0])[:4]]
+        matches.append(SearchMatch(score, "每日簽到頻道 → `/簽到`", None))
+    return sorted(matches, key=lambda match: -match.score)[:4]
+
+
+def find_paths(text, code):
+    return [match.path for match in _matches(text, code)]
 
 
 class MenuSearchModal(SafeModal, title="搜尋功能"):
@@ -75,23 +94,24 @@ class MenuSearchModal(SafeModal, title="搜尋功能"):
 
     async def on_submit(self, interaction):
         code = language(interaction.user)
-        paths = find_paths(self.query.value, code)
-        if paths:
+        matches = _matches(self.query.value, code)
+        if matches:
             heading = "喺主選單可以咁搵：" if code == "hk" else "你可以在這些位置找到功能："
-            message = heading + "\n" + "\n".join(f"• {path}" for path in paths)
+            message = heading + "\n" + "\n".join(f"• {match.path}" for match in matches)
         elif code == "hk":
             message = "未搵到對應功能。試下「21 點」、「約局」或「簽到」。"
         else:
             message = "找不到對應功能。試試「21 點」、「約局」或「簽到」。"
-        # Offer the matching private section, never execute a matched action.
-        from features.menu_views import QuickBarView
+        # Reuse private navigation callbacks. Search itself must never start an action.
+        from features.menu_views import QuickBarView, RegistryButton
         view = QuickBarView(self.cog)
+        destinations = {match.button.id: match.button for match in matches if match.button}
         for button in list(view.children):
-            label = menu_text(button.item.label, code)
-            show_section = (button.item.id in SECTION_MENU_ITEMS and
-                            any(path == label or path.startswith(label + " → ") for path in paths))
-            if not show_section and button.item.id != "menu_search":
+            if button.item.id != "menu_search" and button.item.id not in destinations:
                 view.remove_item(button)
+        for item in destinations.values():
+            if item.layer != "quick":
+                view.add_item(RegistryButton(item))
         view.add_item(MainMenuButton(row=4))
         _, view = localize_menu(interaction.user, view=view)
         await interaction.response.send_message(message, ephemeral=True, view=view,
