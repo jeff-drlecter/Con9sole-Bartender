@@ -9,9 +9,10 @@ import unicodedata
 
 from core.sqlite_storage import connect_sqlite, initialize_once
 from core.storage_paths import STATS_DB
-from features import steam_profiles as steam
+from features import game_id_options as options, steam_profiles as steam
 
 PROVIDERS = {'psn': 'PSN Online ID', 'ea': 'EA ID', 'steam': 'Steam 好友代碼', 'riot': 'Riot ID（Name#tag）'}
+PROVIDERS.update({key: field.label for key, field in options.FIELDS.items()})
 TTL = 15 * 60
 EDIT_WINDOW = 300
 POST_TTL = 900
@@ -27,6 +28,8 @@ def validate(provider, value):
     # particular existing Riot region tags (#TW/#JP) remain usable.
     unsafe = any(unicodedata.category(c).startswith('C') or c in '@<>`' for c in value)
     valid = not unsafe and len(value) <= 81
+    if provider in options.FIELDS:
+        return options.validate(provider, value)
     if provider == 'steam':
         return steam.friend_code(value)
     elif provider == 'riot':
@@ -72,6 +75,14 @@ def initialize():
 
 def _cleanup(db, now):
     db.execute('DELETE FROM game_id_consents WHERE expires<=?', (now,))
+
+
+def configured(guild, member):
+    """Only the requesting player's setup flags are needed to build the picker."""
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        return {row[0] for row in db.execute(
+            'SELECT provider FROM member_game_ids WHERE guild=? AND member=?', (guild, member))}
 
 
 def own(guild, member):
@@ -126,12 +137,14 @@ def steam_version(guild, member):
         return _steam_version(db, guild, member)
 
 
-def save(guild, member, provider, value, *, checked=False, expected_steam=None):
+def save(guild, member, provider, value, *, checked=False, expected_steam=None, create_only=False):
     value = validate(provider, value)
     initialize()
     with connect_sqlite(STATS_DB) as db:
         db.execute('BEGIN IMMEDIATE')
         _cleanup(db, time.time())
+        if create_only and (not value or _primary(db, guild, member, provider)):
+            raise ValueError('未變更帳號。請重新查看，或到會員卡編輯已有的 ID。')
         if provider == 'steam':
             if expected_steam is not None and expected_steam != _steam_version(db, guild, member):
                 raise ValueError('查詢期間帳號已變更，這次未儲存。請重新開啟會員卡查看。')

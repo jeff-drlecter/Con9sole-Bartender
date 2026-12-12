@@ -29,6 +29,24 @@ class StoreTests(unittest.TestCase):
         state = self.call(actor, 11 if actor == 10 else 10, **kwargs)
         return self.call(actor, 11 if actor == 10 else 10, consent=True, expected=state['revisions'], **kwargs)
 
+    def test_private_text_fields_validate_and_do_not_enable_public_collection(self):
+        from features import game_tag
+        for key, value in [('xbox', 'Test Pilot#4212'), ('hunter', 'AzB028rH'), ('wwm', '0012345678'),
+                           ('delta', '00123456'), ('tfd', '玩家#3214'), ('nba', 'Test Player'),
+                           ('rockstar', 'Synthetic_user')]:
+            with self.subTest(provider=key):
+                db.save(1, 10, key, value)
+                self.assertEqual(db.own(1, 10)[key][0], value)
+                self.assertIsNone(game_tag.parse(f'{key}:{value}'))
+                for invalid in ['<@1234>', 'https://invalid.example', 'a@b.c', 'name\nsecond', 'a\u202eb']:
+                    with self.assertRaises(ValueError):
+                        db.validate(key, invalid)
+                db.save(1, 10, key, '')
+                self.assertNotIn(key, db.own(1, 10))
+        for key, value in [('wwm', 'abc'), ('delta', '-123'), ('hunter', '#ABC'), ('hd2', '1234-5678')]:
+            with self.assertRaises(ValueError):
+                db.save(1, 10, key, value)
+
     def test_validation_distinguishes_providers_and_preserves_full_riot(self):
         for provider, value in [('psn', 'Player_One'), ('ea', 'Player-One'), ('steam', '0012345678'), ('riot', '玩家 Name#TW')]:
             db.save(1, 10, provider, value)
@@ -496,6 +514,171 @@ class UITests(unittest.IsolatedAsyncioTestCase):
             await SquadCards.on_disconnect(self.cog)
         i = self.click(); await view.render(i)
         self.assertIsNone(i.response.send_message.call_args.kwargs['view'])
+
+    async def test_recommendations_follow_actual_category_not_old_session_and_never_consent(self):
+        from core.squad_modes import PLAN_MODES
+        expected = {
+            '聯盟戰棋 TFT': ('riot', 'riot'), 'EA SPORTS FC': ('ea', 'ea'),
+            'NBA 2K': (None, 'psn'), 'NBA 2K27': (None, 'psn'), 'GTA': (None, 'psn'),
+            'Monster Hunter': ('hunter', 'hunter'), 'Delta Force': ('delta', 'delta'),
+            'Helldivers 2': ('hd2', 'hd2'), 'The First Descendant': ('tfd', 'tfd'),
+            'Where Winds Meet': ('wwm', 'wwm'), 'Apex Legends': ('ea', 'ea'),
+            'Battlefield 6': ('ea', 'ea')}
+        self.assertEqual(set(PLAN_MODES), set(expected))
+        for category, (default, first) in expected.items():
+            with self.subTest(category=category), patch.object(db, 'exchange', wraps=db.exchange) as exchange:
+                self.voice.category = N(name='🎮｜' + category)
+                i, view = await self.open()
+                self.addCleanup(view.stop)
+                self.assertEqual(view.provider, default)
+                picker = next(item for item in view.children if item.row == 1)
+                self.assertEqual(picker.options[0].value, first)
+                self.assertLessEqual(len(picker.options), 25)
+                self.assertEqual(len(set(o.value for o in picker.options)), len(picker.options))
+                self.assertTrue(set(db.PROVIDERS) <= {o.value for o in picker.options})
+                self.assertNotIn('Synthetic', i.edit_original_response.call_args.kwargs['content'])
+                exchange.assert_not_called()
+                self.assert_private(i)
+        self.voice.category = None
+        self.session.update(profile='other', game='GTA V')
+        _, legacy = await self.open()
+        self.addCleanup(legacy.stop)
+        self.assertEqual(legacy.recommendation.keys[0], 'rockstar')
+
+    async def quick(self, view, label, value, uid=10):
+        modal = (await self.action(view, label, uid)).response.send_modal.call_args.args[0]
+        self.assertTrue(modal.value.required)
+        self.assertIsNone(modal.value.default)
+        modal.value._value = value
+        click = self.click(uid)
+        await modal.on_submit(click)
+        self.assertTrue(click.response.defer.call_args.kwargs['ephemeral'])
+        self.assert_private(click)
+        result = click.edit_original_response.call_args.kwargs
+        if result['view']:
+            self.addCleanup(result['view'].stop)
+        return result
+
+    async def test_distinguish_same_names_and_prepare_before_selecting_partner(self):
+        self.voice.category = N(name='魔物獵人')
+        for uid, member in self.users.items():
+            member.display_name = 'Player'
+            member.name = f'user{uid}'
+        initial, view = await self.open()
+        self.addCleanup(view.stop)
+        self.assertIn('未設定 · Hunter ID', initial.edit_original_response.call_args.kwargs['content'])
+        picker = next(item for item in view.children if item.row == 0)
+        self.assertEqual({o.label for o in picker.options}, {'Player（user11）', 'Player（user12）'})
+        result = await self.quick(view, '設定 Hunter ID', 'AxC1234')
+        self.assertIn('已設定 · Hunter ID', result['content'])
+        self.assertIsNone(result['view'].partner)
+        click = await self.select(result['view'], 0, '11')
+        self.assertIn('Player（user11）', click.edit_original_response.call_args.kwargs['content'])
+        self.assert_private(click)
+
+    async def test_hunter_quick_setup_then_reciprocal_exchange(self):
+        self.voice.category = N(name='⚔️｜Monster Hunter')
+        db.save(1, 11, 'hunter', 'Secret11')
+        _, first = await self.open()
+        self.addCleanup(first.stop)
+        await self.select(first, 0, '11')
+        done = await self.quick(first, '設定 Hunter ID', 'Player10')
+        self.assertEqual(db.own(1, 10)['hunter'][0], 'Player10')
+        self.assertIn('尚未同意', done['content'])
+        self.assertNotIn('Secret11', done['content'])
+        self.assertEqual((done['view'].partner, done['view'].provider), (11, 'hunter'))
+        self.assertEqual(db.exchange(1, first.ticket.scope(11), 10, 11, 'hunter')['state'], 'ready')
+        waiting = await self.action(done['view'], '同意與這位隊友互加')
+        self.assertNotIn('Secret11', waiting.edit_original_response.call_args.kwargs['content'])
+        _, second = await self.open(11)
+        self.addCleanup(second.stop)
+        await self.select(second, 0, '10', 11)
+        shared = await self.action(second, '同意與這位隊友互加', 11)
+        self.assertIn('Player10', shared.edit_original_response.call_args.kwargs['content'])
+        self.assert_private(shared)
+        await self.action(second, '撤回本次同意', 11)
+        refreshed = await self.action(done['view'], '重新查看')
+        self.assertNotIn('Secret11', refreshed.edit_original_response.call_args.kwargs['content'])
+
+    async def test_quick_setup_cannot_overwrite_or_follow_changed_target(self):
+        self.voice.category = N(name='Delta Force')
+        _, view = await self.open()
+        self.addCleanup(view.stop)
+        await self.select(view, 0, '11')
+        for change in ('empty', 'partner', 'provider', 'left', 'another_tab'):
+            await self.select(view, 1, 'delta')
+            await self.select(view, 0, '11')
+            btn = await self.action(view, '設定 Delta Force UID')
+            modal = btn.response.send_modal.call_args.args[0]
+            modal.value._value = '' if change == 'empty' else '1234'
+            if change == 'partner':
+                await self.select(view, 0, '12')
+            if change == 'provider':
+                await self.select(view, 1, 'ea')
+            if change == 'left':
+                self.users[11].voice = None
+            if change == 'another_tab':
+                db.save(1, 10, 'delta', '0099')
+            i = self.click()
+            await modal.on_submit(i)
+            self.users[11].voice = N(channel=self.voice)
+            self.assertIsNone(i.edit_original_response.call_args.kwargs['view'])
+            self.assertEqual(db.own(1, 10).get('delta', ('',))[0], '0099' if change == 'another_tab' else '')
+
+    async def test_steam_setup_rechecks_both_players_after_query(self):
+        _, view = await self.open()
+        self.addCleanup(view.stop)
+        await self.select(view, 1, 'steam')
+        await self.select(view, 0, '11')
+        async def remove_member(*args):
+            self.users[11].voice = None
+            return 'https://steamcommunity.com/profiles/76561197960265729'
+        with patch('features.game_tag.profile_link', side_effect=remove_member):
+            result = await self.quick(view, '設定 Steam 好友代碼', 'https://steamcommunity.com/id/Synthetic/')
+        self.assertIsNone(result['view'])
+        self.assertNotIn('steam', db.own(1, 10))
+
+    async def test_hd2_code_is_in_memory_scoped_to_pair_and_revocable(self):
+        self.voice.category = N(name='Helldivers 2')
+        views = []
+        for actor, other, code in [(10, 11, '1234-5678'), (11, 10, '9876-5432')]:
+            _, view = await self.open(actor)
+            self.addCleanup(view.stop)
+            await self.select(view, 0, str(other), actor)
+            result = await self.quick(view, '填寫本局好友碼', code, actor)
+            self.assertIn('尚未同意', result['content'])
+            self.assertNotIn('hd2', db.own(1, actor))
+            views.append(result['view'])
+        first, second = views
+        await self.action(first, '重新查看')
+        i = await self.action(first, '同意與這位隊友互加')
+        self.assertNotIn('9876', i.edit_original_response.call_args.kwargs['content'])
+        i = await self.action(second, '同意與這位隊友互加', 11)
+        self.assertIn('1234', i.edit_original_response.call_args.kwargs['content'])
+        self.assert_private(i)
+        i = await self.select(first, 0, '12')
+        self.assertNotIn('9876', i.edit_original_response.call_args.kwargs['content'])
+        await self.action(second, '撤回本次同意', 11)
+        self.assertFalse(self.cog._session_friend_codes)
+        i = await self.select(first, 0, '11')
+        self.assertNotIn('9876', i.edit_original_response.call_args.kwargs['content'])
+
+    async def test_hd2_expires_and_leaving_invalidates_scope(self):
+        self.voice.category = N(name='Helldivers 2')
+        _, view = await self.open()
+        self.addCleanup(view.stop)
+        await self.select(view, 0, '11')
+        await self.quick(view, '填寫本局好友碼', '12345678')
+        pair = self.cog._session_friend_codes[view.ticket.scope(11)]
+        pair.deadline = 0
+        await self.action(view, '重新查看')
+        self.assertFalse(self.cog._session_friend_codes)
+        await self.quick(view, '填寫本局好友碼', '12345678')
+        presence_changed(self.cog, 1, 11)
+        _, later = await self.open()
+        self.addCleanup(later.stop)
+        i = await self.select(later, 0, '11')
+        self.assertNotIn('12345678', i.edit_original_response.call_args.kwargs['content'])
 
     async def test_provider_suggestions_and_private_riot_exact_value(self):
         for profile, expected in [('tft', 'riot'), ('fc', 'ea'), ('other', None)]:
