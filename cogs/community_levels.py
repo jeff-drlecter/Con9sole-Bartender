@@ -427,6 +427,9 @@ class CommunityLevels(commands.Cog):
         if message.author.bot:
             await self.observe_battle(message)
         elif isinstance(message.author,discord.Member):
+            from features.game_tag import is_preview
+            if is_preview(message):
+                return
             content=message.content.strip()
             if not content and not message.attachments:
                 return

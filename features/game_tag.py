@@ -5,12 +5,17 @@ import re
 import aiohttp
 import discord
 
+import config
 from features import game_ids
 
 LABELS = {'psn': 'PSN', 'ea': 'EA ID', 'riot': 'Riot', 'steam': 'Steam 好友代碼'}
 FORMAT = ('請用「平台:ID」每則填一個，例如 `PSN:Player_01`、`EA:Player_01`、'
           '`Steam:12345678` 或 `Riot:Player#TW`。Steam 請到「好友 → 新增好友」複製數字好友代碼，請勿填寫登入資料。')
 HINT = FORMAT + '\n發送後 5 分鐘內可編輯，之後請重新發送。登記成功會公開顯示這個 ID。'
+
+
+def is_preview(msg):
+    return msg.channel.id == config.SQUAD_TEST_CHANNEL_ID and msg.content.startswith('試填 ')
 
 
 def parse(content):

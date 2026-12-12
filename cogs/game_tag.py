@@ -148,7 +148,7 @@ class GameTag(commands.Cog):
         if (not msg.guild or msg.guild.id != config.GUILD_ID
                 or not eligible(msg) or not msg.content):
             return
-        if msg.channel.id == config.SQUAD_TEST_CHANNEL_ID and msg.content.startswith('試填 '):
+        if game_tag.is_preview(msg):
             try:
                 await preview(msg)
             except (discord.HTTPException, OSError):
@@ -190,10 +190,8 @@ class GameTag(commands.Cog):
     async def process(self):
         guild = self.bot.get_guild(config.GUILD_ID)
         channel_id = destination(guild)
-        if not channel_id:
-            return
         try:
-            for row in await run_stats(store.due_posts, guild.id, channel_id):
+            for row in await run_stats(store.due_posts, config.GUILD_ID, channel_id):
                 try:
                     await self.deliver(guild, channel_id, *row)
                 except (discord.HTTPException, OSError, sqlite3.Error):

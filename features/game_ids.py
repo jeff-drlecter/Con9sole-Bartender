@@ -90,10 +90,20 @@ def save(guild, member, provider, value):
         _replace(db, guild, member, provider, value, time.time())
 
 
+def _identity(provider, value):
+    # Retain the submitted spelling, but compare the same identifier used in the URL.
+    if provider == 'steam':
+        return value.lstrip('0') or '0'
+    return value.casefold() if provider == 'psn' else value
+
+
 def _mark_change(db, guild, member, provider, value, changed):
     # A manual change (including deletion) wins over a delayed public submission.
-    db.execute('DELETE FROM game_id_alternates WHERE guild=? AND member=? AND provider=? AND value=?',
-               (guild, member, provider, value))
+    if value:
+        for token, existing in db.execute('''SELECT token,value FROM game_id_alternates
+                WHERE guild=? AND member=? AND provider=?''', (guild, member, provider)).fetchall():
+            if _identity(provider, existing) == _identity(provider, value):
+                db.execute('DELETE FROM game_id_alternates WHERE token=?', (token,))
     db.execute('DELETE FROM game_id_barriers WHERE changed < ?', (time.time() - POST_TTL,))
     db.execute('INSERT OR REPLACE INTO game_id_barriers VALUES (?,?,?,?)',
                (guild, member, provider, changed))
@@ -176,6 +186,8 @@ def due_posts(guild, channel):
             db.execute('DELETE FROM game_id_posts WHERE created<=?', (now - POST_TTL,))
         if db.execute('SELECT 1 FROM game_id_barriers WHERE changed<=? LIMIT 1', (now - POST_TTL,)).fetchone():
             db.execute('DELETE FROM game_id_barriers WHERE changed<=?', (now - POST_TTL,))
+        if not channel:
+            return []
         return db.execute('''SELECT post,member,created,hinted FROM game_id_posts
             WHERE guild=? AND channel=? AND done=0 AND created<=? ORDER BY post LIMIT 20''',
                           (guild, channel, now - EDIT_WINDOW)).fetchall()
@@ -255,7 +267,8 @@ def finish_post(post, guild, channel, member, registration, choice=None):
         current = _primary(db, *key)
         extras = db.execute('SELECT value FROM game_id_alternates WHERE guild=? AND member=? AND provider=?',
                             key).fetchall()
-        if (current and current[0] == value) or (value,) in extras:
+        existing = [v for (v,) in extras] + ([current[0]] if current else [])
+        if any(_identity(provider, saved) == _identity(provider, value) for saved in existing):
             result = 'same'
         elif current and choice is None:
             db.execute('UPDATE game_id_posts SET done=2 WHERE post=?', (post,))

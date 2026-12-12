@@ -43,6 +43,54 @@ class Intake(unittest.IsolatedAsyncioTestCase):
         self.now = self.start.timestamp() + 301
         await self.cog.process()
 
+    async def test_steam_equivalent_codes_primary_and_extra(self):
+        self.now -= 2
+        store.save(*self.keys, 'steam', '000123')
+        self.now += 2
+        self.msg.content = 'Steam:123'
+        await self.cog.on_message(self.msg)
+        await self.expire()
+        self.assertNotIn('view', self.msg.reply.call_args.kwargs)
+        self.assertEqual(store.own(*self.keys)['steam'][0], '000123')
+        for post, code in ((304, '000456'), (305, '456')):
+            self.msg.id = post
+            self.msg.created_at = datetime.fromtimestamp(self.now, tz=timezone.utc)
+            self.msg.content = 'Steam:' + code
+            await self.cog.on_message(self.msg)
+            self.now += 301
+            await self.cog.process()
+            if post == 304:
+                i = self.click()
+                i.message.reference.message_id = post
+                await self.msg.reply.call_args.kwargs['view'].add.callback(i)
+        self.assertNotIn('view', self.msg.reply.call_args.kwargs)
+        self.assertEqual(len(store.alternates(*self.keys)), 1)
+        store.save(*self.keys, 'steam', '456')
+        self.assertFalse(store.alternates(*self.keys))
+
+    async def test_expire_receipts_when_destination_is_missing(self):
+        await self.cog.on_message(self.msg)
+        store.save(*self.keys, 'ea', 'Game_01')
+        self.guild.text_channels.clear()
+        self.now += 901
+        await self.cog.process()
+        with store.connect_sqlite(store.STATS_DB) as db:
+            self.assertFalse(db.execute('SELECT 1 FROM game_id_posts').fetchall())
+            self.assertFalse(db.execute('SELECT 1 FROM game_id_barriers').fetchall())
+        self.msg.reply.assert_not_awaited()
+
+    async def test_explicit_test_preview_does_not_earn_chat_xp(self):
+        from cogs.community_levels import CommunityLevels
+        levels = N(cfg={'mode': 'on'}, credit=AsyncMock())
+        self.msg.author = MagicMock(spec=discord.Member, bot=False)
+        self.channel.id = config.SQUAD_TEST_CHANNEL_ID
+        self.msg.content = '試填 PSN:Game_01'
+        await CommunityLevels.on_message(levels, self.msg)
+        levels.credit.assert_not_awaited()
+        self.msg.content = '普通聊天'
+        await CommunityLevels.on_message(levels, self.msg)
+        levels.credit.assert_awaited_once()
+
     async def test_bare_hint_then_edit_before_cutoff_restart_and_no_repeat(self):
         self.msg.content = 'Game_01'
         await self.cog.on_message(self.msg)
