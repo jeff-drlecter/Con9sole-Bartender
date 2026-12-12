@@ -4,6 +4,9 @@
 
 | 要驗證嘅行為 | 先睇邊度 | 測試組 |
 | --- | --- | --- |
+| 我的俱樂部、首局指南、固定小隊、本月精華及試玩 | `features/club_hub.py` 入口、`club_squad.py` 及 `club_squad_store.py` 處理小隊、`club_showcase.py` 僅連回現有論壇 | `members` |
+| 即時看板及活動提案 | `features/club_live.py` 依原卡與語音權限推薦，`features/club_events.py` 沿用約局草稿及確認 | `plans` |
+| 管理員新人到場及邀請來源 | `features/club_growth.py` 依現有邀請及到場資料生成私人報表 | `growth` |
 | 會員、Helper、Admin、私人名單及通知中心 | `core/permissions.py` 分配工具權限，`core/private_source.py` 重查操作者及來源，`features/private_roster_views.py`、`features/notification_center.py` 處理 callback | `members` |
 | 語音房、招募卡、足跡卡、舊按鈕重啟後註冊 | `cogs/squad_cards.py` 的 `add_view`、`features/squad_interest.py` 的訂閱及發送收據；歡迎選單另見 `cogs/member_entry.py` | `plans`；歡迎選單見 `tests/test_welcome_verification.py` |
 | 預約、加入／退出、發起人通知、Discord Event | `cogs/squad_plans.py` 接互動，`features/squad_plans.py` 的 `PlanBook` 寫 JSON，`features/plan_delivery_ui.py` 接收設定，`features/plan_delivery.py` 管理活動及通知狀態 | `plans` |
@@ -140,3 +143,11 @@ Con9sole 的初心是連結玩家，讓第一次來的人找到玩伴，也讓�
 - 手機長按訊息或桌面右鍵 → Apps →「查看會員卡」。僅操作者可見，無私訊或通知。與分享預覽及 Game Tag 登記卡共用頭像、風格、等級、等級稱號、已選展示稱號及完整年資。長按查閱、分享預覽及用 /levels rank 查他人時，可見酒吧收藏款數及下一個不同稱號，不顯示訊息內容、遊戲 ID、酒名、XP、進度、排名、角色同步狀態或餘額。公開 Game Tag 回覆不加收藏數或下一稱號。本人從選單、簽到或 /levels rank 看自己的詳細卡時保留私人資料。試填可讀公開卡面，不寫入會員資料。卡上的「我的會員卡」「登記 ID」只開操作者自己的私人頁。
 - 「約一局」開啟目前頻道的私人約局流程，不會邀請原作者或自動報名。「請喝一杯或加油」先顯示對象及提示，只有本人在兩分鐘內按「公開請喝一杯」或「公開加油」才會提及對方。重新核對原訊息、操作者的發送權限及對方的查看權限。私人討論串須雙方仍在串內。沿用既有冷卻與派分。
 - 離線驗證以 Python 3.11 執行 `PYTHONPATH=tests python -m unittest test_message_apps test_game_tag test_quick_bar_lifecycle test_quick_bar_flows`。上線後核對伺服器指令同步、兩帳戶分別查閱及公開卡保持不變。一般驗收停在私人確認頁。
+
+### 我的俱樂部驗收
+
+- 從公開選單按「我的俱樂部」或從驗證完成後的私人確認按「首局指南」。原訊息不變。看板按需核對最多五張今晚約局和三個現場招募，分別顯示最多三項，完整約局另有入口。新手同行與同好配對沿用同一頻道的單一登記，確認才取代舊選擇，下個香港時間 04:00 到期。
+- 用兩名已驗證測試會員在同一測試文字頻道建立、輸入小隊碼、刷新、退出。僅讓同隊仍可讀取的會員看到暱稱。小隊碼可轉交，限同頻道，最多十二人。小隊建立九十日後失效，沿用原有資料庫及每日清理。退出後短暫保留三十分鐘的版本記號防止舊表單重送。小隊不派角色，不代邀或代報名。重新開啟才會核對最新名單。
+- 活動提案按香港時間計算下一次建議日期，先查同時段原卡。選擇草稿不發文，正式確認走原有發布流程。私人精華頁只選當月活躍公開攻略帖，從最近六個候選選最多三個可讀連結。試玩只連回原論壇，不轉載受限內容。
+- 管理員在社群成效查看二十八日新加入樣本。首次到場及另一場回訪各有七日觀測期。只依連結分組，不能證明點擊來源。遊戲只用可辨認標記，FC 試行以外只把已知遊戲標籤放入原場次欄，未辨認或欠缺的歷史資料不回填。每週回顧的「一週再聚」只由上週可讀的不同日期、不同場次計算，不派角色、EXP 或幣。
+- 復原可回退程式，舊版本忽略新增的小隊表。未經另行批准，不在正式環境建立隊伍、發送活動、調整權限或開放網頁索引作測試。

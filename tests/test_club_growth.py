@@ -134,6 +134,15 @@ class GrowthReportTests(unittest.TestCase):
         self.assertFalse(missing.exists())
 
 
+class SessionLabels(unittest.TestCase):
+    def test_known_title_only_without_inference_or_free_text(self):
+        from features.club_growth import session_game
+        self.assertIsNone(session_game(None, {'profile':'fc'}))
+        self.assertIsNone(session_game({'game':'Private note'}, {'game':'EA SPORTS FC'}))
+        self.assertEqual(session_game(None, {'game':'Monster Hunter'}), 'Monster Hunter')
+        self.assertEqual(session_game({'game':'EA SPORTS FC'}, {}), 'EA SPORTS FC')
+
+
 class PrivateGrowthReportTests(unittest.IsolatedAsyncioTestCase):
     def interaction(self, user=1):
         return NS(guild_id=1, guild=NS(), user=NS(id=user, roles=[]),

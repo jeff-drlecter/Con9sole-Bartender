@@ -352,9 +352,10 @@ QUICK_MENU_ITEMS: list[MenuItem] = [
     MenuItem("news", "遊戲情報", "📰", "secondary", "quick", 2, "RSSDelivery"),
     MenuItem("social", "社群資訊", "ℹ️", "secondary", "quick", 2, "Menu", "open_social_menu"),
     MenuItem("menu_search", "搜尋功能", "🔎", "secondary", "quick", 2, "Menu", "open_search_from_button"),
+    MenuItem("club_hub", "我的俱樂部", "🧭", "primary", "quick", 3, "Menu", "club_hub_entry"),
     MenuItem("support", "搵 Helper", "🛟", "secondary", "quick", 3, "Menu", "open_support_menu"),
     MenuItem("info", "偏好同設定", "⚙️", "secondary", "quick", 3, "Menu", "open_info_menu"),
-    MenuItem("admin_tool", "管理工具", "🛠️", "secondary", "quick", 3, "Menu", "open_admin_tool_from_button", admin_only=True),
+    MenuItem("admin_tool", "管理工具", "🛠️", "secondary", "quick", 4, "Menu", "open_admin_tool_from_button", admin_only=True),
 ]
 
 PREVIOUS_HOME_MENU_ITEMS: list[MenuItem] = [

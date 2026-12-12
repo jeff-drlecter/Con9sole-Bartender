@@ -136,7 +136,7 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(phrase, result)
             self.assertIn('<id:customize>', result)
             view = i.edit_original_response.await_args.kwargs['view']
-            self.assertEqual([b.label for b in view.children], ['找隊友', '今晚有空', '主選單'])
+            self.assertEqual([b.label for b in view.children], ['找隊友', '今晚有空', '首局指南', '主選單'])
             self.assertFalse(view.is_persistent())
         self.add.assert_awaited_once()
         self.members[NEW]['pending'] = True

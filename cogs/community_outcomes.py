@@ -88,6 +88,9 @@ class CommunityOutcomes(commands.Cog):
             if record_trial:
                 from features.fc_welcome_metrics import observed_game
                 source['game'] = observed_game(p, session, channel, cards)
+            else:
+                from features.club_growth import session_game
+                source['game'] = session_game(p, session)
             samples[(guild.id, session['id'], channel.id)] = {m.id for m in channel.members if not m.bot}
             await asyncio.to_thread(self.store.observe, guild.id, session['id'], p['id'] if p else None,
                 list(channel.members), test=bool(test_channel(channel) or channel.id in self.excluded

@@ -27,6 +27,14 @@ def _count(metric, mature, seen, complete):
         metric['covered'] += complete
 
 
+def session_game(plan, session):
+    """Outside the FC trial accept only a fixed game label, never free text."""
+    game = (plan or session).get('game')
+    if isinstance(game, str) and game in PLAN_MODES:
+        return game
+    return None
+
+
 def _game_family(game):
     # Only exact recognized labels count. NBA editions are the same series.
     if game in ('NBA 2K', 'NBA 2K27'):

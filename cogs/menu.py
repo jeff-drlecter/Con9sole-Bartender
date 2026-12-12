@@ -109,6 +109,10 @@ class Menu(commands.Cog):
             edit_existing=edit_existing,
         )
 
+    async def club_hub_entry(self, interaction: discord.Interaction) -> None:
+        from features.club_hub import open_hub
+        await open_hub(interaction)
+
     async def open_main_menu(self, interaction: discord.Interaction) -> None:
         await run_open_quick_bar_menu(self, interaction, ephemeral=True)
 
