@@ -4,8 +4,8 @@ import json
 import sqlite3
 import time
 import uuid
-from dataclasses import dataclass, replace
 from copy import copy
+from dataclasses import dataclass, replace
 
 import discord
 import config
@@ -153,7 +153,7 @@ class Manage(PrivateView):
             body = '🎮 我的遊戲 ID（私人）\n' + '\n'.join(
                 f'{label}：{escaped(rows[key][0]) if key in rows else "未設定"}'
                 for key, label in game_ids.PROVIDERS.items())
-            body += '\n\n只儲存你自己的 ID；僅檢查格式，未向平台驗證。選擇平台可編輯；留空儲存即可刪除。\n不會放在分享卡或傳送通知。只有同場雙方同意後，才在私人頁面互相顯示。\n儲存或刪除會撤銷該平台的互加同意；已被對方看到的資料無法收回。'
+            body += '\n\n只儲存你自己的 ID；僅檢查格式，未向平台驗證。選擇平台可編輯；留空儲存即可刪除。\n儲存時不會發送通知或放在分享卡。只有同場雙方同意後，才在私人頁面互相顯示。\n儲存或刪除會撤銷該平台的互加同意；已被對方看到的資料無法收回。'
             await private(i, (note + '\n\n' if note else '') + body, view=self)
         except ERRORS:
             await private(i, DENIED, view=None)

@@ -170,3 +170,25 @@ class ReunionTests(unittest.IsolatedAsyncioTestCase):
         self.cog.state['game_id_reunions'].clear()
         with self.assertRaises(SourceUnavailable):
             await view.ticket.resolve(self.click(), 11)
+
+    async def test_footprint_dm_targets_only_overlap_and_rechecks_24_hour_boundary(self):
+        await self.close([10, 11], [11, 12])
+        view = await self.open()
+        await view.render(self.click(), selected_partner=11, selected_provider='ea')
+        invite = next(b for b in view.children if getattr(b, 'label', None) == '同意並私訊邀請')
+        await invite.callback(self.click())
+        self.users[11].send.assert_awaited_once()
+        self.users[12].send.assert_not_called()
+        sent = self.users[11].send.await_args
+        self.assertNotIn('Synthetic', sent.args[0])
+        invitation = sent.kwargs['view']
+        recipient = self.click(11)
+        recipient.guild_id, recipient.guild = None, None
+        with patch.object(reunion, 'active', return_value=False):
+            await invitation.accept.callback(recipient)
+        self.assertNotIn('Synthetic', recipient.edit_original_response.await_args.kwargs['content'])
+        recipient = self.click(11)
+        recipient.guild_id, recipient.guild = None, None
+        await invitation.accept.callback(recipient)
+        self.assertIn('Synthetic10', recipient.edit_original_response.await_args.kwargs['content'])
+        self.dest.send.assert_not_called()
