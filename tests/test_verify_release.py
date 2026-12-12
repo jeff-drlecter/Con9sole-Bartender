@@ -25,6 +25,7 @@ class VerifyReleaseTests(unittest.TestCase):
     def simulate(self, actual=SHA, fail="", expected=SHA):
         workflow = (ROOT / ".github/workflows/fly-deploy.yml").read_text()
         post = workflow.split("- name: Verify Fly.io machine status", 1)[1]
+        post = post.split("\n      - ", 1)[0]
         self.assertEqual(post.count("flyctl ssh console"), 1)
         self.assertLess(post.index("scripts/release_machine.py"), post.index("flyctl ssh console"))
         # Feed the very same -C string to a fake Fly CLI. No host credentials or network.
