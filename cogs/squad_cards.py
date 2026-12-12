@@ -517,6 +517,8 @@ class CardView(FootprintView):
             await open_exchange(cog, key, session, interaction)
         exchange.callback = open_game_ids
         self.add_item(exchange)
+        from features.game_id_ui import add_id_shortcut
+        add_id_shortcut(self, cog.bot.get_channel(int(key)), session)
         from features.squad_notify_confirm import requires_confirmation, open_confirmation
         if requires_confirmation(cog.bot.get_channel(int(key)), session):
             notify = discord.ui.Button(label='📣 通知隊友', style=discord.ButtonStyle.primary,

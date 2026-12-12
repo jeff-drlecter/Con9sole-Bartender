@@ -54,9 +54,37 @@ def initialize():
             b INTEGER NOT NULL, provider TEXT NOT NULL, ar TEXT NOT NULL, br TEXT NOT NULL,
             ac INTEGER NOT NULL DEFAULT 0, bc INTEGER NOT NULL DEFAULT 0, expires REAL NOT NULL,
             PRIMARY KEY(guild,scope,a,b,provider))''')
+        db.execute('''CREATE TABLE IF NOT EXISTS game_id_invite_limits (
+            guild INTEGER NOT NULL, sender INTEGER NOT NULL, recipient INTEGER NOT NULL,
+            expires REAL NOT NULL, PRIMARY KEY(guild,sender,recipient))''')
+
+
+def has_provider(guild, member, provider):
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        return db.execute('SELECT 1 FROM member_game_ids WHERE guild=? AND member=? AND provider=?',
+                          (guild, member, provider)).fetchone() is not None
+
+
+def reserve_invite(guild, sender, recipient):
+    # Reserve before Discord I/O, even on an ambiguous send. No game handles or message bodies stored here.
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        db.execute('BEGIN IMMEDIATE')
+        now = time.time()
+        _cleanup(db, now)
+        if sender == recipient or db.execute('''SELECT COUNT(*) FROM game_id_invite_limits
+                WHERE guild=? AND sender=?''', (guild, sender)).fetchone()[0] >= 5:
+            return False
+        if db.execute('''SELECT COUNT(*) FROM game_id_invite_limits
+                WHERE guild=? AND recipient=?''', (guild, recipient)).fetchone()[0] >= 3:
+            return False
+        return db.execute('INSERT OR IGNORE INTO game_id_invite_limits VALUES (?,?,?,?)',
+                          (guild, sender, recipient, now + TTL)).rowcount == 1
 
 
 def _cleanup(db, now):
+    db.execute('DELETE FROM game_id_invite_limits WHERE expires<=?', (now,))
     db.execute('DELETE FROM game_id_consents WHERE expires<=?', (now,))
 
 
@@ -90,7 +118,7 @@ def revoke(guild, member):
         db.execute('DELETE FROM game_id_consents WHERE guild=? AND (a=? OR b=?)', (guild, member, member))
 
 
-def exchange(guild, scope, actor, partner, provider, *, consent=False, expected=None, withdraw=False, now=None):
+def exchange(guild, scope, actor, partner, provider, *, consent=False, expected=None, withdraw=False, now=None, invited_until=None):
     """One transaction validates handle revisions and returns a private snapshot.
 
     UI supplies expected revisions captured by the confirmation preview. Only the
@@ -115,6 +143,10 @@ def exchange(guild, scope, actor, partner, provider, *, consent=False, expected=
         if row and (row[:2] != revisions or withdraw):
             db.execute('DELETE FROM game_id_consents WHERE guild=? AND scope=? AND a=? AND b=? AND provider=?', key)
             row = None
+        if invited_until is not None:
+            # An old button cannot grant consent after withdrawal or a new request.
+            if not row or row[4] != invited_until or not row[3 if actor == a else 2]:
+                return {'state': 'changed'}
         if consent:
             if expected != revisions:
                 return {'state': 'changed'}
@@ -127,6 +159,8 @@ def exchange(guild, scope, actor, partner, provider, *, consent=False, expected=
         both = bool(row and row[2] and row[3])
         result = {'state': 'shared' if both else ('waiting' if mine else 'ready'),
                   'revisions': revisions, 'own': handles[actor][0]}
+        if mine:
+            result['expires'] = row[4]
         if both:
             result['partner'] = handles[partner][0]
         return result
