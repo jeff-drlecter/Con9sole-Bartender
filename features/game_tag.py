@@ -101,3 +101,14 @@ def add_registration(embed, provider, value, link):
                     value='按「登記 ID」可私下管理遊戲帳號。組隊時雙方同意，就能互加好友。')
     embed.set_footer(text='玩家自填 · 本卡只顯示這次公開登記的 ID · 更改請重新發送')
     return embed
+
+
+def search_term(content):
+    parsed = parse(content)
+    if parsed:
+        provider, value = parsed
+        if provider == 'steam' and value.startswith('id/'):
+            return value[3:]
+        return None
+    match = re.fullmatch(r'steam(?: ?id)? *[:：] *([^\r\n]+)', content.strip(' '), re.I | re.ASCII)
+    return steam.search_name(match[1]) if match else None

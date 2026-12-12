@@ -346,29 +346,67 @@ def finish_post(post, guild, channel, member, registration, choice=None, *, chec
                 WHERE guild=? AND member=? AND provider=? AND changed>=?''', (*key, row[0])).fetchone():
             db.execute('UPDATE game_id_posts SET done=1 WHERE post=?', (post,))
             return 'stale'
-        if provider == 'steam':
-            before = _accounts(db, guild, member)
-        current = _primary(db, *key)
-        extras = db.execute('SELECT value FROM game_id_alternates WHERE guild=? AND member=? AND provider=?',
-                            key).fetchall()
-        existing = [v for (v,) in extras] + ([current[0]] if current else [])
-        if any(_identity(provider, saved) == _identity(provider, value) for saved in existing):
-            result = 'same'
-        elif current and choice is None:
-            db.execute('UPDATE game_id_posts SET done=2 WHERE post=?', (post,))
-            return 'choose'
-        elif choice == 'add':
-            if len(extras) >= 5:
-                result = 'full'
-            else:
-                _mark_change(db, *key, value, row[0])
-                _add_alternate(db, *key, value)
-                result = 'added'
-        else:
-            _cleanup(db, now)
-            _replace(db, *key, value, row[0])
-            result = 'saved'
-        if provider == 'steam' and result != 'full':
-            _sync_checks(db, guild, member, before, value if checked else None)
-        db.execute('UPDATE game_id_posts SET done=1 WHERE post=?', (post,))
+        result = _register(db, key, value, choice, row[0], checked)
+        db.execute('UPDATE game_id_posts SET done=? WHERE post=?', (2 if result == 'choose' else 1, post))
         return result
+
+
+def _register(db, key, value, choice, changed, checked):
+    guild, member, provider = key
+    if provider == 'steam':
+        before = _accounts(db, guild, member)
+    current = _primary(db, *key)
+    extras = db.execute('SELECT value FROM game_id_alternates WHERE guild=? AND member=? AND provider=?',
+                        key).fetchall()
+    existing = [v for (v,) in extras] + ([current[0]] if current else [])
+    if any(_identity(provider, saved) == _identity(provider, value) for saved in existing):
+        result = 'same'
+    elif current and choice is None:
+        return 'choose'
+    elif choice == 'add':
+        if len(extras) >= 5:
+            result = 'full'
+        else:
+            _mark_change(db, *key, value, changed)
+            _add_alternate(db, *key, value)
+            result = 'added'
+    else:
+        _cleanup(db, time.time())
+        _replace(db, *key, value, changed)
+        result = 'saved'
+    if provider == 'steam' and result != 'full':
+        _sync_checks(db, guild, member, before, value if checked else None)
+    return result
+
+
+def steam_search_post(post, guild, channel, member, *, start=False):
+    """State 3 waits for a private Steam submission. No name or URL is stored."""
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        now = time.time()
+        keys = (post, guild, channel, member, now - POST_TTL, now - EDIT_WINDOW)
+        where = 'post=? AND guild=? AND channel=? AND member=? AND created>? AND created<=?'
+        if start:
+            return db.execute('UPDATE game_id_posts SET done=3 WHERE done=0 AND ' + where, keys).rowcount == 1
+        return db.execute('SELECT 1 FROM game_id_posts WHERE done=3 AND ' + where, keys).fetchone() is not None
+
+
+def confirm_steam(guild, member, code, version, choice, *, receipt=None):
+    """Commit only the verified candidate shown privately, once per original post."""
+    initialize()
+    key = (guild, member, 'steam')
+    if not code or choice not in ('save', 'replace', 'add') or validate('steam', code) != code:
+        return 'stale'
+    with connect_sqlite(STATS_DB) as db:
+        db.execute('BEGIN IMMEDIATE')
+        now = time.time()
+        if _steam_version(db, guild, member) != version or bool(version[0]) != (choice != 'save'):
+            return 'stale'
+        if receipt is not None:
+            post, channel = receipt
+            if not db.execute('''UPDATE game_id_posts SET done=1 WHERE post=? AND guild=?
+                    AND channel=? AND member=? AND done=3 AND created>? AND created<=?
+                    AND created>?''',
+                    (post, guild, channel, member, now - POST_TTL, now - EDIT_WINDOW, version[1] or 0)).rowcount:
+                return 'stale'
+        return _register(db, key, code, choice, now, True)

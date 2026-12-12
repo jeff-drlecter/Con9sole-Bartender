@@ -625,6 +625,38 @@ class UITests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(i.edit_original_response.call_args.kwargs['view'])
             self.assertEqual(db.own(1, 10).get('delta', ('',))[0], '0099' if change == 'another_tab' else '')
 
+    async def test_steam_name_recovery_quick_setup_never_consents(self):
+        _, view = await self.open()
+        self.addCleanup(view.stop)
+        await self.select(view, 0, '11')
+        await self.select(view, 1, 'steam')
+        with patch('features.game_tag.profile_link') as lookup:
+            result = await self.quick(view, '設定 Steam 好友代碼', 'Test Player')
+            lookup.assert_not_awaited()
+            self.assertNotIn('steam', db.own(1, 10))
+            paste = self.click()
+            await result['view'].paste.callback(paste)
+            modal = paste.response.send_modal.call_args.args[0]
+            self.addCleanup(modal.stop)
+            modal.value._value = 'https://steamcommunity.com/id/Example/'
+            lookup.return_value = 'https://steamcommunity.com/profiles/76561197960265729'
+            preview = self.click()
+            await modal.on_submit(preview)
+            self.assert_private(preview)
+            self.assertNotIn('steam', db.own(1, 10))
+            confirm = preview.edit_original_response.call_args.kwargs['view']
+            self.addCleanup(confirm.stop)
+            done = self.click()
+            await confirm.save.callback(done)
+            self.assert_private(done)
+            outcome = done.edit_original_response.call_args.kwargs
+            self.addCleanup(outcome['view'].stop)
+            self.assertEqual(outcome['view'].partner, 11)
+            self.assertIn('尚未同意分享', outcome['content'])
+            self.assertEqual(db.own(1, 10)['steam'][0], '1')
+            with db.connect_sqlite(db.STATS_DB) as conn:
+                self.assertEqual(conn.execute('SELECT count(*) FROM game_id_consents WHERE ac OR bc').fetchone()[0], 0)
+
     async def test_steam_setup_rechecks_both_players_after_query(self):
         _, view = await self.open()
         self.addCleanup(view.stop)

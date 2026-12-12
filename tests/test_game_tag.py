@@ -101,6 +101,132 @@ class Intake(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bool(store.own_steam_link(*self.keys, current)), expected == '1')
             self.assertIsNone(store.own_steam_link(*self.keys, rev))
 
+    async def recovery(self, text='Steam:Unknown_Alias'):
+        self.msg.content = text
+        await self.cog.on_message(self.msg)
+        self.msg.reply.assert_not_awaited()
+        await self.expire()
+        await self.cog.process()
+        self.msg.reply.assert_awaited_once()
+        public = self.msg.reply.call_args.kwargs
+        self.assertTrue(public['silent'] and public['suppress_embeds'])
+        self.assertFalse(public['mention_author'])
+        self.assertEqual(public['allowed_mentions'].to_dict()['parse'], [])
+        self.assertTrue(public['view'].is_persistent())
+        self.assertNotIn('https:', public['content'])
+        # A newly registered view handles an old reply across a restart.
+        handler = entry.SteamRecovery()
+        self.addCleanup(handler.stop)
+        click = self.click()
+        await handler.search.callback(click)
+        self.assertTrue(click.response.defer.call_args.kwargs['ephemeral'])
+        view = click.edit_original_response.call_args.kwargs['view']
+        self.addCleanup(view.stop)
+        return view
+
+    async def submit_profile(self, view, raw='https://steamcommunity.com/id/Correct/'):
+        click = self.click()
+        click.response.send_modal = AsyncMock()
+        await view.paste.callback(click)
+        modal = click.response.send_modal.call_args.args[0]
+        self.addCleanup(modal.stop)
+        modal.value._value = raw
+        submit = self.click()
+        await modal.on_submit(submit)
+        self.assertTrue(submit.response.defer.call_args.kwargs['ephemeral'])
+        submit.message.edit.assert_not_awaited()
+        result = submit.edit_original_response.call_args.kwargs
+        self.assertEqual(result['allowed_mentions'].to_dict()['parse'], [])
+        if result.get('view'):
+            self.addCleanup(result['view'].stop)
+        return result
+
+    async def test_search_private_confirm_and_replay(self):
+        view = await self.recovery()
+        self.assertIn('https://steamcommunity.com/search/users/?text=Unknown_Alias',
+                      [item.url for item in view.children])
+        url = tag.steam.profile_url('42')
+        self.link.return_value = url
+        result = await self.submit_profile(view)
+        self.assertIn(url, result['content'])
+        self.assertIn('42', result['content'])
+        self.assertFalse(store.own(*self.keys))
+        confirm = result['view']
+        self.assertNotIn(confirm.add, confirm.children)
+        i = self.click()
+        await confirm.save.callback(i)
+        i.message.edit.assert_not_awaited()
+        code, rev = store.own(*self.keys)['steam']
+        self.assertEqual((code, store.own_steam_link(*self.keys, rev)), ('42', url))
+        await confirm.save.callback(self.click())
+        self.assertEqual(store.own(*self.keys)['steam'][1], rev)
+        self.msg.reply.assert_awaited_once()
+
+    async def test_display_name_only_search_and_bad_url_retry(self):
+        view = await self.recovery('Steam：小明 Test')
+        self.link.assert_not_awaited()
+        self.assertIn('https://steamcommunity.com/search/users/?text=%E5%B0%8F%E6%98%8E%20Test',
+                      [item.url for item in view.children])
+        bad = await self.submit_profile(view, 'https://steamcommunity.com.evil.invalid/id/Alice/')
+        self.link.assert_not_awaited()
+        retry = await self.submit_profile(bad['view'], '76561197960265729')
+        self.assertIn('未儲存', retry['content'])
+        self.assertFalse(store.own(*self.keys))
+
+    async def test_search_rejects_other_user_expired_and_removed_source(self):
+        view = await self.recovery()
+        wrong = self.click(92)
+        await self.cog.recovery.search.callback(wrong)
+        self.assertIsNone(wrong.edit_original_response.call_args.kwargs['view'])
+        self.link.return_value = tag.steam.profile_url('88')
+        confirm = (await self.submit_profile(view))['view']
+        await confirm.save.callback(self.click(92))
+        with patch.object(self.channel, 'fetch_message', side_effect=entry.SourceUnavailable()):
+            await confirm.save.callback(self.click())
+        self.now += 600
+        await confirm.save.callback(self.click())
+        self.assertFalse(store.own(*self.keys))
+        self.assertEqual(self.link.await_count, 2)
+
+    async def test_search_rejects_reassigned_alias_and_concurrent_edit(self):
+        view = await self.recovery()
+        self.link.return_value = tag.steam.profile_url('12')
+        confirm = (await self.submit_profile(view))['view']
+        self.link.return_value = tag.steam.profile_url('13')
+        await confirm.save.callback(self.click())
+        self.assertFalse(store.own(*self.keys))
+        self.link.return_value = tag.steam.profile_url('12')
+        store.save(*self.keys, 'steam', '999')
+        await confirm.save.callback(self.click())
+        self.assertEqual(store.own(*self.keys)['steam'][0], '999')
+        self.assertFalse(store.alternates(*self.keys))
+
+    async def test_search_existing_can_add_without_overwriting(self):
+        self.now -= 1
+        store.save(*self.keys, 'steam', '15')
+        self.now += 1
+        view = await self.recovery()
+        self.link.return_value = tag.steam.profile_url('12')
+        confirm = (await self.submit_profile(view))['view']
+        self.assertEqual(confirm.save.label, '取代主帳號')
+        await confirm.add.callback(self.click())
+        self.assertEqual(store.own(*self.keys)['steam'][0], '15')
+        self.assertEqual([row[2] for row in store.alternates(*self.keys)], ['12'])
+        await confirm.save.callback(self.click())
+        self.assertEqual(store.own(*self.keys)['steam'][0], '15')
+        self.msg.reply.assert_awaited_once()
+
+    async def test_search_source_changed_during_final_lookup(self):
+        view = await self.recovery()
+        self.link.return_value = tag.steam.profile_url('23')
+        confirm = (await self.submit_profile(view))['view']
+        async def change(*_):
+            self.msg.content = 'PSN:NewID'
+            return tag.steam.profile_url('23')
+        self.link.side_effect = change
+        await confirm.save.callback(self.click())
+        self.assertFalse(store.own(*self.keys))
+
     async def test_steam_unknown_vanity_never_becomes_handle(self):
         self.msg.content = 'Steam:Unknown_Alias'
         await self.cog.on_message(self.msg)

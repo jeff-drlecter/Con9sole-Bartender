@@ -12,7 +12,7 @@ import config
 from core.private_source import Source, SourceUnavailable
 from core.ui import SafeModal, SafeView
 from features import game_ids, game_tag, steam_profiles as steam
-from features import game_id_options as options, session_friend_codes
+from features import game_id_options as options, session_friend_codes, steam_search
 from features.member_names import account_label, plain_name
 from features.menu_stats import run_stats
 
@@ -68,6 +68,10 @@ async def open_ids(i):
     await view.render(i)
 
 
+class SearchNeeded(Exception):
+    """Keep lookup failure distinct from storage and permission errors."""
+
+
 class EditID(SafeModal, title='儲存遊戲 ID'):
     def __init__(self, manager, provider, *, pair=None):
         super().__init__()
@@ -79,8 +83,8 @@ class EditID(SafeModal, title='儲存遊戲 ID'):
                                               placeholder='例如 1234-5678，最多保留 15 分鐘，不存入會員卡')
         elif provider == 'steam':
             self.value = discord.ui.TextInput(
-                label='Steam 好友代碼、SteamID64 或個人檔案網址', required=quick, max_length=150,
-                placeholder='儲存時會查詢 Steam 公開檔案。勿填登入資料。' + ('' if quick else '留空刪除。'))
+                label='Steam 好友代碼、SteamID64、網址或玩家名稱', required=quick, max_length=150,
+                placeholder='玩家名稱只提供搜尋連結。勿填登入資料。' + ('' if quick else '留空刪除。'))
         else:
             field = options.FIELDS.get(provider)
             hint = field.hint if field else {'riot': '例如 Player#TW', 'ea': '請填 EA ID', 'psn': '請填 PSN Online ID'}[provider]
@@ -95,6 +99,15 @@ class EditID(SafeModal, title='儲存遊戲 ID'):
         if self.pair != (self.manager.partner, self.manager.provider):
             raise SourceUnavailable()
 
+    async def offer_search(self, i, name):
+        async def resume(click):
+            view = Exchange(self.manager.ticket)
+            await view.render(click, selected_partner=self.pair[0], selected_provider='steam',
+                              note='已存入私人會員卡，尚未同意分享。')
+        search = steam_search.Search(i.user.id, i.channel_id, name, self.authorize, self.manager.expires,
+                                     resume=resume if self.pair else None)
+        await search.offer(i)
+
     async def store(self, i):
         await self.authorize(i)
         raw = self.value.value.strip()
@@ -105,9 +118,15 @@ class EditID(SafeModal, title='儲存遊戲 ID'):
             return raw
         link = expected = None
         if self.provider == 'steam' and raw:
-            submitted = steam.parse(raw)
             expected = await run_stats(game_ids.steam_version, i.guild_id, i.user.id)
-            (_, value), link = await game_tag.resolve(('steam', submitted))
+            try:
+                submitted = steam.parse(raw)
+                (_, value), link = await game_tag.resolve(('steam', submitted))
+            except ValueError:
+                name = steam.search_name(raw) or game_tag.search_term(raw)
+                if name:
+                    raise SearchNeeded(name) from None
+                raise
             await self.authorize(i)
         else:
             value = game_ids.validate(self.provider, raw)
@@ -128,6 +147,11 @@ class EditID(SafeModal, title='儲存遊戲 ID'):
                 return
             value = await self.store(i)
             await self.manager.render(i, note='已儲存；此平台先前的互加同意已撤銷。' if value else '已刪除；此平台先前的互加同意已撤銷。')
+        except SearchNeeded as exc:
+            try:
+                await self.offer_search(i, exc.args[0])
+            except ERRORS:
+                await private(i, DENIED, view=None)
         except ValueError as exc:
             await private(i, str(exc), view=None)
         except ERRORS:
