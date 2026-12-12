@@ -721,23 +721,27 @@ class CommunityLevels(commands.Cog):
         await open_style(self, inter)
 
     async def member_card(self,inter,member=None):
-        """Build the existing private card for rank/menu and check-in replies."""
+        """Keep other-member lookups out of the owner's detailed card path."""
+        from features.member_keepsake import HONG_KONG, anniversary, card_shell, shareable_card
         from features.community_levels import next_rank
-        target=member or inter.user
+        if member is not None and member.id != inter.user.id:
+            from features.message_apps import CardActions
+            embed, files = await shareable_card(self, inter.guild_id, member, inter, showcase=True)
+            return dict(embed=embed, attachments=files, view=CardActions.receipt())
+
+        target = inter.user
         p=await asyncio.to_thread(self.ledger.profile,inter.guild_id,target.id)
         position=await asyncio.to_thread(self.ledger.rank_position,inter.guild_id,target.id)
         level=level_for(p['total'])
         earned=p['total']-threshold(level)
         required=threshold(level+1)-threshold(level)
         filled=min(10,earned*10//required)
-        from features.member_keepsake import HONG_KONG, anniversary, card_shell
         style = await asyncio.to_thread(self.ledger.card_style, inter.guild_id, target.id)
         e, attachments = card_shell(target, style, inter,
-            title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡') if target.id==inter.user.id else '🎖️ 會員卡',description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,} XP\n距離 Lv.{level+1} 還差 **{required-earned:,} XP**')
-        if target.id == inter.user.id:
-            milestone = anniversary(getattr(target, 'joined_at', None), datetime.now(HONG_KONG).date())
-            if milestone:
-                e.add_field(name='🎂 本次入會周年', value=milestone, inline=False)
+            title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡'),description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,} XP\n距離 Lv.{level+1} 還差 **{required-earned:,} XP**')
+        milestone = anniversary(getattr(target, 'joined_at', None), datetime.now(HONG_KONG).date())
+        if milestone:
+            e.add_field(name='🎂 本次入會周年', value=milestone, inline=False)
         title=rank_name(p['total'])
         if title:
             e.add_field(name='等級稱號',value=title)
@@ -749,17 +753,15 @@ class CommunityLevels(commands.Cog):
             e.add_field(name='等級稱號進度',value='已達目前最後一個稱號，仍可繼續累積 XP 及升級。',inline=False)
         e.add_field(name='總榜排名',value=str(position) if position else '未上榜')
         e.add_field(name='XP 來源',value=f"文字 {p['text']:,}｜互動 {p['activity']:,}｜語音 {p['voice']:,}\n匯入基準 {p['imported']:,}\n調整通知偏好不計 EXP",inline=False)
-        # Never look up a private coin balance when viewing another member.
-        if target.id==inter.user.id:
-            coins=wording_text(inter.user,'暫時讀取唔到，請稍後再試。')
-            try:
-                checkin=self.bot.get_cog('DailyCheckin')
-                if checkin is not None:
-                    total=await asyncio.to_thread(checkin.store.balance,inter.guild_id,inter.user.id)
-                    coins=f'{total:,} 俱樂部幣'
-            except Exception:
-                log.exception('Could not load own member card coin balance')
-            e.add_field(name='🪙 俱樂部幣餘額',value=coins,inline=False)
+        coins=wording_text(inter.user,'暫時讀取唔到，請稍後再試。')
+        try:
+            checkin=self.bot.get_cog('DailyCheckin')
+            if checkin is not None:
+                total=await asyncio.to_thread(checkin.store.balance,inter.guild_id,inter.user.id)
+                coins=f'{total:,} 俱樂部幣'
+        except Exception:
+            log.exception('Could not load own member card coin balance')
+        e.add_field(name='🪙 俱樂部幣餘額',value=coins,inline=False)
         note='依自己的步調參與，等級不代表遊戲實力。'
         if self.cfg['mode']!='active':
             note+='目前為試行／暫停資料，進度可能調整。'
@@ -777,7 +779,7 @@ class CommunityLevels(commands.Cog):
         except Exception:
             log.exception('Could not load member card collection')
             e.add_field(name='🍾 酒吧收藏',value=wording_text(getattr(inter, "user", None), '暫時讀取唔到，請稍後再試。'),inline=False)
-        return dict(embed=e, view=wording_view(inter.user, MemberCardView(owner_id=inter.user.id if target.id == inter.user.id else None)),
+        return dict(embed=e, view=wording_view(inter.user, MemberCardView(owner_id=inter.user.id)),
                     attachments=attachments)
 
     @levels.command(name='leaderboard',description='查看總榜或香港時間每週榜')

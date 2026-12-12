@@ -10,7 +10,7 @@
 | 今晚有空、同遊戲配對、新手友善 | `features/plan_browse_ui.py` 提供香港時間 04:00 前有位約局篩選；只瀏覽不登記。`features/tonight_matching_ui.py` 讓會員選擇遊戲並確認登記，同頻道同遊戲的登記會員可互見，允許撤回並於 04:00 到期。 | `plans` |
 | 足跡再約及隊友讚賞 | 從已結束足跡的「本局參與者」開啟。雙方自選再玩後，`features/squad_reunion.py` 可建立私人再約草稿；`features/squad_thanks.py` 與 `features/squad_participants.py` 核實雙方成員與當局來源，只記一次固定讚賞。 | `plans` |
 | 每週俱樂部回顧 | `features/club_weekly_recap.py` 於會員要求時提供上一完整香港週、本人仍有權查看來源的足跡。另計有真人到場、來源及語音房對全員與查閱者均可讀的不同公開場次。公共核權逾時或超出上限時標示未知，保留個人回顧。管理員的 D1–D7 再次到場統計另見 `features/observed_returns.py`。 | `growth` |
-| 入會周年及會員卡 | `features/member_keepsake.py` 以本次加入日期計算周年（UTC+8；2 月 29 日在平年按 2 月 28 日計）。卡面風格按伺服器及本人儲存。分享名片只使用暱稱、頭像、等級、等級稱號及風格。 | `growth` |
+| 入會周年及會員卡 | `features/member_keepsake.py` 以本次加入日期計算周年（UTC+8；2 月 29 日在平年按 2 月 28 日計）。卡面風格按伺服器及本人儲存。分享預覽沿用下方「訊息 Apps 與會員卡」的查閱版。 | `growth` |
 | EXP、排行榜、回鍋、稱號角色 | `features/community_levels.py` 的 SQLite 帳本，`cogs/community_levels.py` 的升級公告，`features/title_roles.py` 及 `cogs/title_roles.py` 的稱號同步 | `growth` |
 | 每日簽到、俱樂部幣及靜音回條 | `cogs/daily_checkin.py` 核對簽到頻道及 Verified 身分，`features/daily_checkin.py` 保存每日入帳及買大細每局的結算，會員卡與私人遊戲選單共用餘額；骰局入口見 `features/club_games_ui.py`。21 點的扣注、派彩與恢復由 `features/club_blackjack.py` 處理，私人操作見 `features/club_blackjack_ui.py` | `growth` |
 | 香港／台灣語言及中性預設 | `features/language_preferences.py` 從 Discord 身份組讀取偏好，`features/notification_words.py` 管理通知文案 | `locale` |
@@ -112,6 +112,6 @@ Con9sole 的初心是連結玩家，讓第一次來的人找到玩伴，也讓�
 
 ### 訊息 Apps 與會員卡
 
-- 手機長按訊息或桌面右鍵 → Apps →「查看會員卡」。僅操作者可見，無私訊或通知。與分享預覽及 Game Tag 登記卡共用頭像、風格、等級、等級稱號、已選展示稱號及完整年資。查閱不帶入訊息內容、遊戲 ID、詳細 XP、排名或餘額。試填可讀公開卡面，不寫入會員資料。卡上的「我的會員卡」「登記 ID」只開操作者自己的私人頁。
+- 手機長按訊息或桌面右鍵 → Apps →「查看會員卡」。僅操作者可見，無私訊或通知。與分享預覽及 Game Tag 登記卡共用頭像、風格、等級、等級稱號、已選展示稱號及完整年資。長按查閱、分享預覽及用 /levels rank 查他人時，可見酒吧收藏款數及下一個不同稱號，不顯示訊息內容、遊戲 ID、酒名、XP、進度、排名、角色同步狀態或餘額。公開 Game Tag 回覆不加收藏數或下一稱號。本人從選單、簽到或 /levels rank 看自己的詳細卡時保留私人資料。試填可讀公開卡面，不寫入會員資料。卡上的「我的會員卡」「登記 ID」只開操作者自己的私人頁。
 - 「約一局」開啟目前頻道的私人約局流程，不會邀請原作者或自動報名。「請喝一杯或加油」先顯示對象及提示，只有本人在兩分鐘內按「公開請喝一杯」或「公開加油」才會提及對方。重新核對原訊息、操作者的發送權限及對方的查看權限。私人討論串須雙方仍在串內。沿用既有冷卻與派分。
 - 離線驗證以 Python 3.11 執行 `PYTHONPATH=tests python -m unittest test_message_apps test_game_tag test_quick_bar_lifecycle test_quick_bar_flows`。上線後核對伺服器指令同步、兩帳戶分別查閱及公開卡保持不變。一般驗收停在私人確認頁。

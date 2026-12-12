@@ -85,6 +85,9 @@ class MessageApps(unittest.IsolatedAsyncioTestCase):
             db.execute("INSERT INTO drink_collection_titles VALUES ('1',502,'count:50')")
             db.execute("INSERT INTO drink_milestones VALUES ('1',502,'count:50','收藏家',50,NULL,'2026')")
             db.execute("INSERT INTO drink_milestones VALUES ('1',502,'count:1','未選擇',1,NULL,'2026')")
+            db.executemany("INSERT INTO drink_collection VALUES (?, ?, ?, '匿名', 'Rare', '2026')",
+                           [('1', 502, 'hidden-one'), ('1', 502, 'hidden-two'),
+                            ('2', 502, 'foreign'), ('1', 503, 'other')])
         self.assertEqual(display_title(1, 502), '收藏家')
         self.assertIsNone(display_title(1, 503))
         with drink_storage.connect_sqlite(self.cog.ledger.path) as db:
@@ -103,12 +106,26 @@ class MessageApps(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload['attachments'][0].filename, 'con9sole-coast.jpg')
         self.assertEqual(payload['allowed_mentions'].to_dict(), {'parse': []})
         self.assertEqual([item.label for item in payload['view'].children], ['我的會員卡', '登記 ID', '開主選單'])
-        for expected in ['Lv.51', '收藏家', '加入俱樂部已滿']:
+        for expected in ['Lv.51', '收藏家', '加入俱樂部已滿', '已收藏 **2** 款酒', 'Lv.100 · ★2｜俱樂部會員']:
             self.assertIn(expected, str(data))
-        for secret in ['do-not-copy', '未選擇', '2021', 'XP', '餘額', '排名', '同步', '<@']:
+        for secret in ['do-not-copy', '未選擇', '2021', 'XP', '餘額', '排名', '同步', '<@', 'hidden-', 'Lv.75', '還差', '▰', '▱']:
             self.assertNotIn(secret, str(data))
         self.channel.send.assert_not_awaited()
         self.viewer.message.edit.assert_not_awaited()
+
+    async def test_last_title_missing_collection_and_no_attachment_permission(self):
+        with drink_storage.connect_sqlite(self.cog.ledger.path) as db:
+            db.execute('INSERT INTO xp(guild,user,total) VALUES(1,502,?)', (threshold(400) + 1234,))
+        self.viewer.app_permissions.attach_files = False
+        with patch('features.member_keepsake.collection_size', side_effect=OSError('offline')):
+            with self.assertLogs('features.member_keepsake', level='WARNING'):
+                await apps.inspect_card(self.viewer, self.msg)
+        data = self.viewer.edit_original_response.await_args.kwargs
+        self.assertEqual(data['attachments'], [])
+        text = str(data['embed'].to_dict())
+        self.assertIn('Lv.400', text)
+        for label in ('下一個稱號', '收藏', 'XP', '俱樂部幣', '排名', '1234', 'attachment://'):
+            self.assertNotIn(label, text)
 
     async def test_public_buttons_open_clicker_only(self):
         controls = apps.CardActions()

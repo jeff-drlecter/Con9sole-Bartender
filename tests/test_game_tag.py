@@ -288,6 +288,7 @@ class Intake(unittest.IsolatedAsyncioTestCase):
         self.channel.permissions_for = lambda _: discord.Permissions(send_messages=True, attach_files=True)
         self.bot.get_cog = lambda _: N(ledger=N(public_card=lambda *_: (51, '俱樂部會員', 'coast')))
         self.enterContext(patch('features.member_keepsake.display_title', return_value='收藏家'))
+        self.enterContext(patch('features.member_keepsake.collection_size', side_effect=AssertionError('public receipt')))
 
     async def test_receipt_with_selected_style_and_private_controls(self):
         self.enable_style()
@@ -299,7 +300,7 @@ class Intake(unittest.IsolatedAsyncioTestCase):
         text = str(card['embed'].to_dict())
         for expected in ['Game_01', 'Lv.51', '收藏家', '俱樂部會員']:
             self.assertIn(expected, text)
-        for private in ['餘額', 'XP', '排名']:
+        for private in ['餘額', 'XP', '排名', '酒吧收藏', '下一個稱號']:
             self.assertNotIn(private, text)
         self.assertEqual([item.label for item in card['view'].children], ['我的會員卡', '登記 ID', '開主選單'])
 

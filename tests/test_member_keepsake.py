@@ -133,7 +133,9 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
             await view.share.callback(preview)
         preview.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         payload = preview.edit_original_response.await_args.kwargs
-        self.assertEqual([f.name for f in payload["embed"].fields], ["俱樂部足跡"])
+        self.assertIn("Lv.0", payload["embed"].description)
+        self.assertIn("🌟 下一個稱號", [f.name for f in payload["embed"].fields])
+        self.assertNotIn("XP", str(payload["embed"].to_dict()))
         self.assertEqual(payload["embed"].author.name, "霓虹街機")
         banner, = payload["attachments"]
         self.assertEqual(banner.filename, "con9sole-arcade.jpg")
