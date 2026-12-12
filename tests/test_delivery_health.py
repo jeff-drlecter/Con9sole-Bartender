@@ -141,3 +141,86 @@ class IntegrationHealthTests(unittest.TestCase):
             self.assertTrue(row['pending']);self.assertEqual(row['result'],'uncertain')
             self.assertNotIn('delivered',row)
             self.assertEqual(path.read_bytes(),before)
+
+
+class DeliveryReportTests(unittest.TestCase):
+    def test_every_source_is_reachable_and_failures_precede_healthy_rows(self):
+        from core.delivery_health import format_health, health_page
+        rows = {f"steam:{n:04d}": dict(result="obtained", attempt=1797000000,
+                obtained=1797000001, delivered=1797000002) for n in range(24)}
+        rows["xbox:schedule"] = dict(result="source_failed", failures=3)
+        rows["zz:receipt_pending"] = dict(result="uncertain", pending=True)
+        data = dict(observations=rows, collection=True, preview=False, delivery=True)
+        summary = format_health(data)
+        self.assertIn("待核對 1", summary)
+        self.assertIn("連續失敗 1", summary)
+        self.assertIn("xbox:schedule", summary)
+        page, pages, first = health_page(data, 0)
+        self.assertEqual(page, 0)
+        self.assertGreater(pages, 1)
+        self.assertIn("zz:receipt_pending", first[0])
+        self.assertIn("xbox:schedule", first[1])
+        self.assertIn("連續失敗 3", first[1])
+        lines = [line for n in range(pages) for line in health_page(data, n)[2]]
+        self.assertEqual(len(lines), len(rows))
+        for key in rows:
+            self.assertEqual(sum(f"`{key}`" in line for line in lines), 1)
+        self.assertIn("<t:1797000002:R>", lines[-1])
+        self.assertEqual(health_page(data, pages + 3)[0], pages-1)
+        self.assertEqual(health_page(data, -1)[0], 0)
+
+    def test_unavailable_is_not_zero_and_invalid_values_cannot_inject_text(self):
+        from core.delivery_health import format_health, health_page
+        for data in ({"read_error": True}, {"observations": {"api": None}},
+                     {"observations": {"api": {"failures": -1}}}):
+            summary = format_health(data)
+            self.assertIn("不完整", summary)
+            self.assertNotIn("待核對 0", summary)
+        mixed = {"observations": {"hidden\n@everyone": {"result": "private raw error", "pending": True},
+                                  "steam:1": {"result": "obtained", "attempt": float("inf")}}}
+        rendered = format_health(mixed) + "".join(health_page(mixed, 0)[2])
+        self.assertNotIn("@", rendered)
+        self.assertNotIn("private", rendered)
+        self.assertIn("待核對", rendered)
+        self.assertIn("未知", rendered)
+
+    def test_readonly_snapshot_with_reserved_characters(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SimpleNamespace(path=Path(tmp) / "test?#1.db")
+            import sqlite3
+            with self.assertRaises(sqlite3.OperationalError):
+                snapshot(store)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            record(store, 'ps', 'obtained', obtained=True, now=10)
+            self.assertEqual(snapshot(store)['ps']['obtained'], 10)
+            self.assertEqual(list(Path(tmp).iterdir()), [store.path])
+
+    def test_unresolved_receipts_are_not_limited_to_recent_eight_and_never_resent(self):
+        from types import SimpleNamespace
+        from cogs.rss_delivery import RSSDelivery
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'rss.db'
+            store = DigestStore(path)
+            with store.connect() as db:
+                db.executemany("INSERT INTO digest_batches (slot,state) VALUES (?,?)",
+                               [(f"slot-{n:02d}", "sent" if n else "uncertain") for n in range(12)])
+            self.assertTrue(all(row[1] == "sent" for row in store.batch_report()))
+            before = path.read_bytes()
+            cog = SimpleNamespace(store=None, store_news=None, route_stores={"ps": store},
+                                  sources=[], public_personal=False, errors={},
+                                  digest_config=SimpleNamespace(enabled=True), store_news_public=False)
+            result = RSSDelivery.health_snapshot(cog)
+            self.assertTrue(result["observations"]["ps:receipt_pending"]["pending"])
+            self.assertFalse(result["read_error"])
+            self.assertEqual(path.read_bytes(), before)
+            record(store, "schedule", "attempting")
+            with store.connect() as db:
+                db.execute("UPDATE delivery_observations SET body='{'")
+            incomplete = RSSDelivery.health_snapshot(cog)
+            self.assertTrue(incomplete["read_error"])
+            self.assertTrue(incomplete["observations"]["ps:receipt_pending"]["pending"])
+            path.unlink()
+            result = RSSDelivery.health_snapshot(cog)
+            self.assertTrue(result["read_error"])
+            self.assertFalse(path.exists())

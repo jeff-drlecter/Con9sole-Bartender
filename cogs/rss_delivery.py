@@ -123,14 +123,9 @@ class RSSDelivery(commands.Cog):
     def health_snapshot(self):
         observations, error = safe_snapshot(self.store)
         for route, store in self.route_stores.items():
-            rows, bad = safe_snapshot(store)
+            rows, bad = safe_snapshot(store, digest=True)
             error |= bad
             observations.update({route+':'+k: v for k,v in rows.items()})
-            try:
-                for name,state,attempts in store.batch_report():
-                    if state in ('sending','uncertain'):
-                        observations[route+':receipt_pending'] = dict(result='uncertain', pending=True)
-            except Exception: error = True
         rows, bad = safe_snapshot(self.store_news)
         observations.update(rows)
         return dict(collection=bool(self.sources), preview=self.public_personal,
