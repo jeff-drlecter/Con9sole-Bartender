@@ -47,7 +47,11 @@ scheduled job gets one check when due. Transient Discord errors still retry afte
 60 seconds.
 
 Check private Title Management or the member's own title panel. System Status counts
-manual items separately. Match only the relevant display roles in Discord, then use
+manual items separately. Verify the binding, permissions and hierarchy before any manual action. Never grant
+an unsafe or unverified role. After correcting the display role, use
 「重新核對 Role」 or the administrator's 「重試待同步」. Changing a managed role or
 selecting another title also queues a fresh check. A matching role set clears the
 job without a role write. Never grant additional Bot privileges to clear this status.
+
+Changing a binding alone does not wake paused jobs. After a binding change, use the
+private recheck control to verify the current role set. No bulk grant is implied.

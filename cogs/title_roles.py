@@ -150,14 +150,17 @@ class TitleRoles(commands.Cog):
             snapshot=await asyncio.to_thread(collection_snapshot,guild.id,user)
             if selected and selected not in {a['milestone_id'] for a in snapshot['awards']}:raise ValueError('選用稱號已無解鎖證明。')
             wanted=cfg['mapping'].get(selected)
-            roles={rid:guild.get_role(rid) for rid in cfg['managed']}
-            involved={r.id for r in member.roles if r.id in self.managed}|({wanted} if wanted else set())
-            if any(not store.safe_role(guild,roles.get(rid),self.levels()) for rid in involved):raise ValueError('Role 遺失、規格或 Bot 層級不符合；未修改角色。')
-            if {r.id for r in member.roles if r.id in self.managed}==({wanted} if wanted else set()):
-                await asyncio.to_thread(store.finish,guild.id,user,version);return
-            if member.id == guild.owner_id or member.top_role >= guild.me.top_role:
+            have = {r.id for r in member.roles if r.id in self.managed}
+            want = {wanted} if wanted else set()
+            if have == want:
+                await asyncio.to_thread(store.finish, guild.id, user, version)
+                return
+            if member.id == guild.owner_id or (guild.me and member.top_role >= guild.me.top_role):
                 await asyncio.to_thread(store.require_manual, guild.id, user, version)
                 return
+            roles = {rid: guild.get_role(rid) for rid in self.managed}
+            if any(not store.safe_role(guild, roles.get(rid), self.levels()) for rid in have | want):
+                raise ValueError('Role 遺失、規格或 Bot 層級不符合；未修改角色。')
             for role in member.roles:
                 if role.id in self.managed and role.id!=wanted:await member.remove_roles(role,reason='會員展示稱號同步')
             if wanted and wanted not in {r.id for r in member.roles}:await member.add_roles(roles[wanted],reason='會員展示稱號同步')
@@ -185,8 +188,10 @@ class TitleRoles(commands.Cog):
         have={r.id for r in member.roles if r.id in cfg['managed']} if member else set()
         job=await asyncio.to_thread(store.queue_status,guild.id,user)
         if job and job[1]:
+            if member and have == ({wanted} if wanted else set()):
+                return '角色看來已一致。請到「管理稱號」按「重新核對 Role」完成核對。'
             return ('需手動處理：Bot 無法更改此帳號的角色，已暫停自動重試。'
-                    '請手動調整展示稱號角色，再到「管理稱號」按「重新核對 Role」。')
+                    '請管理員先核對稱號設定、權限及角色層級，處理後到「管理稱號」按「重新核對 Role」。')
         if job:return 'Role 待同步；可按「重新核對 Role」重試'
         if have!=({wanted} if wanted else set()):return 'Role 尚未同步；可按「重新核對 Role」'
         if not snap['selected']:return '不展示稱號'
@@ -215,7 +220,7 @@ class TitleRoles(commands.Cog):
         me = inter.guild.me
         note = '確認後更新會員卡，並同步已綁定嘅 Discord 稱號 Role。'
         if inter.user.id == inter.guild.owner_id or (member and me and member.top_role >= me.top_role):
-            note = '確認後更新會員卡。如需更改 Discord 展示稱號角色，請手動處理。'
+            note = '確認後更新會員卡。如需更改 Discord 展示稱號角色，請管理員核對設定後手動處理。'
         await inter.response.send_message('將選用：**'+discord.utils.escape_markdown(labels.get(key,'不展示稱號'))+'**\n'+note,view=ConfirmTitle(self,inter.user.id,key),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     async def admin_entry(self,inter,page=0):
@@ -231,7 +236,7 @@ class TitleRoles(commands.Cog):
         note='\n建立結果待核對：'+ '、'.join(items.get(key,key) for key in pending)+'；請核對伺服器 Role 後綁定，或確認未建立後解除綁定。' if pending else ''
         manual = sum(paused for _, _, paused in jobs)
         if manual:
-            note += '\n請手動調整展示稱號角色，完成後按「重試待同步」核對。'
+            note += '\n請先核對稱號設定、權限及角色層級。變更綁定後，請按「重試待同步」重新核對。'
         await inter.followup.send(f'🏅 稱號管理｜已綁定 {len(cfg["mapping"])} 個｜待同步 {len(jobs)-manual} 人｜需手動處理 {manual} 人｜待修正 Role {unsafe} 個\n首次全員同步必須先預覽再確認；唔會自動補派。'+note+'\n'+ '\n'.join(f'<@{user}>：{error or "等待同步"}' for user,error,_ in jobs[:15]),view=AdminTitles(self,inter.user.id,items,page),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
     async def binding_preview(self,inter,key,role_id):

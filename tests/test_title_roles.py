@@ -284,3 +284,47 @@ class TitleRoleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(store.queue_status(1,10)[1])
         self.member.add_roles.assert_not_awaited()
         self.member.remove_roles.assert_not_awaited()
+
+    async def test_protected_mismatch_with_unsafe_or_missing_role_does_not_retry(self):
+        for case in ('missing','mentionable','permission','higher_existing'):
+            with self.subTest(case=case):
+                self.guild.owner_id=10 if case!='higher_existing' else 999
+                self.guild.me.guild_permissions=discord.Permissions(manage_roles=case!='permission')
+                self.member.roles=[self.roles[90]]
+                self.member.top_role=self.roles[90]
+                self.roles[10]=Role(10,3)
+                if case=='missing':
+                    del self.roles[10]
+                elif case=='mentionable':
+                    self.roles[10].mentionable=True
+                elif case=='higher_existing':
+                    self.roles[11].position=101
+                    self.member.roles.append(self.roles[11])
+                    self.member.top_role=self.roles[11]
+                self.guild.fetch_member.reset_mock()
+                select_title(1,10,'count:1')
+                await self.cog.sync_user(self.guild,10)
+                with patch('features.title_roles.time.time',return_value=5_000_000_000):
+                    self.assertEqual(store.pending(1),[])
+                    await self.cog.sync_user(self.guild,10)
+                self.guild.fetch_member.assert_awaited_once()
+                self.member.add_roles.assert_not_awaited()
+                self.member.remove_roles.assert_not_awaited()
+                status=await self.cog.status(self.guild,10,collection_snapshot(1,10))
+                self.assertIn('需手動處理',status)
+                self.assertIn('先核對',status)
+
+    async def test_unbinding_an_already_matching_paused_job_prompts_for_verification_only(self):
+        self.guild.owner_id=10
+        select_title(1,10,'count:1')
+        await self.cog.sync_user(self.guild,10)
+        store.bind(1,'count:1',None,20)
+        self.assertEqual(store.pending(1),[])
+        status=await self.cog.status(self.guild,10,collection_snapshot(1,10))
+        self.assertIn('已一致',status)
+        self.assertIn('重新核對 Role',status)
+        store.enqueue(1,10)
+        await self.cog.sync_user(self.guild,10)
+        self.assertIsNone(store.queue_status(1,10))
+        self.member.add_roles.assert_not_awaited()
+        self.member.remove_roles.assert_not_awaited()
