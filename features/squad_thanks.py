@@ -132,12 +132,12 @@ class Thanks(SafeView):
                     heading = '💛 隊友讚賞'
                 body = heading + '\n' + receipt
                 if candidates:
-                    body += words(i, '可選一位隊友或感謝全場：', '可以揀一位隊友，或者一次過多謝全場：')
+                    body += words(i, '可選一位隊友或感謝全場：', '可以揀一位今局隊友，或者一次過多謝全場：')
                     body += '\n「' + THANKS + '」\n'
                 if candidates or not names:
                     body += words(i, f'你已讚賞 {len(sent)} 位隊友。\n', f'你已經讚咗 {len(sent)} 位隊友。\n')
                 body += words(i, f'你在本局收到 {count} 份讚賞。', f'你今局收到 {count} 份讚賞。')
-                body += words(i, '\n只在私人頁面顯示，不會通知隊友。', '\n只喺私人頁面顯示，唔會通知隊友。')
+                body += words(i, '\n只在私人頁面查看；不發通知、不加分，也不公開排名。', '\n只喺私人頁面睇；唔發通知、唔加分，亦唔公開排名。')
                 if not names:
                     body += words(i, '\n目前沒有可讚賞的隊友。', '\n暫時冇可讚賞嘅隊友。')
                 self.controls(i, candidates, delta, received)
