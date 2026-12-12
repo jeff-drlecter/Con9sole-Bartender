@@ -39,3 +39,17 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(report.count("未知"), 3)
         self.assertNotIn("private", report)
         self.assertNotIn("⚠", report)
+
+    def test_current_free_and_total_are_mib_without_reusing_old_amounts_on_failure(self):
+        trend = ResourceTrend()
+        disk = SimpleNamespace(total=997076 * 1024, free=140848 * 1024)
+        memory = "MemTotal: 524288 kB\nMemAvailable: 204800 kB\n"
+        with patch("features.resource_health._cpu_ticks", return_value=None), \
+                patch("pathlib.Path.open", side_effect=[StringIO(memory), OSError("error")]), \
+                patch("features.resource_health.disk_usage", side_effect=[disk, OSError("error")]):
+            sample = trend.sample("fixture")
+            self.assertIn("200.0 / 512.0 MiB", sample)
+            self.assertIn("14.1%（137.5 / 973.7 MiB）", sample)
+            latest = trend.sample("fixture")
+            self.assertNotIn("MiB", latest)
+            self.assertIn("14.1% → 未知", latest)

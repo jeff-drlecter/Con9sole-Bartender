@@ -102,6 +102,8 @@ class HealthNavigation(unittest.IsolatedAsyncioTestCase):
         inter = types.SimpleNamespace(user=helper, guild_id=1,
             guild=types.SimpleNamespace(get_member=lambda uid: helper,fetch_member=AsyncMock(return_value=helper),fetch_roles=AsyncMock(return_value=[])),
             response=types.SimpleNamespace(send_message=AsyncMock()))
+        back = next(b for b in view.children if b.label == '返回管理工具')
+        inter.data = {'custom_id': back.custom_id}
         with patch('config.GUILD_ID', 1):
             self.assertTrue(await view.interaction_check(inter))
             helper.roles = []

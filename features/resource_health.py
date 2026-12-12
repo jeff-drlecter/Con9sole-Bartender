@@ -19,7 +19,7 @@ def _ram():
     with Path("/proc/meminfo").open() as stream:
         values = {key: int(amount) for key, amount, *_ in map(str.split, stream)
                   if key in {"MemTotal:", "MemAvailable:"}}
-    return values["MemTotal:"], values["MemAvailable:"]
+    return values["MemTotal:"] * 1024, values["MemAvailable:"] * 1024
 
 
 def _disk(path):
@@ -54,12 +54,17 @@ class ResourceTrend:
             cpu = None
             if prior and self._last_cpu:
                 cpu = _remaining((self._last_cpu[0] - prior[0], self._last_cpu[1] - prior[1]))
-            self._samples.append((cpu, _remaining(_read(_ram)), _remaining(_read(_disk, directory))))
+            ram, disk = _read(_ram), _read(_disk, directory)
+            self._samples.append((cpu, _remaining(ram), _remaining(disk)))
             columns = list(zip(*self._samples))
 
         lines = []
-        for name, samples in zip(("CPU 閒置（兩次取樣間）", "RAM 可用", "資料磁碟可用"), columns):
+        for name, samples, amounts in zip(("CPU 閒置（兩次取樣間）", "RAM 可用", "資料磁碟可用"),
+                                           columns, (None, ram, disk)):
             trend = " → ".join("未知" if v is None else f"{v:.1f}%" for v in samples)
             warning = " ⚠️ 餘量 ≤ 10%" if samples[-1] is not None and samples[-1] <= 10 else ""
+            if amounts and samples[-1] is not None:
+                total, free = amounts
+                trend += f"（{free/1024**2:.1f} / {total/1024**2:.1f} MiB）"
             lines.append(f"{name}：{trend}{warning}")
         return "\n".join(lines)

@@ -74,7 +74,9 @@ registry or delivery.
 
 Use Python 3.11 and `python scripts/verify.py all --jobs 2` to reproduce the CI gate. The first Fly preflight sends the three checked-out scripts in a single SSH command, in order, using separate Python processes. A failure stops before backup. The second idle check after backup still uses a fresh connection immediately before cutover. If the workflow fails, check its summary and the failed step. A previous image is only a rollback candidate. Verify the actual running commit and current activity before any action. Never automatically repeat a deployment or replay an uncertain notification.
 
-In the private Bot health panel an Admin can refresh to sample Linux VM headroom. CPU is the idle and I/O wait fraction since the last sample. The first value is unknown. RAM and data disk show available percentages. At or below 10% the panel warns. Samples are on demand, shared across Admin views, and limited to four in memory until restart. No background polling, automatic cleanup or external alerts are added.
+In the private Bot health panel an Admin can refresh to sample Linux VM headroom. CPU is the idle and I/O wait fraction since the last sample. The first value is unknown. RAM and data disk show available percentages and the latest free and total MiB. At or below 10% the panel warns. Samples are on demand, shared across Admin views, and limited to four in memory until restart. No background polling, automatic cleanup or external alerts are added.
+
+Admins can open 新聞來源 or 直播來源 in the private health panel. The overview highlights up to two items per source group, with uncertain deliveries first, then consecutive failures. The detail view fetches the current local observations on every page (eight per page), so entries can change position during recovery. Refresh or go back to the overview to recheck. A missing delivery timestamp does not establish a missed delivery. Partial reads do not show a total. These controls are read-only and recheck Admin access before reading and before display. Reopen /bot_health after 15 minutes of inactivity or a restart.
 
 ### Read-only backup capacity estimate
 
