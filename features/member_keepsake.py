@@ -12,8 +12,8 @@ import config
 from core.card_navigation import MainMenuButton, MainMenuView
 from core.ui import SafeView
 from features.card_art import banner_file
-from features.community_levels import CARD_STYLES
-from features.collection_milestones import display_title
+from features.community_levels import CARD_STYLES, next_title
+from features.collection_milestones import collection_size, display_title
 from features.menu_actions import is_private_component
 
 HONG_KONG = ZoneInfo("Asia/Hong_Kong")
@@ -96,24 +96,43 @@ def card_shell(member, style, permissions, *, title, description):
     return embed, style_attachments(embed, style, permissions)
 
 
-async def shareable_card(cog, guild_id, member, permissions):
+async def shareable_card(cog, guild_id, member, permissions, *, showcase=False):
     """One public allowlist for share preview, message lookup and registration replies."""
-    level = rank = selected = None
+    level = rank = selected = count = None
     style = "classic"
     if cog is not None:
         try:
             level, rank, style = await asyncio.to_thread(cog.ledger.public_card, guild_id, member.id)
             selected = await asyncio.to_thread(display_title, guild_id, member.id)
+            if showcase:
+                count = await asyncio.to_thread(collection_size, guild_id, member.id)
         except (sqlite3.Error, OSError):
             logging.getLogger(__name__).warning("Optional public profile details unavailable")
     name = discord.utils.escape_markdown(discord.utils.escape_mentions(member.display_name))
     embed, files = card_shell(member, style, permissions, title="🎖️ Con9sole 會員卡", description=f"**{name}**")
+    age = membership_years(getattr(member, "joined_at", None), datetime.now(HONG_KONG).date())
+    if showcase:
+        if level is not None:
+            embed.description += f"\n**Lv.{level}** · {rank or '剛加入俱樂部'}"
+        if selected:
+            embed.add_field(name="🏅 展示稱號", value=discord.utils.escape_markdown(selected))
+        if count:
+            embed.add_field(name="🍾 酒吧收藏", value=f"已收藏 **{count:,}** 款酒")
+        if age:
+            years = f"加入俱樂部已滿 {age[0]} 年" if age[0] else "加入俱樂部未滿 1 年"
+            embed.add_field(name="🎂 俱樂部足跡", value=years, inline=False)
+        upcoming = next_title(level, rank) if level is not None else None
+        if upcoming:
+            embed.add_field(name="🌟 下一個稱號", value=f"Lv.{upcoming[0]} · {upcoming[1]}", inline=False)
+        embed.set_footer(text="等級記錄參與的點滴，不代表遊戲實力。")
+        return embed, files
+
+    # Public Game Tag receipts retain their compact disclosure scope.
     lines = []
     if level is not None:
         lines.append(f"**Lv.{level}** · {rank or '剛加入俱樂部'}")
     if selected:
         lines.append("🏅 " + discord.utils.escape_markdown(selected))
-    age = membership_years(getattr(member, "joined_at", None), datetime.now(HONG_KONG).date())
     if age and age[0]:
         lines.append(f"🎂 加入俱樂部已滿 {age[0]} 年")
     if lines:
@@ -175,7 +194,7 @@ async def share_preview(cog, inter):
         await inter.response.send_message("請在俱樂部內開啟自己的會員卡。", ephemeral=True)
         return
     await inter.response.defer(ephemeral=True, thinking=True)
-    embed, attachments = await shareable_card(cog, inter.guild_id, inter.user, inter)
+    embed, attachments = await shareable_card(cog, inter.guild_id, inter.user, inter, showcase=True)
     await inter.edit_original_response(content="可以截圖分享這張名片。", embed=embed, attachments=attachments,
                                        allowed_mentions=discord.AllowedMentions.none(),
                                        view=MainMenuView())

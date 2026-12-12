@@ -1,6 +1,7 @@
 """Five-minute intake from the single dedicated game-tag channel."""
 import logging
 import sqlite3
+import time
 
 import discord
 from discord.ext import commands, tasks
@@ -10,7 +11,7 @@ from features.member_keepsake import shareable_card
 from features.message_apps import CardActions
 from core.private_source import SourceUnavailable, fresh_access
 from core.ui import SafeView
-from features import game_ids as store, game_tag
+from features import game_ids as store, game_tag, steam_search
 from features.menu_stats import run_stats
 
 log = logging.getLogger(__name__)
@@ -46,9 +47,17 @@ async def registration_card(bot, msg, member, registration, link):
     return embed, files
 
 
+async def search_preview(msg, name):
+    view = SafeView()
+    view.add_item(steam_search.search_button(name))
+    await reply(msg, content='測試預覽 · 未儲存。可前往 Steam 搜尋玩家，或改用數字好友代碼。', view=view, suppress_embeds=True)
+
+
 async def preview(bot, msg):
     # No queue or member writes. Use the same read-only presentation as registration.
     registration = game_tag.parse(msg.content.removeprefix('試填 '))
+    if not registration and (name := game_tag.search_term(msg.content.removeprefix('試填 '))):
+        return await search_preview(msg, name)
     if not registration:
         await reply(msg, content='測試預覽 · ' + game_tag.FORMAT, suppress_embeds=True)
         return
@@ -59,6 +68,8 @@ async def preview(bot, msg):
     current = await msg.channel.fetch_message(msg.id)
     if current.author.id == msg.author.id and current.content == msg.content and eligible(current):
         if not registration:
+            if name := game_tag.search_term(current.content.removeprefix('試填 ')):
+                return await search_preview(current, name)
             return await reply(current, content=game_tag.steam.UNRESOLVED, suppress_embeds=True)
         embed, files = await registration_card(bot, current, msg.author, registration, link)
         embed.set_footer(text='測試預覽 · 未寫入會員卡')
@@ -156,18 +167,57 @@ class AccountChoice(SafeView):
         await i.edit_original_response(content=note)
 
 
+class SteamRecovery(SafeView):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(label='搜尋 Steam 玩家及登記', custom_id='tag:steam-search:1', style=discord.ButtonStyle.primary)
+    async def search(self, i, button):
+        await i.response.defer(ephemeral=True, thinking=True)
+        ref = i.message.reference
+        if (i.user.bot or not ref or not ref.message_id or ref.channel_id != i.channel_id
+                or i.message.author.id != i.client.user.id or destination(i.guild) != i.channel_id):
+            return await steam_search.show(i, EXPIRED)
+        post, guild, channel, owner = ref.message_id, i.guild_id, i.channel_id, i.user.id
+
+        async def original(click):
+            if not await run_stats(store.steam_search_post, post, guild, channel, owner):
+                raise SourceUnavailable()
+            _, msg = await source(click.guild, channel, owner, post)
+            return msg.content
+
+        try:
+            text = await original(i)
+            name = game_tag.search_term(text)
+            if not name:
+                raise SourceUnavailable()
+
+            async def authorize(click):
+                if await original(click) != text:
+                    raise SourceUnavailable()
+
+            search = steam_search.Search(owner, channel, name, authorize, time.monotonic() + 300,
+                                         receipt=(post, channel))
+            await steam_search.show(i, steam_search.HELP, steam_search.SearchView(search))
+        except steam_search.ERRORS:
+            await steam_search.show(i, EXPIRED)
+
+
 class GameTag(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.actions = AccountChoice()
+        self.recovery = SteamRecovery()
 
     async def cog_load(self):
         self.bot.add_view(self.actions)
+        self.bot.add_view(self.recovery)
         self.process.start()
 
     async def cog_unload(self):
         self.process.cancel()
         self.actions.stop()
+        self.recovery.stop()
 
     @commands.Cog.listener()
     async def on_message(self, msg):
@@ -182,7 +232,7 @@ class GameTag(commands.Cog):
             return
         if msg.channel.name != config.GAME_ID_REGISTRATION_CHANNEL or destination(msg.guild) != msg.channel.id:
             return
-        invalid = game_tag.parse(msg.content) is None
+        invalid = game_tag.parse(msg.content) is None and not game_tag.search_term(msg.content)
         try:
             queued = await run_stats(store.queue_post, msg.id, msg.guild.id, msg.channel.id,
                                      msg.author.id, msg.created_at.timestamp(), invalid)
@@ -197,6 +247,13 @@ class GameTag(commands.Cog):
             member, msg, registration, link = await confirmed_source(guild, channel_id, owner, post)
         except (SourceUnavailable, discord.NotFound, discord.Forbidden):
             await run_stats(store.finish_post, *keys, None)
+            return
+        if not registration and game_tag.search_term(msg.content):
+            if await run_stats(store.steam_search_post, *keys, start=True):
+                view = SteamRecovery()
+                view.stop()
+                await reply(msg, content='未能核對 Steam 個人檔案，未儲存。原作者可按下方按鈕私人搜尋及確認。'
+                            f'<t:{int(created + store.POST_TTL)}:R>失效。', view=view, suppress_embeds=True)
             return
         result = await run_stats(store.finish_post, *keys, registration, checked=bool(link))
         if result == 'cancel' and game_tag.parse(msg.content):

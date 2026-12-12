@@ -84,7 +84,7 @@ async def inspect_card(interaction: discord.Interaction, message: discord.Messag
     except (SourceUnavailable, discord.HTTPException, OSError):
         return await interaction.edit_original_response(content=UNAVAILABLE)
     levels = interaction.client.get_cog("CommunityLevels")
-    embed, attachments = await shareable_card(levels, interaction.guild_id, member, interaction)
+    embed, attachments = await shareable_card(levels, interaction.guild_id, member, interaction, showcase=True)
     await interaction.edit_original_response(embed=embed, attachments=attachments,
                                              view=CardActions.receipt(), allowed_mentions=NONE)
 

@@ -71,3 +71,12 @@ def checked_link(value, page):
     if url != profile_url(value):
         raise ValueError(UNRESOLVED)
     return url
+
+
+def search_name(value):
+    """Only build a search link for a display name, never a submitted URL."""
+    value = value.strip(' ')
+    if (re.fullmatch(r'[\w .-]{1,64}', value)
+            and any(c.isalpha() for c in value) and 'www.' not in value.lower()):
+        return value
+    return None
