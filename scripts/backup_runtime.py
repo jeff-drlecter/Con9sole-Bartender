@@ -22,6 +22,9 @@ OVERRIDES = ('STATS_DB_PATH', 'DRINK_STATE_PATH', 'GAME_ANNOUNCEMENTS_PATH',
 
 
 MIN_READY_BACKUPS = 3
+FIRST_LIMIT = 8
+NORMAL_LIMIT = 3
+POLICY_DIR = '.retention-v1'
 BACKUP_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}')
 
 
@@ -80,53 +83,104 @@ def verified_backup_bytes(folder):
     return total
 
 
-def ensure_backup_space(destination, required, prune):
+def completed_backups(destination):
+    # Names begin with UTC creation time. Never consider partial snapshots.
+    ready = [p for p in destination.iterdir() if BACKUP_NAME.fullmatch(p.name)
+             and not p.is_symlink() and p.is_dir() and (p / 'manifest.json').is_file()]
+    return sorted(ready, key=lambda p: (p.name[:16], (p / 'manifest.json').lstat().st_mtime_ns, p.name))
+
+
+def next_limit(destination):
+    ledger = destination / POLICY_DIR
+    if ledger.is_symlink() or (ledger.exists() and not ledger.is_dir()):
+        raise ValueError('Invalid retention directory.')
+    return NORMAL_LIMIT if ledger.exists() else FIRST_LIMIT
+
+
+def claim_limit(destination, target):
+    """Called under the backup lock. A crash forfeits unused allowance."""
+    limit = next_limit(destination)
+    ledger = destination / POLICY_DIR
+    ledger.mkdir(mode=0o700, exist_ok=True)
+    try:
+        (ledger / target).touch(mode=0o600, exist_ok=False)
+    except FileExistsError:
+        return 0
+    return limit
+
+
+def checked_candidates(ready, free, required, limit, *, mandatory):
+    """Verify the protected copies and the whole proposed batch before deletion."""
+    if len(ready) <= MIN_READY_BACKUPS or limit == 0:
+        if mandatory:
+            raise ValueError('Cannot free space within retention safeguards.')
+        return [], free
+    for folder in ready[-MIN_READY_BACKUPS:]:
+        verified_backup_bytes(folder)
+    candidates = []
+    projected = free
+    for folder in ready[:-MIN_READY_BACKUPS][:limit]:
+        projected += verified_backup_bytes(folder)
+        candidates.append(folder)
+        if projected >= required:
+            break
+    if mandatory and projected < required:
+        raise ValueError('Older checked backups cannot provide enough space.')
+    return candidates, projected
+
+
+def reserve_plan(destination, newest, usage, limit):
+    if not 0 <= usage.free <= usage.total or not usage.total:
+        raise ValueError('Invalid volume statistics.')
+    target = (usage.total * 15 + 99) // 100
+    if usage.free * 100 >= usage.total * 10 or limit == 0:
+        return [], usage.free, target
+    ready = completed_backups(destination)
+    # A clock adjustment must never put the just-restored snapshot in the batch.
+    ready.remove(newest)
+    verified_backup_bytes(newest)
+    candidates, projected = checked_candidates(ready, usage.free, target, limit, mandatory=False)
+    return candidates, projected, target
+
+
+def prune_checked(destination, candidates, required):
+    removed = 0
+    for folder in candidates:
+        if shutil.disk_usage(destination).free >= required:
+            break
+        verified_backup_bytes(folder)
+        shutil.rmtree(folder)
+        removed += 1
+        print(f'Pruned checked release backup {folder.name}', flush=True)
+    return removed
+
+
+def ensure_backup_space(destination, required, prune, limit):
     free = shutil.disk_usage(destination).free
     if free >= required:
         return 0
     if not prune:
         raise ValueError('Insufficient free space for checked backup.')
-    # Names begin with the UTC creation time. Incomplete snapshots have no marker.
-    ready = [p for p in destination.iterdir() if BACKUP_NAME.fullmatch(p.name)
-             and not p.is_symlink() and p.is_dir() and (p / 'manifest.json').is_file()]
-    ready.sort(key=lambda p: (p.name[:16], (p / 'manifest.json').lstat().st_mtime_ns, p.name))
-    if len(ready) <= MIN_READY_BACKUPS:
-        raise ValueError('Insufficient space while retaining three checked backups.')
-    for folder in ready[-MIN_READY_BACKUPS:]:
-        verified_backup_bytes(folder)
-    # Prove the shortfall is recoverable before deleting the first snapshot.
-    candidates = []
-    reclaimable = 0
-    for folder in ready[:-MIN_READY_BACKUPS]:
-        reclaimable += verified_backup_bytes(folder)
-        candidates.append(folder)
-        if free + reclaimable >= required:
-            break
-    else:
-        raise ValueError('Older checked backups cannot provide enough space.')
-    removed = 0
-    for folder in candidates:
-        if shutil.disk_usage(destination).free >= required:
-            break
-        shutil.rmtree(folder)
-        removed += 1
-        print(f'Pruned checked release backup {folder.name}', flush=True)
+    candidates, _ = checked_candidates(completed_backups(destination), free, required, limit, mandatory=True)
+    removed = prune_checked(destination, candidates, required)
     if shutil.disk_usage(destination).free < required:
         raise ValueError('Insufficient free space after pruning checked backups.')
     return removed
 
 
-def backup(root, target, *, environ=None, prune_if_needed=False):
+def backup(root, target, *, environ=None, prune_if_needed=False, maintain_reserve=False):
+    if maintain_reserve and not prune_if_needed:
+        raise ValueError('Reserve maintenance requires explicit pruning approval.')
     root = Path(root).resolve(strict=True)
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return _backup_locked(root, target, environ, prune_if_needed)
+        return _backup_locked(root, target, environ, prune_if_needed, maintain_reserve)
     finally:
         os.close(directory)
 
 
-def _backup_locked(root, target, environ, prune_if_needed):
+def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve):
     env = os.environ if environ is None else environ
     if not re.fullmatch(r'[0-9a-f]{40}', target):
         raise ValueError('A full target commit SHA is required.')
@@ -158,7 +212,8 @@ def _backup_locked(root, target, environ, prune_if_needed):
     if not files:
         raise ValueError('Runtime is empty; refusing an empty backup.')
     required = 2 * sum(p.stat().st_size for p in files) + 1024 * 1024
-    removed = ensure_backup_space(destination, required, prune_if_needed)
+    limit = claim_limit(destination, target) if maintain_reserve else None
+    removed = ensure_backup_space(destination, required, prune_if_needed, limit)
     folder = destination / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex)
     folder.mkdir(mode=0o700)
     manifest = dict(target_sha=target, started_at=datetime.now(timezone.utc).isoformat(),
@@ -199,10 +254,17 @@ def _backup_locked(root, target, environ, prune_if_needed):
         marker = folder / 'manifest.json'
         marker.write_text(json.dumps(manifest, indent=2))
         marker.chmod(0o600)
-        return folder, manifest
     except Exception:
         # Partial files remain private for diagnostics, without a ready marker.
         raise RuntimeError('Backup incomplete; deployment must stop.') from None
+
+    # Extra pruning is allowed only after the new backup and restore succeeded.
+    extra = 0
+    if maintain_reserve:
+        candidates, _, required = reserve_plan(destination, folder, shutil.disk_usage(destination),
+                                               limit - removed)
+        extra = prune_checked(destination, candidates, required)
+    return folder, dict(manifest, reserve_pruned=extra, prune_limit=limit)
 
 
 if __name__ == '__main__':
@@ -210,8 +272,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('target')
     parser.add_argument('--prune-if-needed', action='store_true')
+    parser.add_argument('--maintain-reserve', action='store_true')
     args = parser.parse_args()
-    folder, result = backup(os.getenv('DRINK_DATA_DIR') or '/data', args.target, prune_if_needed=args.prune_if_needed)
+    folder, result = backup(os.getenv('DRINK_DATA_DIR') or '/data', args.target, prune_if_needed=args.prune_if_needed,
+                            maintain_reserve=args.maintain_reserve)
+    usage = shutil.disk_usage(folder)
     print(json.dumps(dict(backup_ready=True, target_sha=result['target_sha'],
                          backup_id=folder.name, stores=len(result['files']),
-                         consistency=result['consistency'], pruned_backups=result['pruned_backups'], restore_check='passed')))
+                         consistency=result['consistency'], pruned_backups=result['pruned_backups'] + result['reserve_pruned'],
+                         space_pruned=result['pruned_backups'], reserve_pruned=result['reserve_pruned'],
+                         prune_limit=result['prune_limit'], free_bytes=usage.free, total_bytes=usage.total,
+                         below_trigger=usage.free * 100 < usage.total * 10, restore_check='passed')))
