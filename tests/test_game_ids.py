@@ -29,6 +29,20 @@ class StoreTests(unittest.TestCase):
         state = self.call(actor, 11 if actor == 10 else 10, **kwargs)
         return self.call(actor, 11 if actor == 10 else 10, consent=True, expected=state['revisions'], **kwargs)
 
+    def test_private_steam_confirmation_can_promote_but_add_still_deduplicates(self):
+        db.save(1, 10, 'steam', '7')
+        version = db.steam_version(1, 10)
+        self.assertEqual(db.confirm_steam(1, 10, '99', version, 'add'), 'added')
+        version = db.steam_version(1, 10)
+        self.assertEqual(db.confirm_steam(1, 10, '99', version, 'add'), 'same')
+        self.assertEqual(db.own(1, 10)['steam'][0], '7')
+        self.assertEqual(db.confirm_steam(1, 10, '99', version, 'replace'), 'saved')
+        code, revision = db.own(1, 10)['steam']
+        self.assertEqual(code, '99')
+        self.assertTrue(db.own_steam_link(1, 10, revision))
+        self.assertEqual(db.alternates(1, 10), [])
+        self.assertEqual(db.confirm_steam(1, 10, '99', version, 'replace'), 'stale')
+
     def test_private_text_fields_validate_and_do_not_enable_public_collection(self):
         from features import game_tag
         for key, value in [('xbox', 'Test Pilot#4212'), ('hunter', 'AzB028rH'), ('wwm', '0012345678'),
@@ -626,6 +640,11 @@ class UITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.own(1, 10).get('delta', ('',))[0], '0099' if change == 'another_tab' else '')
 
     async def test_steam_name_recovery_quick_setup_never_consents(self):
+        db.save(1, 10, 'steam', '7')
+        version = db.steam_version(1, 10)
+        self.assertEqual(db.confirm_steam(1, 10, '1', version, 'add'), 'added')
+        db.save(1, 10, 'steam', '')
+        self.assertEqual(len(db.alternates(1, 10)), 1)
         _, view = await self.open()
         self.addCleanup(view.stop)
         await self.select(view, 0, '11')

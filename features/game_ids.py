@@ -351,14 +351,17 @@ def finish_post(post, guild, channel, member, registration, choice=None, *, chec
         return result
 
 
-def _register(db, key, value, choice, changed, checked):
+def _register(db, key, value, choice, changed, checked, *, promote_extra=False):
     guild, member, provider = key
     if provider == 'steam':
         before = _accounts(db, guild, member)
     current = _primary(db, *key)
     extras = db.execute('SELECT value FROM game_id_alternates WHERE guild=? AND member=? AND provider=?',
                         key).fetchall()
-    existing = [v for (v,) in extras] + ([current[0]] if current else [])
+    # Only a privately confirmed primary change may promote a saved alternate.
+    existing = [current[0]] if current else []
+    if not promote_extra:
+        existing.extend(v for (v,) in extras)
     if any(_identity(provider, saved) == _identity(provider, value) for saved in existing):
         result = 'same'
     elif current and choice is None:
@@ -409,4 +412,4 @@ def confirm_steam(guild, member, code, version, choice, *, receipt=None):
                     AND created>?''',
                     (post, guild, channel, member, now - POST_TTL, now - EDIT_WINDOW, version[1] or 0)).rowcount:
                 return 'stale'
-        return _register(db, key, code, choice, now, True)
+        return _register(db, key, code, choice, now, True, promote_extra=choice in ('save', 'replace'))

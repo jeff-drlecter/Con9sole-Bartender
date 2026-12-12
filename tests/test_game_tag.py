@@ -530,6 +530,9 @@ class Formats(unittest.IsolatedAsyncioTestCase):
             resp.content.iter_chunked.return_value.__aiter__.return_value = [xml]
             with self.assertRaises(ValueError):
                 await tag.resolve(('steam', '2'))
+            resp.status = 429
+            with self.assertRaises(ValueError):
+                await lookup(xml)
             resp.status = 503
             self.assertEqual(await tag.resolve(('steam','2')), (('steam','2'), None))
 
