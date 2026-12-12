@@ -500,7 +500,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         from features.game_id_ui import ManageButton
         self.member.mention = '<@10>'
         self.cog.bot.get_cog = lambda name: None
-        other = types.SimpleNamespace(id=11, mention='<@11>', joined_at=None)
+        other = types.SimpleNamespace(id=11, display_name='Other', mention='<@11>', joined_at=None)
         inter = types.SimpleNamespace(guild_id=1, guild=self.guild, user=self.member)
         with patch('features.collection_milestones.collection_snapshot', return_value={
                 'names': [], 'awards': [], 'selected': None}), \
@@ -579,11 +579,16 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
     async def test_other_member_rank_never_reads_or_exposes_checkin_earnings(self):
         store=types.SimpleNamespace(balance=MagicMock(side_effect=AssertionError('private balance queried')))
         self.cog.bot.get_cog=MagicMock(return_value=types.SimpleNamespace(store=store))
-        target=types.SimpleNamespace(id=11,mention='<@11>')
+        target=types.SimpleNamespace(id=11,display_name='Other',mention='<@11>')
         inter=types.SimpleNamespace(guild_id=1,guild=self.guild,user=self.member,
             response=types.SimpleNamespace(defer=AsyncMock()),followup=types.SimpleNamespace(send=AsyncMock()))
-        with patch('features.collection_milestones.collection_snapshot',return_value={
-                'names':[],'awards':[],'selected':None}):
+        with (
+            patch.object(self.cog.ledger, 'profile', side_effect=AssertionError('private profile read')),
+            patch.object(self.cog.ledger, 'rank_position', side_effect=AssertionError('position read')),
+            patch('features.collection_milestones.collection_snapshot', side_effect=AssertionError('reconcile')),
+            patch('features.member_keepsake.display_title', return_value='酒譜新星'),
+            patch('features.member_keepsake.collection_size', return_value=12),
+        ):
             await self.cog.rank.callback(self.cog,inter,target)
         store.balance.assert_not_called()
         self.cog.bot.get_cog.assert_not_called()
@@ -591,6 +596,14 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(sent['ephemeral'])
         self.assertNotIn('俱樂部幣',str(sent['embed'].to_dict()))
         self.assertNotIn('簽到',str(sent['embed'].to_dict()))
+
+        self.assertEqual(sent['allowed_mentions'].to_dict()['parse'], [])
+        self.assertEqual(sent['files'], [])
+        data = str(sent['embed'].to_dict())
+        for item in ('Other', '酒譜新星', '已收藏 **12** 款酒', 'Lv.1 · 俱樂部新朋友'):
+            self.assertIn(item, data)
+        for secret in ('XP', 'EXP', '還差', '▰', '▱', '排名', '同步', '<@'):
+            self.assertNotIn(secret, data)
 
     async def test_unavailable_own_coin_and_collection_data_keep_existing_rank_card(self):
         self.member.mention='<@10>'

@@ -150,6 +150,19 @@ def collection_snapshot(guild_id: int | None, user_id: int) -> dict:
     }
 
 
+def collection_size(guild_id: int, user_id: int) -> int | None:
+    """Count unique drinks without loading names, history or reconciling awards."""
+    from features import drink_storage as storage
+
+    if not storage.STATS_DB.is_file():
+        return None
+    with storage.connect_sqlite(storage.STATS_DB) as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM drink_collection WHERE guild_key=? AND user_id=?",
+            (guild_key(guild_id), user_id),
+        ).fetchone()[0]
+
+
 def display_title(guild_id: int, user_id: int) -> str | None:
     """Read only an explicitly selected and earned title. Do not reconcile awards on a view."""
     from features import drink_storage as storage, theme_collections

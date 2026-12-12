@@ -60,13 +60,19 @@ def rank_name(total):
     return REWARD_NAMES.get(max((rank for rank in REWARD_NAMES if rank <= level), default=0))
 
 
-def next_rank(total: int) -> tuple[int, str, int] | None:
-    """Display the next different title without promising a Discord role."""
-    level = level_for(total)
-    current = rank_name(total)
-    return next(((rank, name, threshold(rank) - total)
-                 for rank, name in sorted(REWARD_NAMES.items())
+def next_title(level: int, current: str | None) -> tuple[int, str] | None:
+    """The next distinct title is a public milestone, independent of exact XP."""
+    return next(((rank, name) for rank, name in sorted(REWARD_NAMES.items())
                  if rank > level and name != current), None)
+
+
+def next_rank(total: int) -> tuple[int, str, int] | None:
+    """Add the remaining XP for the owner's private card only."""
+    upcoming = next_title(level_for(total), rank_name(total))
+    if upcoming is None:
+        return None
+    rank, name = upcoming
+    return rank, name, threshold(rank) - total
 
 
 def legacy_threshold(level: int) -> int:
