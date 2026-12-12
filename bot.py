@@ -109,6 +109,10 @@ class Bot(commands.Bot):
             log.info("Release ready commit=%s", os.getenv("APP_COMMIT", "unknown"))
             self._reported_release_ready = True
 
+    async def on_interaction(self, interaction: discord.Interaction) -> None:
+        from features.squad_thanks import route_refresh
+        await route_refresh(interaction)
+
     async def on_message(self, message: discord.Message) -> None:
         if message.author.bot:
             return

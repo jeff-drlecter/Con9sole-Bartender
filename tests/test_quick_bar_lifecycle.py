@@ -30,6 +30,18 @@ async def run():
         bot.http.bulk_upsert_global_commands = AsyncMock(return_value=[])
         bot.http.bulk_upsert_guild_commands = AsyncMock(return_value=[])
         await bot.setup_hook()
+        # Global refresh routing survives startup without retaining private Views.
+        # Even with no View registered, public/wrong-context clicks fail privately.
+        refresh = SimpleNamespace(
+            type=discord.InteractionType.component,
+            data={"component_type": 2,
+                  "custom_id": f"sqt:r:10:{config.GUILD_ID}:100:500"},
+            user=SimpleNamespace(id=10, roles=[]), guild_id=config.GUILD_ID,
+            channel_id=100, message=SimpleNamespace(flags=discord.MessageFlags()),
+            response=SimpleNamespace(send_message=AsyncMock()))
+        await bot.on_interaction(refresh)
+        refresh.response.send_message.assert_awaited_once()
+        assert refresh.response.send_message.await_args.kwargs["ephemeral"]
         assert "cogs.activity_reminder" not in bot.extensions
         assert bot.get_cog("ActivityReminder") is None
         for scope in (None, discord.Object(config.GUILD_ID)):
@@ -77,6 +89,8 @@ async def run():
         after = bot.get_cog("TempVC")._sweeper_task
         await bot.reload_extension("cogs.menu")
         await bot.reload_extension("cogs.teams")
+        await bot.on_interaction(refresh)
+        assert refresh.response.send_message.await_count == 2
         directory = bot.tree.get_command("公會", guild=guild)
         directory_before = directory
         await bot.reload_extension("cogs.community_directory")

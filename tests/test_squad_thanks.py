@@ -13,7 +13,7 @@ import config
 from cogs.squad_cards import FootprintView
 from core.private_source import Source
 from features import squad_interest, squad_participants as store
-from features.squad_thanks import THANKS
+from features.squad_thanks import THANKS, REFRESH_ID, RefreshThanks
 from private_ui_fakes import attach
 from quick_bar_fakes import interaction, member
 
@@ -81,6 +81,132 @@ class ThanksTests(unittest.IsolatedAsyncioTestCase):
         select._values = [str(uid)]
         await select.callback(self.i)
         return select
+
+    async def refresh(self, view):
+        from bot import Bot
+        button = next(item for item in view.children if isinstance(item, RefreshThanks))
+        self.i.data = {'component_type': 2, 'custom_id': button.custom_id}
+        await Bot.on_interaction(None, self.i)
+        if self.i.edit_original_response.await_args is None:
+            return None
+        result = self.result()['view']
+        if result:
+            self.addCleanup(result.stop)
+        return result
+
+    async def test_refresh_recovers_after_store_expiry_and_restart_without_writes(self):
+        from discord.ui.view import ViewStore
+        from bot import Bot
+        view = await self.open()
+        other = await self.open()
+        registry = ViewStore(state=None)
+        registry.add_view(view, message_id=700)
+        registry.add_view(other, message_id=701)
+        button = next(item for item in view.children if isinstance(item, RefreshThanks))
+        self.assertFalse(button.is_dispatchable())
+        self.assertLessEqual(len(button.custom_id), 100)
+        self.i.data = {'component_type': 2, 'custom_id': button.custom_id}
+        self.i.edit_original_response.reset_mock()
+        # Live dispatch cannot run a second callback alongside the global route.
+        registry.dispatch_view(2, button.custom_id, self.i)
+        await asyncio.sleep(0)
+        self.i.edit_original_response.assert_not_awaited()
+        old_select = next(item for item in view.children if isinstance(item, discord.ui.Select))
+        old_select._values = ['11']
+        view.expires = other.expires = 0
+        # stop invokes the pinned library's actual remove_view callback.
+        view.stop()
+        other.stop()
+        self.assertFalse(registry._views)
+        store.thanks(replace(self.source, owner=11), 10)
+        for restart in (False, True):
+            if restart:
+                registry = ViewStore(state=None)
+                store.initialize.__wrapped__()
+            self.i.response.is_done.return_value = False
+            original = self.guild.fetch_member.side_effect
+
+            async def after_ack(uid, original=original):
+                self.assertTrue(self.i.response.is_done())
+                return await original(uid)
+
+            with patch.object(self.guild, 'fetch_member', AsyncMock(side_effect=after_ack)), \
+                    patch.object(store, 'thanks', side_effect=AssertionError('refresh called writer')), \
+                    patch.object(store, 'thanks_many', side_effect=AssertionError('refresh called writer')):
+                registry.dispatch_view(2, button.custom_id, self.i)
+                await Bot.on_interaction(None, self.i)
+            renewed = self.result()['view']
+            self.addCleanup(renewed.stop)
+            self.assertIsNot(renewed, view)
+            self.assertGreater(renewed.expires, 0)
+            self.assertIn('收到 1 份', self.result()['content'])
+            self.assertEqual(store.thanks_status(self.source), (set(), {11}))
+        # Renewal never extends the original writer's absolute deadline.
+        await old_select.callback(self.i)
+        self.assertIsNone(self.result()['view'])
+        self.assertEqual(store.thanks_status(self.source), (set(), {11}))
+        await self.choose(renewed)
+        self.assertEqual(store.thanks_status(self.source), ({11}, {11}))
+
+    async def test_refresh_context_checks_live_and_expired(self):
+        for expired in (False, True):
+            view = await self.open()
+            if expired:
+                view.expires = 0
+                view.stop()
+            for attr, value in [('user', self.people[11]), ('guild_id', 1), ('channel_id', 101)]:
+                with self.subTest(expired=expired, attr=attr), patch.object(self.i, attr, value):
+                    self.i.edit_original_response.reset_mock()
+                    self.guild.fetch_member.reset_mock()
+                    await self.refresh(view)
+                    self.i.edit_original_response.assert_not_awaited()
+                    self.guild.fetch_member.assert_not_awaited()
+            with patch.object(self.i.message, 'flags', discord.MessageFlags(ephemeral=False)):
+                self.i.edit_original_response.reset_mock()
+                await self.refresh(view)
+                self.i.edit_original_response.assert_not_awaited()
+
+    async def test_refresh_rechecks_canonical_footprint_role_and_visibility(self):
+        for expired in (False, True):
+            for change in ('role', 'bot', 'view', 'history', 'author', 'id', 'active', 'snapshot', 'missing'):
+                with self.subTest(expired=expired, change=change):
+                    view = await self.open()
+                    if expired:
+                        view.expires = 0
+                        view.stop()
+                    patches = {
+                        'role': (self.people[10], 'roles', []),
+                        'bot': (self.people[10], 'bot', True),
+                        'view': (self.channel, 'permissions_for', lambda _: discord.Permissions(read_message_history=True)),
+                        'history': (self.channel, 'permissions_for', lambda _: discord.Permissions(view_channel=True)),
+                        'author': (self.i.message.author, 'id', 88),
+                        'id': (self.i.message, 'id', 501),
+                        'active': (self.i.message.embeds[0], 'title', '組隊中'),
+                        'snapshot': (self.channel, 'fetch_message', AsyncMock(return_value=self.i.message)),
+                        'missing': (self.channel, 'fetch_message', AsyncMock(side_effect=discord.NotFound(
+                            N(status=404, reason='gone'), {'message': 'gone', 'code': 10008}))),
+                    }
+                    if change == 'snapshot':
+                        store.save(500, self.guild.id, 100, {'11': 'B'})
+                    with patch.object(*patches[change]):
+                        renewed = await self.refresh(view)
+                        self.assertIsNone(renewed)
+                    store.save(500, self.guild.id, 100, {'10': 'A', '11': 'B'})
+                    self.assertEqual(store.thanks_status(self.source), (set(), set()))
+
+    async def test_refresh_ignores_unrouteable_old_and_malformed_ids(self):
+        from bot import Bot
+        for custom_id in ('62aaeb9d4e6a4d4bb6ff83811288166f', 'sqt:r:10:20:100:500:write',
+                          'sqt:r:-1:20:100:500', 'sqt:r:10:20:100:0', None):
+            self.i.data = {'component_type': 2, 'custom_id': custom_id}
+            await Bot.on_interaction(None, self.i)
+        self.i.edit_original_response.assert_not_awaited()
+        self.i.response.defer.assert_not_awaited()
+        self.guild.fetch_member.assert_not_awaited()
+        largest = Source(*([18446744073709551615] * 4))
+        button = RefreshThanks(largest, '重新整理')
+        self.assertLessEqual(len(button.custom_id), 100)
+        self.assertIsNotNone(REFRESH_ID.fullmatch(button.custom_id))
 
     async def test_private_entry_fixed_thanks_receipt_and_own_received_restart(self):
         view = await self.open()
@@ -233,7 +359,7 @@ class ThanksTests(unittest.IsolatedAsyncioTestCase):
         seen.update(option.value for option in view.children[0].options)
         self.assertEqual(seen, {str(uid) for uid in self.people if uid != 10})
         self.people[11].roles = []
-        await next(b for b in view.children if isinstance(b, discord.ui.Button) and b.label == '重新整理').callback(self.i)
+        await self.refresh(view)
         self.assertIn('0 份', self.result()['content'])
 
     async def test_bulk_buttons_recheck_recipient_access_before_writing(self):
