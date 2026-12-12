@@ -496,6 +496,21 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([(child.label,getattr(child,"cog_name",None),getattr(child,"method",None),child.row) for child in card['view'].children],
                              [(child.label,getattr(child,"cog_name",None),getattr(child,"method",None),child.row) for child in expected.children])
 
+    async def test_hidden_title_manual_removal_is_visible_only_on_own_card(self):
+        self.member.mention='<@10>'
+        self.member.roles=[types.SimpleNamespace(id=50)]
+        titles=types.SimpleNamespace(managed={50}, status=AsyncMock(return_value="需手動處理"))
+        self.cog.bot.get_cog=lambda name: titles if name=="TitleRoles" else None
+        other=types.SimpleNamespace(id=11,display_name='Other',mention='<@11>',joined_at=None)
+        inter=types.SimpleNamespace(guild_id=1,guild=self.guild,user=self.member)
+        with patch('features.collection_milestones.collection_snapshot', return_value={
+                'names': [], 'awards': [], 'selected': None}):
+            own=await self.cog.member_card(inter)
+            foreign=await self.cog.member_card(inter,other)
+        self.assertIn('需手動處理', str(own['embed'].to_dict()))
+        self.assertNotIn('需手動處理', str(foreign['embed'].to_dict()))
+        titles.status.assert_awaited_once()
+
     async def test_member_card_own_entry_and_other_card_never_load_private_ids(self):
         from features.game_id_ui import ManageButton
         self.member.mention = '<@10>'

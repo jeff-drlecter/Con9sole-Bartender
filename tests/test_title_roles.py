@@ -144,3 +144,143 @@ class TitleRoleTests(unittest.IsolatedAsyncioTestCase):
         with patch('config.GUILD_ID',1):await view.children[0].callback(inter)
         self.assertIsNone(store.selected(1,10));self.member.add_roles.assert_not_awaited()
         view.stop()
+
+    async def test_owner_pauses_existing_job_across_restarts_and_stale_ticks(self):
+        select_title(1,10,'count:1')
+        self.guild.owner_id=10
+        self.cog.bot.get_guild.return_value=self.guild
+        # An existing queued error from the previous release is rechecked once.
+        old=store.pending(1)[0][1]
+        store.finish(1,10,old,'Bot 無法修改呢位會員嘅角色。')
+        with patch('features.title_roles.time.time',return_value=4_000_000_000):
+            await self.cog.tick()
+        self.member.add_roles.assert_not_awaited()
+        self.member.remove_roles.assert_not_awaited()
+        self.assertEqual(store.selected(1,10),'count:1')
+        self.assertIn('需手動處理',await self.cog.status(self.guild,10,collection_snapshot(1,10)))
+        store.initialize()
+        restarted=TitleRoles(self.cog.bot)
+        with patch('features.title_roles.time.time',return_value=5_000_000_000):
+            self.assertEqual(store.pending(1),[])
+            await restarted.tick()
+            await restarted.sync_user(self.guild,10)
+        self.guild.fetch_member.assert_awaited_once()
+        self.assertIsNotNone(store.queue_status(1,10))
+        # Matching roles require no role writes, even for the owner.
+        self.member.roles.append(self.roles[10])
+        view=Titles(restarted,10,collection_snapshot(1,10))
+        inter=MagicMock(guild=self.guild,guild_id=1,user=self.member)
+        inter.response.defer=AsyncMock()
+        with patch.object(restarted,'show_titles',new_callable=AsyncMock):
+            await next(b for b in view.children if getattr(b,'label',None)=='重新核對 Role').callback(inter)
+        view.stop()
+        inter.response.defer.assert_awaited_once_with(ephemeral=True,thinking=True)
+        self.assertIsNone(store.queue_status(1,10))
+        self.member.add_roles.assert_not_awaited()
+        self.member.remove_roles.assert_not_awaited()
+
+    async def test_equal_or_higher_role_pauses_without_removing_and_new_selection_resumes(self):
+        self.member.roles.append(self.roles[10])
+        for level in (100,101):
+            self.member.top_role=Role(120,level)
+            select_title(1,10,'count:5')
+            await self.cog.sync_user(self.guild,10)
+            self.assertIn('需手動處理',await self.cog.status(self.guild,10,collection_snapshot(1,10)))
+            self.member.add_roles.assert_not_awaited()
+            self.member.remove_roles.assert_not_awaited()
+        self.member.top_role=self.roles[90]
+        select_title(1,10,'none')
+        self.assertEqual(len(store.pending(1)),1)
+        await self.cog.sync_user(self.guild,10)
+        self.assertIsNone(store.queue_status(1,10))
+        self.assertEqual(self.member.roles,[self.roles[90]])
+
+    async def test_paused_job_does_not_block_others_or_survive_new_revision(self):
+        select_title(1,10,'count:1')
+        rev=store.pending(1)[0][1]
+        self.guild.owner_id=10
+        await self.cog.sync_user(self.guild,10)
+        store.enqueue(1,20)
+        self.assertEqual(store.pending(1,limit=1)[0][0],20)
+        store.enqueue(1,10)
+        store.require_manual(1,10,rev)
+        self.assertEqual({uid for uid,_ in store.pending(1)},{10,20})
+
+    async def test_admin_summary_separates_manual_and_scheduled_privately(self):
+        self.guild.owner_id=10
+        self.member.guild_permissions=discord.Permissions(administrator=True)
+        select_title(1,10,'count:1')
+        await self.cog.sync_user(self.guild,10)
+        store.enqueue(1,20)
+        inter=MagicMock(guild=self.guild,guild_id=1,user=self.member)
+        inter.followup.send=AsyncMock()
+        with patch('config.GUILD_ID',1):
+            await self.cog.admin_entry(inter)
+        args,kwargs=inter.followup.send.await_args
+        self.assertIn('需手動處理 1 人',args[0])
+        self.assertIn('待同步 1 人',args[0])
+        self.assertIn('暫停自動重試',args[0])
+        self.assertTrue(kwargs['ephemeral'])
+        self.assertEqual(kwargs['allowed_mentions'].to_dict(),discord.AllowedMentions.none().to_dict())
+        kwargs['view'].stop()
+        self.guild.fetch_member.assert_awaited_once()
+
+    async def test_transient_error_still_retries_and_clears(self):
+        select_title(1,10,'count:1')
+        with patch('features.title_roles.time.time',return_value=1000):
+            with patch.object(self.guild,'fetch_member',AsyncMock(side_effect=TimeoutError())):
+                await self.cog.sync_user(self.guild,10)
+            self.assertEqual(store.pending(1),[])
+            self.assertNotIn('需手動處理',await self.cog.status(self.guild,10,collection_snapshot(1,10)))
+        with patch('features.title_roles.time.time',return_value=1061):
+            self.assertEqual(len(store.pending(1)),1)
+            await self.cog.sync_user(self.guild,10)
+        self.member.add_roles.assert_awaited_once()
+        self.assertIsNone(store.queue_status(1,10))
+
+    async def test_owner_hide_preview_and_manual_discord_correction(self):
+        self.guild.owner_id=10
+        self.member.roles.append(self.roles[10])
+        inter=MagicMock(guild=self.guild,guild_id=1,user=self.member)
+        inter.response.send_message=AsyncMock()
+        await self.cog.preview(inter,'none')
+        args,kwargs=inter.response.send_message.await_args
+        self.assertIn('手動處理',args[0])
+        self.assertTrue(kwargs['ephemeral'])
+        kwargs['view'].stop()
+        select_title(1,10,'none')
+        await self.cog.sync_user(self.guild,10)
+        self.assertIn('需手動處理',await self.cog.status(self.guild,10,collection_snapshot(1,10)))
+        with patch('config.GUILD_ID',1):
+            await self.cog.on_member_update(self.member,self.member)
+            self.assertEqual(store.pending(1),[])
+            before=types.SimpleNamespace(roles=list(self.member.roles))
+            self.member.roles.remove(self.roles[10])
+            await self.cog.on_member_update(before,self.member)
+        await self.cog.sync_user(self.guild,10)
+        self.assertIsNone(store.queue_status(1,10))
+        self.member.remove_roles.assert_not_awaited()
+
+    async def test_admin_recheck_authorization_and_still_blocked_owner(self):
+        self.guild.owner_id=10
+        self.cog.bot.get_guild.return_value=self.guild
+        select_title(1,10,'count:1')
+        await self.cog.sync_user(self.guild,10)
+        inter=MagicMock(guild=self.guild,guild_id=1,user=self.member)
+        inter.response.send_message=AsyncMock()
+        inter.response.defer=AsyncMock()
+        view=AdminTitles(self.cog,10,catalog(),0)
+        repair=next(b for b in view.children if getattr(b,'label',None)=='重試待同步')
+        with patch('config.GUILD_ID',1), patch.object(self.cog,'admin_entry',new_callable=AsyncMock):
+            self.member.guild_permissions=discord.Permissions.none()
+            await repair.callback(inter)
+            self.guild.fetch_member.assert_awaited_once()
+            inter.response.defer.assert_not_awaited()
+            self.member.guild_permissions=discord.Permissions(manage_guild=True)
+            await repair.callback(inter)
+            inter.response.defer.assert_awaited_once_with(ephemeral=True,thinking=True)
+        view.stop()
+        self.assertEqual(self.guild.fetch_member.await_count,2)
+        self.assertTrue(store.queue_status(1,10)[1])
+        self.member.add_roles.assert_not_awaited()
+        self.member.remove_roles.assert_not_awaited()

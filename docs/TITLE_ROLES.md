@@ -36,3 +36,18 @@ unbound titles. System Status shows the title sync loop, pending users and unsaf
 bindings. Selection without a mapping remains a card-only title. Discord role calls
 and SQLite cannot be globally atomic; durable jobs reconcile partial outcomes. An
 administrator must fix hierarchy/permission issues; roles are not recreated silently.
+
+### Manual changes for protected members
+
+When a verified title selection needs a role change for the guild owner or a member
+at or above the Bot's highest role, keep the card selection and pause the job.
+The existing nullable `retry_at` column stores NULL for manual handling. Both the
+current and previous scheduled queries skip it, including after restart. A previously
+scheduled job gets one check when due. Transient Discord errors still retry after
+60 seconds.
+
+Check private Title Management or the member's own title panel. System Status counts
+manual items separately. Match only the relevant display roles in Discord, then use
+「重新核對 Role」 or the administrator's 「重試待同步」. Changing a managed role or
+selecting another title also queues a fresh check. A matching role set clears the
+job without a role write. Never grant additional Bot privileges to clear this status.

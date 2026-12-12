@@ -82,6 +82,22 @@ def pending(guild,limit=5):
                           (guild,time.time(),limit)).fetchall()
 
 
+def due_revision(guild, user):
+    # A queued tick may outlive a manual pause or a newer retry deadline.
+    with storage.connect_sqlite(storage.STATS_DB) as db:
+        row = db.execute("SELECT revision FROM title_role_jobs WHERE guild=? AND user=? AND retry_at<=?",
+                         (guild, user, time.time())).fetchone()
+    return row[0] if row else None
+
+
+def require_manual(guild, user, revision):
+    # NULL has no scheduled retry, even for older workers. enqueue_in resets it.
+    with storage.connect_sqlite(storage.STATS_DB) as db:
+        db.execute("UPDATE title_role_jobs SET retry_at=NULL, error=? "
+                   "WHERE guild=? AND user=? AND revision=?",
+                   ("需手動處理：擁有者或角色層級限制，已暫停自動重試。", guild, user, revision))
+
+
 def finish(guild,user,revision,error=None):
     with storage.connect_sqlite(storage.STATS_DB) as db:
         if error:
@@ -105,8 +121,8 @@ def selections(guild):
 def queue_status(guild,user=None):
     initialize()
     with storage.connect_sqlite(storage.STATS_DB) as db:
-        if user is not None:return db.execute('SELECT error FROM title_role_jobs WHERE guild=? AND user=?',(guild,user)).fetchone()
-        return db.execute('SELECT user,error FROM title_role_jobs WHERE guild=? ORDER BY user',(guild,)).fetchall()
+        if user is not None:return db.execute('SELECT error, retry_at IS NULL FROM title_role_jobs WHERE guild=? AND user=?',(guild,user)).fetchone()
+        return db.execute('SELECT user,error,retry_at IS NULL AS manual FROM title_role_jobs WHERE guild=? ORDER BY manual DESC,user',(guild,)).fetchall()
 
 
 def enqueue_batch(guild,users,actor,plan):
