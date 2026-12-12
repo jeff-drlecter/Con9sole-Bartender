@@ -90,6 +90,10 @@ class ReunionTicket:
     def ended(self):
         return self.session['ended']
 
+    @property
+    def deadline(self):
+        return self.ended + WINDOW
+
     def scope(self, partner):
         # The consent store also keys by guild, sorted pair and provider.
         return f'footprint:{self.boot}:{self.source.message}:{self.session["id"]}'

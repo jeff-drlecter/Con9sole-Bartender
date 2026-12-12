@@ -567,3 +567,15 @@ class UITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status['state'], 'ready')
         self.assertNotIn('partner', status)
         self.dest.send.assert_not_called()
+
+    async def test_distinguish_same_display_name_before_consent_and_in_invitation(self):
+        for uid, member in self.users.items():
+            member.display_name = 'Player'
+            member.name = f'user{uid}'
+        _, view = await self.open()
+        picker = next(item for item in view.children if item.row == 0)
+        self.assertEqual({o.label for o in picker.options}, {'Player（user11）', 'Player（user12）'})
+        click = await self.select(view, 0, '11')
+        self.assertIn('Player（user11）', click.edit_original_response.await_args.kwargs['content'])
+        await self.action(view, '同意並私訊邀請')
+        self.assertIn('Player（user10）', self.users[11].send.await_args.args[0])

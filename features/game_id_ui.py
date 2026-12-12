@@ -12,10 +12,16 @@ import config
 from core.private_source import Source, SourceUnavailable
 from core.ui import SafeModal, SafeView
 from features import game_ids
+from features.member_names import account_label, plain_name
 from features.menu_stats import run_stats
 
 DENIED = '目前無法使用。請回到自己的會員卡，或仍在場的原招募卡重新開啟。'
 ERRORS = (SourceUnavailable, discord.HTTPException, OSError, ValueError, sqlite3.Error)
+
+
+def teammate_label(member):
+    username = getattr(member, 'name', None)
+    return account_label(member.display_name, username if isinstance(username, str) else '')
 
 
 def escaped(value):
@@ -395,7 +401,7 @@ class Exchange(PrivateView):
                 if note:
                     body += '\n' + note
                 if self.partner:
-                    name = escaped(i.guild.get_member(self.partner).display_name)
+                    name = plain_name(teammate_label(i.guild.get_member(self.partner)))
                     body += f'\n\n隊友：{name}'
                 if self.provider:
                     body += '\n平台：' + game_ids.PROVIDERS[self.provider]
@@ -430,7 +436,7 @@ class Exchange(PrivateView):
         offered = members[self.page*25:(self.page+1)*25]
         if offered:
             picker = discord.ui.Select(placeholder='選擇本局隊友', row=0, options=[
-                discord.SelectOption(label=m.display_name[:100], value=str(m.id), default=m.id == self.partner) for m in offered])
+                discord.SelectOption(label=teammate_label(m)[:100], value=str(m.id), default=m.id == self.partner) for m in offered])
             async def choose(interaction):
                 await interaction.response.defer(ephemeral=True)
                 try:

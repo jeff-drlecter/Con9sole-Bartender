@@ -174,6 +174,7 @@ class ReunionTests(unittest.IsolatedAsyncioTestCase):
     async def test_footprint_dm_targets_only_overlap_and_rechecks_24_hour_boundary(self):
         await self.close([10, 11], [11, 12])
         view = await self.open()
+        view.ticket.session['ended'] = time.time() - reunion.WINDOW + 60
         await view.render(self.click(), selected_partner=11, selected_provider='ea')
         invite = next(b for b in view.children if getattr(b, 'label', None) == '同意並私訊邀請')
         await invite.callback(self.click())
@@ -182,6 +183,8 @@ class ReunionTests(unittest.IsolatedAsyncioTestCase):
         sent = self.users[11].send.await_args
         self.assertNotIn('Synthetic', sent.args[0])
         invitation = sent.kwargs['view']
+        self.assertIn(f'<t:{int(view.ticket.ended + reunion.WINDOW)}:R>', sent.args[0])
+        self.assertGreater(invitation.expires, invitation.deadline)
         recipient = self.click(11)
         recipient.guild_id, recipient.guild = None, None
         with patch.object(reunion, 'active', return_value=False):
