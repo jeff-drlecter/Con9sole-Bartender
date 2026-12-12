@@ -174,10 +174,13 @@ class Manage(PrivateView):
             extras = await run_stats(game_ids.alternates, self.source.guild, self.source.owner)
             await self.resolve(i)
             self.extra_controls(extras, rows)
+            note = (note + '\n' if note else '') + (
+                '此處只編輯主帳號，其他帳號可從下方選單切換或移除。\n'
+                '在留 game-tag 頻道登記的 ID 會公開，刪除私人資料不會移除已發出的卡片。')
             body = '🎮 我的遊戲 ID（私人）\n' + '\n'.join(
                 f'{label}：{escaped(rows[key][0]) if key in rows else "未設定"}'
                 for key, label in game_ids.PROVIDERS.items())
-            body += '\n\n只儲存你自己的 ID；僅檢查格式，未向平台驗證。選擇平台可編輯主帳號；留空儲存可刪除主帳號。其他帳號可從下方選單管理。\n私人輸入不會公開。雙方同意後只互相顯示主帳號。在留 game-tag 頻道登記的 ID 會公開，刪除私人資料不會移除已發出的卡片。\n儲存或刪除會撤銷該平台的互加同意；已被對方看到的資料無法收回。'
+            body += '\n\n只儲存你自己的 ID；僅檢查格式，未向平台驗證。選擇平台可編輯；留空儲存即可刪除。\n不會放在分享卡或傳送通知。只有同場雙方同意後，才在私人頁面互相顯示。\n儲存或刪除會撤銷該平台的互加同意；已被對方看到的資料無法收回。'
             await private(i, (note + '\n\n' if note else '') + body, view=self)
         except ERRORS:
             await private(i, DENIED, view=None)
