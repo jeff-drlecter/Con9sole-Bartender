@@ -48,4 +48,4 @@
 
 ## 驗證邊界
 
-此變更僅操作文件，沒有改 Bot、EXP 邏輯或正式 Discord。設定及平台限制依 [Discord Channel API 文件](https://docs.discord.com/developers/resources/channel)核對。實際設定保存、會員權限、手機顯示、篩選及反應仍須主控在既有 Discord 介面驗收；離線檢查不能證明真人使用成效。
+2026-12-12（香港）已在 TFT 攻略情報庫讀回設定，確認原有七個標籤 ID 保留，新增兩個版本標籤，預設反應為 👍。論壇權限與旗標相同。觀察期為 12 月 12 至 25 日；試行期間以實際發帖時間為準。手機顯示、會員實際篩選、按反應及成效仍待驗證。平台欄位參考 [Discord Channel API 文件](https://docs.discord.com/developers/resources/channel)。
