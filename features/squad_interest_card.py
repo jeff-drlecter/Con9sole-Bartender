@@ -82,7 +82,7 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False):
     from features.plan_browse_ui import words
 
     def text(neutral, hk):
-        return words(i, neutral, hk) if welcome else neutral
+        return words(i, neutral, hk)
 
     try:
         if type(prompt_id) is not int or prompt_id <= 0:
@@ -93,14 +93,25 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False):
             if welcome:
                 from features.welcome_fc_pilot import (authorize as welcome_authorize, current_interests,
                     current_plans, query_interests, query_plans)
+                from features.squad_card_fc import current_rooms, query_rooms, room_sources
+                cards = i.client.get_cog('SquadCards')
                 checked_plans = await query_plans(cog, i, channel)
                 checked = await query_interests(cog, i, channel)
+                initial_rooms = room_sources(cards, channel.id)
+                checked_rooms = await query_rooms(cards, i, channel)
                 _, channel, _ = await welcome_authorize(cog, i, channel.id)
                 if cog.book.clock() >= expires:
                     await reply(i, text('提示已到期；請重新開啟約局。', '提示已到期；請重新開約局。'), view=None)
                     return
                 plans = current_plans(cog, checked_plans, i.guild_id, channel.id, i.user.id)
                 existing = current_interests(cog, checked, i.guild_id, channel.id)
+                if room_sources(cards, channel.id) - initial_rooms:
+                    raise AccessError('source_changed')
+                rooms = current_rooms(cards, checked_rooms, channel.id)
+                if rooms:
+                    await reply(i, text(f"已有可中途加入的球會房：[查看原卡]({rooms[0]['url']})。未建立新卡。",
+                        f"已有可以中途加入嘅球會房：[睇原卡]({rooms[0]['url']})。未開新卡。"), view=None)
+                    return
                 if plans:
                     await reply(i, text(f"已有今晚可加入的 FC 約局：[查看原卡]({plans[0]['url']})。未建立新卡。",
                         f"已有今晚仲有位嘅 FC 約局：[睇原卡]({plans[0]['url']})。未開新卡。"), view=None)
@@ -108,6 +119,21 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False):
                 if existing:
                     await reply(i, text(f"已有仍在揪人的 FC 意向卡：[查看原卡]({url(existing[0])})。未建立新卡。",
                         f"已有仲揪緊人嘅 FC 意向卡：[睇原卡]({url(existing[0])})。未開新卡。"), view=None)
+                    return
+            else:
+                from features.squad_tonight_cards import cards_embed, current_cards, query_cards
+                checked = await query_cards(cog, i.guild, i.user.id, channel.id, game)
+                _, channel, current_game = await destination(cog, i, channel.id)
+                if current_game != game:
+                    raise AccessError('route_changed')
+                if cog.book.clock() >= expires:
+                    await reply(i, text('提示已到期；請重新開啟約局。', '提示已到期；請重新開約局。'), view=None)
+                    return
+                plans, existing = current_cards(cog, checked, i.guild_id, channel.id, game)
+                if plans or existing:
+                    await reply(i, text('請先查看已有原卡；未建立新卡，亦未新增興趣或報名。',
+                        '請先睇已有嘅原卡；未開新卡，亦未新增興趣或報名。'),
+                        embed=cards_embed(i, plans, existing), view=None)
                     return
             if cog.book.clock() >= expires or welcome and not pilot_active():
                 await reply(i, text('提示已到期；請重新開啟約局。', '提示已到期；請重新開約局。'), view=None)
@@ -119,14 +145,14 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False):
                     allowed_mentions=NONE, silent=True)
                 cog.book.publish_interest(row['id'], message.id)
                 row = cog.book.interest(row['id'])
-        content = (text(f"[查看原卡]({url(row)}) · 已計入發起人；其他人可自行表態。",
-                        f"[睇原卡]({url(row)}) · 已計入發起人；其他人可以自己表態。") if row.get('message') else
+        content = (text(f"[查看原卡]({url(row)}) · 已計入發起人（有興趣）；尚未確認時間或報名。其他人可自行表態；有人表態後可設定時間。未開啟提醒或遊戲訂閱。",
+                        f"[睇原卡]({url(row)}) · 已計入發起人（有興趣）；未確認時間或報名。其他人可以自己表態；有人表態後可以設定時間。未開提醒或遊戲訂閱。") if row.get('message') else
                    text('這個提示已有發送紀錄，但未能核實結果；不會重發，請查看原頻道。',
                         '呢個提示已有發送紀錄，但未核實到結果；唔會重發，請睇原頻道。'))
         await reply(i, content, view=None)
     except FAILURES:
-        await reply(i, text('未能確認意向卡已發布；不會重發同一提示，請查看原頻道或稍後再查。',
-            '未確認到意向卡已發布；唔會重發同一提示，請睇原頻道或稍後再查。'), view=None)
+        await reply(i, text('未能核對已有原卡、權限或發送結果；未確認報名。意向卡狀態請以原頻道為準，不會另發或重發。',
+            '未核對到已有原卡、權限或發送結果；未確認報名。意向卡狀態請以原頻道為準，唔會另發或重發。'), view=None)
 
 
 async def refresh_interest(cog, row):
@@ -182,6 +208,7 @@ class InterestView(SafeView):
         self.add_item(MainMenuButton(row=1))
 
     async def handle(self, i, action):
+        from features.plan_browse_ui import words
         row = self.cog.book.interest(self.key)
         # Modal opening is read-only. Do no REST here, preserving Discord's response deadline;
         # submit and confirmation re-authorize everything using fresh source permissions.
@@ -195,12 +222,26 @@ class InterestView(SafeView):
             await i.response.send_modal(InterestForm(self.cog, i.channel, row))
             return
         await i.response.defer(ephemeral=True, thinking=True)
+        saved = False
         try:
             async with self.cog.lock:
                 await authorize(self.cog, i, self.key, public=True)
                 row = self.cog.book.respond_interest(self.key, i.user.id, join=action == 'join')
+                saved = True
                 refreshed = await refresh_interest(self.cog, row)
-            await reply(i, ('已記錄興趣。正式約局後請自行報名。' if action == 'join' else '已撤回興趣。')
-                + ('' if refreshed else ' 原卡顯示暫未確認更新，稍後會重試更新同一張卡。'))
+            content = (words(i, '已記錄「有興趣」，尚未確認報名。正式約局後請到原卡自行報名。',
+                '已記錄「有興趣」，未確認報名。轉成正式約局後請去原卡自己報名。') if action == 'join' else
+                words(i, '已撤回興趣；未變更任何正式約局報名。', '已撤回興趣；冇改任何正式約局報名。'))
+            content += words(i, f' [查看原卡]({url(row)}) · 未開啟提醒或遊戲訂閱。',
+                f' [睇原卡]({url(row)}) · 未開提醒或遊戲訂閱。')
+            if not refreshed:
+                content += words(i, ' 原卡顯示暫未確認更新，稍後會重試更新同一張卡。',
+                    ' 暫時未確認到原卡顯示已更新，稍後會重試更新同一張卡。')
+            await reply(i, content)
         except FAILURES as exc:
-            await reply(i, str(exc) if isinstance(exc, ValueError) else '無法核對原卡或權限，未更改興趣。')
+            if saved:
+                await reply(i, words(i, '選擇已保存，但未能確認畫面更新。請查看原卡；未確認報名或開啟通知。',
+                    '選擇已儲存，但未確認到畫面更新。請睇原卡；未確認報名或開通知。'))
+            else:
+                await reply(i, str(exc) if isinstance(exc, ValueError) else words(i,
+                    '無法核對原卡或權限，未更改興趣。', '核對唔到原卡或權限，未更改興趣。'))

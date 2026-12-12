@@ -6,6 +6,7 @@ import discord
 from cogs.squad_plans import PlanForm
 from core.ui import SafeView
 from features.member_names import member_label
+from features.plan_browse_ui import words
 from features.plan_delivery import options
 from features.plan_delivery_ui import summary
 from features.squad_interest_card import FAILURES, authorize, refresh_interest, reply, url
@@ -64,8 +65,11 @@ class InterestDraft(SafeView):
                     self.row['revision'], self.data, owner_label=member_label(member))
                 self.used = True
                 refreshed = await refresh_interest(self.cog, row)
-            await reply(i, (f"已更新原卡為正式約局：[查看原卡]({url(row)})" if refreshed else
-                '已保存確認，但未能核實原卡更新；不會另發或通知。原卡確認更新前不會成為正式約局。'), view=None)
+            await reply(i, (words(i,
+                f"已更新原卡為正式約局：[查看原卡]({url(row)})。原有興趣未轉為確認報名；隊友需到原卡自行報名。未開啟提醒或遊戲訂閱。",
+                f"已更新原卡做正式約局：[睇原卡]({url(row)})。原有興趣未轉做確認報名；隊友要去原卡自己報名。未開提醒或遊戲訂閱。") if refreshed else words(i,
+                '已保存確認，但未能核實原卡更新；不會另發或通知。原卡確認更新前不會成為正式約局。',
+                '已儲存確認，但未核實到原卡更新；唔會另發或通知。確認原卡已更新之前，未算正式約局。')), view=None)
         except FAILURES as exc:
             await reply(i, str(exc) if isinstance(exc, ValueError) else '無法確認原卡更新，請查看原卡；不會另發。', view=None)
 

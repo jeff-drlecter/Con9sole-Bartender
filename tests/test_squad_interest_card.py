@@ -45,6 +45,9 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         p = patch('features.squad_interest_card.fresh_source', new=AsyncMock(side_effect=self.fresh_source))
         self.fresh = p.start()
         self.addCleanup(p.stop)
+        p = patch('features.plan_services.fresh_source', new=AsyncMock(side_effect=self.fresh_source))
+        p.start()
+        self.addCleanup(p.stop)
         p = patch('cogs.squad_plans.allowed', return_value=True)
         self.allowed = p.start()
         self.addCleanup(p.stop)
@@ -176,10 +179,14 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         await self.tick()
         self.assertEqual(self.book.all(), [])
         self.channel.send.reset_mock()
-        with patch.object(self.book, 'publish_interest', side_effect=OSError('disk full')):
-            await self.opened(prompt=101)
-        await self.reload()
+        # A second prompt in the same evening cannot bypass an uncertain send.
         await self.opened(prompt=101)
+        self.channel.send.assert_not_awaited()
+        self.now += 86400
+        with patch.object(self.book, 'publish_interest', side_effect=OSError('disk full')):
+            await self.opened(prompt=102)
+        await self.reload()
+        await self.opened(prompt=102)
         self.channel.send.assert_awaited_once()
 
     async def test_many_voluntary_members_repeat_join_leave_is_idempotent(self):
@@ -192,6 +199,57 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         await self.click('join', 2)
         self.assertNotIn(2, self.book.interest(row['id'])['members'])
         self.assertIn('有興趣 10 人', self.message.edit.await_args.kwargs['embed'].description)
+
+    async def test_different_askers_concurrent_creation_reuses_one_card(self):
+        interactions = [self.interaction(actor) for actor in range(2, 10)]
+        await asyncio.gather(*(open_interest(self.cog, i, self.channel,
+            prompt_id=100 + i.user.id, expires=self.now + 600) for i in interactions))
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(len(self.book.interests()), 1)
+        self.assertEqual(self.book.interests()[0]['members'], [])
+        self.assertEqual(self.book.all(), [])
+        await self.reload()
+        repeated = self.interaction(10)
+        await open_interest(self.cog, repeated, self.channel, prompt_id=120, expires=self.now + 600)
+        self.channel.send.assert_awaited_once()
+        self.assertIn('/300)', str(repeated.edit_original_response.await_args.kwargs['embed'].to_dict()))
+
+    async def test_discovery_wrong_author_or_deleted_original_never_creates_replacement(self):
+        await self.opened()
+        self.message.author.id = 10
+        await open_interest(self.cog, self.interaction(3), self.channel, prompt_id=101, expires=self.now + 600)
+        self.message.author.id = 9
+        self.channel.fetch_message.side_effect = discord.NotFound(N(status=404, reason='gone'), 'gone')
+        await open_interest(self.cog, self.interaction(3), self.channel, prompt_id=102, expires=self.now + 600)
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(len(self.book.interests()), 1)
+        self.assertEqual(self.book.interests()[0]['members'], [])
+
+    async def test_interest_receipts_distinguish_opt_in_from_confirmed_rsvp_and_locale(self):
+        row = await self.opened()
+        roles = [N(name='語境偏好｜香港', managed=False, permissions=N(value=0))]
+        i = self.interaction(3, user=N(id=3, roles=roles))
+        await InterestView(self.cog, row).handle(i, 'join')
+        content = i.edit_original_response.await_args.kwargs['content']
+        self.assertIn('已記錄「有興趣」，未確認報名', content)
+        self.assertIn('去原卡自己報名', content)
+        self.assertIn('/300)', content)
+        self.assertEqual(i.edit_original_response.await_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertEqual(self.book.all(), [])
+        leave = await self.click('leave', 3)
+        self.assertIn('未變更任何正式約局報名', leave.edit_original_response.await_args.kwargs['content'])
+        self.assertEqual(self.book.interest(row['id'])['members'], [])
+
+    async def test_saved_interest_with_unconfirmed_refresh_has_accurate_private_receipt(self):
+        row = await self.opened()
+        self.message.edit.side_effect = OSError('response lost')
+        i = await self.click('join', 3)
+        self.assertEqual(self.book.interest(row['id'])['members'], [3])
+        content = i.edit_original_response.await_args.kwargs['content']
+        self.assertIn('已記錄「有興趣」', content)
+        self.assertIn('原卡顯示暫未確認更新', content)
+        self.assertIn('尚未確認報名', content)
+        self.channel.send.assert_awaited_once()
 
     async def test_owner_time_requires_interest_and_private_preview(self):
         await self.opened()
@@ -347,8 +405,14 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.book.all(), [])
 
     async def test_pending_conversions_share_existing_owner_three_plan_limit(self):
+        def existing(prompt):
+            # Historical same-evening cards can exist from before discovery was added.
+            row, _ = self.book.begin_interest(guild=self.guild.id, channel=30,
+                owner=2, prompt=prompt, game='EA SPORTS FC', analytics_test=True)
+            self.book.publish_interest(row['id'], self.message.id)
+            return self.book.interest(row['id'])
         for offset in range(3):
-            row = await self.opened(prompt=100 + offset)
+            row = existing(100 + offset)
             await self.click('join', 3, row=row)
             draft = await self.preview(row=row)
             self.message.edit.side_effect = OSError('response lost')
@@ -358,7 +422,7 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, '3個'):
             self.book.create(guild=self.guild.id, channel=30, owner=2, game='EA SPORTS FC',
                              mode='', start=self.now+100, party=1, capacity=None)
-        row = await self.opened(prompt=104)
+        row = existing(104)
         await self.click('join', 3, row=row)
         draft = await self.preview(row=row)
         await draft.confirm.callback(self.interaction())
