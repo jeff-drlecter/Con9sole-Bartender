@@ -1,0 +1,277 @@
+"""Private, read-only suggestions. Consent and signup stay in their original flows."""
+import asyncio
+from copy import copy
+from types import SimpleNamespace
+
+import discord
+
+import config
+from core import squad_modes
+from core.private_source import Source
+from core.ui import SafeView
+from features import plan_services as plans
+from features.menu_actions import is_private_component
+from features.plan_browse_ui import browse, clipped, order_tonight, tonight_pick, words
+from features.squad_plans import PLAY_STYLES, public_status, tonight_end
+from features.tonight_matching_ui import open_matching
+
+PLAN_CHECKS = 5
+ROOM_CHECKS = 3
+BOARD_TIMEOUT = 20
+NONE = discord.AllowedMentions.none()
+FAILURES = (plans.AccessError, discord.HTTPException, OSError, ValueError)
+
+
+async def check_plans(cog, i, beginner):
+    now = cog.book.clock()
+    end = tonight_end(now)
+    candidates = [p for p in cog.book.all() if p['guild'] == i.guild_id
+                  and (not beginner or p.get('play_style') == 'beginner')
+                  and plans.tonight_candidate(p, i.user.id, now, end)]
+    candidates.sort(key=lambda p: (p['channel'] != i.channel_id, p['start'], p['id']))
+    # Bound the deep-copy snapshot supplied to query, never swap the shared book.
+    # Its get() and clock() still see edits, cancellations and the 04:00 cutoff.
+    book = SimpleNamespace(all=lambda: candidates[:PLAN_CHECKS], get=cog.book.get, clock=cog.book.clock)
+    rows = await plans.query(SimpleNamespace(book=book, bot=cog.bot), i.guild, i.user.id,
+                             tonight=True, beginner=beginner)
+    # Reading an original card alone does not grant the right to join it.
+    writable = set()
+    for channel_id in dict.fromkeys(r['channel'] for r in rows):
+        try:
+            member, channel = await plans.fresh_source(i.guild, i.user.id, channel_id)
+        except plans.AccessError as exc:
+            if exc.reason == 'temporary_failure':
+                raise
+            continue
+        if channel.permissions_for(member).send_messages:
+            writable.add(channel_id)
+    return [r for r in rows if r['channel'] in writable]
+
+
+def current_plans(cog, i, checked, end):
+    rows = []
+    now = cog.book.clock()
+    for row in checked:
+        p = cog.book.get(row['id'])
+        if (p and p['guild'] == i.guild_id and p['channel'] == row['channel']
+                and row['url'] == f"https://discord.com/channels/{i.guild_id}/{p['channel']}/{p['message']}"
+                and plans.tonight_candidate(p, i.user.id, now, end)
+                and all(row[k] == v for k, v in public_status(p).items())
+                and tonight_pick(cog, row, i.user.id, now, end)):
+            rows.append(row)
+    order_tonight(cog.book, i, rows)
+    return rows
+
+
+def room(cog, voice, session, beginner):
+    """Never infer a game from a room or member name, or treat presence as a vacancy."""
+    if (not isinstance(voice, discord.VoiceChannel) or voice.guild.id != config.GUILD_ID
+            or not session or not session.get('id') or session.get('ended') is not None
+            or any(type(session.get(k)) is not int or session[k] <= 0 for k in ('destination', 'message'))
+            or session.get('fc_drop_in') is False or session.get('missing') == 0
+            or any(session.get(k) for k in ('empty_since', 'missing_card', 'share_waiting', 'dirty',
+                                            'voice_invite', 'analytics_test', 'test', 'is_test'))
+            or not any(not m.bot for m in voice.members)
+            or (voice.user_limit and len(voice.members) >= voice.user_limit)):
+        return None
+    if session.get('plan_id'):
+        p = cog.book.get(session['plan_id'])
+        if (not p or p['status'] != 'live' or p.get('voice') != voice.id
+                or p['guild'] != config.GUILD_ID or p.get('session') != session['id']
+                or p['channel'] != session['destination'] or p['message'] != session['message']
+                or any(p.get(k) for k in ('analytics_test', 'test', 'is_test', 'unavailable'))):
+            return None
+        game, mode, style = p['game'], p['mode'], p.get('play_style')
+    else:
+        profile = squad_modes.voice_profile(voice, session)
+        game = session.get('game') or squad_modes.GAME_LABELS.get(profile, profile)
+        mode, style = session.get('mode', ''), session.get('play_style')
+    if not isinstance(game, str) or not game.strip() or not isinstance(mode, str):
+        return None
+    if beginner and style != 'beginner':
+        return None
+    return (session['id'], session['destination'], session['message'], game, mode, style)
+
+
+def accessible(voice, member):
+    perms = voice.permissions_for(member)
+    return perms.view_channel and perms.connect
+
+
+async def check_rooms(cog, i, cards, beginner):
+    if cards is None or not cog.bot.is_ready():
+        raise plans.AccessError('temporary_failure')
+    checked = []
+    attempts = 0
+    for key, session in list(cards.state['sessions'].items()):
+        if attempts >= ROOM_CHECKS:
+            break
+        voice_id = int(key)
+        snapshot = room(cog, cog.bot.get_channel(voice_id), session, beginner)
+        if not snapshot:
+            continue
+        attempts += 1
+        _, destination, message, *_ = snapshot
+        try:
+            member, text = await plans.source(cog, i.guild, i.user.id,
+                dict(guild=i.guild_id, channel=destination, message=message))
+            voice = copy(await i.guild.fetch_channel(voice_id))
+            if not isinstance(voice, discord.VoiceChannel) or voice.guild.id != i.guild_id or voice.id != voice_id:
+                continue
+            voice.guild = member.guild
+            if accessible(voice, member) and room(cog, voice, session, beginner) == snapshot:
+                checked.append((key, snapshot, text, voice))
+        except plans.AccessError as exc:
+            if exc.reason == 'temporary_failure':
+                raise
+        except (discord.NotFound, discord.Forbidden):
+            continue
+    return checked
+
+
+def current_rooms(cog, cards, checked, beginner, member):
+    if not cog.bot.is_ready() or cog.bot.get_cog('SquadCards') is not cards:
+        return None
+    rooms = []
+    for key, snapshot, text, fetched in checked:
+        # The final entry check may have returned different roles. Both channels
+        # are private copies, so rebinding them does not change the guild cache.
+        text.guild = fetched.guild = member.guild
+        perms = text.permissions_for(member)
+        if not perms.view_channel or not perms.read_message_history or not accessible(fetched, member):
+            continue
+        voice = cog.bot.get_channel(int(key))
+        session = cards.state['sessions'].get(key)
+        if room(cog, voice, session, beginner) == snapshot and accessible(voice, member):
+            _, dest, message, game, mode, style = snapshot
+            rooms.append(dict(game=game, mode=mode, play_style=style,
+                              url=f'https://discord.com/channels/{config.GUILD_ID}/{dest}/{message}'))
+    return rooms
+
+
+def board(i, beginner, rows, rooms):
+    intro = words(i, '先看時間和名額，再到原卡決定是否報名。', '先睇時間同名額，再去原卡決定報唔報名。')
+    if beginner:
+        intro = words(i, '只列明確標示「新手友善」的局。第一次玩可在原卡選「我參加」或「只報名」，也可退出。',
+                         '只列明確標示「新手友善」嘅局。第一次玩可以去原卡揀「我參加」或「只報名」，亦可以退出。')
+    if rows and len(rows) > 1 and not beginner:
+        intro += words(i, '推薦優先考慮本頻道、你常用來發起約局的頻道，再看新手友善約局。',
+                          '推薦先睇呢個頻道、你常用嚟開局嘅頻道，再睇新手友善嘅局。')
+    embed = discord.Embed(title='🌱 我的第一局' if beginner else '🎮 Live Board · 今晚推薦',
+        description=intro + '\n' + words(i,
+            '同遊戲配對須雙方在本頻道主動登記才會互見名稱，可隨時撤回。',
+            '同遊戲配對要雙方喺呢個頻道主動登記先會互見名稱，隨時可以撤回。'), colour=0x4087DE)
+    for section, title, items in [('今晚約局', '今晚有位', rows), ('即時語音房', '語音房進行中', rooms)]:
+        if items is None:
+            embed.add_field(name=section, inline=False, value=words(i,
+                '暫時無法核對，請重新整理。', '暫時核對唔到，請重新整理。'))
+        elif not items:
+            embed.add_field(name=section, inline=False, value=words(i,
+                '這次未找到合適推薦，可試試同遊戲配對。', '今次未搵到合適推薦，可以試吓同遊戲配對。'))
+        else:
+            for item in items[:3]:
+                mode = clipped(' '.join(item['mode'].split()), 80)
+                style = PLAY_STYLES.get(item.get('play_style'))
+                if 'start' in item:
+                    places = '招募人數不限' if item['remaining'] is None else f"尚有 {item['remaining']} 個名額"
+                    detail = f"<t:{int(item['start'])}:f> · {places}"
+                    action = '查看原卡及報名'
+                else:
+                    detail = words(i, '空位及中途加入請先向房主確認。', '有冇位同可唔可以中途加入，請先問房主。')
+                    action = '查看原招募卡'
+                info = ' · '.join(filter(None, (mode, style)))
+                link = f"[{action}]({item['url']})"
+                embed.add_field(name=f"{title} · {clipped(' '.join(item['game'].split()), 64)}",
+                                value='\n'.join(filter(None, (detail, info, link))), inline=False)
+    embed.set_footer(text=words(i, '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽不會報名或通知',
+                                  '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽唔會報名或通知'))
+    return embed
+
+
+async def open_live(cog, i, *, beginner=False):
+    view = LiveBoard(cog, Source(i.user.id, i.guild_id, i.channel_id), beginner)
+    await view.show(i, first=True)
+
+
+class LiveBoard(SafeView):
+    def __init__(self, cog, source, beginner):
+        super().__init__(timeout=180)
+        self.cog, self.source, self.beginner = cog, source, beginner
+        if beginner:
+            self.switch.label = '全部風格'
+
+    async def interaction_check(self, i):
+        if (not self.is_finished() and is_private_component(i) and not i.user.bot
+                and i.guild is not None and i.guild.id == i.guild_id == self.source.guild == config.GUILD_ID
+                and i.user.id == self.source.owner and i.channel_id == self.source.channel):
+            return True
+        await i.response.send_message(words(i, '請重新開啟自己的私人選單。', '請重新開啟自己嘅私人選單。'),
+                                      ephemeral=True, allowed_mentions=NONE)
+        return False
+
+    async def show(self, i, *, first=False, switch=False):
+        if not await self.interaction_check(i):
+            return
+        await i.response.defer(ephemeral=True, thinking=first)
+        cog, beginner = self.cog, self.beginner != switch
+        try:
+            async with asyncio.timeout(BOARD_TIMEOUT):
+                await plans.fresh_source(i.guild, i.user.id, i.channel_id)
+                end = tonight_end(cog.book.clock())
+                cards = cog.bot.get_cog('SquadCards')
+                try:
+                    rooms = await check_rooms(cog, i, cards, beginner)
+                except FAILURES:
+                    rooms = None
+                try:
+                    rows = await check_plans(cog, i, beginner)
+                except FAILURES:
+                    rows = None
+                member, _ = await plans.fresh_source(i.guild, i.user.id, i.channel_id)
+                if tonight_end(cog.book.clock()) != end:
+                    raise plans.AccessError('cutoff')
+                if rows is not None:
+                    rows = current_plans(cog, i, rows, end)
+                if rooms is not None:
+                    rooms = current_rooms(cog, cards, rooms, beginner, member)
+        except FAILURES:
+            await i.edit_original_response(content=words(i,
+                '時段已變更或暫時無法核對權限，請從主選單重新開啟。',
+                '時段已變更或者暫時核對唔到權限，請由主選單重新開啟。'),
+                embed=None, view=None, allowed_mentions=NONE)
+            return
+        view = LiveBoard(cog, self.source, beginner) if switch else self
+        await i.edit_original_response(content=None, embed=board(i, beginner, rows, rooms),
+                                       view=view, allowed_mentions=NONE)
+
+    @discord.ui.button(label='重新整理')
+    async def refresh(self, i, button):
+        await self.show(i)
+
+    @discord.ui.button(label='🌱 我的第一局')
+    async def switch(self, i, button):
+        await self.show(i, switch=True)
+
+    @discord.ui.button(label='更多今晚約局')
+    async def more(self, i, button):
+        if not await self.interaction_check(i):
+            return
+        await i.response.defer(ephemeral=True)
+        try:
+            await plans.fresh_source(i.guild, i.user.id, i.channel_id)
+        except FAILURES:
+            await i.edit_original_response(content=words(i, '請從主選單重新開啟。', '請由主選單重新開啟。'),
+                                           embed=None, view=None, allowed_mentions=NONE)
+            return
+        await browse(self.cog, i, tonight=True, beginner=self.beginner)
+
+    @discord.ui.button(label='同遊戲配對／撤回', style=discord.ButtonStyle.primary, row=1)
+    async def match(self, i, button):
+        if await self.interaction_check(i):
+            await open_matching(self.cog, i)
+
+    @discord.ui.button(label='返回俱樂部', row=1)
+    async def back(self, i, button):
+        if await self.interaction_check(i):
+            from features.club_hub import open_hub
+            await open_hub(i)
