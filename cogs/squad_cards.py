@@ -221,6 +221,13 @@ class RecruitmentChoices(discord.ui.View):
         button = discord.ui.Button(label='公會（選填／清除）', row=3)
         button.callback = self.community
         self.add_item(button)
+        from features.squad_card_fc import enabled, open_intent
+        if enabled(cog.bot.get_channel(int(key)), session):
+            button = discord.ui.Button(label='球會招募偏好', row=3)
+            async def preferences(interaction):
+                await open_intent(cog, key, session, interaction)
+            button.callback = preferences
+            self.add_item(button)
 
     async def community(self, interaction):
         await self.cog.open_session_community(interaction, self.key, self.session, source=self.community_source)
@@ -856,7 +863,9 @@ class SquadCards(commands.Cog):
                 view=wording_view(interaction.user, RecruitmentChoices(self, str(voice_id), session)),
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
-    async def render(self, channel, session, ended=False, *, manual_refresh=False):
+    async def render(self, channel, session, ended=False, *, manual_refresh=False, existing_only=False):
+        if existing_only and not session.get('message'):
+            return False
         session["dirty"] = True
         if not ended and session.get("voice_invite", {}).get("scope_stopped"):
             if not invite_trial.render_allowed(self, session, manual=manual_refresh):
@@ -992,6 +1001,13 @@ class SquadCards(commands.Cog):
                 lines.append(f"🙋 尚欠 {missing} 人")
             lines.append(f"👥 目前在房 {len(names)} 人")
             lines.append(f"📍 <#{channel.id}>")
+            from features.squad_card_fc import enabled, details
+            if enabled(channel, session):
+                lines.append(details(channel, session))
+                if session.get('fc_drop_in') is False:
+                    title = '🟡 組隊中 · 暫不接受中途加入'
+                elif channel.user_limit and len(channel.members) >= channel.user_limit:
+                    title = '🟡 組隊中 · 房間已滿'
         embed = discord.Embed(title=title, description="\n".join(lines), colour=colour)
         if not ended and session.get('community_key'):
             from features.squad_community import active_community, add_community_field
@@ -1039,10 +1055,12 @@ class SquadCards(commands.Cog):
                                     session['message'], '' if ended else session['id']))
                 if ended and value:
                     self.bot.add_view(FootprintView(self, value))
-                if not ended:
+                if not ended and not existing_only:
                     await checked(self.notify_interested(channel, session))
-                return
+                return True
             except discord.NotFound:
+                if existing_only:
+                    return False
                 if session.get('voice_invite') and not ended:
                     session['missing_card'] = True
                     self.save()

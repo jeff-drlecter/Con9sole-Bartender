@@ -119,16 +119,23 @@ async def open_tonight(i, *, current=None):
         _, channel, _ = await authorize(cog, i, current.channel if current else None)
         rows = await query_plans(cog, i, channel)
         checked_interests = await query_interests(cog, i, channel)
+        from features.squad_card_fc import query_rooms, current_rooms
+        cards = i.client.get_cog('SquadCards')
+        checked_rooms = await query_rooms(cards, i, channel)
         await authorize(cog, i, channel.id)
         if current is not None:
             current.check(i)
         now = cog.book.clock()
         interests = current_interests(cog, checked_interests, i.guild_id, channel.id)
         rows = current_plans(cog, rows, i.guild_id, channel.id, i.user.id)
+        rooms = current_rooms(cards, checked_rooms, channel.id)
     except FAILURES:
         await unavailable(i)
         return
     embed = discord.Embed(title=words(i, '🎮 FC 今晚玩什麼？', '🎮 FC 今晚有咩玩？'), colour=0x4087DE)
+    for room in rooms[:5]:
+        embed.add_field(name=f"🟢 即時球會招募 · {room['mode']}", inline=False,
+            value=room['detail'] + f"\n[查看原招募卡，自行決定是否加入]({room['url']})")
     for row in rows[:10]:
         places = '招募人數不限' if row['remaining'] is None else f"尚有 {row['remaining']} 個名額"
         embed.add_field(name=clipped(row['game'], 80), inline=False,
@@ -141,15 +148,19 @@ async def open_tonight(i, *, current=None):
     embed.description = (words(i,
         f'找到 {len(rows)} 個今晚可加入的 FC 約局、{len(interests)} 張仍在揪人的意向卡，各顯示前 10 項。',
         f'搵到 {len(rows)} 個今晚仲有位嘅 FC 約局、{len(interests)} 張仲揪緊人嘅意向卡，各顯示頭 10 項。')
-        if rows or interests else words(i,
+        if rows or interests or rooms else words(i,
         '目前沒有核對到今晚可加入的 FC 約局或意向卡。可選「先揪人，時間再夾」：在 FC 組隊頻道建立靜默意向卡，其他人可自行表態並撤回；不等於報名。',
         '暫時未搵到今晚仲有位嘅 FC 局或意向卡。可揀「先揪人，時間再夾」：喺 FC 組隊頻道開靜默意向卡，其他人可自己表態同撤回；唔等於報名。'))
+    if rooms:
+        embed.description += words(i,
+            f'\n另有 {len(rooms)} 個可中途加入的球會房，顯示前 5 項；空位以原卡及房間為準。',
+            f'\n另有 {len(rooms)} 個可以中途加入嘅球會房，顯示頭 5 項；空位以原卡同房間為準。')
     embed.set_footer(text=words(i, '截至下個香港／台灣時間 04:00 · 名額以原卡為準 · 未報名或開啟通知',
         '截至下個香港／台灣時間 04:00 · 名額以原卡為準 · 未報名或開通知'))
     # A Welcome reopen keeps one receipt per member/channel/night across restarts.
     view = WelcomeTonightView(cog, i.user.id, channel.id,
         prompt_id=current.prompt_id if current else int(tonight_end(now)),
-        expires=current.expires if current else min(time.time() + 600, tonight_end(now)), empty=not rows and not interests)
+        expires=current.expires if current else min(time.time() + 600, tonight_end(now)), empty=not rows and not interests and not rooms)
     view.refresh.label = words(i, '重新查看今晚約局', '再睇今晚有咩局')
     await i.edit_original_response(content=None, embed=embed, view=view, allowed_mentions=NONE)
 

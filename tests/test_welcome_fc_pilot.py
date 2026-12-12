@@ -54,6 +54,43 @@ class WelcomePilot(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(i.edit_original_response.await_args.kwargs['view'])
         self.channel.send.assert_not_awaited()
 
+    async def test_welcome_entry_lists_verified_live_clubs_without_signup_or_notifications(self):
+        from features import squad_card_fc as fc
+        import discord
+        from unittest.mock import MagicMock
+        room = MagicMock(spec=discord.VoiceChannel)
+        room.id, room.guild = 42, self.guild
+        room.category, room.user_limit = N(name='EA SPORTS FC'), 4
+        room.members = [N(id=55, bot=False)]
+        room.permissions_for.return_value = N(view_channel=True, connect=True)
+        self.user.guild = self.guild
+        self.guild.fetch_channel = AsyncMock(return_value=room)
+        session = dict(id='room', destination=30, message=800, mode='Clubs 球會',
+            play_style='beginner', fc_drop_in=True, missing=2)
+        cards = N(state={'sessions': {'42':session}}, bot=N(get_channel=lambda key: room))
+        self.client.get_cog = lambda name: {'SquadPlans': self.cog, 'SquadCards': cards}.get(name)
+        with patch.object(fc, 'source', new=AsyncMock(return_value=(self.user, self.channel))):
+            result = await self.open()
+            self.assertEqual(len(result['embed'].fields), 1)
+            text = result['embed'].fields[0].value
+            self.assertIn('新手友善', text)
+            self.assertIn('房間空位 3', text)
+            self.assertIn(f'/channels/{self.guild.id}/30/800', text)
+            self.assertEqual([b.label for b in result['view'].children], ['重新查看今晚約局'])
+            self.assertEqual(result['allowed_mentions'].to_dict(), {'parse': []})
+            self.assertEqual(self.book.all(), [])
+            self.assertEqual(self.book.interests(), [])
+            session['fc_drop_in'] = False
+            self.assertEqual(len((await self.open())['embed'].fields), 0)
+        self.channel.send.assert_not_awaited()
+
+    async def test_live_room_failure_is_unavailable_not_empty_or_new_gather_prompt(self):
+        with patch('features.squad_card_fc.query_rooms', new=AsyncMock(side_effect=AccessError('temporary_failure'))):
+            result = await self.open()
+        self.assertIsNone(result['embed'])
+        self.assertIsNone(result['view'])
+        self.channel.send.assert_not_awaited()
+
     async def test_window_off_future_boundary_restart_and_old_buttons(self):
         for start, now, enabled in ((0,10000,False), (10001,10000,False),
                 (10000,10000,True), (10000,10000+pilot.DURATION-1,True),
