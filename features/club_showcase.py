@@ -20,8 +20,14 @@ async def _preview(i, build):
     try:
         async with asyncio.timeout(18):
             await member_context(i, source)
-            text = await build(i)
-            await member_context(i, source)
+            checked = []
+            text = await build(i, checked)
+            member, _ = await member_context(i, source)
+            for channel in checked:
+                channel.guild = member.guild
+                p = channel.permissions_for(member)
+                if not p.view_channel or not p.read_message_history:
+                    raise SourceUnavailable()
     except (SourceUnavailable, discord.HTTPException, OSError):
         text = '暫時無法核對存取權或載入內容，請稍後再試。'
     await i.edit_original_response(content=text, view=MainMenuView(), allowed_mentions=NONE)
@@ -31,7 +37,7 @@ async def open_playtest(i):
     await _preview(i, _playtest)
 
 
-async def _playtest(i):
+async def _playtest(i, checked):
     intro = ['🕹️ **開發者與玩家試玩日** · 每月首個星期日 21:00（香港時間）為建議時段，實際安排請看招募帖。',
              '開發者可複製這份招募格式，一款遊戲一帖。',
              '遊戲名稱｜平台與版本｜試玩時段及人數｜參加方式｜希望收到的回饋',
@@ -42,6 +48,7 @@ async def _playtest(i):
         forum = None
     # Only a link into Discord, never pull age-gated posts into another area.
     if isinstance(forum, discord.ForumChannel) and forum.id == config.PLAYTEST_FORUM_ID:
+        checked.append(forum)
         intro.append(f'前往 <#{forum.id}> · 瀏覽及發帖依 Discord 年齡與權限限制。')
     else:
         intro.append('暫時未能核對試玩區入口。可在 <id:customize> 選擇「遊戲開發與試玩」後重試。')
@@ -61,7 +68,7 @@ def featured(thread, guild_id, now):
     return any(word in label.casefold() for word in ('精華', '精彩片段', 'highlight') for label in labels)
 
 
-async def _highlights(i):
+async def _highlights(i, checked):
     now = datetime.now(HK)
     candidates = sorted((t for t in await i.guild.active_threads() if featured(t, i.guild.id, now)),
                         key=lambda t: t.id, reverse=True)
@@ -76,6 +83,7 @@ async def _highlights(i):
                 or thread.parent.is_nsfw()):
             continue
         # Do not embed a member-supplied title, username, or external preview.
+        checked.append(thread.parent)
         links.append(f'{thread.created_at.astimezone(HK):%d/%m} · <#{thread.parent_id}> → <#{thread.id}>')
         if len(links) == 3:
             break

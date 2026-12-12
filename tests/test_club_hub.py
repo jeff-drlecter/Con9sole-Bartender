@@ -123,6 +123,44 @@ class ClubTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(store.seat(self.source).peers)
         self.assertFalse(self.plans.book.all())
 
+    async def test_last_source_overwrite_excludes_peer(self):
+        team = store.seat(self.source, action='create', expected='')
+        store.seat(Source(11, config.GUILD_ID, 100), action='join', expected='', code=team.code)
+        view = await self.hub()
+        i = self.click()
+        last = MagicMock(spec=discord.TextChannel)
+        last.id, last.guild = 100, self.guild
+        last.permissions_for.side_effect = lambda m: (discord.Permissions.all() if m.id == 10 else discord.Permissions.none())
+        self.guild.fetch_channel.side_effect = [i.channel, last]
+        await view.squad.callback(i)
+        result = i.edit_original_response.await_args.kwargs
+        self.assertIn(team.code, result['content'])
+        self.assertNotIn('Member11', result['content'])
+
+    async def test_last_member_role_revocation_blocks_forum_link(self):
+        i = self.click()
+        forum = MagicMock(spec=discord.ForumChannel)
+        forum.guild, forum.id = self.guild, config.PLAYTEST_FORUM_ID
+        def permissions(person):
+            return discord.Permissions.all() if any(r.id == 111 for r in person.roles) else discord.Permissions.none()
+        forum.permissions_for.side_effect = permissions
+        user = self.people[10]
+        user.roles.append(N(id=111, name='Game', managed=True))
+        calls = []
+        async def fetch_member(uid):
+            if forum.id in calls:
+                user.roles = user.roles[:1]
+            return user
+
+        self.guild.fetch_member.side_effect = fetch_member
+        async def fetch(cid):
+            calls.append(cid)
+            return forum if cid == forum.id else i.channel
+        self.guild.fetch_channel.side_effect = fetch
+        await club_showcase.open_playtest(i)
+        self.assertIn(forum.id, calls)
+        self.assertNotIn(str(forum.id), i.edit_original_response.await_args.kwargs['content'])
+
     async def test_bound_capacity_and_expiry(self):
         row = store.seat(self.source, action='create', expected='')
         def join(k, channel=100):
@@ -178,12 +216,12 @@ class ClubTests(unittest.IsolatedAsyncioTestCase):
         for field, value in [('archived', True), ('type', discord.ChannelType.private_thread),
                              ('created_at', datetime(2020, 1, 1, tzinfo=HK))]:
             with patch.object(t, field, value):
-                self.assertNotIn('<#999>', await club_showcase._highlights(i))
+                self.assertNotIn('<#999>', await club_showcase._highlights(i, []))
         parent.is_nsfw.return_value = True
-        self.assertNotIn('<#999>', await club_showcase._highlights(i))
+        self.assertNotIn('<#999>', await club_showcase._highlights(i, []))
         parent.is_nsfw.return_value = False
         parent.permissions_for.return_value = discord.Permissions.none()
-        self.assertNotIn('<#999>', await club_showcase._highlights(i))
+        self.assertNotIn('<#999>', await club_showcase._highlights(i, []))
 
     def test_recap_badge_requires_two_visible_days_and_distinct_sessions(self):
         data = dict(start=0, end=604800, since=0, rows=[('a', 1, 1, 2), ('a', 90000, 1, 2)])

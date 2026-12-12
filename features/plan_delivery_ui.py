@@ -41,6 +41,7 @@ class Draft(SafeView):
             self.remove_item(self.assembly)
         self.settings = settings or options(data['party'], data['capacity'], instant=data.get('instant', False))
         self.used = False
+        self.pre_create = None
         self.auto.disabled = bool(data.get('instant') or self.settings['minimum'] is None)
         self.publish.label = text(owner, '確認發起', '確認發起')
         self.notice.label = text(owner, '切換報名提醒', '切換報名提醒')
@@ -106,7 +107,7 @@ class Draft(SafeView):
             seed['start'] = datetime.fromtimestamp(self.data['start'], HK).strftime('%Y-%m-%d %H:%M')
         form = PlanForm(self.cog, self.channel, instant=self.data.get('instant', False), seed=seed,
                         confirmed=True, delivery_options=self.settings, assembly_host=self.assembly_host,
-                        community_key=self.data.get('community_key'))
+                        community_key=self.data.get('community_key'), pre_create=self.pre_create)
         await form.on_submit(i)
 
     @discord.ui.button(label='成局／最高人數')

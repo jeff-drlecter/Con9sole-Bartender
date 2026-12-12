@@ -35,7 +35,7 @@ async def check_plans(cog, i, beginner):
     rows = await plans.query(SimpleNamespace(book=book, bot=cog.bot), i.guild, i.user.id,
                              tonight=True, beginner=beginner)
     # Reading an original card alone does not grant the right to join it.
-    writable = set()
+    writable = {}
     for channel_id in dict.fromkeys(r['channel'] for r in rows):
         try:
             member, channel = await plans.fresh_source(i.guild, i.user.id, channel_id)
@@ -44,14 +44,18 @@ async def check_plans(cog, i, beginner):
                 raise
             continue
         if channel.permissions_for(member).send_messages:
-            writable.add(channel_id)
-    return [r for r in rows if r['channel'] in writable]
+            writable[channel_id] = channel
+    return [(r, writable[r['channel']]) for r in rows if r['channel'] in writable]
 
 
-def current_plans(cog, i, checked, end):
+def current_plans(cog, i, checked, end, member):
     rows = []
     now = cog.book.clock()
-    for row in checked:
+    for row, channel in checked:
+        channel.guild = member.guild
+        permissions = channel.permissions_for(member)
+        if not (permissions.view_channel and permissions.read_message_history and permissions.send_messages):
+            continue
         p = cog.book.get(row['id'])
         if (p and p['guild'] == i.guild_id and p['channel'] == row['channel']
                 and row['url'] == f"https://discord.com/channels/{i.guild_id}/{p['channel']}/{p['message']}"
@@ -231,7 +235,7 @@ class LiveBoard(SafeView):
                 if tonight_end(cog.book.clock()) != end:
                     raise plans.AccessError('cutoff')
                 if rows is not None:
-                    rows = current_plans(cog, i, rows, end)
+                    rows = current_plans(cog, i, rows, end, member)
                 if rooms is not None:
                     rooms = current_rooms(cog, cards, rooms, beginner, member)
         except FAILURES:

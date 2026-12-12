@@ -22,9 +22,21 @@ async def open_squad(i, source, *, modal=False, **change):
         row = await run_stats(seat, source, **change)
         lines = ['👥 **固定小隊** · 同一頻道限一隊，最多 12 人。']
         if row.code:
-            people = await visible_people(i.guild, channel, row.peers, eligible=lambda m:
-                not m.pending and qualified(m) and channel.permissions_for(m).read_message_history)
-            await member_context(i, source)
+            peers = {}
+
+            def accessible(m, ch):
+                p = ch.permissions_for(m)
+                return not m.pending and qualified(m) and p.view_channel and p.read_message_history
+
+            def remember(m):
+                peers[m.id] = m
+                return accessible(m, channel)
+
+            people = await visible_people(i.guild, channel, row.peers, eligible=remember)
+            _, latest = await member_context(i, source)
+            for peer in peers.values():
+                peer.guild = latest.guild
+            people = [(uid, name) for uid, name in people if accessible(peers[uid], latest)]
             if await run_stats(seat, source) != row:
                 raise SourceUnavailable()
             lines += [f'小隊碼 `{row.code}` · 有效至 <t:{row.expiry}:d>。請只私下分享給信任的隊友。',

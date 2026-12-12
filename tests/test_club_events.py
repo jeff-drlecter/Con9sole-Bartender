@@ -209,6 +209,25 @@ class ClubEventsTests(unittest.IsolatedAsyncioTestCase):
         i.response.defer.assert_awaited_once()
         self.assertEqual(self.cog.book.all(), [])
 
+    async def test_ordinary_plan_created_during_last_check_blocks_duplicate(self):
+        draft = (await self.select())['view']
+        calls = 0
+        self.cog.bot.get_cog = lambda name: None
+
+        async def insert_during_recheck(channel_id):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                self.seed()
+            return self.channels[channel_id]
+
+        self.guild.fetch_channel.side_effect = insert_during_recheck
+        i = self.click()
+        await draft.publish.callback(i)
+        self.assertIn('已有約局', i.followup.send.await_args.args[0])
+        self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+        self.assertEqual([p['message'] for p in self.cog.book.all()], [555])
+
     async def test_simultaneous_confirms_delegate_to_existing_form_only_once(self):
         drafts = [(await self.select())['view'] for _ in range(2)]
         entered, resume = asyncio.Event(), asyncio.Event()

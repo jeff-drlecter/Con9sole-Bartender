@@ -122,6 +122,13 @@ class EventDraft(Draft):
                     capacity=event.capacity, instant=False, play_style=event.style)
         super().__init__(cog, channel, member, data, options(1, event.capacity, auto=False, notices=False))
         self.assembly_host = False
+        self.pre_create = self.check_slot_before_write
+
+    def check_slot_before_write(self, channel, start):
+        if (channel.id != self.event.channel_id or game_hint(channel) != self.event.game
+                or start != self.data['start'] or start <= self.cog.book.clock()
+                or any(matches(p, self.event, start) for p in self.cog.book.all())):
+            raise ValueError('時段已變更或已有約局，請重新開啟活動提案查看。')
 
     @discord.ui.button(label='確認發起', style=discord.ButtonStyle.success)
     async def publish(self, i, button):

@@ -279,6 +279,9 @@ class PrivateTrialTests(unittest.IsolatedAsyncioTestCase):
                     await cog._observe()  # The existing session remains unknown.
                     session['id'] = 'new-fc'
                     await cog._observe()
+                    # Finishing the trial must not erase an unchanged route-only label.
+                    with patch('cogs.community_outcomes.time.time', return_value=start+28*DAY+5):
+                        await cog._observe()
             with connect_sqlite(store.path) as db:
                 self.assertEqual(db.execute('SELECT recorded_game FROM outcome_sessions ORDER BY session').fetchall(),
                                  [(None,),(FC,)])

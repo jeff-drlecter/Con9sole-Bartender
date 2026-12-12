@@ -248,6 +248,32 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(tonight_matching.snapshot(peer, until)['peers'])
         self.assertFalse(self.book.all())
 
+    async def test_lost_game_role_at_final_check_hides_plan(self):
+        self.plan('LimitedGame')
+        calls = []
+        self.i.user.roles.append(N(id=1212, name='Game', managed=True))
+
+        def permitted(person):
+            return discord.Permissions.all() if any(r.id == 1212 for r in person.roles) else discord.Permissions.none()
+
+        async def fetch_member(uid):
+            if calls.count(101) >= 2:
+                self.i.user.roles = [r for r in self.i.user.roles if r.id != 1212]
+            return self.i.user
+
+        self.guild.fetch_member.side_effect = fetch_member
+        async def fetch(cid):
+            calls.append(cid)
+            return self.channels[cid]
+
+        self.guild.fetch_channel.side_effect = fetch
+        self.text(101).permissions_for.side_effect = permitted
+        await self.open()
+        self.assertGreaterEqual(calls.count(101), 2)
+        self.assertFalse(any(r.id == 1212 for r in self.i.user.roles))
+        self.assertNotIn('LimitedGame', self.body())
+        self.assertNotIn('/101/901', self.body())
+
     async def test_room_replacement_and_source_revoked_after_card_checks(self):
         self.plan('Checked')
         self.voice()

@@ -163,7 +163,8 @@ def card(plan, guild=None, *, community=None):
 
 class PlanForm(SafeModal):
     def __init__(self, cog, channel, plan=None, *, instant=False, seed=None, confirmed=False,
-                 delivery_options=None, assembly_host=None, community_key=None):
+                 delivery_options=None, assembly_host=None, community_key=None, pre_create=None):
+        self.pre_create = pre_create
         super().__init__(title='約一局' if plan is None else '修改約局')
         self.cog, self.channel_id, self.plan_id = cog, channel.id, plan and plan['id']
         self.instant = instant or bool(plan and plan.get('instant'))
@@ -257,6 +258,9 @@ class PlanForm(SafeModal):
                     community = active_community(getattr(self.cog, 'bot', None), self.community_key)
                     if self.community_key and community is None:
                         raise ValueError('所選公會已無法查閱，請重新開啟草稿選擇公會。')
+                    # Revalidate a proposal under the existing writer lock, with no await before creation.
+                    if self.pre_create is not None:
+                        self.pre_create(channel, start)
                     p = self.cog.book.create(guild=interaction.guild_id, channel=channel.id,
                         owner=interaction.user.id, owner_label=member_label(member), instant=self.instant,
                         analytics_test=test_channel(channel), delivery_options=self.delivery_options,
