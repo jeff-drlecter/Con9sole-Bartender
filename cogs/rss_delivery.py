@@ -121,7 +121,7 @@ class RSSDelivery(commands.Cog):
         except Exception: self.errors['health_write'] = 'observation write failed'
 
     def health_snapshot(self):
-        observations, error = safe_snapshot(self.store)
+        observations, error = safe_snapshot(self.store, digest=True)
         for route, store in self.route_stores.items():
             rows, bad = safe_snapshot(store, digest=True)
             error |= bad

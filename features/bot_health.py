@@ -18,7 +18,7 @@ def title_health(guild, stats_path=None):
         if not isinstance(mapping, dict) or not all(type(rid) is int for rid in mapping.values()):
             return None
         return count, tuple(mapping.values())
-    except (sqlite3.Error, OSError, KeyError, ValueError, TypeError):
+    except (sqlite3.Error, OSError, KeyError, ValueError, TypeError, RecursionError):
         return None
 
 

@@ -64,6 +64,9 @@ class HealthTests(unittest.TestCase):
             self.assertEqual(title_health(1, path), (2, (101, 102)))
             self.assertEqual(title_health(2, path), (1, ()))
             self.assertEqual(path.read_bytes(), before)
+            with sqlite3.connect(path) as db:
+                db.execute("UPDATE title_role_settings SET value=?", ("["*2000 + "]"*2000,))
+            self.assertIsNone(title_health(1, path))
 
     def test_audit_missing_files_are_not_created(self):
         with tempfile.TemporaryDirectory() as folder:

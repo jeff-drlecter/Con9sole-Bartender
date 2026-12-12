@@ -31,19 +31,43 @@ def _reader(store):
     return closing(sqlite3.connect(uri, uri=True, timeout=2))
 
 
-def snapshot(store):
+def _valid_row(key, row):
+    return (isinstance(key, str) and isinstance(row, dict)
+            and type(row.get('failures', 0)) is int and 0 <= row.get('failures', 0) < 10**12
+            and isinstance(row.get('pending', False), bool))
+
+
+def _load_snapshot(store):
     # No table creation, migrations or writes on health-page reads.
     if store is None:
-        return {}
+        return {}, False
+    rows, bad = {}, False
     with _reader(store) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='delivery_observations'").fetchone():
-            return {}
-        return {key: json.loads(body) for key, body in db.execute('SELECT key,body FROM delivery_observations')}
+            return {}, False
+        for key, body in db.execute('SELECT key,body FROM delivery_observations'):
+            try:
+                row = json.loads(body)
+            except (TypeError, ValueError, RecursionError):
+                bad = True
+                continue
+            if _valid_row(key, row):
+                rows[key] = row
+            else:
+                bad = True
+    return rows, bad
+
+
+def snapshot(store):
+    rows, bad = _load_snapshot(store)
+    if bad:
+        raise ValueError('Invalid delivery observation')
+    return rows
 
 
 def safe_snapshot(store, *, digest=False):
     try:
-        rows, bad = snapshot(store), False
+        rows, bad = _load_snapshot(store)
     except (OSError, ValueError, TypeError, sqlite3.Error):
         rows, bad = {}, True
     if digest and store is not None:
@@ -73,9 +97,7 @@ def _observations(data):
         return [], True
     ordered = []
     for key, row in rows.items():
-        if (not isinstance(key, str) or not isinstance(row, dict)
-                or type(row.get('failures', 0)) is not int or not 0 <= row.get('failures', 0) < 10**12
-                or not isinstance(row.get('pending', False), bool)):
+        if not _valid_row(key, row):
             incomplete = True
             continue
         ordered.append((key, row))

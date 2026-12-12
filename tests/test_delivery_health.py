@@ -224,3 +224,45 @@ class DeliveryReportTests(unittest.TestCase):
             result = RSSDelivery.health_snapshot(cog)
             self.assertTrue(result["read_error"])
             self.assertFalse(path.exists())
+
+    def test_main_and_route_receipts_survive_damaged_observation_rows(self):
+        from types import SimpleNamespace
+        from cogs.rss_delivery import RSSDelivery
+        with tempfile.TemporaryDirectory() as tmp:
+            store = DigestStore(Path(tmp) / 'news.db')
+            record(store, 'schedule', 'sent', delivered=True, now=100)
+            with store.connect() as db:
+                db.execute("INSERT INTO digest_batches (slot,state) VALUES ('old','sending')")
+            cog = SimpleNamespace(store=store, store_news=None, route_stores={"pc": store},
+                                  sources=[], public_personal=False, errors={},
+                                  digest_config=SimpleNamespace(enabled=True), store_news_public=False)
+            for key, raw in (('bad', None), (None, '{}'), (b'key', '{}'), ('bad', '['*2000 + ']'*2000)):
+                with store.connect() as db:
+                    db.execute("DELETE FROM delivery_observations WHERE key IS NOT 'schedule'")
+                    if raw is not None:
+                        db.execute("INSERT INTO delivery_observations VALUES (?,?)", (key, raw))
+                result = RSSDelivery.health_snapshot(cog)
+                self.assertEqual(result["read_error"], raw is not None)
+                for prefix in ('', 'pc:'):
+                    self.assertTrue(result["observations"][prefix+"receipt_pending"]["pending"])
+                    self.assertEqual(result["observations"][prefix+"schedule"]["delivered"], 100)
+
+    def test_malformed_stream_observation_preserves_pending_receipt(self):
+        from types import SimpleNamespace
+        from cogs.stream_alerts import StreamAlerts
+        from core.twitch_alerts import AlertStore
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'stream.db'
+            store = AlertStore(path)
+            store.add('fixture', 'member')
+            store.state['entries']['fixture']['pending'] = {'reserved_at': 100}
+            cog = StreamAlerts(SimpleNamespace())
+            cog.store = store
+            record(store, 'account:fixture', 'live')
+            for bad in ('null', '[]', '"broken"', '{"failures": -1}', '{"pending": "false"}'):
+                with sqlite3.connect(path) as db:
+                    db.execute("UPDATE delivery_observations SET body=?", (bad,))
+                status = cog.health_snapshot()
+                self.assertTrue(status["read_error"])
+                self.assertTrue(status["observations"]["account:fixture"]["pending"])
