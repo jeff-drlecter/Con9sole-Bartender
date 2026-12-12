@@ -22,17 +22,68 @@ SUITES = {
                "test_club_blackjack", "test_club_blackjack_ui", "test_club_table_lesson", "test_club_spectators",
                "test_admin_coin_store", "test_admin_coin_ui", "test_club_duel_store", "test_club_duel_ui"),
     "locale": ("test_language_preferences", "test_stage3_wording"),
-    "runtime": ("test_verify_release", "test_round_readiness", "test_runtime_backup", "test_audit_readable", "test_audit_recovery_privacy",
+    "health": ("test_bot_health", "test_current_round_integration", "test_resource_health", "test_delivery_health", "test_sqlite_lifecycle",
+               "test_notification_resolution", "test_squad_notify_confirm"),
+    "runtime": ("test_release_checks", "test_verify_release", "test_round_readiness", "test_runtime_backup", "test_audit_readable", "test_audit_recovery_privacy",
                 "test_member_role_log", "test_role_audit_reason"),
 }
 
 
+def module_index():
+    return {p.stem: tuple(k for k, suite in SUITES.items() if p.stem in suite)
+            for p in sorted((ROOT / "tests").glob("test*.py"))}
+
+
+def select_tests(paths, index):
+    """Return a development shortlist. Shared or unmapped changes require full discovery."""
+    chosen = set()
+    for path in map(Path, paths):
+        if path.suffix != ".py" or path.parent not in map(Path, ("tests", "features", "cogs")):
+            return ()
+        name = path.stem if path.parent == Path("tests") else "test_" + path.stem
+        if name not in index:
+            return ()
+        chosen.add(name)
+        for group in index[name]:
+            chosen.update(SUITES[group])
+    return tuple(sorted(chosen))
+
+
+def changed_paths():
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT)
+
+    base = git("merge-base", "HEAD", "origin/main").decode().strip()
+    fields = git("diff", "--name-status", "--no-renames", "-z", base, "--").split(b"\0")[:-1]
+    if len(fields) % 2 or any(status not in (b"A", b"M") for status in fields[::2]):
+        return []  # Deleted, renamed, unmerged or otherwise ambiguous.
+    other = git("ls-files", "--others", "--exclude-standard", "-z")
+    return [os.fsdecode(p) for p in fields[1::2] + other.split(b"\0") if p]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("all", "static", "draft-replay", *SUITES), nargs="?", default="all")
+    parser.add_argument("suite", choices=("all", "map", "changed", "static", "draft-replay", *SUITES), nargs="?", default="all")
+    parser.add_argument("--jobs", type=int, choices=(1, 2), default=1)
     parser.add_argument("--artifacts-dir", type=Path,
                         help="Parent for a new draft-replay evidence folder (default: system temp).")
     args = parser.parse_args()
+    if args.suite == "map":
+        for module, groups in module_index().items():
+            print(module, ",".join(groups) or "all")
+        return
+    if args.suite == "changed":
+        try:
+            modules = select_tests(changed_paths(), module_index())
+        except (OSError, subprocess.CalledProcessError):
+            modules = ()
+        if modules:
+            print("Development subset only:", *modules, flush=True)
+        else:
+            print("Shared, unknown or empty change set: running all", flush=True)
+            args.suite = "all"
+    if args.jobs == 2 and args.suite != "all":
+        parser.error("--jobs 2 requires all")
     if args.artifacts_dir and args.suite != "draft-replay":
         parser.error("--artifacts-dir is only used with draft-replay")
     if sys.version_info[:2] != (3, 11):
@@ -74,7 +125,13 @@ def main():
             if result.returncode:
                 raise SystemExit(result.returncode)
         elif args.suite == "all":
-            run("-m", "unittest", "discover", "-s", "tests", "-v")
+            if args.jobs == 2:
+                from parallel_checks import run_parallel
+                run_parallel(ROOT, env)
+            else:
+                run("-m", "unittest", "discover", "-s", "tests", "-v")
+        elif args.suite == "changed":
+            run("-m", "unittest", "-v", *modules)
         elif args.suite != "static":
             run("-m", "unittest", "-v", *SUITES[args.suite])
 

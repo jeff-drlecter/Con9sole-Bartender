@@ -29,12 +29,14 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         run: python -m pip install --disable-pip-version-check --require-hashes -r requirements.txt
 
       - name: Verify Python source, agent configuration and regression suite
-        run: timeout 120 python scripts/verify.py all
+        run: timeout 120 python scripts/verify.py all --jobs 2
 
       - name: Setup Flyctl
         uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # v1
@@ -57,21 +59,12 @@ jobs:
         run: |
           flyctl deploy --build-only --push --remote-only --image-label "git-$GITHUB_SHA" --build-arg "APP_COMMIT=$GITHUB_SHA" || flyctl deploy --build-only --push --local-only --image-label "git-$GITHUB_SHA" --build-arg "APP_COMMIT=$GITHUB_SHA"
 
-      - name: Require idle persisted activity and resolved delivery before deployment
+      - name: Verify existing news migration before deployment, idle state and runtime
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
-          preflight_command="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/inspect_round_readiness.py").read_text()))')"
-          flyctl ssh console --app con9sole-bartender -C "$preflight_command --require-idle"
-          health_command="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/verify_community_runtime.py").read_text()))')"
-          flyctl ssh console --app con9sole-bartender -C "$health_command"
-
-      - name: Verify existing news migration before deployment
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-        run: |
-          preflight_command="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/verify_news_category_state.py").read_text()))')"
-          flyctl ssh console --app con9sole-bartender -C "$preflight_command"
+          checks="$(python scripts/preflight_release.py)"
+          flyctl ssh console --app con9sole-bartender -C "$checks"
 
       - name: Record current image and verify persistent backup before deployment
         env:
@@ -82,6 +75,7 @@ jobs:
           flyctl ssh console --app con9sole-bartender -C "$backup_command $GITHUB_SHA --prune-if-needed"
 
       - name: Deploy to Fly.io
+        id: cutover
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
@@ -111,3 +105,16 @@ jobs:
           # Use the checked-out verifier even if Fly is still running the previous image.
           checks="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/verify_release.py").read_text()))')"
           flyctl ssh console --app con9sole-bartender -C "$checks $GITHUB_SHA"
+
+      - name: Report recovery boundary
+        if: failure()
+        env:
+          CUTOVER: ${{ steps.cutover.outcome }}
+          PREVIOUS: ${{ steps.existing.outputs.rollback_image }}
+        run: |
+          if [[ "$CUTOVER" == "success" || "$CUTOVER" == "failure" ]]; then
+            echo "Check the running commit and Discord readiness before retrying. See docs/OPERATIONS.md." >> "$GITHUB_STEP_SUMMARY"
+            echo "Previous image candidate (verify before rollback): $PREVIOUS" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Stopped before cutover. Resolve the failed gate, then recheck main and activity." >> "$GITHUB_STEP_SUMMARY"
+          fi

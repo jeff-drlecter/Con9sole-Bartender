@@ -9,6 +9,7 @@ from core.ui import SafeView
 from core.private_source import fresh_member, SourceUnavailable
 from core.storage_paths import DATA_DIR
 from features.bot_health import storage_health
+from features.resource_health import ResourceTrend
 
 
 async def current_member(interaction):
@@ -20,6 +21,18 @@ async def current_member(interaction):
         return None
 
 
+def _fit_fields(embed):
+    # Preserve short fields and share the remaining space between large reports.
+    fields = embed.fields
+    remaining = 5800 - len(embed) + sum(len(f.value) for f in fields)
+    ordered = sorted(enumerate(fields), key=lambda pair: len(pair[1].value))
+    for position, (index, field) in enumerate(ordered):
+        limit = min(1000, remaining // (len(fields) - position))
+        if len(field.value) > limit:
+            embed.set_field_at(index, name=field.name, value=field.value[:limit - 1] + '…', inline=field.inline)
+        remaining -= min(len(field.value), limit)
+
+
 class HealthView(SafeView):
     def __init__(self, member):
         super().__init__(timeout=180)
@@ -29,6 +42,7 @@ class HealthView(SafeView):
             await interaction.client.get_cog("BotHealth").menu_entry(interaction, refresh=True)
         refresh.callback = reload
         self.add_item(refresh)
+        self._checked_in_callback = {refresh.custom_id}
         if is_server_admin(member):
             from features.notification_review_views import open_reviews
             review = discord.ui.Button(label='處理待查通知', emoji='📬')
@@ -40,11 +54,10 @@ class HealthView(SafeView):
             self.add_item(FeatureButton(label='社群日誌', emoji='📋', cog='CommunityAudit', method='menu_entry', row=1))
             audit = discord.ui.Button(label='通知操作紀錄', emoji='📋', row=1)
             async def show_audit(inter):
-                current = await current_member(inter)
-                if not is_server_admin(current):
-                    await inter.response.send_message('只限管理員。', ephemeral=True)
-                    return
                 await inter.response.defer(ephemeral=True, thinking=True)
+                if not is_server_admin(await current_member(inter)):
+                    await inter.followup.send('只限管理員。', ephemeral=True)
+                    return
                 from features.bot_health import review_history
                 levels = inter.client.get_cog('CommunityLevels')
                 warnings = []
@@ -53,30 +66,46 @@ class HealthView(SafeView):
                 lines = [f"<t:{int(row['stamp'])}:f>｜{row['kind']}｜{actions[row['action']]}｜操作人 {row['actor']}" for row in rows]
                 lines.extend(warnings)
                 if not is_server_admin(await current_member(inter)):
-                    await inter.edit_original_response(content='權限已改變或無法核對。', embed=None, view=None)
+                    await inter.followup.send('權限已改變或無法核對。', ephemeral=True)
                     return
                 await inter.followup.send(embed=discord.Embed(title='📋 最近通知操作', description='\n'.join(lines) or '暫時未有操作紀錄。'), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
             audit.callback = show_audit
             self.add_item(audit)
+            self._checked_in_callback.add(audit.custom_id)
         from features.drink_views import FeatureButton
         self.add_item(FeatureButton(label='返回管理工具', emoji='🛠️', cog='Menu', method='open_admin_tool_from_button', row=0))
 
     async def interaction_check(self, interaction):
-        current = await current_member(interaction)
-        if interaction.guild_id == config.GUILD_ID and interaction.user.id == self.owner and can_use_staff_tool(current, 'bot_health'):
-            return True
+        if interaction.guild_id == config.GUILD_ID and interaction.user.id == self.owner:
+            # Only our own callbacks defer before their two fresh permission checks.
+            # Forwarded buttons still require fresh authorization here.
+            custom_id = (getattr(interaction, 'data', None) or {}).get('custom_id')
+            if custom_id in self._checked_in_callback:
+                return True
+            if can_use_staff_tool(await current_member(interaction), 'bot_health'):
+                return True
         await interaction.response.send_message(wording_text(interaction.user, '權限已改變或面板唔屬於你，請重新開啟。'), ephemeral=True)
         return False
 
 
 class BotHealth(commands.Cog):
-    def __init__(self,bot):self.bot=bot
+    def __init__(self, bot):
+        self.bot = bot
+        self.resources = ResourceTrend()
+
+    async def _deny(self, interaction):
+        text = wording_text(interaction.user, '權限已改變或無法核對，請重新開啟。')
+        # Either a known private update or our own deferred private response.
+        await interaction.edit_original_response(content=text, embed=None, view=None)
 
     async def menu_entry(self,interaction, *, refresh=False):
-        await interaction.response.defer(ephemeral=True,thinking=not refresh)
+        # A component update can only edit a known private panel.
+        flags = getattr(getattr(interaction, 'message', None), 'flags', None)
+        refresh = refresh and getattr(flags, 'ephemeral', False) is True
+        await interaction.response.defer(ephemeral=True, thinking=not refresh)
         member = await current_member(interaction)
         if not can_use_staff_tool(member, 'bot_health'):
-            await interaction.edit_original_response(content=wording_text(interaction.user, '權限已改變或無法核對，請重新開啟。'), embed=None, view=None)
+            await self._deny(interaction)
             return
         embed=discord.Embed(title='🩺 Bot 系統狀態',description=wording_text(interaction.user, '唯讀檢查；唔會修改 XP、角色或重發通知。'))
         for name,label in (
@@ -134,17 +163,20 @@ class BotHealth(commands.Cog):
         audit = self.bot.get_cog('CommunityAudit')
         if audit:
             counts, _ = await asyncio.to_thread(audit.store.summary)
-            embed.add_field(name='社群日誌', value=f'派送循環：{audit.deliver.is_running()}｜佇列：{counts}｜最近錯誤：{audit.last_error or "無"}', inline=False)
+            embed.add_field(name='社群日誌', value=f'派送循環：{audit.deliver.is_running()}｜佇列：{counts}｜最近錯誤：{"有待查錯誤" if audit.last_error else "無"}', inline=False)
         if is_server_admin(member):
+            trend = await asyncio.to_thread(self.resources.sample, DATA_DIR)
+            embed.add_field(name='系統資源（按需取樣，左舊右新）', value=trend, inline=False)
             maintenance = self.bot.get_cog('Maintenance')
             status = await asyncio.to_thread(maintenance.summary, interaction.guild_id) if maintenance else '維護監察未載入'
             embed.add_field(name='維護監察', value=status[:1000] + '\n管理員可用 /maintenance 核對。', inline=False)
         embed.timestamp=discord.utils.utcnow()
         embed.set_footer(text=wording_text(interaction.user, '最近檢查｜循環運行唔代表每項工作已成功；待查通知需逐項核對。'))
         embed.add_field(name='異常處理', value=wording_text(interaction.user, '角色同步：進入等級／稱號管理核對。\n通知：進入待查通知逐項處理，保留操作紀錄。\n召人卡結果不明：先核對原頻道，再用 /squad_recover 配對實際卡片；唔會自動補發。\n收尾通知由背景工作重試；持續積壓請查管理日誌。'), inline=False)
+        _fit_fields(embed)
         latest = await current_member(interaction)
         if not can_use_staff_tool(latest, 'bot_health') or is_server_admin(latest) != is_server_admin(member):
-            await interaction.edit_original_response(content=wording_text(interaction.user, '權限已改變或無法核對，請重新開啟。'), embed=None, view=None)
+            await self._deny(interaction)
             return
         view=HealthView(latest)
         if refresh:
