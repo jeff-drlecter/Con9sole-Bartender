@@ -427,6 +427,9 @@ class CommunityLevels(commands.Cog):
         if message.author.bot:
             await self.observe_battle(message)
         elif isinstance(message.author,discord.Member):
+            from features.game_tag import is_preview
+            if is_preview(message):
+                return
             content=message.content.strip()
             if not content and not message.attachments:
                 return
@@ -727,16 +730,14 @@ class CommunityLevels(commands.Cog):
         earned=p['total']-threshold(level)
         required=threshold(level+1)-threshold(level)
         filled=min(10,earned*10//required)
-        e=discord.Embed(title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡') if target.id==inter.user.id else '🎖️ 會員卡',description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,} XP\n距離 Lv.{level+1} 還差 **{required-earned:,} XP**',color=0xe5b65b)
-        from features.member_keepsake import HONG_KONG, anniversary, style_attachments
+        from features.member_keepsake import HONG_KONG, anniversary, card_shell
         style = await asyncio.to_thread(self.ledger.card_style, inter.guild_id, target.id)
+        e, attachments = card_shell(target, style, inter,
+            title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡') if target.id==inter.user.id else '🎖️ 會員卡',description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,} XP\n距離 Lv.{level+1} 還差 **{required-earned:,} XP**')
         if target.id == inter.user.id:
             milestone = anniversary(getattr(target, 'joined_at', None), datetime.now(HONG_KONG).date())
             if milestone:
                 e.add_field(name='🎂 本次入會周年', value=milestone, inline=False)
-        avatar=getattr(target,'display_avatar',None)
-        if isinstance(avatar,discord.Asset):
-            e.set_thumbnail(url=avatar.url)
         title=rank_name(p['total'])
         if title:
             e.add_field(name='等級稱號',value=title)
@@ -777,7 +778,7 @@ class CommunityLevels(commands.Cog):
             log.exception('Could not load member card collection')
             e.add_field(name='🍾 酒吧收藏',value=wording_text(getattr(inter, "user", None), '暫時讀取唔到，請稍後再試。'),inline=False)
         return dict(embed=e, view=wording_view(inter.user, MemberCardView(owner_id=inter.user.id if target.id == inter.user.id else None)),
-                    attachments=style_attachments(e, style, inter))
+                    attachments=attachments)
 
     @levels.command(name='leaderboard',description='查看總榜或香港時間每週榜')
     async def leaderboard(self,inter:discord.Interaction,weekly:bool=False,page:app_commands.Range[int,1,10000]=1,period:str|None=None):

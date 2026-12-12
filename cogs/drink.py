@@ -172,7 +172,9 @@ class Drink(commands.Cog):
             if not await check(interaction):
                 return False
             # Acknowledge before fetching a member or touching storage.
-            await interaction.response.defer(thinking=True, ephemeral=True)
+            # The message Apps confirmation already deferred before rechecking its source.
+            if not interaction.response.is_done():
+                await interaction.response.defer(thinking=True, ephemeral=True)
             if is_gift:
                 to = await resolve_member(interaction, to)
                 if to is None or to.bot:

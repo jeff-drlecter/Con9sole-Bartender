@@ -20,9 +20,10 @@ def _banner_bytes(style):
     return (BANNER_DIR / f"{style}.jpg").read_bytes()
 
 
-def banner_file(embed: discord.Embed, style: str, inter: discord.Interaction) -> discord.File | None:
+def banner_file(embed: discord.Embed, style: str, inter: discord.Interaction | discord.Permissions) -> discord.File | None:
     """Attach a known illustration to a fresh embed when the app can upload it."""
-    if style not in BANNER_DESCRIPTIONS or not getattr(getattr(inter, "app_permissions", None), "attach_files", False):
+    permissions = inter if isinstance(inter, discord.Permissions) else getattr(inter, "app_permissions", None)
+    if style not in BANNER_DESCRIPTIONS or not getattr(permissions, "attach_files", False):
         return None
     try:
         artwork = _banner_bytes(style)
