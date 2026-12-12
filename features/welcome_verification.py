@@ -15,6 +15,7 @@ from core.sqlite_storage import connect_sqlite
 from core.ui import SafeView
 from features.language_preferences import language
 from features.notification_words import text
+from features.welcome_game_id import offer_riot_id
 from core.storage_paths import STATS_DB
 from features.role_audit_reason import encode_role_audit_reason
 
@@ -263,6 +264,7 @@ class WelcomeVerification:
         if view is not None:
             content += ('\n去 <id:customize> 揀遊戲，或者直接搵隊友。' if hk else
                         '\n到 <id:customize> 選擇遊戲，或直接找隊友。')
+            content = await offer_riot_id(interaction, view, content, hk)
         await interaction.edit_original_response(content=content, view=view, allowed_mentions=discord.AllowedMentions.none())
 
     async def change(self, interaction, target_id):

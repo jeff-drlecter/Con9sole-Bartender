@@ -702,6 +702,7 @@ class UITests(unittest.IsolatedAsyncioTestCase):
             views.append(result['view'])
         first, second = views
         await self.action(first, '重新查看')
+        self.assertFalse(any('私訊' in (getattr(b, 'label', '') or '') for b in first.children))
         i = await self.action(first, '同意與這位隊友互加')
         self.assertNotIn('9876', i.edit_original_response.call_args.kwargs['content'])
         i = await self.action(second, '同意與這位隊友互加', 11)
@@ -780,3 +781,172 @@ class UITests(unittest.IsolatedAsyncioTestCase):
         i = self.click(11); await modal.on_submit(i)
         self.assertEqual(db.own(1, 10)['ea'][0], 'Synthetic_10')
         self.assertEqual(db.own(1, 11)['ea'][0], 'Synthetic_11')
+
+    async def test_quick_riot_id_modal_and_missing_id_resume_without_consent(self):
+        from cogs.squad_cards import CardView
+        self.session['profile'] = 'tft'
+        card = CardView(self.cog, '20', self.session)
+        self.addCleanup(card.stop)
+        self.message.components = [discord.components.ActionRow(row) for row in card.to_components()]
+        opened = await self.action(card, '我的 Riot ID')
+        modal = opened.response.send_modal.call_args.args[0]
+        modal.value._value = 'Player#TW'
+        await modal.on_submit(self.click())
+        self.assertTrue(db.has_provider(1, 10, 'riot'))
+        db.save(1, 10, 'riot', '')
+        db.save(1, 11, 'riot', 'Other#TW')
+        _, view = await self.open()
+        await self.select(view, 0, '11')
+        setup = await self.action(view, '設定 Riot ID（Name#tag）')
+        modal = setup.response.send_modal.call_args.args[0]
+        modal.value._value = 'Player#TW'
+        i = self.click()
+        await modal.on_submit(i)
+        rendered = i.edit_original_response.call_args.kwargs
+        resumed = rendered['view']
+        self.assertEqual((resumed.partner, resumed.provider), (11, 'riot'))
+        self.assertNotIn('Other#TW', rendered['content'])
+        self.assertEqual(db.exchange(1, resumed.ticket.scope(11), 10, 11, 'riot')['state'], 'ready')
+        self.assert_private(i)
+
+    async def test_game_shortcuts_match_category(self):
+        from features.game_id_ui import preferred_providers
+        for category, choices in [('EA SPORTS FC', ('ea', 'psn', 'xbox')), ('聯盟戰棋 TFT', ('riot',)),
+                                  ('Monster Hunter', ('psn', 'steam')), ('GTA', ('psn', 'steam')),
+                                  ('Apex Legends', ('ea',))]:
+            self.voice.category = N(name=category)
+            self.assertEqual(preferred_providers(self.voice, self.session), choices)
+
+    async def invite(self):
+        _, view = await self.open()
+        await self.select(view, 0, '11')
+        i = await self.action(view, '同意並私訊邀請')
+        self.assertNotIn('Synthetic', self.users[11].send.call_args.args[0])
+        self.assertNotIn('Synthetic\\_11', i.edit_original_response.call_args.kwargs['content'])
+        self.users[12].send.assert_not_called()
+        self.dest.send.assert_not_called()
+        dm = self.users[11].send.call_args.kwargs
+        self.assertEqual(dm['allowed_mentions'].to_dict(), {'parse': []})
+        return view, dm['view']
+
+    async def dm_action(self, invitation, uid=11, *, skip=False):
+        i = self.click(uid)
+        i.guild, i.guild_id = None, None
+        i.client.get_guild.return_value = self.guild
+        await (invitation.skip if skip else invitation.accept).callback(i)
+        self.assertTrue(i.response.defer.call_args.kwargs['ephemeral'])
+        return i.edit_original_response.call_args.kwargs['content']
+
+    async def test_invite_dm_target_only_reciprocal_and_no_duplicate(self):
+        view, invitation = await self.invite()
+        await self.action(view, '同意並私訊邀請')
+        self.users[11].send.assert_awaited_once()
+        self.assertNotIn('Synthetic', await self.dm_action(invitation, 12))
+        self.assertIn('Synthetic\\_10', await self.dm_action(invitation))
+        i = await self.action(view, '重新查看')
+        self.assertIn('Synthetic\\_11', i.edit_original_response.call_args.kwargs['content'])
+
+    async def test_invite_withdraw_reinvite_old_button_denied(self):
+        view, invitation = await self.invite()
+        await self.action(view, '撤回本次同意')
+        await self.action(view, '同意與這位隊友互加')
+        self.assertNotIn('Synthetic', await self.dm_action(invitation))
+        self.assertEqual(db.exchange(1, view.ticket.scope(11), 10, 11, 'ea')['state'], 'waiting')
+
+    async def test_invite_leave_rejoin_rejects(self):
+        _, invitation = await self.invite()
+        presence_changed(self.cog, 1, 11)
+        self.assertNotIn('Synthetic', await self.dm_action(invitation))
+
+    async def test_invite_decline_never_shares(self):
+        view, invitation = await self.invite()
+        self.assertIn('略過', await self.dm_action(invitation, skip=True))
+        self.assertNotIn('Synthetic', await self.dm_action(invitation))
+        self.assertEqual(db.exchange(1, view.ticket.scope(11), 10, 11, 'ea')['state'], 'waiting')
+
+    async def test_invite_failure_does_not_retry_or_post_publicly(self):
+        self.users[11].send.side_effect = TimeoutError()
+        view, _ = await self.invite()
+        await self.action(view, '同意並私訊邀請')
+        self.users[11].send.assert_awaited_once()
+        self.dest.send.assert_not_called()
+
+    async def test_invite_cooldown_atomic_cross_game_and_recipient_cap(self):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: db.reserve_invite(1, 10, 11), range(6)))
+        self.assertEqual(sum(results), 1)
+        self.assertTrue(db.reserve_invite(1, 12, 11))
+        self.assertTrue(db.reserve_invite(1, 13, 11))
+        self.assertFalse(db.reserve_invite(1, 14, 11))
+        with patch.object(db.time, 'time', return_value=time.time() + db.TTL + 2):
+            self.assertTrue(db.reserve_invite(1, 10, 11))
+
+    async def test_missing_partner_gets_setup_link_only_without_grant(self):
+        db.save(1, 11, 'ea', '')
+        _, view = await self.open()
+        await self.select(view, 0, '11')
+        await self.action(view, '私訊邀請對方設定 ID')
+        invitation = self.users[11].send.call_args
+        self.assertNotIn('Synthetic', invitation.args[0])
+        self.assertEqual([b.url for b in invitation.kwargs['view'].children],
+                         ['https://discord.com/channels/1/100/500'])
+        db.save(1, 11, 'ea', 'Other')
+        status = db.exchange(1, view.ticket.scope(11), 10, 11, 'ea')
+        self.assertEqual(status['state'], 'ready')
+        self.assertNotIn('partner', status)
+        self.dest.send.assert_not_called()
+
+    async def test_distinguish_same_display_name_before_consent_and_in_invitation(self):
+        for uid, member in self.users.items():
+            member.display_name = 'Player'
+            member.name = f'user{uid}'
+        _, view = await self.open()
+        picker = next(item for item in view.children if item.row == 0)
+        self.assertEqual({o.label for o in picker.options}, {'Player（user11）', 'Player（user12）'})
+        click = await self.select(view, 0, '11')
+        self.assertIn('Player（user11）', click.edit_original_response.await_args.kwargs['content'])
+        await self.action(view, '同意並私訊邀請')
+        self.assertIn('Player（user10）', self.users[11].send.await_args.args[0])
+
+    async def test_card_shortcut_rechecks_source_and_never_overwrites(self):
+        from cogs.squad_cards import CardView
+        self.session['profile'] = 'tft'
+        card = CardView(self.cog, '20', self.session)
+        self.addCleanup(card.stop)
+        self.message.components = [discord.components.ActionRow(row) for row in card.to_components()]
+
+        async def submit():
+            opened = await self.action(card, '我的 Riot ID')
+            modal = opened.response.send_modal.call_args.args[0]
+            modal.value._value = 'Player#TW'
+            i = self.click()
+            await modal.on_submit(i)
+            self.assert_private(i)
+
+        with patch.object(self.message, 'components', []):
+            await submit()
+            self.assertNotIn('riot', db.own(1, 10))
+        db.save(1, 10, 'riot', 'Changed#TW')
+        await submit()
+        self.assertEqual(db.own(1, 10)['riot'][0], 'Changed#TW')
+
+    async def test_invite_sender_cap_and_direction(self):
+        for uid in range(11, 16):
+            self.assertTrue(db.reserve_invite(1, 10, uid))
+        self.assertFalse(db.reserve_invite(1, 10, 16))
+        self.assertTrue(db.reserve_invite(1, 11, 10))
+
+    async def test_invite_stale_selection_and_lost_authority(self):
+        _, view = await self.open()
+        await self.select(view, 0, '11')
+        stale = next(b for b in view.children if getattr(b, 'label', None) == '同意並私訊邀請')
+        await self.select(view, 0, '12')
+        i = self.click()
+        await stale.callback(i)
+        self.assert_private(i)
+        _, invitation = await self.invite()
+        with patch.object(self.message, 'components', []):
+            self.assertNotIn('Synthetic', await self.dm_action(invitation))
+        db.save(1, 10, 'ea', 'Changed')
+        self.assertNotIn('Changed', await self.dm_action(invitation))
+        self.assertEqual(db.exchange(1, view.ticket.scope(11), 10, 11, 'ea')['state'], 'ready')
