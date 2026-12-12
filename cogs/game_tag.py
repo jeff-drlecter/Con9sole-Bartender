@@ -52,9 +52,14 @@ async def preview(bot, msg):
     if not registration:
         await reply(msg, content='測試預覽 · ' + game_tag.FORMAT, suppress_embeds=True)
         return
-    link = await game_tag.profile_link(*registration)
+    try:
+        registration, link = await game_tag.resolve(registration)
+    except ValueError:
+        registration = None
     current = await msg.channel.fetch_message(msg.id)
     if current.author.id == msg.author.id and current.content == msg.content and eligible(current):
+        if not registration:
+            return await reply(current, content=game_tag.steam.UNRESOLVED, suppress_embeds=True)
         embed, files = await registration_card(bot, current, msg.author, registration, link)
         embed.set_footer(text='測試預覽 · 未寫入會員卡')
         await reply(current, embed=embed, files=files, view=CardActions.receipt())
@@ -78,12 +83,21 @@ async def source(guild, channel_id, owner, post):
 async def confirmed_source(guild, channel_id, owner, post):
     member, msg = await source(guild, channel_id, owner, post)
     registration = game_tag.parse(msg.content)
-    link = await game_tag.profile_link(*registration) if registration else None
-    if registration and registration[0] in ('steam', 'psn'):
+    original = msg.content
+    try:
+        registration, link = await game_tag.resolve(registration)
+    except ValueError:
+        registration, link = None, None
+    if not registration or registration[0] in ('steam', 'psn'):
         member, msg = await source(guild, channel_id, owner, post)
-        if game_tag.parse(msg.content) != registration:
+        if msg.content != original:
             raise SourceUnavailable()
     return member, msg, registration, link
+
+
+def steam_target(registration):
+    # Bind a decision to the account shown by our own message, even after restart.
+    return f'\nSteam 好友代碼：{registration[1]}' if registration[0] == 'steam' else ''
 
 
 class AccountChoice(SafeView):
@@ -113,13 +127,16 @@ class AccountChoice(SafeView):
             keys = (post, i.guild_id, i.channel_id, i.user.id)
             if not await run_stats(store.waiting, *keys):
                 return await i.edit_original_response(content='僅限原作者在有效時間內選擇。')
+            link = None
             if choice == 'cancel':
                 registration = None
             else:
                 member, msg, registration, link = await confirmed_source(i.guild, i.channel_id, i.user.id, post)
                 if not registration:
                     raise SourceUnavailable()
-            result = await run_stats(store.finish_post, *keys, registration, choice)
+                if registration[0] == 'steam' and not i.message.content.endswith(steam_target(registration)):
+                    return await i.edit_original_response(content=EXPIRED)
+            result = await run_stats(store.finish_post, *keys, registration, choice, checked=bool(link))
         except (SourceUnavailable, discord.HTTPException, sqlite3.Error, OSError):
             return await i.edit_original_response(content=EXPIRED)
         if not result:
@@ -181,14 +198,16 @@ class GameTag(commands.Cog):
         except (SourceUnavailable, discord.NotFound, discord.Forbidden):
             await run_stats(store.finish_post, *keys, None)
             return
-        result = await run_stats(store.finish_post, *keys, registration)
-        if result == 'cancel' and not hinted:
+        result = await run_stats(store.finish_post, *keys, registration, checked=bool(link))
+        if result == 'cancel' and game_tag.parse(msg.content):
+            await reply(msg, content=game_tag.steam.UNRESOLVED, suppress_embeds=True)
+        elif result == 'cancel' and not hinted:
             await reply(msg, content=game_tag.FORMAT + ' 請重新發送。', suppress_embeds=True)
         elif result == 'choose':
             buttons = AccountChoice()
             buttons.stop()  # Only the persistent handler registered in cog_load owns callbacks.
             await reply(msg, content='請原作者選擇要取代主帳號，或保留主帳號並新增一個。'
-                        f'僅本次提交的 ID 會顯示在公開會員卡。<t:{int(created + store.POST_TTL)}:R>失效。',
+                        f'僅本次提交的 ID 會顯示在公開會員卡。<t:{int(created + store.POST_TTL)}:R>失效。' + steam_target(registration),
                         view=buttons)
         elif result == 'saved':
             embed, files = await registration_card(self.bot, msg, member, registration, link)

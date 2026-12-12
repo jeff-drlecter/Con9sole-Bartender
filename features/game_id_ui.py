@@ -11,7 +11,7 @@ import discord
 import config
 from core.private_source import Source, SourceUnavailable
 from core.ui import SafeModal, SafeView
-from features import game_ids
+from features import game_ids, game_tag, steam_profiles as steam
 from features.menu_stats import run_stats
 
 DENIED = '目前無法使用。請回到自己的會員卡，或仍在場的原招募卡重新開啟。'
@@ -65,16 +65,27 @@ class EditID(SafeModal, title='儲存遊戲 ID'):
     def __init__(self, manager, provider):
         super().__init__()
         self.manager, self.provider = manager, provider
-        self.value = discord.ui.TextInput(label=game_ids.PROVIDERS[provider], required=False,
-                                          max_length=81, placeholder='留空並儲存會刪除此平台 ID')
+        if provider == 'steam':
+            self.value = discord.ui.TextInput(
+                label='Steam 好友代碼、SteamID64 或個人檔案網址', required=False, max_length=150,
+                placeholder='儲存時會查詢 Steam 公開檔案。勿填登入資料。留空刪除。')
+        else:
+            self.value = discord.ui.TextInput(label=game_ids.PROVIDERS[provider], required=False,
+                                              max_length=81, placeholder='留空並儲存會刪除此平台 ID')
         self.add_item(self.value)
 
     async def on_submit(self, i):
         await i.response.defer(ephemeral=True, thinking=True)
         try:
             await self.manager.resolve(i)
-            value = game_ids.validate(self.provider, self.value.value)
-            await run_stats(game_ids.save, i.guild_id, i.user.id, self.provider, value)
+            raw = self.value.value.strip()
+            link = None
+            if self.provider == 'steam' and raw:
+                (_, value), link = await game_tag.resolve(('steam', steam.parse(raw)))
+                await self.manager.resolve(i)
+            else:
+                value = game_ids.validate(self.provider, raw)
+            await run_stats(game_ids.save, i.guild_id, i.user.id, self.provider, value, checked=bool(link))
             await self.manager.render(i, note='已儲存；此平台先前的互加同意已撤銷。' if value else '已刪除；此平台先前的互加同意已撤銷。')
         except ValueError as exc:
             await private(i, str(exc), view=None)
@@ -171,6 +182,9 @@ class Manage(PrivateView):
         try:
             await self.resolve(i)
             rows = await run_stats(game_ids.own, self.source.guild, self.source.owner)
+            link = None
+            if 'steam' in rows:
+                link = await run_stats(game_ids.own_steam_link, self.source.guild, self.source.owner, rows['steam'][1])
             extras = await run_stats(game_ids.alternates, self.source.guild, self.source.owner)
             await self.resolve(i)
             self.extra_controls(extras, rows)
@@ -179,8 +193,9 @@ class Manage(PrivateView):
                 '在留 game-tag 頻道登記的 ID 會公開，刪除私人資料不會移除已發出的卡片。')
             body = '🎮 我的遊戲 ID（私人）\n' + '\n'.join(
                 f'{label}：{escaped(rows[key][0]) if key in rows else "未設定"}'
+                + (f' · [Steam 個人檔案](<{link}>)' if link and key == 'steam' else '')
                 for key, label in game_ids.PROVIDERS.items())
-            body += '\n\n只儲存你自己的 ID；僅檢查格式，未向平台驗證。選擇平台可編輯；留空儲存即可刪除。\n不會放在分享卡或傳送通知。只有同場雙方同意後，才在私人頁面互相顯示。\n儲存或刪除會撤銷該平台的互加同意；已被對方看到的資料無法收回。'
+            body += '\n\n請填自己的 ID。儲存 Steam 時會查詢官方公開檔案，僅相符時附上連結，不代表已驗證本人。其他平台只檢查格式。留空儲存即可刪除。\n不會放在分享卡或傳送通知。只有同場雙方同意後，才在私人頁面互相顯示。\n儲存或刪除會撤銷該平台的互加同意；已被對方看到的資料無法收回。'
             await private(i, (note + '\n\n' if note else '') + body, view=self)
         except ERRORS:
             await private(i, DENIED, view=None)
@@ -392,6 +407,8 @@ class Exchange(PrivateView):
                         body += '\n你的 ID：' + escaped(status['own'])
                         if state == 'shared':
                             body += '\n雙方已同意。隊友 ID：' + escaped(status['partner'])
+                            if status.get('partner_link'):
+                                body += f" · [Steam 個人檔案](<{status['partner_link']}>)"
                         elif state == 'waiting':
                             body += '\n你已同意，等待對方。對方同意後，按「重新查看」或重新開啟即可查看。'
                         else:

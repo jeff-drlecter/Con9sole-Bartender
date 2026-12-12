@@ -55,6 +55,32 @@ class StoreTests(unittest.TestCase):
             self.assertNotIn('partner', db.exchange(*args))
         with self.assertRaises(ValueError): self.call(10, 10)
 
+    def test_legacy_padded_code_and_steam64_can_gain_link_without_rewriting(self):
+        for uid, stored in [(10, '000000000000001'), (11, '76561197960265729')]:
+            with db.connect_sqlite(db.STATS_DB) as conn:
+                conn.execute("INSERT INTO member_game_ids VALUES (1, ?, 'steam', ?, ?)", (uid, stored, str(uid)))
+            with patch.object(db, 'time', N(time=lambda: 10)):
+                self.assertTrue(db.queue_post(uid, 1, 2, uid, 10, False))
+            with patch.object(db, 'time', N(time=lambda: 320)):
+                self.assertEqual(db.finish_post(uid, 1, 2, uid, ('steam', '1'), checked=True), 'same')
+            self.assertEqual(db.own(1, uid)['steam'], ('1', str(uid)))
+            self.assertTrue(db.own_steam_link(1, uid, str(uid)).endswith('/76561197960265729'))
+
+    def test_only_shared_verified_steam_partner_gets_link_and_delete_erases_proof(self):
+        db.save(1, 10, 'steam', '123')
+        db.save(1, 11, 'steam', '76561197960265729', checked=True)
+        rev = db.own(1, 11)['steam'][1]
+        self.assertIsNone(db.own_steam_link(1, 10, rev))
+        self.assertNotIn('partner_link', self.agree(provider='steam'))
+        self.assertNotIn('partner_link', self.agree(11, provider='steam'))
+        result = self.call(provider='steam')
+        self.assertEqual((result['partner'], result['partner_link']), ('1','https://steamcommunity.com/profiles/76561197960265729'))
+        db.save(1, 11, 'steam', '')
+        self.assertIsNone(db.own_steam_link(1, 11, rev))
+        db.save(1, 11, 'steam', '1')
+        self.assertNotIn('partner_link', self.call(provider='steam'))
+        self.assertIsNone(db.own_steam_link(1, 11, db.own(1, 11)['steam'][1]))
+
     def test_edit_delete_same_value_save_and_withdraw_revoke_both(self):
         for mutate in [lambda: db.save(1, 10, 'ea', 'Synthetic_10'),
                        lambda: db.save(1, 11, 'ea', 'Changed_11'),
@@ -191,16 +217,23 @@ class UITests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(manage.stop)
         self.assertIn('Synthetic\\_10', i.edit_original_response.call_args.kwargs['content'])
         self.assertNotIn('Synthetic\\_11', i.edit_original_response.call_args.kwargs['content'])
-        for value in ('123456789', ''):
+        lookup = self.enterContext(patch('features.game_tag.profile_link', return_value='https://steamcommunity.com/profiles/76561198083722517'))
+        for value in ('DoNotLookUpThisLogin', '123456789', ''):
             picker = manage.children[0]; picker._values = ['steam']
             choose = self.click()
             await picker.callback(choose)
             modal = choose.response.send_modal.call_args.args[0]
-            modal.value._value = value
+            modal.value._value = 'https://steamcommunity.com/id/TestUser/' if value.isdigit() else value
             save = self.click()
             await modal.on_submit(save)
+            if value.isalpha():
+                lookup.assert_not_awaited()
+                self.assertNotIn('steam', db.own(1, 10))
+                continue
             self.assertEqual(db.own(1, 10).get('steam', ('',))[0], value)
             self.assert_private(save)
+            self.assertEqual('steamcommunity.com/profiles/' in save.edit_original_response.call_args.kwargs['content'], bool(value))
+        lookup.assert_awaited_once_with('steam', 'id/TestUser')
         self.assertNotIn('steam', db.own(1, 11))
 
     async def test_each_current_authority_failure_denies_before_reading_handles(self):

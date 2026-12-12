@@ -35,13 +35,79 @@ class Intake(unittest.IsolatedAsyncioTestCase):
 
     def click(self, uid=91):
         return N(client=self.bot, user=N(id=uid, bot=False), guild_id=self.guild.id, guild=self.guild,
-                 channel_id=102, message=N(author=self.bot.user, reference=N(message_id=303, channel_id=102),
+                 channel_id=102, message=N(author=self.bot.user, content=self.msg.reply.call_args.kwargs.get('content', '') if self.msg.reply.called else '', reference=N(message_id=303, channel_id=102),
                                           edit=AsyncMock()),
                  response=N(defer=AsyncMock()), edit_original_response=AsyncMock())
 
     async def expire(self):
         self.now = self.start.timestamp() + 301
         await self.cog.process()
+
+    async def test_steam_url_receipt_duplicate_and_no_private_handles(self):
+        self.msg.content = 'https://steamcommunity.com/id/Player_test/'
+        url = 'https://steamcommunity.com/profiles/76561197960265729'
+        self.link.return_value = url
+        await self.cog.on_message(self.msg)
+        self.link.assert_not_awaited()
+        await self.expire()
+        self.link.assert_awaited_once_with('steam', 'id/Player_test')
+        code, rev = store.own(*self.keys)['steam']
+        self.assertEqual((code, store.own_steam_link(*self.keys, rev)), ('1', url))
+        response = self.msg.reply.call_args.kwargs
+        self.assertTrue(response['silent'])
+        self.assertIn(url, str(response['embed'].to_dict()))
+        self.assertNotIn('Player_test', str(response['embed'].to_dict()))
+        for post, content in enumerate(('Steam:1', '76561197960265729', url), 400):
+            self.msg.id, self.msg.content = post, content
+            self.msg.created_at = datetime.fromtimestamp(self.now, tz=timezone.utc)
+            await self.cog.on_message(self.msg)
+            self.now += 301
+            await self.cog.process()
+            self.assertNotIn('view', self.msg.reply.call_args.kwargs)
+            self.assertEqual(store.own(*self.keys)['steam'], (code, rev))
+        self.assertFalse(store.alternates(*self.keys))
+
+    async def test_steam_vanity_reassigned_before_choice_does_not_replace(self):
+        self.now -= 1
+        store.save(*self.keys, 'steam', '7')
+        self.now += 1
+        self.msg.content = 'Steam:Test_User'
+        self.link.side_effect = ['https://steamcommunity.com/profiles/76561197960265729',
+                                 'https://steamcommunity.com/profiles/76561197960265730']
+        await self.cog.on_message(self.msg)
+        await self.expire()
+        self.assertIn('好友代碼：1', self.msg.reply.call_args.kwargs['content'])
+        i = self.click()
+        await entry.AccountChoice().replace.callback(i)
+        i.message.edit.assert_not_awaited()
+        self.assertEqual(store.own(*self.keys)['steam'][0], '7')
+        self.assertEqual(i.edit_original_response.call_args.kwargs['content'], entry.EXPIRED)
+
+    async def test_steam_link_follows_promotion_without_leaking_to_previous_primary(self):
+        self.now -= 1
+        store.save(*self.keys, 'steam', '7')
+        self.now += 1
+        self.msg.content = 'Steam:Test_User'
+        self.link.return_value = 'https://steamcommunity.com/profiles/76561197960265729'
+        await self.cog.on_message(self.msg)
+        await self.expire()
+        await entry.AccountChoice().add.callback(self.click())
+        for expected in ('1', '7'):
+            token = store.alternates(*self.keys)[0][0]
+            rev = store.own(*self.keys)['steam'][1]
+            self.assertTrue(store.manage_alternate(*self.keys, token, True, rev))
+            code, current = store.own(*self.keys)['steam']
+            self.assertEqual(code, expected)
+            self.assertEqual(bool(store.own_steam_link(*self.keys, current)), expected == '1')
+            self.assertIsNone(store.own_steam_link(*self.keys, rev))
+
+    async def test_steam_unknown_vanity_never_becomes_handle(self):
+        self.msg.content = 'Steam:Unknown_Alias'
+        await self.cog.on_message(self.msg)
+        await self.expire()
+        self.assertFalse(store.own(*self.keys))
+        self.assertIn('未儲存', self.msg.reply.call_args.kwargs['content'])
+        self.assertTrue(self.msg.reply.call_args.kwargs['silent'])
 
     async def test_steam_equivalent_codes_primary_and_extra(self):
         self.now -= 2
@@ -178,7 +244,7 @@ class Intake(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(store.alternates(*self.keys))
 
     async def test_unchanged_invalid_input_only_one_hint(self):
-        self.msg.content = 'Steam:Demo_Player'
+        self.msg.content = 'Steam:Demo Player'
         await self.cog.on_message(self.msg)
         await self.expire()
         self.msg.reply.assert_awaited_once()
@@ -296,11 +362,49 @@ class Intake(unittest.IsolatedAsyncioTestCase):
 class Formats(unittest.IsolatedAsyncioTestCase):
     def test_strict_single_handle(self):
         for text in ['PSN:', 'Unknown:Hello', 'PSN:Foo/Bar', 'psn:Foo\nsteam:12', 'PSN:@all',
-                     'steam:0', 'steam:76561197960265729', 'riot:name', 'https://example.org', 'EA:bad tag']:
+                     'steam:0', 'steam:76561197960265728', 'riot:name', 'https://example.org', 'EA:bad tag']:
             self.assertIsNone(tag.parse(text), text)
         self.assertEqual(tag.parse('PSN：Player_0'), ('psn', 'Player_0'))
         self.assertEqual(tag.parse('steam:000123'), ('steam', '000123'))
         self.assertEqual(tag.parse('Riot ID:Player One#TW'), ('riot', 'Player One#TW'))
+
+    def test_steam_qualified_identifiers_only(self):
+        for item in ['Steam:1', 'Steam ID:76561197960265729', 'SteamID64:76561197960265729',
+                     '76561197960265729', '<https://steamcommunity.com/profiles/76561197960265729/>']:
+            self.assertEqual(tag.parse(item), ('steam', '1'))
+        for item in ['Steam:Test_Name', 'https://steamcommunity.com/id/Test_Name/?l=tchinese']:
+            self.assertEqual(tag.parse(item), ('steam', 'id/Test_Name'))
+        self.assertEqual(tag.parse('https://steamcommunity.com/id/123/'), ('steam', 'id/123'))
+        for item in ['Steam:4294967296', 'Steam:76561202255233024', 'Steam:0', '1', 'Test_Name',
+                     'https://steamcommunity.com@host.invalid/id/abc', 'https://steamcommunity.com.invalid/id/abc',
+                     'https://steamcommunity.com/id/a/b', 'https://steamcommunity.com/id/%2e%2e',
+                     'Steam:https://steamcommunity.com/id/test?token=abc', 'Steam:foo@bar.test',
+                     'https://steamcommunity.com/id/foo#bar', 'Steam:abc\nPSN:fake']:
+            self.assertIsNone(tag.parse(item), item)
+
+    async def test_steam_exact_vanity_and_fixed_host(self):
+        with patch.object(tag.aiohttp, 'ClientSession') as session:
+            get = session.return_value.__aenter__.return_value.get = MagicMock()
+            resp = get.return_value.__aenter__.return_value
+            resp.status = 200
+            resp.content = MagicMock()
+            account = b'<steamID64>76561197960265729</steamID64>'
+            alias = b'<customURL><![CDATA[Example_Name]]></customURL>'
+            async def lookup(data):
+                resp.content.iter_chunked.return_value.__aiter__.return_value = [data]
+                return await tag.resolve(tag.parse('Steam:Example_Name'))
+            xml = b'<profile>' + account + alias + b'</profile>'
+            self.assertEqual(await lookup(xml), (('steam','1'), 'https://steamcommunity.com/profiles/76561197960265729'))
+            get.assert_called_once_with('https://steamcommunity.com/id/Example_Name/?xml=1', allow_redirects=False)
+            for bad in [xml.replace(alias, b''), xml.replace(b'Example', b'Other'), xml.replace(account, account*2),
+                        xml[:-1], b'<!DOCTYPE profile>' + xml, b'<html>' + xml + b'</html>', b'x' * 262145]:
+                with self.assertRaises(ValueError):
+                    await lookup(bad)
+            resp.content.iter_chunked.return_value.__aiter__.return_value = [xml]
+            with self.assertRaises(ValueError):
+                await tag.resolve(('steam', '2'))
+            resp.status = 503
+            self.assertEqual(await tag.resolve(('steam','2')), (('steam','2'), None))
 
     async def test_public_profile_positive_evidence_required(self):
         with patch.object(tag.aiohttp, 'ClientSession') as session:
@@ -317,7 +421,7 @@ class Formats(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await check(title))
             self.assertIsNone(await check(title + b'<script>Online ID Game_01</script>'))
             self.assertTrue(await check(title + b'<p>Online ID</p><b>Game_01</b>'))
-            self.assertTrue(await check(b'<steamID64>76561197960265729</steamID64>', 'steam', '1'))
+            self.assertTrue(await check(b'<profile><steamID64>76561197960265729</steamID64></profile>', 'steam', '1'))
             self.assertFalse(get.call_args.kwargs['allow_redirects'])
             self.assertIsNone(await check(b'x' * 262145))
             response.status = 302
