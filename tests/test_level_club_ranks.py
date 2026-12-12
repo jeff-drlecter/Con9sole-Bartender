@@ -19,7 +19,7 @@ from features.level_ranks import plan, apply
 class Role:
     def __init__(self, level):
         self.id = level * 10
-        self.name = REWARD_NAMES[level] if level>=50 and level!=75 else f'Lv {level} {REWARD_NAMES[level]}'
+        self.name = REWARD_NAMES[level] if level>=50 else f'Lv {level} {REWARD_NAMES[level]}'
         self.position = level
         self.permissions = discord.Permissions.none()
         self.managed = False
@@ -37,6 +37,7 @@ class RankStoreTests(unittest.TestCase):
         self.ledger.configure(1, mode='off', rewards=self.old)
         self.roles = [dict(id=level*10, name=(name if level>=50 and level!=75 else f'Lv {level} {name}'), position=level)
                       for level, name in REWARD_NAMES.items() if level not in (1,250,350)]
+        self.roles.append(dict(id=750,name='Lv 75 ★1｜俱樂部會員',position=75))
         self.members = [dict(user=1, roles=[50]), dict(user=2, roles=[150]),
                         dict(user=3, roles=[50]), dict(user=4, roles=[50]),
                         dict(user=5, roles=[50,150])]

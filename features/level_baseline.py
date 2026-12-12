@@ -7,11 +7,12 @@ import uuid
 from pathlib import Path
 
 from core.sqlite_storage import connect_sqlite
-from features.community_levels import REWARD_NAMES,LEGACY_REWARD_NAMES,LEGACY_REWARD_LEVELS,legacy_level_for,level_for,threshold
+from features.community_levels import REWARD_NAMES,RETIRED_REWARD_LEVELS,LEGACY_REWARD_NAMES,LEGACY_REWARD_LEVELS,legacy_level_for,level_for,threshold
 from features.level_migration import create_backup,digest,integer,strict_json
 
 
-def role_mapping(roles, *, levels=None):
+def role_mapping(roles, *, levels=None, include_retired=True):
+    """Historical evidence retains Lv75; live callers explicitly exclude it."""
     result={}
     for role in roles:
         match=re.fullmatch(r'Lv\s*(\d+)\s*(.+)',role['name'],re.I)
@@ -21,13 +22,16 @@ def role_mapping(roles, *, levels=None):
             star=re.fullmatch(r'★([1-8])｜俱樂部會員',role['name'])
             if not star:continue
             level=int(star[1])*50; name=role['name']
-        if level not in REWARD_NAMES or (levels is not None and level not in levels):continue
+        if level not in (REWARD_NAMES.keys() | LEGACY_REWARD_NAMES.keys()) or (levels is not None and level not in levels):continue
+        if not include_retired and level in RETIRED_REWARD_LEVELS:continue
         names={LEGACY_REWARD_NAMES.get(level)} | ({'註冊會員'} if level==5 else set())
-        if not match or level in (1,5,10,15,30,75):names.add(REWARD_NAMES[level])
+        if not match or level in (1,5,10,15,30):names.add(REWARD_NAMES[level])
+        if level == 75:names.add('★1｜俱樂部會員')
         if name not in names:continue
         if level in result:raise ValueError('Duplicate level-role names; map actual role IDs before migration')
         result[level]=integer(role['id'],positive=True)
-    required=set(levels) if levels is not None else LEGACY_REWARD_LEVELS
+    required=set(levels) if levels is not None else (LEGACY_REWARD_LEVELS if include_retired else
+                                                         LEGACY_REWARD_LEVELS - RETIRED_REWARD_LEVELS)
     if not required<=set(result) or len(set(result.values()))!=len(result):
         raise ValueError('The complete level-role IDs must be verified before migration')
     return result

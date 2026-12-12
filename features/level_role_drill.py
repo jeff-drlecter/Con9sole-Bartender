@@ -1,12 +1,17 @@
 """Recover only pre-existing verified level roles after an explicit test drill."""
 import asyncio
 from features.level_baseline import role_mapping
+from features.community_levels import effective_rewards
 
 
 async def restore(guild,ledger,marker,role_safe):
     if marker['state'] not in ('pending','rollback'):return marker
-    mapping=role_mapping([dict(id=r.id,name=r.name) for r in guild.roles],levels={int(k) for k in marker['mapping']})
-    if {str(k):v for k,v in mapping.items()}!=marker['mapping']:raise ValueError('Complete drill role mapping changed')
+    expected=effective_rewards(marker['mapping'])
+    retired=set(marker['mapping'].values())-set(expected.values())
+    if retired.intersection(marker['roles']) or retired.intersection(marker.get('grant_intent',[])) or retired.intersection(marker.get('stale_grants',[])):
+        raise ValueError('Retired level-role drill requires reviewed manual recovery')
+    mapping=role_mapping([dict(id=r.id,name=r.name) for r in guild.roles],levels=set(expected),include_retired=False)
+    if mapping!=expected:raise ValueError('Complete drill role mapping changed')
     allowed=set(mapping.values());original=set(marker['roles'])
     if not original or not original<=allowed:raise ValueError('Drill role mapping changed')
     roles=[guild.get_role(rid) for rid in original]

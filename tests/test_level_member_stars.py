@@ -53,8 +53,8 @@ class MemberStarsTests(unittest.IsolatedAsyncioTestCase):
         old_mapping=role_mapping(legacy)
         self.assertEqual(set(old_mapping),set(LEGACY_REWARD_LEVELS)|{10})
         roles=[dict(id=r.id,name=r.name) for r in self.roles]
-        self.assertEqual(role_mapping(roles),{int(k):v for k,v in self.mapping.items()})
-        for level in (15,30,75):
+        self.assertEqual(role_mapping(roles,include_retired=False),{int(k):v for k,v in self.mapping.items()})
+        for level in (15,30):
             self.assertTrue(next(r['name'] for r in roles if r['id']==level*10).startswith(f'Lv {level} '))
         for malformed in ('★0｜俱樂部會員','★9｜俱樂部會員','★1 | 俱樂部會員','Lv 50 ★1｜俱樂部會員'):
             with self.assertRaises(ValueError):
@@ -67,7 +67,7 @@ class MemberStarsTests(unittest.IsolatedAsyncioTestCase):
             db.execute('UPDATE settings SET value=? WHERE guild=1',(json.dumps(dict(level_templates=saved)),))
         templates=Ledger(self.cog.ledger.path).settings(1)['level_templates']
         for key in LEGACY_LEVEL_TEMPLATES:
-            self.assertEqual(templates[key],saved[key] if key in ('10','15') else LEVEL_TEMPLATES[key])
+            self.assertEqual(templates[key],saved[key] if key in ('10','15') else saved[key] if key == '75' else LEVEL_TEMPLATES[key])
         self.assertEqual(templates['77'],'custom seven')
         self.assertEqual(templates['250'],LEVEL_TEMPLATES['250'])
         self.assertEqual(templates['350'],LEVEL_TEMPLATES['350'])
@@ -158,7 +158,7 @@ class MemberStarsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_normal_reward_crossovers_and_access_role_replacements_use_factual_notice(self):
         self.cog.cfg=self.cog.ledger.configure(1,rewards=self.mapping)
-        for old,new in ((14,15),(29,30),(49,50),(74,75),(99,100),(149,150),(199,200),(249,250),(299,300),(349,350),(399,400)):
+        for old,new in ((14,15),(29,30),(49,50),(99,100),(149,150),(199,200),(249,250),(299,300),(349,350),(399,400)):
             self.channel.send.reset_mock();self.member.add_roles.reset_mock()
             await fixtures.RankEntryTests.reconcile(self,old,new)
             self.member.add_roles.assert_awaited_once_with(self.guild.get_role(new*10),reason='Con9sole 會員等級')
