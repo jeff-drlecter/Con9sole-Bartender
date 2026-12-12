@@ -552,3 +552,18 @@ class UITests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(db.reserve_invite(1, 14, 11))
         with patch.object(db.time, 'time', return_value=time.time() + db.TTL + 2):
             self.assertTrue(db.reserve_invite(1, 10, 11))
+
+    async def test_missing_partner_gets_setup_link_only_without_grant(self):
+        db.save(1, 11, 'ea', '')
+        _, view = await self.open()
+        await self.select(view, 0, '11')
+        await self.action(view, '私訊邀請對方設定 ID')
+        invitation = self.users[11].send.call_args
+        self.assertNotIn('Synthetic', invitation.args[0])
+        self.assertEqual([b.url for b in invitation.kwargs['view'].children],
+                         ['https://discord.com/channels/1/100/500'])
+        db.save(1, 11, 'ea', 'Other')
+        status = db.exchange(1, view.ticket.scope(11), 10, 11, 'ea')
+        self.assertEqual(status['state'], 'ready')
+        self.assertNotIn('partner', status)
+        self.dest.send.assert_not_called()

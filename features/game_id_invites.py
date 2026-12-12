@@ -18,19 +18,34 @@ async def send_invite(i, ticket, partner, provider, status):
         return '已達邀請冷卻限制，未重發。可請隊友從原卡互加。'
     latest = await run_stats(game_ids.exchange, guild, ticket.scope(partner), actor, partner, provider)
     ticket.current(i, [actor, partner])
-    if latest != status or latest['expires'] <= time.time():
+    if latest != status:
         return '同意狀態已變更，未發送邀請。'
     recipient = i.guild.get_member(partner)
-    view = Invitation(ticket, partner, provider, status['revisions'], status['expires'])
+    content = f'🤝 {escaped(i.user.display_name)} 想與你互加好友（{game_ids.PROVIDERS[provider]}）。'
+    if latest['state'] == 'missing' and not latest['own_missing']:
+        # With no recipient ID there is no pair of revisions to consent to yet.
+        view = discord.ui.View(timeout=None)
+        view.add_item(source_link(ticket.source))
+        content += '\n請從原卡按「互加好友」，選擇隊友及平台，再設定 ID。雙方尚未互相分享 ID。'
+    elif latest['state'] == 'waiting' and latest['expires'] > time.time():
+        view = Invitation(ticket, partner, provider, status['revisions'], status['expires'])
+        content += (f'\n同意後，雙方可查看彼此在俱樂部儲存的此平台 ID。邀請將於 <t:{int(view.expires)}:R> 到期。'
+                    '\n可從原卡撤回同意。已查看的資料無法收回。')
+    else:
+        return '邀請已失效，未發送。'
     try:
-        await recipient.send(
-            f'🤝 {escaped(i.user.display_name)} 想與你互加好友（{game_ids.PROVIDERS[provider]}）。'
-            f'\n同意後，雙方可查看彼此在俱樂部儲存的此平台 ID。邀請將於 <t:{int(view.expires)}:R> 到期。'
-            '\n可隨時從原卡撤回同意。已查看的資料無法收回。',
-            view=view, allowed_mentions=discord.AllowedMentions.none(), suppress_embeds=True)
+        await recipient.send(content, view=view, allowed_mentions=discord.AllowedMentions.none(),
+                             suppress_embeds=True)
     except (discord.HTTPException, OSError):
         return '未能確認私訊送達，請隊友從原卡互加。系統不會自動重發。'
+    if latest['state'] == 'missing':
+        return '已私訊邀請隊友設定 ID。雙方仍需個別同意分享。'
     return '已私訊邀請這位隊友。對方同意後，請按「重新查看」。'
+
+
+def source_link(source):
+    return discord.ui.Button(label='查看原卡',
+        url=f'https://discord.com/channels/{source.guild}/{source.channel}/{source.message}')
 
 
 class Invitation(PrivateView):
@@ -39,9 +54,7 @@ class Invitation(PrivateView):
         self.ticket, self.recipient, self.provider = ticket, recipient, provider
         self.revisions, self.expires = revisions, expires
         self.lock = asyncio.Lock()
-        source = ticket.source
-        self.add_item(discord.ui.Button(label='查看原卡',
-            url=f'https://discord.com/channels/{source.guild}/{source.channel}/{source.message}'))
+        self.add_item(source_link(ticket.source))
 
     @discord.ui.button(label='同意互加', style=discord.ButtonStyle.primary)
     async def accept(self, i, button):

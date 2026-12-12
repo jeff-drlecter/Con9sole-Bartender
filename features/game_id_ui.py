@@ -383,14 +383,15 @@ class Exchange(PrivateView):
                         status = await run_stats(game_ids.exchange, self.ticket.source.guild,
                             self.ticket.scope(partner), self.ticket.source.owner, partner, provider)
                     self.current(i, partner)
-                if invite and status and status['state'] == 'waiting':
+                if invite and status and (status['state'] == 'waiting' or
+                        (not consent and status['state'] == 'missing' and not status['own_missing'])):
                     from features.game_id_invites import send_invite
                     note = await send_invite(i, self.ticket, partner, provider, status)
                     self.current(i, partner)
                     status = await run_stats(game_ids.exchange, self.ticket.source.guild,
                         self.ticket.scope(partner), self.ticket.source.owner, partner, provider)
                     self.current(i, partner)
-                body = '🤝 互加好友（私人）\n雙方同意後，才可互相查看所選平台 ID。只有「同意並私訊邀請」會通知對方。'
+                body = '🤝 互加好友（私人）\n雙方同意後，才可互相查看所選平台 ID。只有選擇私訊邀請才會通知對方。'
                 if note:
                     body += '\n' + note
                 if self.partner:
@@ -469,6 +470,14 @@ class Exchange(PrivateView):
                 await open_provider(i, pair[1], exchange=self)
 
             button('設定 ' + game_ids.PROVIDERS[self.provider], setup)
+        if status and status['state'] == 'missing' and not status['own_missing']:
+            pair = (self.partner, self.provider)
+
+            async def request_setup(i):
+                await i.response.defer(ephemeral=True)
+                await self.render(i, pair=pair, invite=True)
+
+            button('私訊邀請對方設定 ID', request_setup)
         if status and status['state'] in ('ready', 'waiting', 'shared'):
             revisions = status['revisions']
             # Freeze the previewed pair/provider, not mutable selector state.
