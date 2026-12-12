@@ -64,10 +64,16 @@ class PlanDraftReplayTests(unittest.IsolatedAsyncioTestCase):
                                channel=self.channel, channel_id=self.channel.id, response=response,
                                followup=SimpleNamespace(send=followup), edit_original_response=AsyncMock())
 
+    @staticmethod
+    def controls(row):
+        if "component" in row:
+            return [dict(row["component"], label=row["label"])]
+        return row.get("components", [])
+
     def snapshot(self, step, content, view):
         controls = []
         for row in view.to_components() if hasattr(view, "to_components") else []:
-            for field in row.get("components", []):
+            for field in self.controls(row):
                 control = dict(label=field.get("label", field.get("placeholder", "")), value=None,
                                disabled=field.get("disabled", False))
                 if field["type"] == discord.ComponentType.text_input.value:
@@ -96,12 +102,14 @@ class PlanDraftReplayTests(unittest.IsolatedAsyncioTestCase):
         entries = {getattr(modal, name).custom_id: value for name, value in values.items()}
         rows = []
         for row in modal.to_components():
-            for field in row["components"]:
+            for field in self.controls(row):
                 key = field["custom_id"]
                 value = entries.pop(key, field.get("value", ""))
                 self.assertTrue(value or not field.get("required", True),
                                 f'{field["label"]} is required and cannot be submitted empty')
-                rows.append({"type": 1, "components": [{"type": field["type"], "custom_id": key, "value": value}]})
+                submitted = {"type": field["type"], "custom_id": key, "value": value}
+                rows.append({"type": row["type"], "component": submitted} if "component" in row
+                            else {"type": row["type"], "components": [submitted]})
         self.assertFalse(entries, "Input supplied for a field missing from the SDK form")
         modal._refresh(interaction, rows, {})
         self.assertTrue(await modal.interaction_check(interaction))
@@ -120,7 +128,7 @@ class PlanDraftReplayTests(unittest.IsolatedAsyncioTestCase):
             entry = self.interaction()
             await open_creation(entry, self.cog, self.channel)
             form = self.opened_modal("開啟約定時間表格", entry, PlanForm)
-            self.assertIn(form.start, form.children)
+            self.assertIn(form.start, list(form.walk_children()))
 
         with self.subTest(step="預覽四人草稿"):
             submitted = await self.submit(form, game="合作測試局", start="聽日 21:00",
