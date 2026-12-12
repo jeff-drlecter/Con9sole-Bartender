@@ -3,7 +3,7 @@ import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -52,6 +52,50 @@ class ScheduledSquadTests(unittest.TestCase):
         for raw in ('', '21', '2400', '2160', '12345', '21:3'):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 parse_start(raw, now)
+
+    def test_common_slots_use_distinct_recent_dates_and_only_own_setup(self):
+        schedule = []
+
+        def record(days, hour, minute=30, **changes):
+            at = (self.now - timedelta(days=days)).replace(hour=hour, minute=minute)
+            schedule.append((at, changes))
+
+        for days in (1, 2, 3):
+            record(days, 21)
+            record(days, 22, owner=4, mode='private mode')
+        for days in (1, 2):
+            record(days, 18)
+            record(days, 19)
+        for days in (4, 5):
+            record(days, 16, channel=8)
+            record(days, 17, guild=9)
+            record(days, 20, analytics_test=True)
+            record(days, 15, cancel=True)
+            record(days, 14, instant=True)
+        for owner in range(10, 14):
+            record(6, 12, owner=owner)
+        for days in (30, 31):
+            record(days, 13)
+        for at, changes in sorted(schedule, key=lambda row: row[0]):
+            self.clock = at.timestamp() - 60
+            cancel = changes.pop('cancel', False)
+            key = self.create(start=at.timestamp(), **changes)
+            if cancel:
+                self.book.act(key, 3, 'cancel')
+        self.clock = self.now.replace(hour=22).timestamp()
+        book = PlanBook(self.path, lambda: self.clock)
+        starts, setup = book.start_suggestions(1, 2, 3)
+        self.assertEqual([s.strftime('%d/%m %H:%M') for s in starts],
+                         ['13/11 21:30', '12/11 22:30', '13/11 18:30'])
+        self.assertEqual(setup, ('FC', 'Clubs'))
+        self.assertIsNone(book.start_suggestions(1, 2, 3, game='GTA')[1])
+        self.assertEqual(book.start_suggestions(1, 2, 4)[1], ('FC', 'private mode'))
+        self.assertIsNone(book.start_suggestions(1, 2, 99)[1])
+        self.assertEqual(book.start_suggestions(99, 99, 3), ([], None))
+        self.assertEqual(book.frequent_channels(1, 3, {8, 2, 7}), [2, 8])
+        self.assertEqual(book.frequent_channels(1, 3, {8}), [8])
+        self.assertEqual(book.frequent_channels(1, 4, {8, 2}), [2])
+        self.assertEqual(book.frequent_channels(1, 99, {2, 8}), [])
 
     def test_party_includes_host_and_capacity_is_optional(self):
         self.assertEqual(counts('3', '2'), (3, 5))
