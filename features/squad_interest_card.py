@@ -93,10 +93,11 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False):
             if welcome:
                 from features.welcome_fc_pilot import (authorize as welcome_authorize, current_interests,
                     current_plans, query_interests, query_plans)
-                from features.squad_card_fc import current_rooms, query_rooms
+                from features.squad_card_fc import current_rooms, query_rooms, room_sources
                 cards = i.client.get_cog('SquadCards')
                 checked_plans = await query_plans(cog, i, channel)
                 checked = await query_interests(cog, i, channel)
+                initial_rooms = room_sources(cards, channel.id)
                 checked_rooms = await query_rooms(cards, i, channel)
                 _, channel, _ = await welcome_authorize(cog, i, channel.id)
                 if cog.book.clock() >= expires:
@@ -104,6 +105,8 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False):
                     return
                 plans = current_plans(cog, checked_plans, i.guild_id, channel.id, i.user.id)
                 existing = current_interests(cog, checked, i.guild_id, channel.id)
+                if room_sources(cards, channel.id) - initial_rooms:
+                    raise AccessError('source_changed')
                 rooms = current_rooms(cards, checked_rooms, channel.id)
                 if rooms:
                     await reply(i, text(f"已有可中途加入的球會房：[查看原卡]({rooms[0]['url']})。未建立新卡。",

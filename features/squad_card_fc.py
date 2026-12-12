@@ -111,6 +111,14 @@ async def open_intent(cog, key, session, i):
         view=view, allowed_mentions=NONE)
 
 
+def room_sources(cog, destination):
+    if cog is None:
+        return set()
+    return {(key, row.get('id'), row.get('message'))
+            for key, row in cog.state['sessions'].items()
+            if row.get('destination') == destination and joinable(cog.bot.get_channel(int(key)), row)}
+
+
 async def query_rooms(cog, i, destination):
     """Reauthorize original card and voice access; never list member identities."""
     if cog is None:

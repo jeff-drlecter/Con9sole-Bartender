@@ -87,6 +87,16 @@ class WelcomePilot(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.book.interests(), [])
             session['fc_drop_in'] = False
             self.assertEqual(len((await self.open())['embed'].fields), 0)
+            original_query = fc.query_rooms
+
+            async def room_opens_during_lookup(*args):
+                checked = await original_query(*args)
+                session['fc_drop_in'] = True
+                return checked
+
+            with patch.object(fc, 'query_rooms', room_opens_during_lookup):
+                await old_view.gather.callback(self.interaction())
+            self.assertEqual(self.book.interests(), [])
         self.channel.send.assert_not_awaited()
 
     async def test_live_room_failure_is_unavailable_not_empty_or_new_gather_prompt(self):
