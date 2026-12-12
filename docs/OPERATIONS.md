@@ -16,7 +16,7 @@ Never place Discord, Twitch, GitHub, or Fly.io tokens in repository files or log
 2. Confirm Python compilation and unit tests pass.
 3. Merge only after all GitHub checks succeed.
 4. The `Fly Deploy` workflow deploys `main` automatically.
-5. Confirm the workflow's `Verify Fly.io machine status` step succeeds.
+5. Confirm the workflow's `Verify Fly.io machine status` step succeeds. It verifies the runtime commit and runs the nine checks in `scripts/verify_release.py` over one SSH connection. Each check runs in a separate Python process. The log names and times each check. A failure stops the remaining checks. If the connection drops, verify the live image and investigate the last started check before considering a retry.
 6. Run `/ping` and one read-only command such as `/menu` in Discord.
 
 ## Routine checks
