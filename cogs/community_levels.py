@@ -772,10 +772,11 @@ class CommunityLevels(commands.Cog):
             collection=await asyncio.to_thread(collection_snapshot,inter.guild_id,target.id)
             e.add_field(name='🍾 酒吧收藏',value=f'已收藏 {len(collection["names"]):,} 款酒',inline=False)
             title=next((a['label'] for a in collection['awards'] if a['milestone_id']==collection['selected']),None)
-            if title:
-                titles=self.bot.get_cog('TitleRoles')
+            titles=self.bot.get_cog('TitleRoles')
+            # Hiding a title can leave an old managed role awaiting manual removal.
+            if title or (titles and any(r.id in titles.managed for r in getattr(target, 'roles', ()))):
                 status=await titles.status(inter.guild,target.id,collection) if titles else 'Role 同步功能未載入'
-                e.add_field(name='🏅 展示稱號',value=discord.utils.escape_markdown(title)+'\n'+status,inline=False)
+                e.add_field(name='🏅 展示稱號',value=discord.utils.escape_markdown(title or '不展示稱號')+'\n'+status,inline=False)
         except Exception:
             log.exception('Could not load member card collection')
             e.add_field(name='🍾 酒吧收藏',value=wording_text(getattr(inter, "user", None), '暫時讀取唔到，請稍後再試。'),inline=False)

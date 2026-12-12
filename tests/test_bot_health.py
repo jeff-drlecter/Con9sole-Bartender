@@ -58,11 +58,12 @@ class HealthTests(unittest.TestCase):
                 schema(db)
                 db.executemany("INSERT INTO title_role_jobs(guild,user) VALUES(?,?)",
                                [(1, 7), (1, 8), (2, 9)])
+                db.execute("UPDATE title_role_jobs SET retry_at=NULL WHERE guild=1 AND user=7")
                 db.execute("INSERT INTO title_role_settings(guild,value) VALUES(?,?)",
                            (1, '{"mapping":{"first":101,"second":102}}'))
             before = path.read_bytes()
-            self.assertEqual(title_health(1, path), (2, (101, 102)))
-            self.assertEqual(title_health(2, path), (1, ()))
+            self.assertEqual(title_health(1, path), (1, 1, (101, 102)))
+            self.assertEqual(title_health(2, path), (1, 0, ()))
             self.assertEqual(path.read_bytes(), before)
             with sqlite3.connect(path) as db:
                 db.execute("UPDATE title_role_settings SET value=?", ("["*2000 + "]"*2000,))

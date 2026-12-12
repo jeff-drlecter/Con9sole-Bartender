@@ -222,12 +222,12 @@ class BotHealth(commands.Cog):
             if snapshot is None:
                 title_status = '狀態讀取失敗，待核對。'
             else:
-                count, role_ids = snapshot
+                count, manual, role_ids = snapshot
                 rewards = titles.levels()
                 unsafe = sum(not safe_role(interaction.guild, interaction.guild.get_role(rid), rewards)
                              for rid in role_ids)
                 running = '運行中' if titles.tick.is_running() else '已停止'
-                title_status = f"已載入｜同步循環 {running}｜待同步 {count} 人｜待修正 Role {unsafe} 個"
+                title_status = f"已載入｜同步循環 {running}｜待同步 {count} 人｜需手動處理 {manual} 人｜待修正 Role {unsafe} 個"
         embed.add_field(name='展示稱號',value=title_status,inline=False)
         levels=self.bot.get_cog('CommunityLevels')
         health=await asyncio.to_thread(storage_health,levels.ledger.path if levels else DATA_DIR / 'community_levels.sqlite3',interaction.guild_id)

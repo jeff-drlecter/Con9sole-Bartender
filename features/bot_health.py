@@ -8,16 +8,18 @@ from core.storage_paths import STATS_DB
 
 
 def title_health(guild, stats_path=None):
-    """Return aggregate queue length and mapped role IDs without initializing title stores."""
+    """Return scheduled and manual counts and mapped role IDs without initializing title stores."""
     path = Path(stats_path or STATS_DB)
     try:
         with closing(sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)) as db:
-            count = db.execute('SELECT count(*) FROM title_role_jobs WHERE guild=?', (guild,)).fetchone()[0]
+            count, manual = db.execute(
+                'SELECT count(retry_at), count(*)-count(retry_at) FROM title_role_jobs WHERE guild=?',
+                (guild,)).fetchone()
             row = db.execute('SELECT value FROM title_role_settings WHERE guild=?', (guild,)).fetchone()
         mapping = json.loads(row[0])['mapping'] if row else {}
         if not isinstance(mapping, dict) or not all(type(rid) is int for rid in mapping.values()):
             return None
-        return count, tuple(mapping.values())
+        return count, manual, tuple(mapping.values())
     except (sqlite3.Error, OSError, KeyError, ValueError, TypeError, RecursionError):
         return None
 
