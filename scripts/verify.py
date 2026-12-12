@@ -30,9 +30,12 @@ SUITES = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", choices=("all", "static", "draft-replay", *SUITES), nargs="?", default="all")
+    parser.add_argument("--jobs", type=int, choices=(1, 2), default=1)
     parser.add_argument("--artifacts-dir", type=Path,
                         help="Parent for a new draft-replay evidence folder (default: system temp).")
     args = parser.parse_args()
+    if args.jobs == 2 and args.suite != "all":
+        parser.error("--jobs 2 requires all")
     if args.artifacts_dir and args.suite != "draft-replay":
         parser.error("--artifacts-dir is only used with draft-replay")
     if sys.version_info[:2] != (3, 11):
@@ -74,7 +77,11 @@ def main():
             if result.returncode:
                 raise SystemExit(result.returncode)
         elif args.suite == "all":
-            run("-m", "unittest", "discover", "-s", "tests", "-v")
+            if args.jobs == 2:
+                from parallel_checks import run_parallel
+                run_parallel(ROOT, env)
+            else:
+                run("-m", "unittest", "discover", "-s", "tests", "-v")
         elif args.suite != "static":
             run("-m", "unittest", "-v", *SUITES[args.suite])
 
