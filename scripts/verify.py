@@ -24,7 +24,7 @@ SUITES = {
     "locale": ("test_language_preferences", "test_stage3_wording"),
     "health": ("test_bot_health", "test_current_round_integration", "test_resource_health", "test_delivery_health", "test_sqlite_lifecycle",
                "test_notification_resolution", "test_squad_notify_confirm"),
-    "runtime": ("test_release_checks", "test_verify_release", "test_round_readiness", "test_runtime_backup", "test_audit_readable", "test_audit_recovery_privacy",
+    "runtime": ("test_backup_headroom", "test_ci_validation", "test_release_checks", "test_verify_release", "test_round_readiness", "test_runtime_backup", "test_audit_readable", "test_audit_recovery_privacy",
                 "test_member_role_log", "test_role_audit_reason"),
 }
 

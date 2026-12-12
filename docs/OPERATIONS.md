@@ -76,6 +76,12 @@ Use Python 3.11 and `python scripts/verify.py all --jobs 2` to reproduce the CI 
 
 In the private Bot health panel an Admin can refresh to sample Linux VM headroom. CPU is the idle and I/O wait fraction since the last sample. The first value is unknown. RAM and data disk show available percentages. At or below 10% the panel warns. Samples are on demand, shared across Admin views, and limited to four in memory until restart. No background polling, automatic cleanup or external alerts are added.
 
+### Read-only backup capacity estimate
+
+Run `python -m scripts.backup_headroom /path/to/release_backups` on an authorized, quiescent backup inventory after a completed backup. Use a synthetic directory for development. This command never prunes, takes no write lock and is not a release gate. It estimates one pass if free space is below 10%, aiming at 15% with at most three oldest verified candidates. It protects the latest four markers (new plus three prior) and checks their contents before counting candidates. Incomplete folders do not count. An integrity error stops the estimate. The reported block count is an estimate, not guaranteed reclaimable space. A changing inventory invalidates the result.
+
+The production workflow and existing minimum-space retention policy are unchanged. Do not use the estimate as authorization to remove any backup.
+
 ## Rollback decision
 
 Rollback when a new release repeatedly crashes, cannot log in to Discord, loses a core command, or produces data-write errors. Do not roll back merely for a cosmetic issue that can be fixed forward safely.

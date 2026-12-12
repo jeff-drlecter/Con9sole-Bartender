@@ -59,7 +59,14 @@ class WalletDiceTests(unittest.TestCase):
         self.assertEqual(store.balance(2, 10), 10)
         self.assertEqual(store.balance(1, 11), 0)
 
+    def keep_wal_open(self):
+        # Avoid closing the last WAL handle thousands of times during exhaustive rolls.
+        # Each claim, play and retry still opens its own real connection and transaction.
+        anchor = self.enterContext(connect_sqlite(self.path))
+        anchor.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+
     def test_all_216_rolls_both_sides_boundaries_and_triples(self):
+        self.keep_wal_open()
         self.assertEqual(DICE_STAKE, 5)
         for index, dice in enumerate(product(range(1, 7), repeat=3), start=1):
             for side_index, side in enumerate(("small", "big")):
@@ -276,6 +283,7 @@ class WalletDiceTests(unittest.TestCase):
                 self.store.play_dice(1, 10, 101, "small", 1)
 
     def test_all_216_rolls_any_triple_net_24_times_variable_stake(self):
+        self.keep_wal_open()
         self.assertEqual(TRIPLE_PAYOUT, 24)
         winners = 0
         for guild, dice in enumerate(product(range(1, 7), repeat=3), start=1):
