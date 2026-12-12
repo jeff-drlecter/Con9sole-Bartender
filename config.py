@@ -6,6 +6,9 @@ FC_WELCOME_PILOT_CHANNEL_ID = 1564314780989268048  # FC 吹水組隊
 _fc_start = os.getenv("FC_WELCOME_PILOT_START", "").strip()
 FC_WELCOME_PILOT_START = int(_fc_start) if _fc_start.isascii() and _fc_start.isdecimal() and len(_fc_start) <= 10 else 0
 
+# Require one exact text-channel match in GUILD_ID, never a thread or name fragment.
+GAME_ID_REGISTRATION_CHANNEL = "留game-tag（非聊天）🆔"
+
 # ====== 伺服器 / 模板設定 ======
 GUILD_ID: int = 626378673523785731                     # 伺服器 ID
 DAILY_CHECKIN_CHANNEL_ID: int = 1577421807307325543    # 每日簽到-俱樂部娛樂

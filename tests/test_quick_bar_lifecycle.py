@@ -30,6 +30,13 @@ async def run():
         bot.http.bulk_upsert_global_commands = AsyncMock(return_value=[])
         bot.http.bulk_upsert_guild_commands = AsyncMock(return_value=[])
         await bot.setup_hook()
+        tags = bot.get_cog("GameTag")
+        assert tags is not None and tags.process.is_running()
+        assert tags.actions in bot.persistent_views
+        await bot.reload_extension("cogs.game_tag")
+        assert tags.actions.is_finished()
+        assert tags.process.is_being_cancelled() or tags.process.get_task().cancelling()
+        assert bot.get_cog("GameTag").actions in bot.persistent_views
         # Global refresh routing survives startup without retaining private Views.
         # Even with no View registered, public/wrong-context clicks fail privately.
         refresh = SimpleNamespace(
@@ -161,7 +168,7 @@ asyncio.run(run())
             self.assertEqual(list(Path(folder).glob("activity.json*")), [legacy_path])
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout.strip().splitlines()[-1])
-        self.assertEqual(report["extensions"], 38, result.stderr)
+        self.assertEqual(report["extensions"], 39, result.stderr)
         self.assertEqual(report["missing"], [])
         self.assertTrue(report["plans_loaded"])
         self.assertTrue(report["sweeper_restarted"])

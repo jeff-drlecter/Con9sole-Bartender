@@ -13,6 +13,8 @@ from core.storage_paths import STATS_DB
 
 PROVIDERS = {'psn': 'PSN Online ID', 'ea': 'EA ID', 'steam': 'Steam Friend Code', 'riot': 'Riot ID（Name#tag）'}
 TTL = 15 * 60
+EDIT_WINDOW = 300
+POST_TTL = 900
 
 
 def validate(provider, value):
@@ -45,6 +47,17 @@ def validate(provider, value):
 @initialize_once
 def initialize():
     with connect_sqlite(STATS_DB) as db:
+        db.execute('''CREATE TABLE IF NOT EXISTS game_id_alternates (
+            guild INTEGER NOT NULL, member INTEGER NOT NULL, provider TEXT NOT NULL,
+            value TEXT NOT NULL, token TEXT PRIMARY KEY, UNIQUE(guild,member,provider,value))''')
+        # Short-lived receipts contain no handles or message bodies. Re-fetch only at cutoff.
+        db.execute('''CREATE TABLE IF NOT EXISTS game_id_posts (
+            post INTEGER PRIMARY KEY, guild INTEGER NOT NULL, channel INTEGER NOT NULL,
+            member INTEGER NOT NULL, created REAL NOT NULL, hinted INTEGER NOT NULL,
+            done INTEGER NOT NULL DEFAULT 0)''')
+        db.execute('''CREATE TABLE IF NOT EXISTS game_id_barriers (
+            guild INTEGER NOT NULL, member INTEGER NOT NULL, provider TEXT NOT NULL,
+            changed REAL NOT NULL, PRIMARY KEY(guild,member,provider))''')
         db.execute('''CREATE TABLE IF NOT EXISTS member_game_ids (
             guild INTEGER NOT NULL, member INTEGER NOT NULL, provider TEXT NOT NULL,
             value TEXT NOT NULL, revision TEXT NOT NULL,
@@ -74,13 +87,27 @@ def save(guild, member, provider, value):
     with connect_sqlite(STATS_DB) as db:
         db.execute('BEGIN IMMEDIATE')
         _cleanup(db, time.time())
-        # Even same-value re-save explicitly resets consent; delete/recreate cannot
-        # accidentally recover a grant for an older handle revision.
-        db.execute('DELETE FROM game_id_consents WHERE guild=? AND (a=? OR b=?) AND provider=?',
-                   (guild, member, member, provider))
-        db.execute('DELETE FROM member_game_ids WHERE guild=? AND member=? AND provider=?', (guild, member, provider))
-        if value:
-            db.execute('INSERT INTO member_game_ids VALUES (?,?,?,?,?)', (guild, member, provider, value, uuid.uuid4().hex))
+        _replace(db, guild, member, provider, value, time.time())
+
+
+def _mark_change(db, guild, member, provider, value, changed):
+    # A manual change (including deletion) wins over a delayed public submission.
+    db.execute('DELETE FROM game_id_alternates WHERE guild=? AND member=? AND provider=? AND value=?',
+               (guild, member, provider, value))
+    db.execute('DELETE FROM game_id_barriers WHERE changed < ?', (time.time() - POST_TTL,))
+    db.execute('INSERT OR REPLACE INTO game_id_barriers VALUES (?,?,?,?)',
+               (guild, member, provider, changed))
+
+
+def _replace(db, guild, member, provider, value, changed):
+    _mark_change(db, guild, member, provider, value, changed)
+    # Even same-value re-save explicitly resets consent; delete/recreate cannot
+    # accidentally recover a grant for an older handle revision.
+    db.execute('DELETE FROM game_id_consents WHERE guild=? AND (a=? OR b=?) AND provider=?',
+               (guild, member, member, provider))
+    db.execute('DELETE FROM member_game_ids WHERE guild=? AND member=? AND provider=?', (guild, member, provider))
+    if value:
+        db.execute('INSERT INTO member_game_ids VALUES (?,?,?,?,?)', (guild, member, provider, value, uuid.uuid4().hex))
 
 
 def revoke(guild, member):
@@ -129,4 +156,120 @@ def exchange(guild, scope, actor, partner, provider, *, consent=False, expected=
                   'revisions': revisions, 'own': handles[actor][0]}
         if both:
             result['partner'] = handles[partner][0]
+        return result
+
+
+def queue_post(post, guild, channel, member, created, hinted):
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        if not 0 <= time.time() - created < EDIT_WINDOW:
+            return False
+        return db.execute('INSERT OR IGNORE INTO game_id_posts VALUES (?,?,?,?,?,?,0)',
+                          (post, guild, channel, member, created, hinted)).rowcount == 1
+
+
+def due_posts(guild, channel):
+    initialize()
+    now = time.time()
+    with connect_sqlite(STATS_DB) as db:
+        if db.execute('SELECT 1 FROM game_id_posts WHERE created<=? LIMIT 1', (now - POST_TTL,)).fetchone():
+            db.execute('DELETE FROM game_id_posts WHERE created<=?', (now - POST_TTL,))
+        if db.execute('SELECT 1 FROM game_id_barriers WHERE changed<=? LIMIT 1', (now - POST_TTL,)).fetchone():
+            db.execute('DELETE FROM game_id_barriers WHERE changed<=?', (now - POST_TTL,))
+        return db.execute('''SELECT post,member,created,hinted FROM game_id_posts
+            WHERE guild=? AND channel=? AND done=0 AND created<=? ORDER BY post LIMIT 20''',
+                          (guild, channel, now - EDIT_WINDOW)).fetchall()
+
+
+def alternates(guild, member):
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        return db.execute('''SELECT token,provider,value FROM game_id_alternates
+            WHERE guild=? AND member=? ORDER BY provider,rowid''', (guild, member)).fetchall()
+
+
+def manage_alternate(guild, member, token, promote, expected):
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        db.execute('BEGIN IMMEDIATE')
+        alt = db.execute('SELECT provider,value FROM game_id_alternates WHERE guild=? AND member=? AND token=?',
+                         (guild, member, token)).fetchone()
+        if not alt:
+            return False
+        provider, value = alt
+        current = _primary(db, guild, member, provider)
+        if (current[1] if current else None) != expected:
+            return False
+        if promote:
+            _replace(db, guild, member, provider, value, time.time())
+            if current:
+                _add_alternate(db, guild, member, provider, current[0])
+        else:
+            _mark_change(db, guild, member, provider, value, time.time())
+        return True
+
+
+def _add_alternate(db, guild, member, provider, value):
+    db.execute('INSERT INTO game_id_alternates VALUES (?,?,?,?,?)',
+               (guild, member, provider, value, uuid.uuid4().hex))
+
+
+def _primary(db, guild, member, provider):
+    return db.execute('SELECT value,revision FROM member_game_ids WHERE guild=? AND member=? AND provider=?',
+                      (guild, member, provider)).fetchone()
+
+
+def waiting(post, guild, channel, member):
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        return db.execute('''SELECT 1 FROM game_id_posts WHERE post=? AND guild=? AND channel=?
+            AND member=? AND done=2 AND created>?''',
+                          (post, guild, channel, member, time.time() - POST_TTL)).fetchone() is not None
+
+
+def finish_post(post, guild, channel, member, registration, choice=None):
+    # 0 queued, 2 awaiting author decision, 1 final. Never replay a public send.
+    initialize()
+    if choice not in (None, 'replace', 'add', 'cancel'):
+        return None
+    with connect_sqlite(STATS_DB) as db:
+        db.execute('BEGIN IMMEDIATE')
+        now = time.time()
+        row = db.execute('''SELECT created FROM game_id_posts WHERE post=? AND guild=?
+            AND channel=? AND member=? AND done=? AND created>? AND created<=?''',
+                         (post, guild, channel, member, 2 if choice else 0,
+                          now - POST_TTL, now - EDIT_WINDOW)).fetchone()
+        if not row:
+            return None
+        if not registration or choice == 'cancel':
+            db.execute('UPDATE game_id_posts SET done=1 WHERE post=?', (post,))
+            return 'cancel'
+        provider, value = registration
+        key = (guild, member, provider)
+        if not value or validate(provider, value) != value:
+            return None
+        if db.execute('''SELECT 1 FROM game_id_barriers
+                WHERE guild=? AND member=? AND provider=? AND changed>=?''', (*key, row[0])).fetchone():
+            db.execute('UPDATE game_id_posts SET done=1 WHERE post=?', (post,))
+            return 'stale'
+        current = _primary(db, *key)
+        extras = db.execute('SELECT value FROM game_id_alternates WHERE guild=? AND member=? AND provider=?',
+                            key).fetchall()
+        if (current and current[0] == value) or (value,) in extras:
+            result = 'same'
+        elif current and choice is None:
+            db.execute('UPDATE game_id_posts SET done=2 WHERE post=?', (post,))
+            return 'choose'
+        elif choice == 'add':
+            if len(extras) >= 5:
+                result = 'full'
+            else:
+                _mark_change(db, *key, value, row[0])
+                _add_alternate(db, *key, value)
+                result = 'added'
+        else:
+            _cleanup(db, now)
+            _replace(db, *key, value, row[0])
+            result = 'saved'
+        db.execute('UPDATE game_id_posts SET done=1 WHERE post=?', (post,))
         return result

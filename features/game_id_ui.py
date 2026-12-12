@@ -119,15 +119,65 @@ class Manage(PrivateView):
         await own_access(i, self.source)
         self.current(i)
 
+    def extra_controls(self, extras, rows):
+        for item in list(self.children)[1:]:
+            self.remove_item(item)
+        if not extras:
+            return
+        accounts = {token: (provider, value) for token, provider, value in extras}
+        picker = discord.ui.Select(placeholder='選擇其他帳號以切換或移除', row=1, options=[
+            discord.SelectOption(label=f'{provider.upper()} · {value}', value=token)
+            for token, (provider, value) in accounts.items()])
+
+        async def choose(i):
+            await i.response.defer(ephemeral=True, thinking=True)
+            try:
+                await self.resolve(i)
+                token = picker.values[0]
+                if token not in accounts:
+                    raise SourceUnavailable()
+                provider, value = accounts[token]
+                expected = rows.get(provider, (None, None))[1]
+                current = await run_stats(game_ids.alternates, self.source.guild, self.source.owner)
+                await self.resolve(i)
+                if (token, provider, value) not in current:
+                    raise SourceUnavailable()
+                controls = PrivateView(timeout=180)
+
+                def action(label, promote):
+                    button = discord.ui.Button(label=label)
+
+                    async def update(inter):
+                        await inter.response.defer(ephemeral=True, thinking=True)
+                        try:
+                            await self.resolve(inter)
+                            changed = await run_stats(game_ids.manage_alternate, self.source.guild,
+                                                      self.source.owner, token, promote, expected)
+                            await self.render(inter, note='已更新。' if changed else '資料已變更，請重新選擇。')
+                        except ERRORS:
+                            await private(inter, DENIED, view=None)
+                    button.callback = update
+                    controls.add_item(button)
+
+                action('設為主帳號', True)
+                action('移除此帳號', False)
+                await private(i, f'{provider.upper()} · {escaped(value)}\n切換後原主帳號會保留，並撤銷此平台的互加同意。', view=controls)
+            except ERRORS:
+                await private(i, DENIED, view=None)
+        picker.callback = choose
+        self.add_item(picker)
+
     async def render(self, i, note=''):
         try:
             await self.resolve(i)
             rows = await run_stats(game_ids.own, self.source.guild, self.source.owner)
+            extras = await run_stats(game_ids.alternates, self.source.guild, self.source.owner)
             await self.resolve(i)
+            self.extra_controls(extras, rows)
             body = '🎮 我的遊戲 ID（私人）\n' + '\n'.join(
                 f'{label}：{escaped(rows[key][0]) if key in rows else "未設定"}'
                 for key, label in game_ids.PROVIDERS.items())
-            body += '\n\n只儲存你自己的 ID；僅檢查格式，未向平台驗證。選擇平台可編輯；留空儲存即可刪除。\n不會放在分享卡或傳送通知。只有同場雙方同意後，才在私人頁面互相顯示。\n儲存或刪除會撤銷該平台的互加同意；已被對方看到的資料無法收回。'
+            body += '\n\n只儲存你自己的 ID；僅檢查格式，未向平台驗證。選擇平台可編輯主帳號；留空儲存可刪除主帳號。其他帳號可從下方選單管理。\n私人輸入不會公開。雙方同意後只互相顯示主帳號。在留 game-tag 頻道登記的 ID 會公開，刪除私人資料不會移除已發出的卡片。\n儲存或刪除會撤銷該平台的互加同意；已被對方看到的資料無法收回。'
             await private(i, (note + '\n\n' if note else '') + body, view=self)
         except ERRORS:
             await private(i, DENIED, view=None)
