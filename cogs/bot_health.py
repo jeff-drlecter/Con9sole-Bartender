@@ -93,12 +93,10 @@ class BotHealth(commands.Cog):
         self.bot = bot
         self.resources = ResourceTrend()
 
-    async def _deny(self, interaction, refresh):
+    async def _deny(self, interaction):
         text = wording_text(interaction.user, '權限已改變或無法核對，請重新開啟。')
-        if refresh:
-            await interaction.edit_original_response(content=text, embed=None, view=None)
-        else:
-            await interaction.followup.send(text, ephemeral=True)
+        # Either a known private update or our own deferred private response.
+        await interaction.edit_original_response(content=text, embed=None, view=None)
 
     async def menu_entry(self,interaction, *, refresh=False):
         # A component update can only edit a known private panel.
@@ -107,7 +105,7 @@ class BotHealth(commands.Cog):
         await interaction.response.defer(ephemeral=True, thinking=not refresh)
         member = await current_member(interaction)
         if not can_use_staff_tool(member, 'bot_health'):
-            await self._deny(interaction, refresh)
+            await self._deny(interaction)
             return
         embed=discord.Embed(title='🩺 Bot 系統狀態',description=wording_text(interaction.user, '唯讀檢查；唔會修改 XP、角色或重發通知。'))
         for name,label in (
@@ -178,7 +176,7 @@ class BotHealth(commands.Cog):
         _fit_fields(embed)
         latest = await current_member(interaction)
         if not can_use_staff_tool(latest, 'bot_health') or is_server_admin(latest) != is_server_admin(member):
-            await self._deny(interaction, refresh)
+            await self._deny(interaction)
             return
         view=HealthView(latest)
         if refresh:

@@ -22,7 +22,7 @@ SUITES = {
                "test_club_blackjack", "test_club_blackjack_ui", "test_club_table_lesson", "test_club_spectators",
                "test_admin_coin_store", "test_admin_coin_ui", "test_club_duel_store", "test_club_duel_ui"),
     "locale": ("test_language_preferences", "test_stage3_wording"),
-    "health": ("test_bot_health", "test_resource_health", "test_delivery_health", "test_sqlite_lifecycle",
+    "health": ("test_bot_health", "test_current_round_integration", "test_resource_health", "test_delivery_health", "test_sqlite_lifecycle",
                "test_notification_resolution", "test_squad_notify_confirm"),
     "runtime": ("test_release_checks", "test_verify_release", "test_round_readiness", "test_runtime_backup", "test_audit_readable", "test_audit_recovery_privacy",
                 "test_member_role_log", "test_role_audit_reason"),
@@ -54,9 +54,11 @@ def changed_paths():
         return subprocess.check_output(["git", *args], cwd=ROOT)
 
     base = git("merge-base", "HEAD", "origin/main").decode().strip()
-    tracked = git("diff", "--name-only", "--no-renames", "-z", base, "--")
+    fields = git("diff", "--name-status", "--no-renames", "-z", base, "--").split(b"\0")[:-1]
+    if len(fields) % 2 or any(status not in (b"A", b"M") for status in fields[::2]):
+        return []  # Deleted, renamed, unmerged or otherwise ambiguous.
     other = git("ls-files", "--others", "--exclude-standard", "-z")
-    return [os.fsdecode(p) for p in (tracked + other).split(b"\0") if p]
+    return [os.fsdecode(p) for p in fields[1::2] + other.split(b"\0") if p]
 
 
 def main():

@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from scripts import parallel_checks, preflight_release, verify
 
@@ -32,6 +33,14 @@ class Checks(unittest.TestCase):
         for shared in ("core/permissions.py", "tests/deleted.py", "cogs/new.py", "Dockerfile"):
             self.assertEqual(verify.select_tests(known + [shared], index), ())
         self.assertEqual(verify.select_tests([], index), ())
+
+    def test_deletion_with_surviving_test_forces_full_suite(self):
+        with patch.object(verify.subprocess, "check_output", side_effect=[
+                b"base", b"M\0tests/test_resource_health.py\0D\0cogs/bot_health.py\0"]):
+            self.assertEqual(verify.changed_paths(), [])
+        with patch.object(verify.subprocess, "check_output", side_effect=[
+                b"base", b"M\0cogs/bot_health.py\0", b"tests/test_resource_health.py\0"]):
+            self.assertEqual(verify.changed_paths(), ["cogs/bot_health.py", "tests/test_resource_health.py"])
 
     def test_candidate_preflight_uses_one_session_and_stops_at_first_failure(self):
         root = Path(__file__).resolve().parents[1]
