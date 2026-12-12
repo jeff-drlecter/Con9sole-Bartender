@@ -29,6 +29,24 @@ class StoreTests(unittest.TestCase):
         state = self.call(actor, 11 if actor == 10 else 10, **kwargs)
         return self.call(actor, 11 if actor == 10 else 10, consent=True, expected=state['revisions'], **kwargs)
 
+    def test_private_text_fields_validate_and_do_not_enable_public_collection(self):
+        from features import game_tag
+        for key, value in [('xbox', 'Test Pilot#4212'), ('hunter', 'AzB028rH'), ('wwm', '0012345678'),
+                           ('delta', '00123456'), ('tfd', '玩家#3214'), ('nba', 'Test Player'),
+                           ('rockstar', 'Synthetic_user')]:
+            with self.subTest(provider=key):
+                db.save(1, 10, key, value)
+                self.assertEqual(db.own(1, 10)[key][0], value)
+                self.assertIsNone(game_tag.parse(f'{key}:{value}'))
+                for invalid in ['<@1234>', 'https://invalid.example', 'a@b.c', 'name\nsecond', 'a\u202eb']:
+                    with self.assertRaises(ValueError):
+                        db.validate(key, invalid)
+                db.save(1, 10, key, '')
+                self.assertNotIn(key, db.own(1, 10))
+        for key, value in [('wwm', 'abc'), ('delta', '-123'), ('hunter', '#ABC'), ('hd2', '1234-5678')]:
+            with self.assertRaises(ValueError):
+                db.save(1, 10, key, value)
+
     def test_validation_distinguishes_providers_and_preserves_full_riot(self):
         for provider, value in [('psn', 'Player_One'), ('ea', 'Player-One'), ('steam', '0012345678'), ('riot', '玩家 Name#TW')]:
             db.save(1, 10, provider, value)
@@ -54,6 +72,32 @@ class StoreTests(unittest.TestCase):
                      (1, 'session', 10, 11, 'psn'), (2, 'session', 10, 11, 'ea')]:
             self.assertNotIn('partner', db.exchange(*args))
         with self.assertRaises(ValueError): self.call(10, 10)
+
+    def test_legacy_padded_code_and_steam64_can_gain_link_without_rewriting(self):
+        for uid, stored in [(10, '000000000000001'), (11, '76561197960265729')]:
+            with db.connect_sqlite(db.STATS_DB) as conn:
+                conn.execute("INSERT INTO member_game_ids VALUES (1, ?, 'steam', ?, ?)", (uid, stored, str(uid)))
+            with patch.object(db, 'time', N(time=lambda: 10)):
+                self.assertTrue(db.queue_post(uid, 1, 2, uid, 10, False))
+            with patch.object(db, 'time', N(time=lambda: 320)):
+                self.assertEqual(db.finish_post(uid, 1, 2, uid, ('steam', '1'), checked=True), 'same')
+            self.assertEqual(db.own(1, uid)['steam'], ('1', str(uid)))
+            self.assertTrue(db.own_steam_link(1, uid, str(uid)).endswith('/76561197960265729'))
+
+    def test_only_shared_verified_steam_partner_gets_link_and_delete_erases_proof(self):
+        db.save(1, 10, 'steam', '123')
+        db.save(1, 11, 'steam', '76561197960265729', checked=True)
+        rev = db.own(1, 11)['steam'][1]
+        self.assertIsNone(db.own_steam_link(1, 10, rev))
+        self.assertNotIn('partner_link', self.agree(provider='steam'))
+        self.assertNotIn('partner_link', self.agree(11, provider='steam'))
+        result = self.call(provider='steam')
+        self.assertEqual((result['partner'], result['partner_link']), ('1','https://steamcommunity.com/profiles/76561197960265729'))
+        db.save(1, 11, 'steam', '')
+        self.assertIsNone(db.own_steam_link(1, 11, rev))
+        db.save(1, 11, 'steam', '1')
+        self.assertNotIn('partner_link', self.call(provider='steam'))
+        self.assertIsNone(db.own_steam_link(1, 11, db.own(1, 11)['steam'][1]))
 
     def test_edit_delete_same_value_save_and_withdraw_revoke_both(self):
         for mutate in [lambda: db.save(1, 10, 'ea', 'Synthetic_10'),
@@ -175,6 +219,40 @@ class UITests(unittest.IsolatedAsyncioTestCase):
         i = await self.action(reopened, '撤回本次同意')
         self.assertNotIn('Synthetic\\_11', i.edit_original_response.call_args.kwargs['content'])
 
+    async def test_pending_steam_save_cannot_restore_deleted_or_replace_newer_entry(self):
+        from features.game_id_ui import open_ids
+
+        async def form(value):
+            i = self.click()
+            await open_ids(i)
+            manage = i.edit_original_response.call_args.kwargs['view']
+            self.addCleanup(manage.stop)
+            picker = manage.children[0]
+            picker._values = ['steam']
+            choose = self.click()
+            await picker.callback(choose)
+            modal = choose.response.send_modal.call_args.args[0]
+            modal.value._value = value
+            return modal
+
+        for original, newer in [('', ''), ('42', ''), ('42', '77')]:
+            db.save(1, 10, 'steam', original)
+            pending = await form('https://steamcommunity.com/id/Synthetic/')
+            newest = await form(newer)
+            async def during_lookup(provider, value):
+                if value == '77':
+                    return None
+                await newest.on_submit(self.click())
+                self.assertEqual(db.own(1, 10).get('steam', ('',))[0], newer)
+                return 'https://steamcommunity.com/profiles/76561197960265729'
+
+            older = self.click()
+            with patch('features.game_tag.profile_link', side_effect=during_lookup):
+                await pending.on_submit(older)
+            self.assertEqual(db.own(1, 10).get('steam', ('',))[0], newer)
+            self.assertIn('未儲存', older.edit_original_response.call_args.kwargs['content'])
+            self.assert_private(older)
+
     async def test_own_member_card_manage_save_delete_and_other_view_has_no_button(self):
         from features.drink_views import MemberCardView
         own = MemberCardView(owner_id=10)
@@ -191,16 +269,23 @@ class UITests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(manage.stop)
         self.assertIn('Synthetic\\_10', i.edit_original_response.call_args.kwargs['content'])
         self.assertNotIn('Synthetic\\_11', i.edit_original_response.call_args.kwargs['content'])
-        for value in ('123456789', ''):
+        lookup = self.enterContext(patch('features.game_tag.profile_link', return_value='https://steamcommunity.com/profiles/76561198083722517'))
+        for value in ('DoNotLookUpThisLogin', '123456789', ''):
             picker = manage.children[0]; picker._values = ['steam']
             choose = self.click()
             await picker.callback(choose)
             modal = choose.response.send_modal.call_args.args[0]
-            modal.value._value = value
+            modal.value._value = 'https://steamcommunity.com/id/TestUser/' if value.isdigit() else value
             save = self.click()
             await modal.on_submit(save)
+            if value.isalpha():
+                lookup.assert_not_awaited()
+                self.assertNotIn('steam', db.own(1, 10))
+                continue
             self.assertEqual(db.own(1, 10).get('steam', ('',))[0], value)
             self.assert_private(save)
+            self.assertEqual('steamcommunity.com/profiles/' in save.edit_original_response.call_args.kwargs['content'], bool(value))
+        lookup.assert_awaited_once_with('steam', 'id/TestUser')
         self.assertNotIn('steam', db.own(1, 11))
 
     async def test_each_current_authority_failure_denies_before_reading_handles(self):
@@ -429,6 +514,196 @@ class UITests(unittest.IsolatedAsyncioTestCase):
             await SquadCards.on_disconnect(self.cog)
         i = self.click(); await view.render(i)
         self.assertIsNone(i.response.send_message.call_args.kwargs['view'])
+
+    async def test_recommendations_follow_actual_category_not_old_session_and_never_consent(self):
+        from core.squad_modes import PLAN_MODES
+        expected = {
+            '聯盟戰棋 TFT': ('riot', 'riot'), 'EA SPORTS FC': ('ea', 'ea'),
+            'NBA 2K': (None, 'psn'), 'NBA 2K27': (None, 'psn'), 'GTA': (None, 'psn'),
+            'Monster Hunter': ('hunter', 'hunter'), 'Delta Force': ('delta', 'delta'),
+            'Helldivers 2': ('hd2', 'hd2'), 'The First Descendant': ('tfd', 'tfd'),
+            'Where Winds Meet': ('wwm', 'wwm'), 'Apex Legends': ('ea', 'ea'),
+            'Battlefield 6': ('ea', 'ea')}
+        self.assertEqual(set(PLAN_MODES), set(expected))
+        for category, (default, first) in expected.items():
+            with self.subTest(category=category), patch.object(db, 'exchange', wraps=db.exchange) as exchange:
+                self.voice.category = N(name='🎮｜' + category)
+                i, view = await self.open()
+                self.addCleanup(view.stop)
+                self.assertEqual(view.provider, default)
+                picker = next(item for item in view.children if item.row == 1)
+                self.assertEqual(picker.options[0].value, first)
+                self.assertLessEqual(len(picker.options), 25)
+                self.assertEqual(len(set(o.value for o in picker.options)), len(picker.options))
+                self.assertTrue(set(db.PROVIDERS) <= {o.value for o in picker.options})
+                self.assertNotIn('Synthetic', i.edit_original_response.call_args.kwargs['content'])
+                exchange.assert_not_called()
+                self.assert_private(i)
+        self.voice.category = None
+        self.session.update(profile='other', game='GTA V')
+        _, legacy = await self.open()
+        self.addCleanup(legacy.stop)
+        self.assertEqual(legacy.recommendation.keys[0], 'rockstar')
+
+    async def quick(self, view, label, value, uid=10):
+        modal = (await self.action(view, label, uid)).response.send_modal.call_args.args[0]
+        self.assertTrue(modal.value.required)
+        self.assertIsNone(modal.value.default)
+        modal.value._value = value
+        click = self.click(uid)
+        await modal.on_submit(click)
+        self.assertTrue(click.response.defer.call_args.kwargs['ephemeral'])
+        self.assert_private(click)
+        result = click.edit_original_response.call_args.kwargs
+        if result['view']:
+            self.addCleanup(result['view'].stop)
+        return result
+
+    async def test_distinguish_same_names_and_prepare_before_selecting_partner(self):
+        self.voice.category = N(name='魔物獵人')
+        for uid, member in self.users.items():
+            member.display_name = 'Player'
+            member.name = f'user{uid}'
+        initial, view = await self.open()
+        self.addCleanup(view.stop)
+        self.assertIn('未設定 · Hunter ID', initial.edit_original_response.call_args.kwargs['content'])
+        picker = next(item for item in view.children if item.row == 0)
+        self.assertEqual({o.label for o in picker.options}, {'Player（user11）', 'Player（user12）'})
+        result = await self.quick(view, '設定 Hunter ID', 'AxC1234')
+        self.assertIn('已設定 · Hunter ID', result['content'])
+        self.assertIsNone(result['view'].partner)
+        click = await self.select(result['view'], 0, '11')
+        self.assertIn('Player（user11）', click.edit_original_response.call_args.kwargs['content'])
+        self.assert_private(click)
+
+    async def test_hunter_quick_setup_then_reciprocal_exchange(self):
+        self.voice.category = N(name='⚔️｜Monster Hunter')
+        db.save(1, 11, 'hunter', 'Secret11')
+        _, first = await self.open()
+        self.addCleanup(first.stop)
+        await self.select(first, 0, '11')
+        done = await self.quick(first, '設定 Hunter ID', 'Player10')
+        self.assertEqual(db.own(1, 10)['hunter'][0], 'Player10')
+        self.assertIn('尚未同意', done['content'])
+        self.assertNotIn('Secret11', done['content'])
+        self.assertEqual((done['view'].partner, done['view'].provider), (11, 'hunter'))
+        self.assertEqual(db.exchange(1, first.ticket.scope(11), 10, 11, 'hunter')['state'], 'ready')
+        waiting = await self.action(done['view'], '同意與這位隊友互加')
+        self.assertNotIn('Secret11', waiting.edit_original_response.call_args.kwargs['content'])
+        _, second = await self.open(11)
+        self.addCleanup(second.stop)
+        await self.select(second, 0, '10', 11)
+        shared = await self.action(second, '同意與這位隊友互加', 11)
+        self.assertIn('Player10', shared.edit_original_response.call_args.kwargs['content'])
+        self.assert_private(shared)
+        await self.action(second, '撤回本次同意', 11)
+        refreshed = await self.action(done['view'], '重新查看')
+        self.assertNotIn('Secret11', refreshed.edit_original_response.call_args.kwargs['content'])
+
+    async def test_quick_setup_cannot_overwrite_or_follow_changed_target(self):
+        self.voice.category = N(name='Delta Force')
+        _, view = await self.open()
+        self.addCleanup(view.stop)
+        await self.select(view, 0, '11')
+        for change in ('empty', 'partner', 'provider', 'left', 'another_tab'):
+            await self.select(view, 1, 'delta')
+            await self.select(view, 0, '11')
+            btn = await self.action(view, '設定 Delta Force UID')
+            modal = btn.response.send_modal.call_args.args[0]
+            modal.value._value = '' if change == 'empty' else '1234'
+            if change == 'partner':
+                await self.select(view, 0, '12')
+            if change == 'provider':
+                await self.select(view, 1, 'ea')
+            if change == 'left':
+                self.users[11].voice = None
+            if change == 'another_tab':
+                db.save(1, 10, 'delta', '0099')
+            i = self.click()
+            await modal.on_submit(i)
+            self.users[11].voice = N(channel=self.voice)
+            self.assertIsNone(i.edit_original_response.call_args.kwargs['view'])
+            self.assertEqual(db.own(1, 10).get('delta', ('',))[0], '0099' if change == 'another_tab' else '')
+
+    async def test_steam_setup_rechecks_both_players_after_query(self):
+        _, view = await self.open()
+        self.addCleanup(view.stop)
+        await self.select(view, 1, 'steam')
+        await self.select(view, 0, '11')
+        async def remove_member(*args):
+            self.users[11].voice = None
+            return 'https://steamcommunity.com/profiles/76561197960265729'
+        with patch('features.game_tag.profile_link', side_effect=remove_member):
+            result = await self.quick(view, '設定 Steam 好友代碼', 'https://steamcommunity.com/id/Synthetic/')
+        self.assertIsNone(result['view'])
+        self.assertNotIn('steam', db.own(1, 10))
+
+    async def test_hd2_code_is_in_memory_scoped_to_pair_and_revocable(self):
+        self.voice.category = N(name='Helldivers 2')
+        views = []
+        for actor, other, code in [(10, 11, '1234-5678'), (11, 10, '9876-5432')]:
+            _, view = await self.open(actor)
+            self.addCleanup(view.stop)
+            await self.select(view, 0, str(other), actor)
+            result = await self.quick(view, '填寫本局好友碼', code, actor)
+            self.assertIn('尚未同意', result['content'])
+            self.assertNotIn('hd2', db.own(1, actor))
+            views.append(result['view'])
+        first, second = views
+        await self.action(first, '重新查看')
+        i = await self.action(first, '同意與這位隊友互加')
+        self.assertNotIn('9876', i.edit_original_response.call_args.kwargs['content'])
+        i = await self.action(second, '同意與這位隊友互加', 11)
+        self.assertIn('1234', i.edit_original_response.call_args.kwargs['content'])
+        self.assert_private(i)
+        i = await self.select(first, 0, '12')
+        self.assertNotIn('9876', i.edit_original_response.call_args.kwargs['content'])
+        await self.action(second, '撤回本次同意', 11)
+        self.assertFalse(self.cog._session_friend_codes)
+        i = await self.select(first, 0, '11')
+        self.assertNotIn('9876', i.edit_original_response.call_args.kwargs['content'])
+
+    async def test_old_hd2_clear_and_withdraw_buttons_cannot_delete_next_round(self):
+        self.voice.category = N(name='Helldivers 2')
+        async def fill(uid, partner, code):
+            _, view = await self.open(uid)
+            self.addCleanup(view.stop)
+            await self.select(view, 0, str(partner), uid)
+            return (await self.quick(view, '填寫本局好友碼', code, uid))['view']
+
+        old = await fill(10, 11, '11112222')
+        other = await fill(11, 10, '33334444')
+        _, ready = await self.open()
+        self.addCleanup(ready.stop)
+        await self.select(ready, 0, '11')
+        await self.action(ready, '同意與這位隊友互加')
+        await self.action(other, '撤回本次同意', 11)
+        current = await fill(11, 10, '55556666')
+        for stale in (old, ready):
+            denied = await self.action(stale, '撤回本次同意')
+            self.assertIn('本次操作未執行', denied.edit_original_response.call_args.kwargs['content'])
+            self.assertNotIn('5555', denied.edit_original_response.call_args.kwargs['content'])
+            refreshed = await self.action(current, '重新查看', 11)
+            self.assertIn('55556666', refreshed.edit_original_response.call_args.kwargs['content'])
+        await self.action(current, '撤回本次同意', 11)
+        self.assertFalse(self.cog._session_friend_codes)
+
+    async def test_hd2_expires_and_leaving_invalidates_scope(self):
+        self.voice.category = N(name='Helldivers 2')
+        _, view = await self.open()
+        self.addCleanup(view.stop)
+        await self.select(view, 0, '11')
+        await self.quick(view, '填寫本局好友碼', '12345678')
+        pair = self.cog._session_friend_codes[view.ticket.scope(11)]
+        pair.deadline = 0
+        await self.action(view, '重新查看')
+        self.assertFalse(self.cog._session_friend_codes)
+        await self.quick(view, '填寫本局好友碼', '12345678')
+        presence_changed(self.cog, 1, 11)
+        _, later = await self.open()
+        self.addCleanup(later.stop)
+        i = await self.select(later, 0, '11')
+        self.assertNotIn('12345678', i.edit_original_response.call_args.kwargs['content'])
 
     async def test_provider_suggestions_and_private_riot_exact_value(self):
         for profile, expected in [('tft', 'riot'), ('fc', 'ea'), ('other', None)]:

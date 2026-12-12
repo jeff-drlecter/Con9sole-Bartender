@@ -3,15 +3,16 @@
 No public roster, telemetry, API lookup or notification is produced here. Handles
 are stored once; consent contains only revisions, never copies of either handle.
 """
-import re
 import time
 import uuid
 import unicodedata
 
 from core.sqlite_storage import connect_sqlite, initialize_once
 from core.storage_paths import STATS_DB
+from features import game_id_options as options, steam_profiles as steam
 
-PROVIDERS = {'psn': 'PSN Online ID', 'ea': 'EA ID', 'steam': 'Steam Friend Code', 'riot': 'Riot ID（Name#tag）'}
+PROVIDERS = {'psn': 'PSN Online ID', 'ea': 'EA ID', 'steam': 'Steam 好友代碼', 'riot': 'Riot ID（Name#tag）'}
+PROVIDERS.update({key: field.label for key, field in options.FIELDS.items()})
 TTL = 15 * 60
 EDIT_WINDOW = 300
 POST_TTL = 900
@@ -27,8 +28,10 @@ def validate(provider, value):
     # particular existing Riot region tags (#TW/#JP) remain usable.
     unsafe = any(unicodedata.category(c).startswith('C') or c in '@<>`' for c in value)
     valid = not unsafe and len(value) <= 81
+    if provider in options.FIELDS:
+        return options.validate(provider, value)
     if provider == 'steam':
-        valid = valid and bool(re.fullmatch(r'[0-9]{1,20}', value))
+        return steam.friend_code(value)
     elif provider == 'riot':
         parts = value.split('#')
         valid = valid and len(parts) == 2 and 1 <= len(parts[0]) <= 64 and 1 <= len(parts[1]) <= 16
@@ -39,7 +42,6 @@ def validate(provider, value):
     if not valid:
         raise ValueError({'psn': '請填 PSN Online ID，不含空白或標記（最多 64 字）。',
                           'ea': '請填 EA ID，不含空白或標記（最多 64 字）。',
-                          'steam': 'Steam Friend Code 請填數字，不是 Steam 帳號或個人檔案網址。',
                           'riot': '請填完整 Riot ID「名稱#標籤」，例如 Player#TW；名稱最多 64 字、標籤最多 16 字。'}[provider])
     return value
 
@@ -50,6 +52,8 @@ def initialize():
         db.execute('''CREATE TABLE IF NOT EXISTS game_id_alternates (
             guild INTEGER NOT NULL, member INTEGER NOT NULL, provider TEXT NOT NULL,
             value TEXT NOT NULL, token TEXT PRIMARY KEY, UNIQUE(guild,member,provider,value))''')
+        # Keep the link proof on a revision, never a second copy of a private ID.
+        db.execute('CREATE TABLE IF NOT EXISTS game_id_steam_checks (token TEXT PRIMARY KEY)')
         # Short-lived receipts contain no handles or message bodies. Re-fetch only at cutoff.
         db.execute('''CREATE TABLE IF NOT EXISTS game_id_posts (
             post INTEGER PRIMARY KEY, guild INTEGER NOT NULL, channel INTEGER NOT NULL,
@@ -73,27 +77,97 @@ def _cleanup(db, now):
     db.execute('DELETE FROM game_id_consents WHERE expires<=?', (now,))
 
 
+def configured(guild, member):
+    """Only the requesting player's setup flags are needed to build the picker."""
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        return {row[0] for row in db.execute(
+            'SELECT provider FROM member_game_ids WHERE guild=? AND member=?', (guild, member))}
+
+
 def own(guild, member):
     initialize()
     with connect_sqlite(STATS_DB) as db:
         _cleanup(db, time.time())
-        return {p: (value, rev) for p, value, rev in db.execute(
+        return {p: (_display(p, value), rev) for p, value, rev in db.execute(
             'SELECT provider,value,revision FROM member_game_ids WHERE guild=? AND member=?', (guild, member))}
 
 
-def save(guild, member, provider, value):
+def _accounts(db, guild, member):
+    return db.execute("""SELECT value,revision FROM member_game_ids
+        WHERE guild=? AND member=? AND provider='steam'
+        UNION ALL SELECT value,token FROM game_id_alternates
+        WHERE guild=? AND member=? AND provider='steam'""", (guild, member, guild, member)).fetchall()
+
+
+def _checked(db, token):
+    return db.execute('SELECT 1 FROM game_id_steam_checks WHERE token=?', (token,)).fetchone() is not None
+
+
+def _sync_checks(db, guild, member, before, verified=None):
+    # Retain proof across promotions, but erase it when the account is removed.
+    codes = {_identity('steam', v) for v, token in before if _checked(db, token)}
+    if verified:
+        codes.add(_identity('steam', verified))
+    db.executemany('DELETE FROM game_id_steam_checks WHERE token=?', [(t,) for _, t in before])
+    db.executemany('INSERT INTO game_id_steam_checks VALUES (?)',
+                   [(t,) for v, t in _accounts(db, guild, member) if _identity('steam', v) in codes])
+
+
+def own_steam_link(guild, member, revision):
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        current = _primary(db, guild, member, 'steam')
+        if current and current[1] == revision and _checked(db, revision):
+            return steam.profile_url(_display('steam', current[0]))
+    return None
+
+
+def _steam_version(db, guild, member):
+    # The barrier also changes for an explicit delete when no primary exists.
+    return db.execute("""SELECT
+        (SELECT revision FROM member_game_ids WHERE guild=? AND member=? AND provider='steam'),
+        (SELECT changed FROM game_id_barriers WHERE guild=? AND member=? AND provider='steam')""",
+                      (guild, member, guild, member)).fetchone()
+
+
+def steam_version(guild, member):
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        return _steam_version(db, guild, member)
+
+
+def save(guild, member, provider, value, *, checked=False, expected_steam=None, create_only=False):
     value = validate(provider, value)
     initialize()
     with connect_sqlite(STATS_DB) as db:
         db.execute('BEGIN IMMEDIATE')
         _cleanup(db, time.time())
+        if create_only and (not value or _primary(db, guild, member, provider)):
+            raise ValueError('未變更帳號。請重新查看，或到會員卡編輯已有的 ID。')
+        if provider == 'steam':
+            if expected_steam is not None and expected_steam != _steam_version(db, guild, member):
+                raise ValueError('查詢期間帳號已變更，這次未儲存。請重新開啟會員卡查看。')
+            before = _accounts(db, guild, member)
         _replace(db, guild, member, provider, value, time.time())
+        if provider == 'steam':
+            _sync_checks(db, guild, member, before, value if checked else None)
+
+
+def _display(provider, value):
+    if provider == 'steam':
+        try:
+            # The original private form allowed up to 20 digits, including padding.
+            return steam.friend_code(value.lstrip('0') if len(value) > 10 else value)
+        except ValueError:
+            pass  # Legacy private entries remain visible to their owner for correction.
+    return value
 
 
 def _identity(provider, value):
     # Retain the submitted spelling, but compare the same identifier used in the URL.
     if provider == 'steam':
-        return value.lstrip('0') or '0'
+        return _display(provider, value).lstrip('0') or '0'
     return value.casefold() if provider == 'psn' else value
 
 
@@ -142,12 +216,14 @@ def exchange(guild, scope, actor, partner, provider, *, consent=False, expected=
     with connect_sqlite(STATS_DB) as db:
         db.execute('BEGIN IMMEDIATE')
         _cleanup(db, now)
-        handles = {uid: (v, r) for uid, v, r in db.execute(
+        handles = {uid: (_display(provider, v), r) for uid, v, r in db.execute(
             'SELECT member,value,revision FROM member_game_ids WHERE guild=? AND provider=? AND member IN (?,?)',
             (guild, provider, a, b))}
         if len(handles) != 2:
             return {'state': 'missing', 'own_missing': actor not in handles}
         revisions = (handles[a][1], handles[b][1])
+        if withdraw and expected is not None and expected != revisions:
+            return {'state': 'changed'}
         row = db.execute('SELECT ar,br,ac,bc,expires FROM game_id_consents WHERE guild=? AND scope=? AND a=? AND b=? AND provider=?', key).fetchone()
         if row and (row[:2] != revisions or withdraw):
             db.execute('DELETE FROM game_id_consents WHERE guild=? AND scope=? AND a=? AND b=? AND provider=?', key)
@@ -166,6 +242,8 @@ def exchange(guild, scope, actor, partner, provider, *, consent=False, expected=
                   'revisions': revisions, 'own': handles[actor][0]}
         if both:
             result['partner'] = handles[partner][0]
+            if provider == 'steam' and _checked(db, handles[partner][1]):
+                result['partner_link'] = steam.profile_url(result['partner'])
         return result
 
 
@@ -212,12 +290,16 @@ def manage_alternate(guild, member, token, promote, expected):
         current = _primary(db, guild, member, provider)
         if (current[1] if current else None) != expected:
             return False
+        if provider == 'steam':
+            before = _accounts(db, guild, member)
         if promote:
             _replace(db, guild, member, provider, value, time.time())
             if current:
                 _add_alternate(db, guild, member, provider, current[0])
         else:
             _mark_change(db, guild, member, provider, value, time.time())
+        if provider == 'steam':
+            _sync_checks(db, guild, member, before)
         return True
 
 
@@ -239,7 +321,7 @@ def waiting(post, guild, channel, member):
                           (post, guild, channel, member, time.time() - POST_TTL)).fetchone() is not None
 
 
-def finish_post(post, guild, channel, member, registration, choice=None):
+def finish_post(post, guild, channel, member, registration, choice=None, *, checked=False):
     # 0 queued, 2 awaiting author decision, 1 final. Never replay a public send.
     initialize()
     if choice not in (None, 'replace', 'add', 'cancel'):
@@ -264,6 +346,8 @@ def finish_post(post, guild, channel, member, registration, choice=None):
                 WHERE guild=? AND member=? AND provider=? AND changed>=?''', (*key, row[0])).fetchone():
             db.execute('UPDATE game_id_posts SET done=1 WHERE post=?', (post,))
             return 'stale'
+        if provider == 'steam':
+            before = _accounts(db, guild, member)
         current = _primary(db, *key)
         extras = db.execute('SELECT value FROM game_id_alternates WHERE guild=? AND member=? AND provider=?',
                             key).fetchall()
@@ -284,5 +368,7 @@ def finish_post(post, guild, channel, member, registration, choice=None):
             _cleanup(db, now)
             _replace(db, *key, value, row[0])
             result = 'saved'
+        if provider == 'steam' and result != 'full':
+            _sync_checks(db, guild, member, before, value if checked else None)
         db.execute('UPDATE game_id_posts SET done=1 WHERE post=?', (post,))
         return result

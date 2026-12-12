@@ -11,11 +11,18 @@ import discord
 import config
 from core.private_source import Source, SourceUnavailable
 from core.ui import SafeModal, SafeView
-from features import game_ids
+from features import game_ids, game_tag, steam_profiles as steam
+from features import game_id_options as options, session_friend_codes
+from features.member_names import account_label, plain_name
 from features.menu_stats import run_stats
 
 DENIED = '目前無法使用。請回到自己的會員卡，或仍在場的原招募卡重新開啟。'
 ERRORS = (SourceUnavailable, discord.HTTPException, OSError, ValueError, sqlite3.Error)
+
+
+def teammate_label(member):
+    username = getattr(member, 'name', None)
+    return account_label(member.display_name, username if isinstance(username, str) else '')
 
 
 def escaped(value):
@@ -62,19 +69,64 @@ async def open_ids(i):
 
 
 class EditID(SafeModal, title='儲存遊戲 ID'):
-    def __init__(self, manager, provider):
+    def __init__(self, manager, provider, *, pair=None):
         super().__init__()
-        self.manager, self.provider = manager, provider
-        self.value = discord.ui.TextInput(label=game_ids.PROVIDERS[provider], required=False,
-                                          max_length=81, placeholder='留空並儲存會刪除此平台 ID')
+        self.manager, self.provider, self.pair = manager, provider, pair
+        quick = pair is not None
+        if provider == options.TEMP:
+            self.title = '填寫本局好友碼'
+            self.value = discord.ui.TextInput(label=options.TEMP_LABEL, required=True, max_length=10,
+                                              placeholder='例如 1234-5678，最多保留 15 分鐘，不存入會員卡')
+        elif provider == 'steam':
+            self.value = discord.ui.TextInput(
+                label='Steam 好友代碼、SteamID64 或個人檔案網址', required=quick, max_length=150,
+                placeholder='儲存時會查詢 Steam 公開檔案。勿填登入資料。' + ('' if quick else '留空刪除。'))
+        else:
+            field = options.FIELDS.get(provider)
+            hint = field.hint if field else {'riot': '例如 Player#TW', 'ea': '請填 EA ID', 'psn': '請填 PSN Online ID'}[provider]
+            self.value = discord.ui.TextInput(label=game_ids.PROVIDERS[provider], required=quick,
+                                              max_length=81, placeholder=hint + ('' if quick else '。留空刪除。'))
         self.add_item(self.value)
+
+    async def authorize(self, i):
+        if self.pair is None:
+            return await self.manager.resolve(i)
+        await self.manager.resolve(i, self.pair[0])
+        if self.pair != (self.manager.partner, self.manager.provider):
+            raise SourceUnavailable()
+
+    async def store(self, i):
+        await self.authorize(i)
+        raw = self.value.value.strip()
+        if self.pair and not raw:
+            raise ValueError('請填寫 ID。要刪除已儲存的帳號，請到會員卡。')
+        if self.provider == options.TEMP:
+            session_friend_codes.exchange(self.manager.ticket, self.pair[0], submit=raw)
+            return raw
+        link = expected = None
+        if self.provider == 'steam' and raw:
+            submitted = steam.parse(raw)
+            expected = await run_stats(game_ids.steam_version, i.guild_id, i.user.id)
+            (_, value), link = await game_tag.resolve(('steam', submitted))
+            await self.authorize(i)
+        else:
+            value = game_ids.validate(self.provider, raw)
+        await run_stats(game_ids.save, i.guild_id, i.user.id, self.provider, value,
+                        checked=bool(link), expected_steam=expected, create_only=self.pair is not None)
+        return value
 
     async def on_submit(self, i):
         await i.response.defer(ephemeral=True, thinking=True)
         try:
-            await self.manager.resolve(i)
-            value = game_ids.validate(self.provider, self.value.value)
-            await run_stats(game_ids.save, i.guild_id, i.user.id, self.provider, value)
+            if self.pair:
+                async with self.manager.lock:
+                    await self.store(i)
+                view = Exchange(self.manager.ticket)
+                note = '已填寫本局好友碼' if self.provider == options.TEMP else '已存入私人會員卡'
+                await view.render(i, selected_partner=self.pair[0], selected_provider=self.provider,
+                                  note=note + '，尚未同意分享。')
+                return
+            value = await self.store(i)
             await self.manager.render(i, note='已儲存；此平台先前的互加同意已撤銷。' if value else '已刪除；此平台先前的互加同意已撤銷。')
         except ValueError as exc:
             await private(i, str(exc), view=None)
@@ -171,6 +223,9 @@ class Manage(PrivateView):
         try:
             await self.resolve(i)
             rows = await run_stats(game_ids.own, self.source.guild, self.source.owner)
+            link = None
+            if 'steam' in rows:
+                link = await run_stats(game_ids.own_steam_link, self.source.guild, self.source.owner, rows['steam'][1])
             extras = await run_stats(game_ids.alternates, self.source.guild, self.source.owner)
             await self.resolve(i)
             self.extra_controls(extras, rows)
@@ -178,9 +233,12 @@ class Manage(PrivateView):
                 '此處只編輯主帳號，其他帳號可從下方選單切換或移除。\n'
                 '在留 game-tag 頻道登記的 ID 會公開，刪除私人資料不會移除已發出的卡片。')
             body = '🎮 我的遊戲 ID（私人）\n' + '\n'.join(
-                f'{label}：{escaped(rows[key][0]) if key in rows else "未設定"}'
-                for key, label in game_ids.PROVIDERS.items())
-            body += '\n\n只儲存你自己的 ID；僅檢查格式，未向平台驗證。選擇平台可編輯；留空儲存即可刪除。\n不會放在分享卡或傳送通知。只有同場雙方同意後，才在私人頁面互相顯示。\n儲存或刪除會撤銷該平台的互加同意；已被對方看到的資料無法收回。'
+                f'{label}：{escaped(rows[key][0])}'
+                + (f' · [Steam 個人檔案](<{link}>)' if link and key == 'steam' else '')
+                for key, label in game_ids.PROVIDERS.items() if key in rows)
+            if not rows:
+                body += '尚未登記。請從下方選單選擇遊戲或平台。'
+            body += '\n\n請填自己的 ID。儲存 Steam 時會查詢官方公開檔案，僅相符時附上連結，不代表已驗證本人。其他平台只檢查格式。留空儲存即可刪除。\n不會放在分享卡或傳送通知。只有同場雙方同意後，才在私人頁面互相顯示。\n儲存或刪除會撤銷該平台的互加同意；已被對方看到的資料無法收回。'
             await private(i, (note + '\n\n' if note else '') + body, view=self)
         except ERRORS:
             await private(i, DENIED, view=None)
@@ -333,9 +391,11 @@ class Exchange(PrivateView):
         super().__init__(timeout=300)
         self.ticket, self.expires = ticket, time.monotonic() + 300
         self.partner = None
-        from core.squad_modes import voice_profile
-        profile = voice_profile(ticket.cog.bot.get_channel(int(ticket.key)), ticket.session)
-        self.provider = 'riot' if profile == 'tft' else ('ea' if profile in ('fc', 'fc27') else None)
+        self.recommendation = options.recommend(ticket.cog.bot.get_channel(int(ticket.key)), ticket.session)
+        self.provider = self.recommendation.default
+        self.labels = dict(game_ids.PROVIDERS)
+        if options.TEMP in self.recommendation.keys:
+            self.labels[options.TEMP] = options.TEMP_LABEL
         self.page = 0
         self.lock = asyncio.Lock()
 
@@ -343,7 +403,10 @@ class Exchange(PrivateView):
         if time.monotonic() >= self.expires:
             raise SourceUnavailable()
         ids = [self.ticket.source.owner] + ([partner] if partner is not None else [])
-        return self.ticket.current(i, ids)
+        channel = self.ticket.current(i, ids)
+        if options.recommend(channel, self.ticket.session) != self.recommendation:
+            raise SourceUnavailable()
+        return channel
 
     async def resolve(self, i, partner=None):
         self.current(i, partner)
@@ -351,20 +414,25 @@ class Exchange(PrivateView):
         self.current(i, partner)
         return result
 
-    async def render(self, i, *, consent=False, expected=None, withdraw=False, pair=None, selected_partner=None, selected_provider=None):
+    async def render(self, i, *, consent=False, expected=None, withdraw=False, pair=None, selected_partner=None, selected_provider=None, note=""):
         async with self.lock:
             try:
                 partner = selected_partner if selected_partner is not None else self.partner
                 provider = selected_provider if selected_provider is not None else self.provider
-                if ((provider is not None and provider not in game_ids.PROVIDERS)
+                if ((provider is not None and provider not in self.labels)
                         or (pair is not None and pair != (partner, provider))):
                     raise SourceUnavailable()
                 # Validate the selected pair once, then keep it immutable while
                 # this operation holds the view lock. No duplicate owner checks.
                 channel = await self.resolve(i, partner)
                 self.partner, self.provider = partner, provider
+                configured = await run_stats(game_ids.configured, self.ticket.source.guild, self.ticket.source.owner)
+                self.current(i, partner)
                 status = None
-                if partner and provider:
+                if partner and provider == options.TEMP:
+                    status = session_friend_codes.exchange(self.ticket, partner, consent=consent,
+                                                           expected=expected, withdraw=withdraw)
+                elif partner and provider:
                     status = await run_stats(game_ids.exchange, self.ticket.source.guild,
                         self.ticket.scope(partner), self.ticket.source.owner, partner,
                         provider, consent=consent, expected=expected, withdraw=withdraw)
@@ -376,40 +444,64 @@ class Exchange(PrivateView):
                         status = await run_stats(game_ids.exchange, self.ticket.source.guild,
                             self.ticket.scope(partner), self.ticket.source.owner, partner, provider)
                     self.current(i, partner)
-                body = '🤝 互加好友（私人）\n只選一位目前同場隊友及一個平台。雙方各自同意後，才可互相查看該平台 ID。\n不發私訊或通知；請對方自行開啟原招募卡的「互加好友」，選擇你及同一平台。'
+                body = '🤝 互加好友（私人）\n'
+                if note:
+                    body += note + '\n'
+                if self.recommendation.keys:
+                    body += self.recommendation.hint + '\n'
+                    for key in self.recommendation.keys:
+                        flag = '🕒 本局限定' if key == options.TEMP else ('🟢 已設定' if key in configured else '⚪ 未設定')
+                        body += f'{flag} · {self.labels[key]}\n'
+                    body += '\n'
+                body += '請雙方在原招募卡選擇彼此及同一種 ID。雙方同意後才會顯示，不發私訊或通知。'
                 if self.partner:
-                    name = escaped(i.guild.get_member(self.partner).display_name)
+                    name = plain_name(teammate_label(i.guild.get_member(self.partner)))
                     body += f'\n\n隊友：{name}'
                 if self.provider:
-                    body += '\n平台：' + game_ids.PROVIDERS[self.provider]
+                    body += '\n已選：' + self.labels[self.provider]
+                    if self.provider not in self.recommendation.keys:
+                        body += ' · ' + ('你已設定' if self.provider in configured else '你尚未設定')
+                    if not partner and self.provider == options.TEMP:
+                        body += '\n請先選擇一位隊友，再填寫本局好友碼。'
                 if status:
                     state = status['state']
                     if state == 'missing':
-                        body += '\n你尚未設定這個平台 ID，請先到「我的會員卡 → 管理遊戲 ID」。' if status['own_missing'] else '\n對方尚未準備好這個平台的 ID。'
+                        if status['own_missing']:
+                            body += '\n請按下方按鈕填寫，填寫後仍需另行同意。'
+                        else:
+                            body += '\n對方尚未準備好這個平台的 ID。'
+                            if 'own' in status:
+                                body += '\n你的好友碼：' + escaped(status['own'])
                     elif state == 'changed':
-                        body += '\nID 已更改，未提交同意。請重新查看並確認。'
+                        body += '\nID 已更改，本次操作未執行。請重新查看並確認。'
                     else:
                         body += '\n你的 ID：' + escaped(status['own'])
                         if state == 'shared':
                             body += '\n雙方已同意。隊友 ID：' + escaped(status['partner'])
+                            if status.get('partner_link'):
+                                body += f" · [Steam 個人檔案](<{status['partner_link']}>)"
                         elif state == 'waiting':
                             body += '\n你已同意，等待對方。對方同意後，按「重新查看」或重新開啟即可查看。'
                         else:
                             body += '\n請確認：只向這位隊友分享上述 ID。'
-                body += '\n\n同意最多保留 15 分鐘；離場、場次結束、重啟、ID 儲存或刪除後失效。可撤回本次同意；已看到的資料無法收回。'
-                self.controls(i, channel, status)
+                body += '\n\n同意最多保留 15 分鐘，離場、收局或重啟後失效。已看到的資料無法收回。'
+                if provider == options.TEMP:
+                    body += '撤回會清除雙方本次的好友碼。'
+                else:
+                    body += '修改或刪除 ID 會撤銷同意。'
+                self.controls(i, channel, status, configured)
                 await private(i, body, view=self)
             except ERRORS:
                 await private(i, DENIED, view=None)
 
-    def controls(self, i, channel, status):
+    def controls(self, i, channel, status, configured):
         self.clear_items()
         members = sorted((m for m in channel.members if not m.bot and m.id != self.ticket.source.owner), key=lambda m: m.id)
         self.page = min(self.page, max(0, (len(members)-1)//25))
         offered = members[self.page*25:(self.page+1)*25]
         if offered:
             picker = discord.ui.Select(placeholder='選擇一位目前在場的隊友', row=0, options=[
-                discord.SelectOption(label=m.display_name[:100], value=str(m.id), default=m.id == self.partner) for m in offered])
+                discord.SelectOption(label=teammate_label(m)[:100], value=str(m.id), default=m.id == self.partner) for m in offered])
             async def choose(interaction):
                 await interaction.response.defer(ephemeral=True)
                 try:
@@ -421,11 +513,15 @@ class Exchange(PrivateView):
                     await private(interaction, DENIED, view=None)
             picker.callback = choose
             self.add_item(picker)
-        provider = discord.ui.Select(placeholder='選擇 ID 平台（FC 可選 EA／PSN；TFT 選 Riot）', row=1, options=[
-            discord.SelectOption(label=label, value=key, default=key == self.provider) for key, label in game_ids.PROVIDERS.items()])
+        ordered = dict.fromkeys((*self.recommendation.keys, *self.labels))
+        provider = discord.ui.Select(placeholder='選擇互加方式', row=1, options=[
+            discord.SelectOption(label=self.labels[key], value=key, default=key == self.provider,
+                                 description='僅限本局' if key == options.TEMP else
+                                 ('你已設定' if key in configured else '你尚未設定'))
+            for key in ordered])
         async def platform(interaction):
             await interaction.response.defer(ephemeral=True)
-            if provider.values[0] not in game_ids.PROVIDERS:
+            if provider.values[0] not in self.labels:
                 await private(interaction, DENIED, view=None)
                 return
             await self.render(interaction, selected_provider=provider.values[0])
@@ -439,6 +535,25 @@ class Exchange(PrivateView):
             await interaction.response.defer(ephemeral=True)
             await self.render(interaction)
         button('重新查看', refresh)
+        if (status and status['state'] == 'missing') or (
+                not self.partner and self.provider in game_ids.PROVIDERS and self.provider not in configured):
+            pair = (self.partner, self.provider)
+            if not status or status['own_missing']:
+                async def setup(interaction):
+                    try:
+                        self.current(interaction, pair[0])
+                        if pair != (self.partner, self.provider):
+                            raise SourceUnavailable()
+                        await interaction.response.send_modal(EditID(self, pair[1], pair=pair))
+                    except ERRORS:
+                        await private(interaction, DENIED, view=None)
+                button('填寫本局好友碼' if pair[1] == options.TEMP else '設定 ' + self.labels[pair[1]], setup)
+            elif self.provider == options.TEMP:
+                revisions = status['revisions']
+                async def clear(interaction):
+                    await interaction.response.defer(ephemeral=True)
+                    await self.render(interaction, withdraw=True, expected=revisions, pair=pair)
+                button('撤回本次同意', clear)
         if status and status['state'] in ('ready', 'waiting', 'shared'):
             revisions = status['revisions']
             # Freeze the previewed pair/provider, not mutable selector state.
@@ -454,7 +569,7 @@ class Exchange(PrivateView):
                 if pair != (self.partner, self.provider):
                     await private(interaction, DENIED, view=None)
                     return
-                await self.render(interaction, withdraw=True, pair=pair)
+                await self.render(interaction, withdraw=True, expected=revisions, pair=pair)
             button('同意與這位隊友互加', confirm)
             button('撤回本次同意', withdraw)
         if len(members) > 25:
