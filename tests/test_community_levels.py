@@ -3,12 +3,14 @@ import tempfile
 import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 from features.community_levels import Ledger, battle_identity, calendar, level_for, next_rank, threshold
-from cogs.community_levels import CommunityLevels, eligible, voice_members
+from cogs.community_levels import CommunityLevels, eligible, voice_members, guide_starter_id
+from core.sqlite_storage import connect_sqlite
 
 
 class LedgerTests(unittest.TestCase):
@@ -146,6 +148,221 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(self.store.event_proof(1,'m:123'),(10,1,100))
         self.assertIsNone(self.store.event_proof(2,'m:123'))
         self.assertIsNone(self.store.event_proof(1,'m:456'))
+
+
+class GuideLedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / 'guide.sqlite3'
+        self.store = Ledger(self.path)
+        self.store.start_guide_bonus(1, 100)
+        self.store.configure(1, mode='preview')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_extra_fifty_is_fixed_earned_text_and_ignores_engagement_cooldown(self):
+        self.assertEqual(self.store.award(1, 10, 'text', 'm:1000', 101, multiplier=2), (0, 2))
+        self.assertEqual(self.store.guide_bonus(1, 10, 1000, 101), (2, 52))
+        self.assertIsNone(self.store.award(1, 10, 'text', 'reply', 102))
+        self.assertEqual(self.store.guide_bonus(1, 10, 1001, 102), (52, 102))
+        self.assertEqual(self.store.profile(1, 10), dict(total=102, text=102, activity=0, voice=0, imported=0))
+        self.assertEqual(self.store.leaderboard(1, calendar(101)[1]), [(10, 102)])
+        self.assertEqual(self.store.daily_task_count(1, 10, 'text', 200), 1)
+        self.assertEqual(self.store.engagement_events(1, 0, 200), [('m:1000', 10, 101)])
+        self.assertEqual(set(self.store.engagement_inventory(1, 0, 200)['retained']), {'m:1000'})
+        with connect_sqlite(self.path) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM adjustments').fetchone()[0], 0)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM role_jobs').fetchone()[0], 0)
+
+    def test_first_start_cutoff_is_durable_and_off_or_old_items_never_award(self):
+        self.assertEqual(Ledger(self.path).start_guide_bonus(1, 200)['guide_bonus_started_at'], 100)
+        self.assertIsNone(self.store.guide_bonus(1, 10, 1000, 99))
+        self.assertIsNone(self.store.guide_bonus(2, 10, 1000, 101))
+        self.store.configure(1, mode='off')
+        self.assertIsNone(self.store.guide_bonus(1, 10, 1001, 101))
+        self.store.configure(1, mode='preview', cutover_at=110)
+        self.assertIsNone(self.store.guide_bonus(1, 10, 1002, 109))
+        with connect_sqlite(self.path) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM guide_receipts').fetchone()[0], 0)
+        self.assertEqual(self.store.guide_bonus(1, 10, 1003, 110), (0, 50))
+
+    def test_concurrent_restart_replay_and_receipt_pruning_remain_once_per_thread(self):
+        def award(_):
+            return Ledger(self.path).guide_bonus(1, 10, 1000, 101)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(award, range(8)))
+        self.assertEqual(sum(r is not None for r in results), 1)
+        self.store.award(1, 10, 'text', 'prune-short-receipts', 101 + 8 * 86400)
+        # Migration may prune xp_events; the independent durable thread receipt survives.
+        with connect_sqlite(self.path) as db:
+            db.execute('DELETE FROM receipts')
+            db.execute('DELETE FROM xp_events')
+        self.assertIsNone(Ledger(self.path).guide_bonus(1, 10, 1000, 101))
+        self.assertIsNone(Ledger(self.path).guide_bonus(1, 11, 1000, 101))
+        self.assertEqual(self.store.profile(1, 10)['total'], 51)
+        self.assertEqual(self.store.profile(1, 11)['total'], 0)
+
+    def test_active_roles_weekly_boundary_and_membership_reset_do_not_reaward(self):
+        stamp = datetime(2026, 12, 6, 15, 59, tzinfo=timezone.utc).timestamp()
+        self.store.configure(1, mode='active')
+        self.assertEqual(self.store.guide_bonus(1, 10, 1000, stamp), (0, 50))
+        self.assertEqual(self.store.pending_roles(1), [(10, 50, 0)])
+        self.assertEqual(self.store.guide_bonus(1, 10, 1001, stamp + 60), (50, 100))
+        self.assertEqual(self.store.leaderboard(1, calendar(stamp)[1]), [(10, 50)])
+        self.assertEqual(self.store.leaderboard(1, calendar(stamp + 60)[1]), [(10, 50)])
+        self.store.ensure_membership(1, 10, stamp - 100, stamp)
+        self.store.member_left(1, 10, stamp + 70, stamp - 100)
+        self.store.ensure_membership(1, 10, stamp + 100, stamp + 100)
+        self.assertIsNone(Ledger(self.path).guide_bonus(1, 10, 1000, stamp))
+        self.assertEqual(self.store.profile(1, 10)['total'], threshold(5))
+
+    def test_failed_transaction_rolls_back_receipt_and_all_accounting(self):
+        with connect_sqlite(self.path) as db:
+            db.execute("CREATE TRIGGER fail_guide BEFORE INSERT ON periods BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+        import sqlite3
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.guide_bonus(1, 10, 1000, 101)
+        with connect_sqlite(self.path) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM guide_receipts').fetchone()[0], 0)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM xp_events').fetchone()[0], 0)
+            db.execute('DROP TRIGGER fail_guide')
+        self.assertEqual(self.store.profile(1, 10)['total'], 0)
+        self.assertEqual(self.store.guide_bonus(1, 10, 1000, 101), (0, 50))
+
+
+class GuideCogTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cog = CommunityLevels(MagicMock())
+        self.cog.ledger = Ledger(Path(self.tmp.name) / 'db')
+        self.cog.ledger.start_guide_bonus(1, 100)
+        self.cog.cfg = self.cog.ledger.configure(1, mode='preview')
+        self.guild = types.SimpleNamespace(id=1)
+        self.member = MagicMock(spec=discord.Member)
+        self.member.id, self.member.bot, self.member.roles = 10, False, []
+        self.member.guild, self.member.premium_since = self.guild, None
+        self.member.joined_at = datetime.fromtimestamp(50, timezone.utc)
+        self.guild.get_member = lambda uid: self.member if uid == 10 else None
+        self.forum = MagicMock(spec=discord.ForumChannel)
+        self.forum.id, self.forum.guild = 30, self.guild
+        self.thread = MagicMock(spec=discord.Thread)
+        self.thread.id, self.thread.owner_id = 1000, 10
+        self.thread.parent_id, self.thread.category_id = 30, 40
+        self.thread.parent, self.thread.guild = self.forum, self.guild
+        self.thread.type = discord.ChannelType.public_thread
+        self.thread.created_at = datetime.fromtimestamp(101, timezone.utc)
+        self.message = types.SimpleNamespace(id=1000, author=self.member, channel=self.thread,
+            guild=self.guild, type=discord.MessageType.default, webhook_id=None, content='合成攻略',
+            attachments=[], created_at=self.thread.created_at)
+        self.thread.starter_message = None
+        self.thread.fetch_message = AsyncMock(return_value=self.message)
+        self.cog.apply_rewards = AsyncMock()
+        self.cog.task_credit = AsyncMock()
+        self.patches = (patch('config.GUILD_ID', 1), patch('config.GAME_GUIDE_FORUM_IDS', frozenset({30})))
+        for p in self.patches: p.start()
+
+    async def asyncTearDown(self):
+        for p in self.patches: p.stop()
+        self.tmp.cleanup()
+
+    async def test_both_discord_creation_entry_points_concurrent_and_replayed(self):
+        await asyncio.gather(self.cog.on_message(self.message), self.cog.on_thread_create(self.thread))
+        self.assertEqual(self.cog.ledger.profile(1, 10)['total'], 51)
+        self.thread.starter_message = self.message
+        await self.cog.on_thread_create(self.thread)
+        await self.cog.on_message(self.message)
+        self.assertEqual(self.cog.ledger.profile(1, 10)['total'], 51)
+        self.cog.apply_rewards.assert_not_awaited()
+
+    async def test_thread_create_without_message_event_and_booster_fixed_bonus(self):
+        self.member.premium_since = self.thread.created_at
+        await self.cog.on_thread_create(self.thread)
+        self.thread.fetch_message.assert_awaited_once_with(1000)
+        self.assertEqual(self.cog.ledger.profile(1, 10)['total'], 52)
+        self.assertEqual(self.cog.ledger.event_proof(1, 'guide:1000'), (10, 50, 101))
+
+    async def test_active_combines_transition_once_and_bonus_does_not_complete_extra_task(self):
+        self.cog.cfg = self.cog.ledger.configure(1, mode='active')
+        with patch('features.daily_bar.get_daily_bar_task', return_value=types.SimpleNamespace(key='text')):
+            await self.cog.on_thread_create(self.thread)
+        self.cog.apply_rewards.assert_awaited_once_with(self.member, (0, 51))
+        self.cog.task_credit.assert_awaited_once()
+        self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'text', 200), 1)
+        self.assertEqual(self.cog.ledger.pending_roles(1), [(10, 51, 0)])
+
+    async def test_cooldown_blocked_normal_starter_still_earns_bonus(self):
+        self.cog.ledger.award(1, 10, 'text', 'other', 100)
+        await self.cog.on_thread_create(self.thread)
+        self.assertEqual(self.cog.ledger.profile(1, 10)['total'], 51)
+        self.cog.task_credit.assert_not_awaited()
+
+    async def test_replies_and_edits_never_get_guide_bonus(self):
+        self.message.id = 1001
+        await self.cog.on_message(self.message)
+        await self.cog.on_raw_message_edit(types.SimpleNamespace(guild_id=1, channel_id=1000, message_id=1000))
+        self.assertEqual(self.cog.ledger.profile(1, 10)['total'], 1)
+
+    async def test_old_starter_and_old_thread_join_never_backfilled(self):
+        self.message.created_at = self.thread.created_at = datetime.fromtimestamp(99, timezone.utc)
+        await self.cog.on_thread_create(self.thread)
+        self.thread.fetch_message.assert_not_awaited()
+        await self.cog.on_message(self.message)
+        self.assertIsNone(self.cog.ledger.event_proof(1, 'guide:1000'))
+        self.assertNotIn('on_thread_join', CommunityLevels.__dict__)
+
+    async def test_exclusions_and_off_preserve_existing_text_gate(self):
+        for changes in (dict(mode='off'), dict(mode='preview', excluded_channels=[30]),
+                        dict(mode='preview', excluded_channels=[40]), dict(mode='preview', excluded_channels=[1000]),
+                        dict(mode='preview', excluded_channels=[], excluded_roles=[20])):
+            self.cog.cfg = self.cog.ledger.configure(1, **changes)
+            self.member.roles = [types.SimpleNamespace(id=20)]
+            await self.cog.on_message(self.message)
+            await self.cog.on_thread_create(self.thread)
+            self.assertEqual(self.cog.ledger.profile(1, 10)['total'], 0)
+
+    async def test_private_normal_or_unverified_forum_and_spoofs_do_not_get_bonus(self):
+        for change, value in (('type', discord.ChannelType.private_thread), ('parent_id', 31), ('owner_id', 11)):
+            original = getattr(self.thread, change)
+            setattr(self.thread, change, value)
+            self.assertIsNone(guide_starter_id(self.message))
+            setattr(self.thread, change, original)
+        for field, value in (('webhook_id', 999), ('type', discord.MessageType.thread_starter_message)):
+            original = getattr(self.message, field)
+            setattr(self.message, field, value)
+            self.assertIsNone(guide_starter_id(self.message))
+            setattr(self.message, field, original)
+        self.member.bot = True
+        self.assertIsNone(guide_starter_id(self.message))
+        self.member.bot = False
+        self.thread.parent = MagicMock(spec=discord.TextChannel)
+        self.thread.parent.id = 30
+        self.assertIsNone(guide_starter_id(self.message))
+        self.thread.parent = self.forum
+        self.forum.id = 31  # A normal forum cannot spoof eligibility by its name.
+        self.forum.name = 'fc27-攻略庫'
+        await self.cog.on_message(self.message)
+        self.assertEqual(self.cog.ledger.profile(1, 10)['total'], 1)
+
+    async def test_unverified_author_allowed_under_existing_text_policy_and_attachments_count(self):
+        self.member.roles = []
+        self.message.content, self.message.attachments = '', [object()]
+        await self.cog.on_message(self.message)
+        self.assertEqual(self.cog.ledger.profile(1, 10)['total'], 51)
+
+    async def test_empty_missing_foreign_and_pre_membership_starters_fail_closed(self):
+        self.message.content = ''
+        await self.cog.on_message(self.message)
+        self.assertEqual(self.cog.ledger.profile(1, 10)['total'], 0)
+        self.thread.fetch_message.side_effect = discord.NotFound(MagicMock(status=404, reason='missing'), 'missing')
+        await self.cog.on_thread_create(self.thread)
+        self.message.content = '合成攻略'
+        self.guild.id = 2
+        await self.cog.on_message(self.message)
+        self.guild.id = 1
+        self.member.joined_at = datetime.fromtimestamp(102, timezone.utc)
+        await self.cog.on_message(self.message)
+        self.assertEqual(self.cog.ledger.profile(1, 10)['total'], 0)
 
 
 class CogTests(unittest.IsolatedAsyncioTestCase):

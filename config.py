@@ -13,6 +13,24 @@ SQUAD_TEST_CHANNEL_ID: int = 1564479770014785577       # 功能測試區的體�
 TEMPLATE_CATEGORY_ID: int = 1417446665626849343        # 模板 Category
 TEMPLATE_FORUM_ID: Optional[int] = 1417446670526058519 # 可選；用作複製 forum tags
 
+# Read-only guild inventory verified 2026-12-12. Real game guide forums only;
+# template, ordinary forums and private/text-channel threads never earn this bonus.
+GAME_GUIDE_FORUM_IDS = frozenset({
+    1279351621951819828,  # FC25
+    1395300800527597639,  # FC26
+    1409812216118509578,  # Delta Force
+    1415844395252584519,  # NBA2K26
+    1433362448169304204,  # BF6
+    1440622026199928893,  # Where Winds Meet
+    1460576870939627645,  # GTA V
+    1464858715248132129,  # Apex
+    1464936659081629717,  # Monster Hunter Wilds
+    1520417922873561169,  # GTA VI
+    1548979284763344926,  # NBA2K27
+    1550132905802469387,  # FC27
+    1580883424162480278,  # TFT
+})
+
 CATEGORY_NAME_PATTERN = "{game}"   # 新分區命名
 ROLE_NAME_PATTERN = "{game}"       # 新角色命名
 ADMIN_ROLE_IDS: List[int] = []      # 額外管理角色（可留空）

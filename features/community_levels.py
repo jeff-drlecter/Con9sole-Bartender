@@ -15,6 +15,7 @@ CARD_STYLES = {"classic": ("經典吧台", 0xE5B65B), "arcade": ("霓虹街機",
 from core.storage_paths import DATA_DIR
 
 TZ = ZoneInfo('Asia/Hong_Kong')
+GUIDE_THREAD_BONUS = 50
 LEGACY_LEVEL5_TEMPLATE = '👋 {user} 升至 Lv.{level}，成為【註冊會員】！正式開展你嘅會員旅程啦～'
 LEGACY_LEVEL_TEMPLATES = {'5': '🌱 {user} 升至 Lv.{level}，成為【俱樂部新秀】！歡迎展開你的俱樂部旅程！', '10': '🎮 {user} 升至 Lv.{level}，成為【俱樂部熟客】！', '15': '✨ {user} 達到 Lv.{level}，升為【活躍會員】！繼續保持好表現！', '30': '💬 {user} 升到 Lv.{level}，晉升【常駐會員】，你已成為群內熟悉的存在～', '50': '📈 {user} 成功達成 Lv.{level}，晉身【高級會員】行列，邁向社群中層！', '75': '🛡️ {user} 獲得 Lv.{level} 成就，晉升為【資深會員】！長期守候有目共睹！', '100': '🎯 {user} 升至 Lv.{level}，正式踏入【核心會員】階層，歡迎加入主力陣線！', '150': '💎 {user} 現已晉升 Lv.{level}，榮獲【白金會員】稱號！高活躍代表！', '200': '🔥 {user} 升至 Lv.{level}，解鎖尊貴角色【黑金會員】！實至名歸！', '300': '🏅 {user} 成為 Lv.{level} 的《榮譽會員》！你嘅持續參與係社群中不可多得！', '400': '🎉 {user} 達成 Lv.{level}！正式晉升為【傳奇會員】👑 無人能及，傳奇由你創！'}
 LEGACY_REWARD_NAMES = {5:'俱樂部新秀',10:'俱樂部熟客',15:'活躍會員',30:'常駐會員',50:'高級會員',75:'資深會員',
@@ -130,6 +131,8 @@ class Ledger:
             CREATE TABLE IF NOT EXISTS receipts(guild INTEGER,event TEXT,stamp REAL,
               PRIMARY KEY(guild,event));
             CREATE INDEX IF NOT EXISTS receipts_stamp ON receipts(guild,stamp);
+            CREATE TABLE IF NOT EXISTS guide_receipts(guild INTEGER,thread INTEGER,user INTEGER,stamp REAL,
+              PRIMARY KEY(guild,thread));
             CREATE TABLE IF NOT EXISTS adjustments(id INTEGER PRIMARY KEY,guild INTEGER,user INTEGER,
               actor INTEGER,delta INTEGER,reason TEXT,stamp REAL);
             CREATE TABLE IF NOT EXISTS bindings(guild INTEGER,bot INTEGER,namehash TEXT,user INTEGER,
@@ -164,6 +167,48 @@ class Ledger:
             value = settings_defaults({**(json.loads(row[0]) if row else {}), **changes})
             db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(guild,json.dumps(value)))
         return value
+
+    def start_guide_bonus(self, guild, now):
+        """Persist the first observation boundary; never backfill existing guides."""
+        with connect_sqlite(self.path) as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT value FROM settings WHERE guild=?', (guild,)).fetchone()
+            cfg = settings_defaults(json.loads(row[0]) if row else {})
+            cfg.setdefault('guide_bonus_started_at', now)
+            db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)', (guild, json.dumps(cfg)))
+        return cfg
+
+    def guide_bonus(self, guild, user, thread, created_at):
+        """Fixed earned text XP, independent of cooldown/Booster; one durable receipt per guide.
+
+        The caller verifies an actual new human-authored game-forum starter. Receipts
+        deliberately outlive short-lived message receipts and membership resets.
+        """
+        with connect_sqlite(self.path) as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT value FROM settings WHERE guild=?', (guild,)).fetchone()
+            cfg = settings_defaults(json.loads(row[0]) if row else {})
+            cutoff = cfg.get('guide_bonus_started_at')
+            if (cfg['mode'] == 'off' or cutoff is None or
+                    created_at < max(cutoff, cfg.get('cutover_at', 0))):
+                return None
+            if not db.execute('INSERT OR IGNORE INTO guide_receipts VALUES(?,?,?,?)',
+                              (guild, thread, user, created_at)).rowcount:
+                return None
+            event = f'guide:{thread}'
+            if not db.execute('INSERT OR IGNORE INTO xp_events VALUES(?,?,?,?,?,?)',
+                              (guild, event, user, 'text', GUIDE_THREAD_BONUS, created_at)).rowcount:
+                return None
+            db.execute('INSERT OR IGNORE INTO xp(guild,user) VALUES(?,?)', (guild, user))
+            old = db.execute('SELECT total FROM xp WHERE guild=? AND user=?', (guild, user)).fetchone()[0]
+            db.execute('UPDATE xp SET total=total+?,text=text+? WHERE guild=? AND user=?',
+                       (GUIDE_THREAD_BONUS, GUIDE_THREAD_BONUS, guild, user))
+            db.execute('INSERT INTO periods VALUES(?,?,?,?) ON CONFLICT(guild,user,week) DO UPDATE SET points=points+excluded.points',
+                       (guild, user, calendar(created_at)[1], GUIDE_THREAD_BONUS))
+            if cfg['mode'] == 'active':
+                db.execute('INSERT INTO role_jobs VALUES(?,?,?,?) ON CONFLICT(guild,user) DO UPDATE SET total=excluded.total',
+                           (guild, user, old + GUIDE_THREAD_BONUS, old))
+        return old, old + GUIDE_THREAD_BONUS
 
     @staticmethod
     def _clear_membership(db,guild,user,now):
@@ -259,7 +304,7 @@ class Ledger:
         start = current.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         with connect_sqlite(self.path) as db:
             return db.execute(
-                'SELECT COUNT(*) FROM xp_events WHERE guild=? AND user=? AND source=? AND stamp>=? AND stamp<=?',
+                "SELECT COUNT(*) FROM xp_events WHERE guild=? AND user=? AND source=? AND event NOT LIKE 'guide:%' AND stamp>=? AND stamp<=?",
                 (guild, user, source, max(start, joined), now)).fetchone()[0]
 
     def daily_bonus(self,guild,user,day,now):
@@ -303,7 +348,7 @@ class Ledger:
 
     def engagement_events(self,guild,start,cutoff):
         with connect_sqlite(self.path) as db:
-            return db.execute("SELECT event,user,stamp FROM xp_events WHERE guild=? AND source IN ('text','activity') AND stamp>=? AND stamp<=?",(guild,start,cutoff)).fetchall()
+            return db.execute("SELECT event,user,stamp FROM xp_events WHERE guild=? AND source IN ('text','activity') AND event NOT LIKE 'guide:%' AND stamp>=? AND stamp<=?",(guild,start,cutoff)).fetchall()
 
     def leaderboard(self,guild,week=None,page=1):
         if type(page) is not int or not 1<=page<=10000: raise ValueError("Invalid page")
@@ -328,7 +373,7 @@ class Ledger:
     def engagement_inventory(self,guild,start,cutoff):
         """Distinguish retained XP from pre-baseline shadow, keyed by durable event ID."""
         with connect_sqlite(self.path) as db:
-            live=db.execute("SELECT event,user,source,amount,stamp FROM xp_events WHERE guild=? AND source IN ('text','activity') AND stamp>=? AND stamp<=?",(guild,start,cutoff)).fetchall()
+            live=db.execute("SELECT event,user,source,amount,stamp FROM xp_events WHERE guild=? AND source IN ('text','activity') AND event NOT LIKE 'guide:%' AND stamp>=? AND stamp<=?",(guild,start,cutoff)).fetchall()
             archived=db.execute("SELECT s.events FROM hybrid_shadow s JOIN hybrid_plans p ON p.plan=s.plan AND p.guild=s.guild WHERE s.guild=? AND p.state='applied'",(guild,)).fetchall()
         lifecycles=self.settings(guild).get('member_lifecycles',{})
         retained={row[0]:dict(user=row[1],source=row[2],amount=row[3],stamp=row[4]) for row in live
@@ -337,7 +382,7 @@ class Ledger:
         shadow={}
         for (encoded,) in archived:
             for event,user,source,amount,stamp in json.loads(encoded):
-                if source in ('text','activity') and start<=stamp<=cutoff and event not in retained:
+                if source in ('text','activity') and not event.startswith('guide:') and start<=stamp<=cutoff and event not in retained:
                     shadow[event]=dict(user=user,source=source,amount=amount,stamp=stamp)
         return dict(retained=retained,archived=shadow)
 
