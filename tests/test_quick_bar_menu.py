@@ -19,7 +19,7 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
                 ("公會列表", 1),
                 ("俱樂部娛樂", 1), ("會員中心", 1),
                 ("遊戲情報", 2), ("社群資訊", 2), ("搜尋功能", 2),
-                ("搵 Helper", 3), ("偏好同設定", 3),
+                ("我的俱樂部", 3), ("搵 Helper", 3), ("偏好同設定", 3),
             ],
         )
         self.assertTrue(view.is_persistent())

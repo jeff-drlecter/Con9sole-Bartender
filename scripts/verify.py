@@ -8,16 +8,16 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = {
-    "members": ("test_staff_boundaries", "test_role_authorization", "test_private_notification_center",
+    "members": ("test_club_hub", "test_staff_boundaries", "test_role_authorization", "test_private_notification_center",
                 "test_welcome_verification", "test_staff_welcome_service", "test_staff_welcome_ui", "test_card_navigation",
                 "test_member_menu_search", "test_game_ids", "test_game_id_reunion", "test_welcome_game_id", "test_participation"),
     "assembly": ("test_plan_assembly_state", "test_plan_assembly_delivery", "test_plan_assembly_ui",
                  "test_unified_squad_flow", "test_plan_response_deadline"),
-    "plans": ("test_plan_services", "test_plan_delivery", "test_plan_draft_replay", "test_squad_plans", "test_squad_interest",
+    "plans": ("test_club_live", "test_club_events", "test_plan_services", "test_plan_delivery", "test_plan_draft_replay", "test_squad_plans", "test_squad_interest",
               "test_squad_integration", "test_unified_squad_flow", "test_plan_card_navigation",
               "test_squad_cards_navigation", "test_squad_participants", "test_squad_reunion", "test_squad_thanks", "test_tonight_matching",
               "test_plan_browse_shortcuts", "test_plan_inspiration"),
-    "growth": ("test_community_levels", "test_club_weekly_recap", "test_member_keepsake", "test_community_play_times", "test_level_retired_rank", "test_level_membership", "test_level_audit", "test_title_roles",
+    "growth": ("test_club_growth", "test_community_levels", "test_club_weekly_recap", "test_member_keepsake", "test_community_play_times", "test_level_retired_rank", "test_level_membership", "test_level_audit", "test_title_roles",
                "test_daily_checkin", "test_club_coin_dice", "test_club_games_ui",
                "test_club_blackjack", "test_club_blackjack_ui", "test_club_table_lesson", "test_club_spectators",
                "test_admin_coin_store", "test_admin_coin_ui", "test_club_duel_store", "test_club_duel_ui"),

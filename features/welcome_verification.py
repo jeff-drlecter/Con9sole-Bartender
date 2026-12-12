@@ -165,6 +165,11 @@ class VerifiedSteps(SafeView):
             return
         await plans.tonight_entry(i)
 
+    @discord.ui.button(label='首局指南', emoji='🌱', row=1)
+    async def first_game(self, i, button):
+        from features.club_hub import first_game
+        await first_game(i)
+
     @discord.ui.button(label='主選單', emoji='🍸')
     async def menu(self, i, button):
         await open_card_menu(i)

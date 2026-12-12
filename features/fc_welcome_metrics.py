@@ -45,6 +45,57 @@ def _read(path):
     return db
 
 
+def read_referral_cohort(path, guild, start, end, through, excluded_users):
+    """Reuse first-recorded fresh joins and unambiguously matched invite codes."""
+    referrals = _read(path)
+    try:
+        personal_codes = {row[0] for row in referrals.execute(
+            'SELECT code FROM referral_links WHERE guild=?', (guild,))}
+        joins = referrals.execute('''SELECT j.user,j.joined,j.code FROM referral_joins j
+            WHERE j.guild=? AND j.fresh=1 AND j.joined>=? AND j.joined<? AND j.joined<=?
+            AND NOT EXISTS (SELECT 1 FROM referral_joins old WHERE old.guild=j.guild
+                            AND old.user=j.user AND old.joined<j.joined)
+            ORDER BY j.joined,j.user''', (guild,start,end,through)).fetchall()
+        since = referrals.execute('SELECT MIN(joined) FROM referral_joins WHERE guild=? AND joined<=?',
+                                  (guild,through)).fetchone()[0]
+    finally:
+        referrals.close()
+    joins = [(user,joined,code) for user,joined,code in joins
+             if user not in excluded_users and type(user) is int and user > 0]
+    return joins, personal_codes, since
+
+
+def invite_bucket(code, personal_codes):
+    if not isinstance(code, str) or not code.strip():
+        return 'unknown'
+    if code in THREADS_CAMPAIGN_CODES and code not in personal_codes:
+        return 'threads_campaign'
+    return 'other_verified_invite'
+
+
+def read_arrival_evidence(path, guild, start, through):
+    db = _read(path)
+    try:
+        intervals = merge_intervals(db.execute('''SELECT start,end FROM outcome_coverage
+            WHERE guild=? AND start<=? AND end>=? AND start<=end''', (guild,through,start)).fetchall())
+        since = db.execute('''SELECT MIN(start) FROM outcome_coverage
+            WHERE guild=? AND start<=? AND start<=end''', (guild,through)).fetchone()[0]
+        rows = db.execute('''SELECT a.user,a.session,a.first_seen,s.test,s.origin,
+                            s.source_channel,s.voice_channel,s.recorded_game
+            FROM outcome_attendance a LEFT JOIN outcome_sessions s
+                ON s.guild=a.guild AND s.session=a.session
+            WHERE a.guild=? AND a.first_seen>=? AND a.first_seen<=?
+            ORDER BY a.first_seen,a.session''', (guild,start,through)).fetchall()
+    finally:
+        db.close()
+    return intervals, rows, since
+
+
+def known_arrival_source(test, origin, source, voice):
+    return (test == 0 and origin in ('linked', 'natural') and type(source) is int and source > 0
+            and type(voice) is int and voice > 0)
+
+
 def report(outcomes_path, referrals_path, guild, start, as_of, *, excluded_channels=(), excluded_users=()):
     """No writes/backfill. Missing schemas raise; the private caller shows unknown.
 
@@ -65,49 +116,23 @@ def report(outcomes_path, referrals_path, guild, start, as_of, *, excluded_chann
         return result
     through = result['observed_through']
     excluded_channels, excluded_users = set(excluded_channels), set(excluded_users)
-    referrals = _read(referrals_path)
-    try:
-        personal_codes = {row[0] for row in referrals.execute(
-            'SELECT code FROM referral_links WHERE guild=?', (guild,))}
-        joins = referrals.execute('''SELECT j.user,j.joined,j.code FROM referral_joins j
-            WHERE j.guild=? AND j.fresh=1 AND j.joined>=? AND j.joined<? AND j.joined<=?
-            AND NOT EXISTS (SELECT 1 FROM referral_joins old WHERE old.guild=j.guild
-                            AND old.user=j.user AND old.joined<j.joined)
-            ORDER BY j.joined,j.user''', (guild,start,end,through)).fetchall()
-    finally:
-        referrals.close()
-    joins = [(user,joined,code) for user,joined,code in joins
-             if user not in excluded_users and type(user) is int and user > 0]
-    db = _read(outcomes_path)
-    try:
-        intervals = merge_intervals(db.execute('''SELECT start,end FROM outcome_coverage
-            WHERE guild=? AND start<=? AND end>=? AND start<=end''', (guild,through,start)).fetchall())
-        rows = db.execute('''SELECT a.user,a.session,a.first_seen,s.test,s.origin,
-                            s.source_channel,s.voice_channel,s.recorded_game
-            FROM outcome_attendance a LEFT JOIN outcome_sessions s
-                ON s.guild=a.guild AND s.session=a.session
-            WHERE a.guild=? AND a.first_seen>=? AND a.first_seen<=?
-            ORDER BY a.first_seen,a.session''', (guild,start,through)).fetchall()
-    finally:
-        db.close()
+    joins, personal_codes, _ = read_referral_cohort(referrals_path, guild, start, end, through, excluded_users)
+    intervals, rows, _ = read_arrival_evidence(outcomes_path, guild, start, through)
     eligible = {user: [] for user,_,_ in joins}
     unknown = {user: [] for user in eligible}
     for user,sid,stamp,test,origin,source,voice,game in rows:
         if user not in eligible or test == 1 or source in excluded_channels or voice in excluded_channels:
             continue
-        if (test != 0 or origin not in ('linked', 'natural') or type(source) is not int or source <= 0
-                or type(voice) is not int or voice <= 0 or not game):
+        if not known_arrival_source(test, origin, source, voice) or not game:
             unknown[user].append(stamp)
         elif game == FC:
             eligible[user].append((stamp,sid))
     first = dict(numerator=0, denominator=0, pending=0, pending_success=0, covered=0)
     repeat = dict(numerator=0, denominator=0, pending=0, pending_success=0, covered=0)
-    threads = other_verified = unknown_sources = anchors_unknown = unknown_attendance = 0
+    sources = dict(threads_campaign=0, other_verified_invite=0, unknown=0)
+    anchors_unknown = unknown_attendance = 0
     for user,joined,code in joins:
-        campaign = code in THREADS_CAMPAIGN_CODES and code not in personal_codes
-        threads += campaign
-        other_verified += isinstance(code, str) and bool(code.strip()) and not campaign
-        unknown_sources += not (isinstance(code, str) and bool(code.strip()))
+        sources[invite_bucket(code, personal_codes)] += 1
         events = [(stamp,sid) for stamp,sid in eligible[user] if joined <= stamp < joined+7*DAY]
         uncertain = [stamp for stamp in unknown[user] if joined <= stamp < joined+14*DAY]
         unknown_attendance += len(uncertain)
@@ -134,7 +159,7 @@ def report(outcomes_path, referrals_path, guild, start, as_of, *, excluded_chann
         metric['rate'] = (metric['numerator']/metric['denominator']
                           if metric['denominator'] and metric['covered'] == metric['denominator'] else None)
     return dict(result, status='complete' if as_of >= finish else 'active', newcomers=len(joins),
-                sources=dict(threads_campaign=threads, other_verified_invite=other_verified, unknown=unknown_sources),
+                sources=sources,
                 first=first, repeat=repeat,
                 unknown_attendance=unknown_attendance, unknown_first_anchor=anchors_unknown,
                 excluded_channels=len(excluded_channels), excluded_users=len(excluded_users))

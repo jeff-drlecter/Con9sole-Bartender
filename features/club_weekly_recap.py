@@ -116,6 +116,8 @@ def render_week(data, visible_channels, code='neutral', *, public_channels=(), p
             highlights.append(f'已核實公開開局 **{total} 場**')
     if days:
         highlights.append(f'你的到場觀測 **{len(days)} 天**')
+    if len(days) >= 2 and len(sessions) >= 2:
+        highlights.append('🏅 一週再聚（不同天、不同場次）')
     if highlights:
         lines += ['**上週重點**', ' · '.join(highlights),
                   '僅涵蓋下列可核實範圍；到場不等於完成遊戲。']

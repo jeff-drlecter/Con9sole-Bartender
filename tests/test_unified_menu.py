@@ -90,7 +90,7 @@ class UnifiedMenuTests(unittest.IsolatedAsyncioTestCase):
         cog = MagicMock()
         view = QuickBarView(cog, include_admin=True)
         admin = next(b for b in view.children if b.item.id == 'admin_tool')
-        self.assertEqual(admin.row, 3)
+        self.assertEqual(admin.row, 4)
         self.assertFalse(any(b.item.admin_only for b in QuickBarView(cog).children))
         inter = interaction()
         cog.open_admin_tool_from_button = AsyncMock()
