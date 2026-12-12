@@ -729,6 +729,47 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.source.await_args.args[-1]['game'], 'Last slot')
         self.assertFalse(result['embed'].fields)
 
+    async def test_tonight_does_not_fetch_a_cancelled_later_card(self):
+        self.now = self.hk('2026-12-10T20:00:00')
+        active = self.plan(game='FC', start=self.now+600)
+        later = self.plan(game='Apex', start=self.now+900)
+
+        async def cancel_later(cog, guild, actor, plan):
+            if plan['id'] != active:
+                raise AccessError('temporary_failure')
+            self.book.act(later, self.book.get(later)['owner'], 'cancel')
+
+        self.source.side_effect = cancel_later
+        result = await self.show(tonight=True)
+        self.source.assert_awaited_once()
+        self.assertEqual(len(result['embed'].fields), 1)
+        self.assertIn('FC', result['embed'].fields[0].name)
+
+    async def test_tonight_beginner_list_and_pick_skip_unrelated_source_outage(self):
+        self.now = self.hk('2026-12-10T20:00:00')
+        friendly = self.plan(game='FC', start=self.now+600)
+        other = self.plan(game='Apex', start=self.now+900)
+        second = self.plan(game='TFT', start=self.now+1200)
+        for key in (friendly, second):
+            self.book.state['plans'][key]['play_style'] = 'beginner'
+        self.book.state['plans'][other]['play_style'] = 'competitive'
+
+        async def check(cog, guild, actor, plan):
+            if plan['id'] == other:
+                raise AccessError('temporary_failure')
+
+        self.source.side_effect = check
+        result = await self.show(tonight=True, beginner=True)
+        self.assertEqual([c.args[-1]['id'] for c in self.source.await_args_list], [friendly, second])
+        self.assertEqual(len(result['embed'].fields), 2)
+        self.source.reset_mock()
+        i = self.interaction()
+        with patch('random.choice', side_effect=lambda choices: choices[0]) as choose:
+            await self.button(result, '🎲 隨機挑一局').callback(i)
+        self.assertEqual([c.args[-1]['id'] for c in self.source.await_args_list], [friendly, second])
+        self.assertEqual([r['id'] for r in choose.call_args.args[0]], [friendly, second])
+        self.assertIn('FC', i.edit_original_response.await_args.kwargs['embed'].description)
+
     async def test_tonight_cutoff_during_check_requires_refresh(self):
         self.now = self.hk('2026-12-11T03:50:00')
         self.plan(start=self.now+300)

@@ -146,10 +146,16 @@ def tonight_candidate(plan, actor, now, end):
     return plan['capacity'] is None or plan['party'] + len(confirmed(plan)) < plan['capacity']
 
 
-async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, tonight=False):
+async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, tonight=False, beginner=False):
     needle = (game or "").casefold()
     now = cog.book.clock() if tonight and not mine else None
     end = tonight_end(now) if now is not None else None
+
+    def checked_time():
+        current = cog.book.clock()
+        if tonight_end(current) != end:
+            raise AccessError('temporary_failure')
+        return current
 
     def matches(plan):
         if (not plan or plan['guild'] != guild.id or needle not in plan['game'].casefold()
@@ -158,13 +164,20 @@ async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, toni
         if mine:
             return actor == plan['owner'] or actor in plan['members']
         if end is not None:
-            return tonight_candidate(plan, actor, now, end)
+            return ((not beginner or plan.get('play_style') == 'beginner')
+                    and tonight_candidate(plan, actor, now, end))
         return plan['status'] in ACTIVE and (plan['status'] == 'live' or cog.book.clock() <= deadline(plan))
 
     checked = []
     for plan in cog.book.all():
         if not matches(plan):
             continue
+        if end is not None:
+            # Another card lookup may have crossed the cutoff or changed this plan.
+            now = checked_time()
+            plan = cog.book.get(plan['id'])
+            if not matches(plan):
+                continue
         availability = 'available'
         try:
             await source(cog, guild, actor, plan)
@@ -205,9 +218,7 @@ async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, toni
     # in the final list, and a replacement message needs its own source check.
     rows = []
     if end is not None:
-        now = cog.book.clock()
-        if tonight_end(now) != end:
-            raise AccessError('temporary_failure')
+        now = checked_time()
     for key, source_channel_id, message_id, availability in checked:
         plan = cog.book.get(key)
         if not matches(plan) or (plan['channel'], plan.get('message')) != (source_channel_id, message_id):

@@ -88,7 +88,7 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
     if not i.response.is_done():await i.response.defer(ephemeral=True)
     unavailable=False
     try:
-        rows=await query(cog,i.guild,i.user.id,mine=mine,game=game,tonight=tonight)
+        rows=await query(cog,i.guild,i.user.id,mine=mine,game=game,tonight=tonight,beginner=beginner)
     except (AccessError,discord.HTTPException,OSError):
         rows=[];unavailable=True
     if space:
@@ -211,7 +211,8 @@ class BrowsePages(SafeView):
         if not await self.interaction_check(i):return
         await i.response.defer(ephemeral=True)
         try:
-            rows=await query(self.cog,i.guild,i.user.id,mine=self.mine,game=self.game,tonight=self.tonight)
+            rows=await query(self.cog,i.guild,i.user.id,mine=self.mine,game=self.game,tonight=self.tonight,
+                             beginner=self.beginner)
         except (AccessError,discord.HTTPException,OSError):
             await i.edit_original_response(content=words(i,'暫時無法核對約局；請重新整理。','暫時核對唔到約局，請重新整理。'),embed=None,view=self,allowed_mentions=discord.AllowedMentions.none())
             return
