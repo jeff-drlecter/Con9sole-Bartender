@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace as N
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 from discord.ext import commands
@@ -205,6 +205,36 @@ class MessageApps(unittest.IsolatedAsyncioTestCase):
         self.channel.fetch_message.side_effect = OSError()
         await view.drink.callback(self.click())
         self.cog.do_drink.assert_not_awaited()
+
+    async def test_recipient_lost_visibility_after_prompt(self):
+        view = await self.confirmation()
+        self.channel.permissions_for.side_effect = lambda m: discord.Permissions(
+            view_channel=m.id != self.target.id, send_messages=True)
+        await view.cheer.callback(self.click())
+        self.cog.do_cheers.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+
+    async def test_recipient_left_private_thread_after_prompt(self):
+        view = await self.confirmation()
+        thread = MagicMock(spec=discord.Thread)
+        thread.guild = self.guild
+        thread.is_private.return_value = True
+        thread.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages_in_threads=True)
+        thread.fetch_message = AsyncMock(return_value=self.msg)
+        thread.fetch_member = AsyncMock(side_effect=discord.NotFound(N(status=404, reason='gone'), 'gone'))
+        self.access.return_value = self.viewer.user, thread
+        await view.drink.callback(self.click())
+        thread.fetch_member.assert_awaited_once_with(self.target.id)
+        self.cog.do_drink.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+
+    async def test_read_only_recipient_can_still_receive(self):
+        view = await self.confirmation()
+        self.channel.permissions_for.side_effect = lambda m: discord.Permissions(
+            view_channel=True, send_messages=m.id != self.target.id)
+        click = self.click()
+        await view.cheer.callback(click)
+        self.cog.do_cheers.assert_awaited_once_with(click, to=self.target)
 
     async def test_revoked_send_cancels_cheer(self):
         view = await self.confirmation()

@@ -1,4 +1,6 @@
 """Message Apps shortcuts. Looking at a card or planning never targets its author."""
+from copy import copy
+
 import discord
 
 from core.card_navigation import MainMenuButton
@@ -63,6 +65,15 @@ async def author(i, message, *, sending=False):
     member = await i.guild.fetch_member(current.author.id)
     if member.bot or member.id != current.author.id or member.guild.id != i.guild_id:
         raise SourceUnavailable()
+    if sending:
+        # Reuse the viewer’s fresh channel/role snapshot. Recipients need visibility,
+        # not posting rights. Private threads also require current membership.
+        recipient = copy(member)
+        recipient.guild = channel.guild
+        if not channel.permissions_for(recipient).view_channel:
+            raise SourceUnavailable()
+        if isinstance(channel, discord.Thread) and channel.is_private():
+            await channel.fetch_member(member.id)
     return member
 
 
