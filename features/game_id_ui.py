@@ -473,7 +473,7 @@ class Exchange(PrivateView):
                             if 'own' in status:
                                 body += '\n你的好友碼：' + escaped(status['own'])
                     elif state == 'changed':
-                        body += '\nID 已更改，未提交同意。請重新查看並確認。'
+                        body += '\nID 已更改，本次操作未執行。請重新查看並確認。'
                     else:
                         body += '\n你的 ID：' + escaped(status['own'])
                         if state == 'shared':
@@ -549,9 +549,10 @@ class Exchange(PrivateView):
                         await private(interaction, DENIED, view=None)
                 button('填寫本局好友碼' if pair[1] == options.TEMP else '設定 ' + self.labels[pair[1]], setup)
             elif self.provider == options.TEMP:
+                revisions = status['revisions']
                 async def clear(interaction):
                     await interaction.response.defer(ephemeral=True)
-                    await self.render(interaction, withdraw=True, pair=pair)
+                    await self.render(interaction, withdraw=True, expected=revisions, pair=pair)
                 button('撤回本次同意', clear)
         if status and status['state'] in ('ready', 'waiting', 'shared'):
             revisions = status['revisions']
@@ -568,7 +569,7 @@ class Exchange(PrivateView):
                 if pair != (self.partner, self.provider):
                     await private(interaction, DENIED, view=None)
                     return
-                await self.render(interaction, withdraw=True, pair=pair)
+                await self.render(interaction, withdraw=True, expected=revisions, pair=pair)
             button('同意與這位隊友互加', confirm)
             button('撤回本次同意', withdraw)
         if len(members) > 25:

@@ -663,6 +663,31 @@ class UITests(unittest.IsolatedAsyncioTestCase):
         i = await self.select(first, 0, '11')
         self.assertNotIn('9876', i.edit_original_response.call_args.kwargs['content'])
 
+    async def test_old_hd2_clear_and_withdraw_buttons_cannot_delete_next_round(self):
+        self.voice.category = N(name='Helldivers 2')
+        async def fill(uid, partner, code):
+            _, view = await self.open(uid)
+            self.addCleanup(view.stop)
+            await self.select(view, 0, str(partner), uid)
+            return (await self.quick(view, '填寫本局好友碼', code, uid))['view']
+
+        old = await fill(10, 11, '11112222')
+        other = await fill(11, 10, '33334444')
+        _, ready = await self.open()
+        self.addCleanup(ready.stop)
+        await self.select(ready, 0, '11')
+        await self.action(ready, '同意與這位隊友互加')
+        await self.action(other, '撤回本次同意', 11)
+        current = await fill(11, 10, '55556666')
+        for stale in (old, ready):
+            denied = await self.action(stale, '撤回本次同意')
+            self.assertIn('本次操作未執行', denied.edit_original_response.call_args.kwargs['content'])
+            self.assertNotIn('5555', denied.edit_original_response.call_args.kwargs['content'])
+            refreshed = await self.action(current, '重新查看', 11)
+            self.assertIn('55556666', refreshed.edit_original_response.call_args.kwargs['content'])
+        await self.action(current, '撤回本次同意', 11)
+        self.assertFalse(self.cog._session_friend_codes)
+
     async def test_hd2_expires_and_leaving_invalidates_scope(self):
         self.voice.category = N(name='Helldivers 2')
         _, view = await self.open()

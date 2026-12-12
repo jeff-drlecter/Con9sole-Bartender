@@ -28,7 +28,12 @@ def exchange(ticket, partner, *, submit=None, consent=False, expected=None, with
     if cache is None:
         cache = ticket.cog._session_friend_codes = {}
     pair = cache.get(scope)
-    if pair and (withdraw or time.monotonic() >= pair.deadline):
+    if pair and time.monotonic() >= pair.deadline:
+        del cache[scope]
+        pair = None
+    if withdraw:
+        if not pair or expected != pair.revision or actor not in pair.codes:
+            return {'state': 'changed'}
         del cache[scope]
         pair = None
     if submit is not None:
@@ -43,7 +48,8 @@ def exchange(ticket, partner, *, submit=None, consent=False, expected=None, with
     if not pair or actor not in pair.codes:
         return {'state': 'missing', 'own_missing': True}
     if partner not in pair.codes:
-        return {'state': 'missing', 'own_missing': False, 'own': pair.codes[actor]}
+        return {'state': 'missing', 'own_missing': False, 'own': pair.codes[actor],
+                'revisions': pair.revision}
     if consent:
         if expected != pair.revision:
             return {'state': 'changed'}

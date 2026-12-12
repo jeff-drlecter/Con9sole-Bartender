@@ -222,6 +222,8 @@ def exchange(guild, scope, actor, partner, provider, *, consent=False, expected=
         if len(handles) != 2:
             return {'state': 'missing', 'own_missing': actor not in handles}
         revisions = (handles[a][1], handles[b][1])
+        if withdraw and expected is not None and expected != revisions:
+            return {'state': 'changed'}
         row = db.execute('SELECT ar,br,ac,bc,expires FROM game_id_consents WHERE guild=? AND scope=? AND a=? AND b=? AND provider=?', key).fetchone()
         if row and (row[:2] != revisions or withdraw):
             db.execute('DELETE FROM game_id_consents WHERE guild=? AND scope=? AND a=? AND b=? AND provider=?', key)
