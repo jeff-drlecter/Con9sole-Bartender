@@ -22,7 +22,7 @@ from core.action_guard import shared_async_lock
 from core.storage_paths import DATA_DIR
 from core.ui import SafeView
 from core.card_navigation import MainMenuButton, MainMenuView
-from features import squad_interest, squad_participants, voice_invites, voice_invite_trial as invite_trial
+from features import game_id_reunion, squad_interest, squad_participants, voice_invites, voice_invite_trial as invite_trial
 from features.menu_stats import run_stats
 
 log = logging.getLogger(__name__)
@@ -371,6 +371,13 @@ class FootprintView(SafeView):
         button.callback = self.show_roster
         self.add_item(button)
 
+    def add_game_ids(self):
+        button = discord.ui.Button(label='互加好友', emoji='🎫', custom_id=game_id_reunion.CONTROL, row=0)
+        async def open_ids(interaction):
+            await game_id_reunion.open_exchange(self.cog, interaction)
+        button.callback = open_ids
+        self.add_item(button)
+
     async def show_thanks(self, interaction):
         from features.squad_thanks import Thanks
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -562,7 +569,10 @@ class SquadCards(commands.Cog):
         for key, session in self.state["sessions"].items():
             if session.get("message") and not session.get('plan_id'):
                 bot.add_view(CardView(self, key, session), message_id=session["message"])
-        bot.add_view(FootprintView(self, None, legacy_menu=True))  # Historical topicless footprints.
+        fallback = FootprintView(self, None, legacy_menu=True)
+        if self.state.get('game_id_reunions'):
+            fallback.add_game_ids()  # Also handles topicless footprints after restart.
+        bot.add_view(fallback)
         for value in squad_interest.topics():
             bot.add_view(FootprintView(self, value, legacy_menu=True))
         self.tick.start()
@@ -1141,12 +1151,16 @@ class SquadCards(commands.Cog):
                 await run_stats(squad_interest.forget_card, original.id)
                 session['dirty'] = False
                 return
+            record = game_id_reunion.closing_record(session, destination.id)
             journal_id = session['id'] + ':footprint'
             latest = await run_stats(squad_interest.latest_card_post, journal_id)
             footprint_id = latest['message_id'] if latest and latest['state'] == 'sent' else None
             if not footprint_id:
                 if not self.bot.is_ready():
                     raise RuntimeError('Disconnected before footprint send')
+                if record:
+                    view.add_game_ids()
+                    embed.set_footer(text='曾到場不代表同時遊玩；時長為房間場次時間。互加好友限曾同時在場的隊友，結束後 24 小時內有效。')
                 attempt = await run_stats(squad_interest.begin_card_post, journal_id, destination.id, 0)
                 try:
                     footprint = await destination.send(embed=embed, view=view,
@@ -1158,6 +1172,8 @@ class SquadCards(commands.Cog):
                 footprint_id = footprint.id
                 await run_stats(squad_interest.finish_card_post, attempt, message_id=footprint_id)
             session['footprint'] = footprint_id
+            if record:
+                self.state.setdefault('game_id_reunions', {}).setdefault(str(footprint_id), record)
             await run_stats(squad_participants.save, footprint_id, config.GUILD_ID, destination.id, session['participants'])
             self.save()
             url = f'https://discord.com/channels/{config.GUILD_ID}/{destination.id}/{footprint_id}'
@@ -1257,6 +1273,8 @@ class SquadCards(commands.Cog):
                     if session['id'] == record['session_id']:
                         view = SessionNoticeView(self, value, key)
                         break
+                if type(view) is FootprintView and game_id_reunion.lookup(self, destination.id, message.id):
+                    view.add_game_ids()
                 if type(view) is FootprintView and same_footprint(message, embed, view):
                     # Restore callbacks after restart without rewriting the public message.
                     self.bot.add_view(view, message_id=message.id)
@@ -1474,6 +1492,8 @@ class SquadCards(commands.Cog):
                     if key in getattr(self, "startup_occupied", set()):
                         self.interest_baseline.add(session["id"])
                 session.pop('empty_since', None)
+                if callable(ready) and ready():
+                    game_id_reunion.observe(channel, session)
                 before = dict(session["participants"])
                 session["participants"].update({str(m.id): m.display_name for m in members})
                 roster = sorted(m.id for m in members)
@@ -1521,6 +1541,7 @@ class SquadCards(commands.Cog):
         try:
             async with self.lock:
                 await self.reconcile()
+                game_id_reunion.prune(self)
                 await self.close_finished_notices()
             now = time.time()
             if now >= getattr(self, '_next_reunion_cleanup', 0):
