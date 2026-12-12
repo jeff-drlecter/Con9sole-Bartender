@@ -382,7 +382,8 @@ class ThanksTests(unittest.IsolatedAsyncioTestCase):
     async def test_reopen_shows_sent_separately_from_received(self):
         store.thanks(self.source, 11)
         await self.open()
-        self.assertIn('你已讚賞 1 位隊友', self.result()['content'])
+        self.assertEqual(self.result()['content'].splitlines()[0], '💛 已讚賞本局全部 1 位隊友')
+        self.assertNotIn('可選一位隊友', self.result()['content'])
         self.assertIn('收到 0 份讚賞', self.result()['content'])
 
     async def test_return_received_appreciation(self):
