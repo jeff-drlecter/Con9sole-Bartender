@@ -48,6 +48,8 @@ python scripts/verify.py all --jobs 2
 
 `health` 涵蓋私人健康頁、資源取樣、SQLite 生命週期同通知處理。交付以全套為準。`all --jobs 2` 喺兩個獨立資料目錄各自探索全套，按模組分工，核對兩份清單同實際執行次數，並列出各組最慢三項。整個 class 略過等造成數量不符會停低，請用 `all` 串行查因。PR 及 main 都保留完整檢查，只有同一 PR 被新提交取代時會取消舊嘅檢查。
 
+`runtime` 包括備份容量唯讀預覽及 PR 驗證腳本嘅失敗情境。PR 最後一步並行跑套件審計同容器檢查，兩邊都要成功。骰仔全部組合測試保留一條空閒 SQLite 連線以減少反覆關閉 WAL，每筆交易仍用獨立連線。重啟、競爭及錯誤回復測試維持原本流程。
+
 將 `plans` 換成表內組名即可縮小測試範圍。`static` 強制重新編譯 Git 追蹤嘅 Python 源碼，將 `SyntaxWarning` 升格成錯誤，並驗證 Codex 配置同測試清單。新增 Python 檔後先 stage，先會納入本機編譯。`all` 再以 unittest discovery 執行整個 `tests/`，包括未列入任何快速組別嘅測試。執行器會建立臨時資料目錄，測試子程序唔繼承主機嘅 Bot Token 或資料庫路徑。
 
 開啟 PR（包括 Draft）或推送新提交到已有 PR 嘅分支，都會自動跑必要檢查 `validate`。未開 PR 時，可以喺 Actions → Python checks → Run workflow 揀分支手動執行。兩種入口都會跑全套測試、鎖檔依賴審計、容器排除私密檔案探針、非 root 身份及掛載卷驗證。Fly 嘅 main 部署流程重用同一 Python 指令，保留機器、持久卷、閒置狀態及備份檢查。正式合併同部署繼續跟原有授權流程。

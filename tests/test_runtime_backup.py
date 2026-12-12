@@ -79,7 +79,7 @@ class BackupRetentionTests(unittest.TestCase):
     def space_after(self, count):
         # Emulate the filesystem crossing the threshold after exactly count deletions.
         return patch('scripts.backup_runtime.shutil.disk_usage', side_effect=lambda path:
-                     SimpleNamespace(free=self.required - max(0, count - sum(
+                     SimpleNamespace(total=1_000_000_000, free=self.required - max(0, count - sum(
                          not folder.exists() for folder in self.snapshots))))
 
     def test_first_deployment_with_pressure_prunes_only_until_enough_then_retry_keeps_all(self):
@@ -103,7 +103,7 @@ class BackupRetentionTests(unittest.TestCase):
         sizes = [verified_backup_bytes(p) for p in self.snapshots[:2]]
         def disk_usage(_):
             shortfall = sum(size for path, size in zip(self.snapshots, sizes) if path.exists())
-            return SimpleNamespace(free=self.required - shortfall)
+            return SimpleNamespace(total=1_000_000_000, free=self.required - shortfall)
         with patch('scripts.backup_runtime.shutil.disk_usage', side_effect=disk_usage):
             _, result = backup(self.root, 'b' * 40, environ={}, prune_if_needed=True)
         self.assertEqual(result['pruned_backups'], 2)
@@ -112,7 +112,7 @@ class BackupRetentionTests(unittest.TestCase):
     def test_refuses_to_prune_without_flag_or_when_floor_cannot_free_enough(self):
         for opt_in in (False, True):
             with self.subTest(opt_in=opt_in), patch('scripts.backup_runtime.shutil.disk_usage',
-                                                   return_value=SimpleNamespace(free=0)):
+                                                   return_value=SimpleNamespace(total=1_000_000_000, free=0)):
                 with self.assertRaises(ValueError):
                     backup(self.root, 'b' * 40, environ={}, prune_if_needed=opt_in)
                 self.assertTrue(all(p.exists() for p in self.snapshots))

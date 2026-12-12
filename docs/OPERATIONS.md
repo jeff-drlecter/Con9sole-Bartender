@@ -76,6 +76,12 @@ Use Python 3.11 and `python scripts/verify.py all --jobs 2` to reproduce the CI 
 
 In the private Bot health panel an Admin can refresh to sample Linux VM headroom. CPU is the idle and I/O wait fraction since the last sample. The first value is unknown. RAM and data disk show available percentages. At or below 10% the panel warns. Samples are on demand, shared across Admin views, and limited to four in memory until restart. No background polling, automatic cleanup or external alerts are added.
 
+### Read-only backup capacity estimate
+
+Run `python -m scripts.backup_headroom /path/to/release_backups` on an authorized, quiescent backup inventory after a completed backup. Use a synthetic directory for development. This command never prunes, takes no write lock and is not a release gate. It estimates one pass if free space is below 10%, aiming at 15% using the next release allowance (eight on first use, then three). The estimate assumes a new target and no pre-backup removals. It protects the latest four markers (new plus three prior) and checks their contents before counting candidates. Incomplete folders do not count. An integrity error stops the estimate. The reported block count is an estimate, not guaranteed reclaimable space. A changing inventory invalidates the result.
+
+Do not use the estimate as authorization to remove any backup.
+
 ## Rollback decision
 
 Rollback when a new release repeatedly crashes, cannot log in to Discord, loses a core command, or produces data-write errors. Do not roll back merely for a cosmetic issue that can be fixed forward safely.
@@ -105,7 +111,11 @@ Then run `/ping`, `/menu`, and the feature affected by the incident.
 - `/data/game_announcements.json`: newly created games awaiting a manual Update Publisher post.
 - `*.corrupt.<timestamp>`: preserved malformed JSON awaiting manual inspection.
 
-The deployment backup uses `--prune-if-needed` after the idle check. When free space falls below twice the size of eligible live files plus 1 MiB, it checks the three newest completed release backups against their manifests and protects them. It verifies older completed backups oldest first and removes only as many as needed. Live stores and incomplete backups are excluded. A failed integrity check or insufficient reclaimable space stops the release before restart. The workflow logs each removed backup ID and the new backup's restore check. Running the backup script without the flag preserves all backups.
+The deployment backup uses `--prune-if-needed --maintain-reserve` after the idle check. When free space falls below twice the size of eligible live files plus 1 MiB, it checks the three newest completed release backups against their manifests and protects them. It verifies older completed backups oldest first and removes only as many as needed. Live stores and incomplete backups are excluded. A failed integrity check or insufficient reclaimable space stops the release before restart. The workflow logs each removed backup ID and the new backup's restore check. Running without flags preserves all backups. The standalone `--prune-if-needed` option retains its original minimum-space behavior.
+
+With both options, each release shares one removal allowance across the minimum-space check and the reserve pass. First use allows up to eight verified backups total. Subsequent releases allow up to three. Under the backup lock, a claim in `release_backups/.retention-v1/<target SHA>` consumes that release's allowance before pruning. An interrupted or repeated target gets no further deletions. Keep this directory across rollbacks. If the mandatory check cannot succeed within the allowance, the deployment stops.
+
+After restore and readback, if less than 10% is available, protect the new backup and the three newest previous copies. Verify older candidates oldest first and stop at 15% free or the remaining allowance, whichever comes first. The target is best effort. Review `space_pruned`, `reserve_pruned`, `pruned_backups` (total), `restore_check`, `free_bytes` and `total_bytes` in the workflow. Never rerun the workflow just to free space. If capacity stays low, investigate growth before the next release.
 
 Never delete or replace a `/data` file without first making a backup. SQLite is the correct store for event history and statistics at the current single-machine scale; a network database is unnecessary unless multiple writers or substantially higher traffic are introduced.
 
