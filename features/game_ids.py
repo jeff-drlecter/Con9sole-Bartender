@@ -112,13 +112,29 @@ def own_steam_link(guild, member, revision):
     return None
 
 
-def save(guild, member, provider, value, *, checked=False):
+def _steam_version(db, guild, member):
+    # The barrier also changes for an explicit delete when no primary exists.
+    return db.execute("""SELECT
+        (SELECT revision FROM member_game_ids WHERE guild=? AND member=? AND provider='steam'),
+        (SELECT changed FROM game_id_barriers WHERE guild=? AND member=? AND provider='steam')""",
+                      (guild, member, guild, member)).fetchone()
+
+
+def steam_version(guild, member):
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        return _steam_version(db, guild, member)
+
+
+def save(guild, member, provider, value, *, checked=False, expected_steam=None):
     value = validate(provider, value)
     initialize()
     with connect_sqlite(STATS_DB) as db:
         db.execute('BEGIN IMMEDIATE')
         _cleanup(db, time.time())
         if provider == 'steam':
+            if expected_steam is not None and expected_steam != _steam_version(db, guild, member):
+                raise ValueError('查詢期間帳號已變更，這次未儲存。請重新開啟會員卡查看。')
             before = _accounts(db, guild, member)
         _replace(db, guild, member, provider, value, time.time())
         if provider == 'steam':

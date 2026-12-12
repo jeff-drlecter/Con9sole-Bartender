@@ -79,13 +79,16 @@ class EditID(SafeModal, title='儲存遊戲 ID'):
         try:
             await self.manager.resolve(i)
             raw = self.value.value.strip()
-            link = None
+            link = expected = None
             if self.provider == 'steam' and raw:
-                (_, value), link = await game_tag.resolve(('steam', steam.parse(raw)))
+                submitted = steam.parse(raw)
+                expected = await run_stats(game_ids.steam_version, i.guild_id, i.user.id)
+                (_, value), link = await game_tag.resolve(('steam', submitted))
                 await self.manager.resolve(i)
             else:
                 value = game_ids.validate(self.provider, raw)
-            await run_stats(game_ids.save, i.guild_id, i.user.id, self.provider, value, checked=bool(link))
+            await run_stats(game_ids.save, i.guild_id, i.user.id, self.provider, value,
+                            checked=bool(link), expected_steam=expected)
             await self.manager.render(i, note='已儲存；此平台先前的互加同意已撤銷。' if value else '已刪除；此平台先前的互加同意已撤銷。')
         except ValueError as exc:
             await private(i, str(exc), view=None)

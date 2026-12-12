@@ -201,6 +201,40 @@ class UITests(unittest.IsolatedAsyncioTestCase):
         i = await self.action(reopened, '撤回本次同意')
         self.assertNotIn('Synthetic\\_11', i.edit_original_response.call_args.kwargs['content'])
 
+    async def test_pending_steam_save_cannot_restore_deleted_or_replace_newer_entry(self):
+        from features.game_id_ui import open_ids
+
+        async def form(value):
+            i = self.click()
+            await open_ids(i)
+            manage = i.edit_original_response.call_args.kwargs['view']
+            self.addCleanup(manage.stop)
+            picker = manage.children[0]
+            picker._values = ['steam']
+            choose = self.click()
+            await picker.callback(choose)
+            modal = choose.response.send_modal.call_args.args[0]
+            modal.value._value = value
+            return modal
+
+        for original, newer in [('', ''), ('42', ''), ('42', '77')]:
+            db.save(1, 10, 'steam', original)
+            pending = await form('https://steamcommunity.com/id/Synthetic/')
+            newest = await form(newer)
+            async def during_lookup(provider, value):
+                if value == '77':
+                    return None
+                await newest.on_submit(self.click())
+                self.assertEqual(db.own(1, 10).get('steam', ('',))[0], newer)
+                return 'https://steamcommunity.com/profiles/76561197960265729'
+
+            older = self.click()
+            with patch('features.game_tag.profile_link', side_effect=during_lookup):
+                await pending.on_submit(older)
+            self.assertEqual(db.own(1, 10).get('steam', ('',))[0], newer)
+            self.assertIn('未儲存', older.edit_original_response.call_args.kwargs['content'])
+            self.assert_private(older)
+
     async def test_own_member_card_manage_save_delete_and_other_view_has_no_button(self):
         from features.drink_views import MemberCardView
         own = MemberCardView(owner_id=10)
