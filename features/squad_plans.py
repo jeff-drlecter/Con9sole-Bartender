@@ -8,6 +8,7 @@ import os
 import re
 import time
 import uuid
+from collections import defaultdict
 from datetime import datetime, timedelta
 from threading import RLock
 from pathlib import Path
@@ -171,6 +172,47 @@ class PlanBook(InterestState):
     def all(self):
         with self.lock:
             return copy.deepcopy(list(self.state['plans'].values()))
+
+    def _recent_scheduled_starts(self, guild, now):
+        since = datetime.combine(now.date() - timedelta(days=29), datetime.min.time(), HK).timestamp()
+        cutoff = now.timestamp()
+        with self.lock:
+            for plan in self.state['plans'].values():
+                if (plan['guild'] == guild and plan.get('message') and not plan.get('instant')
+                        and not any(plan.get(flag) for flag in ('analytics_test', 'test', 'is_test'))
+                        and plan['status'] not in {'posting', 'cancelled'}
+                        and since <= plan['start'] <= cutoff):
+                    yield plan, datetime.fromtimestamp(plan['start'], HK)
+
+    @staticmethod
+    def _frequent(groups):
+        # One vote per local calendar day. Break ties by recency, then stable key.
+        return sorted((key for key, days in groups.items() if len(days) >= 2),
+                      key=lambda key: (-len(groups[key]), -max(groups[key]).toordinal(), key))
+
+    def frequent_channels(self, guild, owner, eligible):
+        days = defaultdict(set)
+        for plan, local in self._recent_scheduled_starts(guild, datetime.fromtimestamp(self.clock(), HK)):
+            if plan['owner'] == owner and plan['channel'] in eligible:
+                days[plan['channel']].add(local.date())
+        return self._frequent(days)[:3]
+
+    def start_suggestions(self, guild, channel, owner, *, game=''):
+        now = datetime.fromtimestamp(self.clock(), HK)
+        times, setups = defaultdict(set), defaultdict(set)
+        for plan, local in self._recent_scheduled_starts(guild, now):
+            if plan['channel'] != channel:
+                continue
+            times[(local.hour, local.minute)].add(local.date())
+            if plan['owner'] == owner and plan['mode'] and (not game or plan['game'] == game):
+                setups[(plan['game'], plan['mode'])].add(local.date())
+
+        starts = []
+        for hour, minute in self._frequent(times)[:3]:
+            start = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+            starts.append(start if start > now else start + timedelta(days=1))
+        personal = self._frequent(setups)
+        return starts, personal[0] if personal else None
 
     def create(self, *, guild, channel, owner, game, mode, start, party, capacity, instant=False,
                analytics_test=False, delivery_options=None, owner_label=None, assembly_host=None, community_key=None,

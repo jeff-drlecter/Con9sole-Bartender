@@ -18,7 +18,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from features.community_levels import Ledger, LEVEL_NOTICE_NOTE, REWARD_NAMES, REWARD_LEVEL_SETS, battle_identity, calendar, level_for, threshold, render_notice, build_level_notice_embed, compare_membership_joins, rank_name
+from features.community_levels import Ledger, LEVEL_NOTICE_NOTE, REWARD_NAMES, REWARD_LEVEL_SETS, RETIRED_REWARD_LEVELS, effective_rewards, preserve_retired_rewards, battle_identity, calendar, level_for, threshold, render_notice, build_level_notice_embed, compare_membership_joins, rank_name
 from features.level_history import HistoryAudit
 from features.level_activation import readiness as activation_readiness,commit as activation_commit,role_plan as activation_role_plan,pending_count as activation_pending
 from features.level_role_drill import restore as restore_role_drill
@@ -55,7 +55,7 @@ def club_role_safe(guild, role):
 
 def replacement_preflight(guild,rewards,announcement=None):
     """Require all verified roles and current Discord permissions before activation."""
-    actual={int(level):int(rid) for level,rid in rewards.items()}
+    actual=effective_rewards(rewards)
     if set(actual) not in REWARD_LEVEL_SETS:
         raise ValueError('獎勵需完整對應已核對等級角色。')
     expected=role_mapping([dict(id=r.id,name=r.name) for r in guild.roles],levels=set(actual))
@@ -205,7 +205,7 @@ class CommunityLevels(commands.Cog):
         cap_note=f"Bot 活動每日最多 {cfg['activity_daily_cap']} 次" if cfg['activity_daily_cap'] else wording_text(wording_member, 'Bot 活動冇額外每日上限')
         e.add_field(name='文字／Bot 活動',value=f"共用 {max(cfg['text_cooldown'],cfg['activity_cooldown'])} 秒冷卻；每次 1 XP\n{cap_note}\n新增、取消或切換通知偏好不計 EXP",inline=False)
         e.add_field(name='語音',value=f"最少 2 位有效真人；每 {cfg['voice_interval']//60} 分鐘 {cfg['voice_xp']} XP\n排除 AFK、耳聾及舞台聽眾",inline=False)
-        e.add_field(name='其他',value=f"Booster 文字／活動 ×{cfg['booster_multiplier']}\n來源 {len(cfg['sources'])} 個｜角色獎勵 {len(cfg['rewards'])} 個\n離開清分 {cfg['clear_on_leave']}；每週一香港時間自動開始新榜",inline=False)
+        e.add_field(name='其他',value=f"Booster 文字／活動 ×{cfg['booster_multiplier']}\n來源 {len(cfg['sources'])} 個｜角色獎勵 {len(effective_rewards(cfg['rewards']))} 個\n離開清分 {cfg['clear_on_leave']}；每週一香港時間自動開始新榜",inline=False)
         if cfg['mode']=='active':
             pending=await asyncio.to_thread(activation_pending,self.ledger,config.GUILD_ID)
             e.add_field(name='角色核對',value='已完成' if not pending else f'剩餘 {pending} 人，會自動續行。',inline=False)
@@ -355,7 +355,7 @@ class CommunityLevels(commands.Cog):
     async def _apply_rewards_locked(self,member,result):
         old,new=map(level_for,result)
         # Reconcile on each earned award so a transient permissions/API error is retried.
-        pairs=[(int(level),member.guild.get_role(int(rid))) for level,rid in self.cfg['rewards'].items()]
+        pairs=[(int(level),member.guild.get_role(int(rid))) for level,rid in effective_rewards(self.cfg['rewards']).items()]
         if any(role is None for _,role in pairs):
             log.warning('Configured level role missing; reconciliation blocked without changing roles')
             return False
@@ -844,6 +844,8 @@ class CommunityLevels(commands.Cog):
     @app_commands.default_permissions(manage_guild=True)
     async def reward(self,inter:discord.Interaction,level:app_commands.Range[int,1,10000],role:discord.Role,remove:bool=False):
         if not await self.guard(inter): return
+        if level in RETIRED_REWARD_LEVELS and not remove:
+            await inter.followup.send('Lv75 已併入 Lv50，一星角色使用 Lv50；不能重新設定 Lv75 獎勵。');return
         if level in (1,10,250,350) and not remove:
             await inter.followup.send('新增 Lv1 請用 rewards_sync 的 entry_rank；Lv10 請用 club_rank；Lv250／Lv350 請用 member_stars 私人預覽及摘要確認。');return
         me=inter.guild.me
@@ -883,7 +885,7 @@ class CommunityLevels(commands.Cog):
             async with self.role_lock:
                 async with self.lock:
                     if self.cfg['mode']=='active':raise ValueError('請先暫停正式模式。')
-                    mapping=role_mapping([dict(id=r.id,name=r.name) for r in inter.guild.roles])
+                    mapping=role_mapping([dict(id=r.id,name=r.name) for r in inter.guild.roles],include_retired=False)
                     replacement_preflight(inter.guild,mapping)
                     if mapping.get(1)!=self.cfg['rewards'].get('1'):
                         raise ValueError('新增或變更 Lv1 請明確指定 entry_rank 並先核對預覽摘要。')
@@ -892,7 +894,7 @@ class CommunityLevels(commands.Cog):
                     if any(mapping.get(level)!=self.cfg['rewards'].get(str(level)) for level in (250,350)):
                         raise ValueError('新增或變更 Lv250／Lv350 請使用 member_stars 並先核對預覽摘要。')
                     if commit:
-                        self.cfg=await asyncio.to_thread(self.ledger.configure,inter.guild_id,rewards={str(k):v for k,v in mapping.items()})
+                        self.cfg=await asyncio.to_thread(self.ledger.configure,inter.guild_id,rewards=preserve_retired_rewards(self.cfg['rewards'],mapping))
             lines='\n'.join(f'Lv{level} → <@&{rid}>' for level,rid in sorted(mapping.items()))
             await inter.followup.send(('已設定完整獎勵對應；未派角色。' if commit else '角色對應預覽；未改設定。')+'\n'+lines,allowed_mentions=discord.AllowedMentions.none())
         except ValueError as exc:await inter.followup.send(str(exc))
@@ -1114,6 +1116,9 @@ class CommunityLevels(commands.Cog):
     @app_commands.choices(mode=[app_commands.Choice(name='只報角色階梯',value='milestones'),app_commands.Choice(name='每次升級',value='all'),app_commands.Choice(name='關閉',value='off')])
     async def announcements(self,inter:discord.Interaction,mode:app_commands.Choice[str],template:str|None=None,level:app_commands.Range[int,1,10000]|None=None,ping:bool=False):
         if not await self.guard(inter): return
+        if template is not None and level in RETIRED_REWARD_LEVELS:
+            await inter.followup.send('Lv.75 已併入一星角色，升級時沿用一般公告。')
+            return
         if template is not None and (not template.strip() or len(template)>1800):
             await inter.followup.send('公告字句需有 1–1800 字。');return
         async with self.role_lock:
@@ -1132,7 +1137,7 @@ class CommunityLevels(commands.Cog):
         try:
             if inter.guild.member_count and len(inter.guild.members)<inter.guild.member_count:raise ValueError('成員清單未齊。')
             replacement_preflight(inter.guild,self.cfg['rewards'])
-            managed=set(self.cfg['rewards'].values())
+            managed=set(effective_rewards(self.cfg['rewards']).values())
             members=[dict(user=m.id,roles=sorted(r.id for r in m.roles if r.id in managed)) for m in inter.guild.members if not m.bot]
             plan=await asyncio.to_thread(activation_role_plan,self.ledger,inter.guild_id,self.cfg['rewards'],members)
             counts=plan['counts']
@@ -1158,7 +1163,7 @@ class CommunityLevels(commands.Cog):
                     if inter.guild.member_count and len(inter.guild.members)<inter.guild.member_count:raise ValueError(wording_text(getattr(inter, "user", None), '成員清單未齊，暫時唔接管。'))
                     now=time.time()
                     evidence=await asyncio.to_thread(activation_readiness,self.ledger,inter.guild_id,self.cfg,now)
-                    managed=set(self.cfg['rewards'].values())
+                    managed=set(effective_rewards(self.cfg['rewards']).values())
                     members=[dict(user=m.id,roles=sorted(r.id for r in m.roles if r.id in managed)) for m in inter.guild.members if not m.bot]
                     members.sort(key=lambda row:row['user'])
                     backup=DATA_DIR/'level_backups'/f'active-{uuid.uuid4().hex[:16]}.sqlite3'

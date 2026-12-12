@@ -9,14 +9,15 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = {
     "members": ("test_staff_boundaries", "test_role_authorization", "test_private_notification_center",
-                "test_welcome_verification", "test_staff_welcome_service", "test_staff_welcome_ui", "test_card_navigation"),
+                "test_welcome_verification", "test_staff_welcome_service", "test_staff_welcome_ui", "test_card_navigation",
+                "test_member_menu_search", "test_game_ids", "test_game_id_reunion", "test_welcome_game_id", "test_participation"),
     "assembly": ("test_plan_assembly_state", "test_plan_assembly_delivery", "test_plan_assembly_ui",
                  "test_unified_squad_flow", "test_plan_response_deadline"),
-    "plans": ("test_plan_services", "test_plan_delivery", "test_squad_plans", "test_squad_interest",
+    "plans": ("test_plan_services", "test_plan_delivery", "test_plan_draft_replay", "test_squad_plans", "test_squad_interest",
               "test_squad_integration", "test_unified_squad_flow", "test_plan_card_navigation",
               "test_squad_cards_navigation", "test_squad_participants", "test_squad_reunion", "test_squad_thanks", "test_tonight_matching",
               "test_plan_browse_shortcuts", "test_plan_inspiration"),
-    "growth": ("test_community_levels", "test_club_weekly_recap", "test_member_keepsake", "test_level_membership", "test_level_audit", "test_title_roles",
+    "growth": ("test_community_levels", "test_club_weekly_recap", "test_member_keepsake", "test_community_play_times", "test_level_retired_rank", "test_level_membership", "test_level_audit", "test_title_roles",
                "test_daily_checkin", "test_club_coin_dice", "test_club_games_ui",
                "test_club_blackjack", "test_club_blackjack_ui", "test_club_table_lesson", "test_club_spectators",
                "test_admin_coin_store", "test_admin_coin_ui", "test_club_duel_store", "test_club_duel_ui"),
@@ -28,8 +29,12 @@ SUITES = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("all", "static", *SUITES), nargs="?", default="all")
+    parser.add_argument("suite", choices=("all", "static", "draft-replay", *SUITES), nargs="?", default="all")
+    parser.add_argument("--artifacts-dir", type=Path,
+                        help="Parent for a new draft-replay evidence folder (default: system temp).")
     args = parser.parse_args()
+    if args.artifacts_dir and args.suite != "draft-replay":
+        parser.error("--artifacts-dir is only used with draft-replay")
     if sys.version_info[:2] != (3, 11):
         parser.exit(1, "Use the Python 3.11 interpreter with requirements.txt installed.\n")
 
@@ -39,8 +44,8 @@ def main():
                if k in os.environ}
         env.update(DRINK_DATA_DIR=data_dir, PYTHONPATH=str(ROOT / "tests"), PYTHONNOUSERSITE="1")
 
-        def run(*arguments):
-            subprocess.run([sys.executable, *arguments], check=True, cwd=ROOT, env=env)
+        def run(*arguments, check=True):
+            return subprocess.run([sys.executable, *arguments], check=check, cwd=ROOT, env=env)
 
         if args.suite in ("all", "static"):
             # Limit compilation to project files, including newly staged Python modules.
@@ -54,7 +59,21 @@ def main():
                 for module in modules:
                     if not (ROOT / "tests" / (module + ".py")).is_file():
                         parser.exit(1, f"{name}: missing tests/{module}.py\n")
-        if args.suite == "all":
+        if args.suite == "draft-replay":
+            from draft_replay_report import render_report
+
+            if args.artifacts_dir:
+                args.artifacts_dir.mkdir(parents=True, exist_ok=True)
+            evidence = Path(tempfile.mkdtemp(prefix="draft-replay-", dir=args.artifacts_dir)).resolve()
+            print(f"Draft replay evidence: {evidence}", flush=True)
+            trace = evidence / "trace.json"
+            env["CON9SOLE_REPLAY_TRACE"] = str(trace)
+            result = run("-m", "test_plan_draft_replay", check=False)
+            if result.returncode == 0 or trace.is_file():
+                render_report(evidence)
+            if result.returncode:
+                raise SystemExit(result.returncode)
+        elif args.suite == "all":
             run("-m", "unittest", "discover", "-s", "tests", "-v")
         elif args.suite != "static":
             run("-m", "unittest", "-v", *SUITES[args.suite])

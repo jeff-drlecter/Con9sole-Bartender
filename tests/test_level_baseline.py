@@ -14,6 +14,7 @@ class BaselineTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
         self.ledger=Ledger(self.root/'live.sqlite3');self.ledger.configure(1,mode='preview')
         self.roles=[{'id':level,'name':(name if level>=50 and level!=75 else f'Lv {level} {name}')} for level,name in REWARD_NAMES.items()]
+        self.roles.append(dict(id=75,name='Lv 75 資深會員'))
         self.members=[dict(id=10,aliases=['alpha','nickname'],roles=[5]),dict(id=11,aliases=['beta'],roles=[5,15]),
                       dict(id=12,aliases=['no-proof'],roles=[])]
         self.public=[[1,'alpha',threshold(15)+20,15],[2,'Unknown',55,2]]
@@ -76,7 +77,7 @@ class BaselineTests(unittest.TestCase):
         with self.assertRaises(ValueError):stage_public(self.ledger,1,body,701,expected_count=2)
         body=body.replace('"observed_at": 100','"observed_at": 700')
         with self.assertRaises(ValueError):stage_public(self.ledger,1,body,701,expected_count=2)
-        with self.assertRaises(ValueError):role_mapping(self.roles[:-1])
+        with self.assertRaises(ValueError):role_mapping([r for r in self.roles if r['id'] != 400])
 
     def test_commit_replaces_not_adds_archives_shadow_and_retains_new_events(self):
         self.ledger.award(1,10,'activity','old-bot',800)

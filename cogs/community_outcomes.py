@@ -148,7 +148,8 @@ class CommunityOutcomes(commands.Cog):
             return
         view=discord.ui.View(timeout=180)
         for label, method in [('約局成效','report'),('首次觀察／再次到場','returns_report'),
-                              ('成員／觀測基線','baseline_report'),('FC 新人試行','fc_trial_report')]:
+                              ('成員／觀測基線','baseline_report'),('FC 新人試行','fc_trial_report'),
+                              ('語音到場時段','play_times_report')]:
             button=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary)
             async def choose(i, method=method):
                 if i.user.id!=inter.user.id or i.guild_id!=inter.guild_id:
@@ -254,6 +255,32 @@ class CommunityOutcomes(commands.Cog):
             if len(chunks[-1])+len(line)+1 > 1900:
                 chunks.append('')
             chunks[-1] += ('\n' if chunks[-1] else '')+line
+        for chunk in chunks:
+            if not await self.authorized(inter):
+                await inter.followup.send(wording_text(inter.user, '權限已改變，統計未送出。'), ephemeral=True,
+                                          allowed_mentions=discord.AllowedMentions.none())
+                return
+            await inter.followup.send(chunk, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    async def play_times_report(self, inter: discord.Interaction):
+        from features.community_play_times import report, render
+        await inter.response.defer(ephemeral=True, thinking=True)
+        if not await self.authorized(inter):
+            await inter.followup.send(wording_text(inter.user, '只限本伺服器管理員。'), ephemeral=True,
+                                      allowed_mentions=discord.AllowedMentions.none())
+            return
+        try:
+            result = await asyncio.to_thread(report, self.store.path, inter.guild_id, time.time(),
+                                             excluded_channels=self.excluded)
+            output = render(result, language(inter.user))
+        except Exception:
+            log.warning('Arrival-time report unavailable; no missing counts inferred')
+            output = wording_text(inter.user, '統計資料暫時無法讀取；缺漏未當作零。')
+        chunks = ['']
+        for line in output.splitlines():
+            if len(chunks[-1]) + len(line) + 1 > 1900:
+                chunks.append('')
+            chunks[-1] += ('\n' if chunks[-1] else '') + line
         for chunk in chunks:
             if not await self.authorized(inter):
                 await inter.followup.send(wording_text(inter.user, '權限已改變，統計未送出。'), ephemeral=True,

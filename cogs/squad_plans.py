@@ -32,6 +32,8 @@ PANEL_COPY = '🎮 **約一局**\n現在玩或約定時間，填好遊戲、模�
 
 
 PRIVATE_HK = {
+    '選擇常用選項，或自行填寫。時間為香港／台灣時間。確認後才會發布。': '可以揀常用選項，亦可以自己填。時間用香港／台灣時間，確認後先會發布。',
+    '你的常用玩法（可修改）': '你常用嘅玩法（可以改）',
     '本局開局時提醒我：由你主動開啟，可隨時取消。': '呢局開局時提我：由你自己開啟，隨時可以取消。',
     '請從原卡開啟自己的提醒設定。': '請喺原卡開啟自己嘅提醒設定。',
     '已開啟本局開局提醒。': '已開啟呢局開局提醒。',
@@ -80,13 +82,14 @@ def squad_channel(channel):
 
 class PlanChannelView(SafeView):
     """Choose only a destination the member and bot can currently use."""
-    def __init__(self, cog, owner_id, channels, *, instant=False):
+    def __init__(self, cog, owner_id, channels, *, instant=False, frequent=()):
         super().__init__(timeout=180)
         self.cog, self.owner_id = cog, owner_id
         # Discord permits 25 options per select; use separate rows if needed.
         for offset in range(0, len(channels), 25):
             select = discord.ui.Select(placeholder='選擇組隊頻道', options=[
-                discord.SelectOption(label=channel.name[:100], value=str(channel.id))
+                discord.SelectOption(label=channel.name[:100], value=str(channel.id),
+                                     description='你常用的約局頻道' if channel.id in frequent else None)
                 for channel in channels[offset:offset + 25]
             ])
             async def choose(interaction, select=select):
@@ -437,32 +440,90 @@ class ReminderView(SafeView):
 
 async def open_creation(interaction, cog, channel, *, instant=False):
     game = game_hint(channel)
+    starts, setup = (), None
+    if not instant and can_read(interaction, channel):
+        starts, setup = cog.book.start_suggestions(interaction.guild_id, channel.id, interaction.user.id, game=game)
     if game in squad_modes.PLAN_MODES:
-        view = GameModeChoices(cog, channel, interaction.user.id, instant, game)
-        await interaction.response.send_message(f"{game} · 選擇組隊玩法", view=view, ephemeral=True)
+        view = GameModeChoices(cog, channel, interaction.user.id, instant, game, starts=starts, setup=setup)
+        content = f"{game} · 選擇組隊玩法" + personal_hint(interaction.user, setup)
+        await interaction.response.send_message(content, view=view, ephemeral=True, allowed_mentions=NONE)
     elif instant:
         await interaction.response.send_message(private_copy(interaction.user, '選擇尚欠人數；下一步可修改遊戲、平台／模式及原有人數。'),
             view=InstantChoices(cog, channel, interaction.user.id), ephemeral=True)
+    elif starts or setup:
+        seed = dict(game=setup[0], mode=setup[1]) if setup else {}
+        await scheduled_choices(interaction, cog, channel, starts, seed, setup=setup)
     else:
         await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(cog, channel)))
 
 
-class GameModeChoices(SafeView):
-    def __init__(self, cog, channel, owner, instant, game):
+def personal_hint(member, setup):
+    if not setup:
+        return ''
+    details = ' · '.join(discord.utils.escape_markdown(discord.utils.escape_mentions(v)) for v in setup)
+    return '\n' + private_copy(member, '你的常用玩法（可修改）') + f'：{details}'
+
+
+async def scheduled_choices(interaction, cog, channel, starts, seed, *, setup=None):
+    content = private_copy(interaction.user, '選擇常用選項，或自行填寫。時間為香港／台灣時間。確認後才會發布。')
+    view = ScheduledChoices(cog, channel, interaction.user.id, starts, seed, personal=bool(setup))
+    await interaction.response.send_message(content + personal_hint(interaction.user, setup),
+                                            view=view, ephemeral=True, allowed_mentions=NONE)
+
+
+class ScheduledChoices(SafeView):
+    def __init__(self, cog, channel, owner, starts, seed, *, personal):
         super().__init__(timeout=180)
-        for mode in (*squad_modes.PLAN_MODES[game], ""):
-            button = discord.ui.Button(label=mode or "自訂玩法")
+        self.cog, self.channel_id, self.owner = cog, channel.id, owner
+        self.game = game_hint(channel)
+        for start in starts:
+            # Pin the date on display; a click after midnight cannot change it.
+            self.add_choice(start.strftime('%d/%m %H:%M'), dict(seed, start=start.strftime('%Y-%m-%d %H:%M')))
+        if personal:
+            self.add_choice('我的常用玩法', seed)
+        self.add_choice('自行填寫', {} if personal else seed)
+
+    def add_choice(self, label, seed):
+        button = discord.ui.Button(label=label, style=discord.ButtonStyle.secondary)
+
+        async def choose(i):
+            channel = i.guild.get_channel(self.channel_id) if i.guild else None
+            if (i.user.id != self.owner or not squad_channel(channel) or self.game != game_hint(channel)
+                    or not can_read(i, channel) or not allowed(i, channel)):
+                await i.response.send_message(private_copy(i.user, '請重新開啟自己的約局選單。'), ephemeral=True)
+                return
+            await i.response.send_modal(wording_modal(i.user, PlanForm(self.cog, channel, seed=seed)))
+
+        button.callback = choose
+        self.add_item(button)
+
+
+class GameModeChoices(SafeView):
+    def __init__(self, cog, channel, owner, instant, game, *, starts=(), setup=None):
+        super().__init__(timeout=180)
+        modes = [(mode, mode) for mode in squad_modes.PLAN_MODES[game]]
+        if setup and setup[1] not in squad_modes.PLAN_MODES[game]:
+            modes.append(("我的常用玩法", setup[1]))
+        for label, mode in (*modes, ("自訂玩法", "")):
+            button = discord.ui.Button(label=label)
+            if setup and mode == setup[1]:
+                button.style = discord.ButtonStyle.primary
 
             async def choose(i, mode=mode):
-                if i.user.id != owner or not allowed(i, channel):
-                    await i.response.send_message("請重新開啟自己的約局選單。", ephemeral=True)
+                if (i.user.id != owner or not allowed(i, channel) or game_hint(channel) != game
+                        or ((starts or setup) and not can_read(i, channel))):
+                    await i.response.send_message(private_copy(i.user, '請重新開啟自己的約局選單。'), ephemeral=True)
                     return
-                if instant and mode != squad_modes.DOUBLE_UP:
+                duo = game == squad_modes.TFT and mode == squad_modes.DOUBLE_UP
+                if instant and not duo:
                     view = InstantChoices(cog, channel, owner, mode=mode)
                     await i.response.send_message("選擇尚欠人數", view=view, ephemeral=True)
                     return
                 seed = dict(game=game, mode=mode, party=1,
-                            missing=1 if mode == squad_modes.DOUBLE_UP else "")
+                            missing=1 if duo else "")
+                if starts:
+                    await scheduled_choices(i, cog, channel, starts, seed)
+                    return
                 form = PlanForm(cog, channel, instant=instant, seed=seed)
                 await i.response.send_modal(wording_modal(i.user, form))
 
@@ -754,8 +815,14 @@ class SquadPlans(commands.Cog):
             from features.plan_browse_ui import next_steps
             await next_steps(interaction)
             return
+        frequent = []
+        if not instant and len(channels) > 1:
+            by_id = {channel.id: channel for channel in channels}
+            eligible = {c.id for c in channels if can_read(interaction, c)}
+            frequent = self.book.frequent_channels(interaction.guild_id, interaction.user.id, eligible)
+            channels = [by_id[key] for key in frequent] + [c for c in channels if c.id not in frequent]
         await interaction.response.send_message('📅 選擇要發起約局的頻道：',
-            view=PlanChannelView(self, interaction.user.id, channels[:125], instant=instant), ephemeral=True)
+            view=PlanChannelView(self, interaction.user.id, channels[:125], instant=instant, frequent=frequent), ephemeral=True)
 
     async def my_plans(self, interaction):
         from features.plan_browse_ui import browse
