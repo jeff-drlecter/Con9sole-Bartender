@@ -66,12 +66,29 @@ def tonight_pick(cog, row, actor, now, end):
     return actor not in cog.book.get(row['id'])['members']
 
 
+def order_tonight(book, i, rows):
+    # Only use channels that have already passed this request's source checks.
+    if len(rows) < 2:
+        return
+    eligible = {row['channel'] for row in rows}
+    frequent = book.frequent_channels(i.guild_id, i.user.id, eligible)
+
+    def priority(row):
+        if row['channel'] == i.channel_id:
+            return 0
+        if row['channel'] in frequent:
+            return 1
+        return 2 if row.get('play_style') == 'beginner' else 3
+
+    rows.sort(key=lambda row: (priority(row), row['start'], row['id']))
+
+
 async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beginner=False,replace=False):
     tonight = tonight and not mine
     if not i.response.is_done():await i.response.defer(ephemeral=True)
     unavailable=False
     try:
-        rows=await query(cog,i.guild,i.user.id,mine=mine,game=game)
+        rows=await query(cog,i.guild,i.user.id,mine=mine,game=game,tonight=tonight,beginner=beginner)
     except (AccessError,discord.HTTPException,OSError):
         rows=[];unavailable=True
     if space:
@@ -82,6 +99,7 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
     end = tonight_end(now)
     if tonight:
         rows=[r for r in rows if tonight_pick(cog,r,i.user.id,now,end)]
+        order_tonight(cog.book, i, rows)
     page=max(0,min(page,(max(1,len(rows))-1)//10))
     embed=discord.Embed(title=words(i,'我的約局' if mine else '看看現有約局','我嘅約局' if mine else '睇吓現有約局'))
     states=dict(open='預約中',due='待開局',gathering='集合中',live='進行中',ended='已結束',cancelled='已取消',expired='未開局',history='歷史紀錄',card_deleted='原卡已刪除',source_deleted='來源已刪除',temporary_failure='暫時無法核對',unknown_result='發送結果待核對',source_mismatch='原卡不符',posting='發送結果待核對')
@@ -93,9 +111,13 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
     if tonight:
         filters.append('今晚有空 · 截至 '+datetime.fromtimestamp(end,HK).strftime('%d/%m 04:00')+' UTC+8（不含截止時間）')
     if filters:embed.description='篩選：'+' · '.join(filters)
+    if tonight and len(rows) > 1:
+        embed.description += '\n' + words(i,
+            '優先順序為本頻道、你常用來發起約局的頻道、新手友善約局。同類按時間排列。',
+            '先列出呢個頻道、你常用嚟開局嘅頻道，再列出新手友善嘅局。同類按時間排。')
     if tonight and not game:
-        embed.description+='\n'+words(i, '按「篩選遊戲」選擇今晚想玩的遊戲，或選「新手友善」找適合新手加入的局。',
-                                       '按「揀遊戲篩選」揀今晚想玩嘅遊戲，或者揀「新手友善」搵適合新手加入嘅局。')
+        embed.description+='\n'+words(i, '按「篩選遊戲」輸入遊戲名稱（例如 FC），或選「新手友善」。',
+                                       '撳「揀遊戲篩選」輸入遊戲名（例如 FC），或者揀「新手友善」。')
     for r in rows[page*10:page*10+10]:
         detail=''
         if r['start']:detail+=f"<t:{int(r['start'])}:f>"
@@ -189,7 +211,8 @@ class BrowsePages(SafeView):
         if not await self.interaction_check(i):return
         await i.response.defer(ephemeral=True)
         try:
-            rows=await query(self.cog,i.guild,i.user.id,mine=self.mine,game=self.game)
+            rows=await query(self.cog,i.guild,i.user.id,mine=self.mine,game=self.game,tonight=self.tonight,
+                             beginner=self.beginner)
         except (AccessError,discord.HTTPException,OSError):
             await i.edit_original_response(content=words(i,'暫時無法核對約局；請重新整理。','暫時核對唔到約局，請重新整理。'),embed=None,view=self,allowed_mentions=discord.AllowedMentions.none())
             return

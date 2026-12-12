@@ -645,3 +645,138 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         i = self.interaction()
         await self.button(result, '刷新').callback(i)
         self.assertIn('這不代表沒有約局', i.edit_original_response.await_args.kwargs['embed'].description)
+
+    async def test_private_home_tonight_uses_real_entry_and_denies_lost_access(self):
+        from cogs.squad_plans import SquadPlans
+        from features.menu_views import QuickBarView
+
+        self.cog.tonight_entry = SquadPlans.tonight_entry.__get__(self.cog)
+        view = QuickBarView(N())
+        button = next(b for b in view.children if b.custom_id == 'bartender:quick:tonight')
+        self.now = self.hk('2026-12-10T20:00:00')
+        self.plan(game='EA SPORTS FC', start=self.now+3600)
+        original = self.book.path.read_bytes()
+        for authorized in (False, True):
+            i = self.interaction()
+            i.client = N(get_cog={'SquadPlans': self.cog}.get)
+            i.response.is_done = lambda: bool(i.response.defer.await_count)
+            with patch('cogs.squad_plans.can_read', return_value=authorized):
+                await button.callback(i)
+            if not authorized:
+                self.source.assert_not_awaited()
+                self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+        i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        result = i.edit_original_response.await_args.kwargs
+        self.assertIn('EA SPORTS FC', result['embed'].fields[0].name)
+        self.assertIn('尚有 2 個名額', result['embed'].fields[0].value)
+        self.assertFalse(result['allowed_mentions'].users)
+        self.assertTrue(result['view'].tonight)
+        self.assertEqual(self.book.path.read_bytes(), original)
+
+    async def test_tonight_orders_only_checked_cards_and_recomputes_after_revocation(self):
+        self.now = self.hk('2026-12-10T20:00:00')
+        def add(game, channel, offset, *, owner=None, style=None, test=False):
+            plan = self.book.create(guild=self.guild.id, channel=channel, owner=owner or channel,
+                                    game=game, mode='PC', start=self.now+offset, party=1,
+                                    capacity=3, play_style=style, analytics_test=test)
+            self.book.publish(plan['id'], 900+len(self.book.all()))
+            return plan['id']
+
+        for day in (2, 1):
+            self.now -= day*86400
+            add('history', 31, 600, owner=2)
+            add('other history', 32, 600, owner=5)
+            add('test history', 33, 600, owner=2, test=True)
+            self.now += day*86400
+        add('Other', 32, 600)
+        add('Casual', 33, 700)
+        add('New', 34, 800, style='beginner')
+        add('Regular', 31, 900)
+        add('Here', 30, 1000)
+        original = self.book.path.read_bytes()
+        result = await self.show(tonight=True)
+        def games(panel):
+            return [field.name.split(' · ')[0] for field in panel['embed'].fields]
+        self.assertEqual(games(result), ['Here', 'Regular', 'New', 'Other', 'Casual'])
+        self.assertIn('常用', result['embed'].description)
+        async def revoke(cog, guild, actor, plan):
+            if plan['channel'] in (30, 31):
+                raise AccessError('denied')
+        self.source.side_effect = revoke
+        i = self.interaction()
+        await self.button(result, '刷新').callback(i)
+        fresh = i.edit_original_response.await_args.kwargs
+        self.assertEqual(games(fresh), ['New', 'Other', 'Casual'])
+        self.assertEqual(self.book.path.read_bytes(), original)
+        self.assertEqual(games(await self.show()), ['Other', 'Casual', 'New'])
+
+    async def test_tonight_skips_irrelevant_requests_but_rechecks_when_source_changes(self):
+        self.now = self.hk('2026-12-10T20:00:00')
+        self.plan(game='Tomorrow', start=tonight_end(self.now))
+        self.plan(game='Live', start=self.now+600, status='live')
+        test_key = self.plan(game='Test', start=self.now+600)
+        self.book.state['plans'][test_key]['analytics_test'] = True
+        for name, attr, value in [('Mine', 'owner', 2), ('Joined', 'members', [2]),
+                                  ('Full', 'party', 3), ('Missing', 'message', None)]:
+            key = self.plan(game=name, start=self.now+600)
+            self.book.state['plans'][key][attr] = value
+        key = self.plan(game='Last slot', start=self.now+800)
+        async def fill(cog, guild, actor, plan):
+            self.book.state['plans'][key]['party'] = 3
+        self.source.side_effect = fill
+        result = await self.show(tonight=True)
+        self.source.assert_awaited_once()
+        self.assertEqual(self.source.await_args.args[-1]['game'], 'Last slot')
+        self.assertFalse(result['embed'].fields)
+
+    async def test_tonight_does_not_fetch_a_cancelled_later_card(self):
+        self.now = self.hk('2026-12-10T20:00:00')
+        active = self.plan(game='FC', start=self.now+600)
+        later = self.plan(game='Apex', start=self.now+900)
+
+        async def cancel_later(cog, guild, actor, plan):
+            if plan['id'] != active:
+                raise AccessError('temporary_failure')
+            self.book.act(later, self.book.get(later)['owner'], 'cancel')
+
+        self.source.side_effect = cancel_later
+        result = await self.show(tonight=True)
+        self.source.assert_awaited_once()
+        self.assertEqual(len(result['embed'].fields), 1)
+        self.assertIn('FC', result['embed'].fields[0].name)
+
+    async def test_tonight_beginner_list_and_pick_skip_unrelated_source_outage(self):
+        self.now = self.hk('2026-12-10T20:00:00')
+        friendly = self.plan(game='FC', start=self.now+600)
+        other = self.plan(game='Apex', start=self.now+900)
+        second = self.plan(game='TFT', start=self.now+1200)
+        for key in (friendly, second):
+            self.book.state['plans'][key]['play_style'] = 'beginner'
+        self.book.state['plans'][other]['play_style'] = 'competitive'
+
+        async def check(cog, guild, actor, plan):
+            if plan['id'] == other:
+                raise AccessError('temporary_failure')
+
+        self.source.side_effect = check
+        result = await self.show(tonight=True, beginner=True)
+        self.assertEqual([c.args[-1]['id'] for c in self.source.await_args_list], [friendly, second])
+        self.assertEqual(len(result['embed'].fields), 2)
+        self.source.reset_mock()
+        i = self.interaction()
+        with patch('random.choice', side_effect=lambda choices: choices[0]) as choose:
+            await self.button(result, '🎲 隨機挑一局').callback(i)
+        self.assertEqual([c.args[-1]['id'] for c in self.source.await_args_list], [friendly, second])
+        self.assertEqual([r['id'] for r in choose.call_args.args[0]], [friendly, second])
+        self.assertIn('FC', i.edit_original_response.await_args.kwargs['embed'].description)
+
+    async def test_tonight_cutoff_during_check_requires_refresh(self):
+        self.now = self.hk('2026-12-11T03:50:00')
+        self.plan(start=self.now+300)
+        async def cross_boundary(*args):
+            self.now = tonight_end(self.now)
+        self.source.side_effect = cross_boundary
+        result = await self.show(tonight=True)
+        self.assertFalse(result['embed'].fields)
+        self.assertIn('暫時無法核對', result['embed'].description)
+        self.assertNotIn('發起約局', [b.label for b in result['view'].children])

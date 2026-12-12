@@ -24,7 +24,7 @@ def _public_discussion_tip() -> str:
 def build_quick_bar_embed(user: discord.abc.User) -> discord.Embed:
     return discord.Embed(
         title="🍸 Con9sole 吧枱",
-        description="找隊友、開語音房或查看公會列表。娛樂與會員紀錄各有入口；組隊通知、語言及頻道偏好可在「偏好與設定」調整。",
+        description="「今晚有空」可私下查看還有名額的約局，不會自動報名或通知隊友。組隊通知與語言可在「偏好與設定」調整。",
         color=MENU_COLOR,
     )
 

@@ -136,7 +136,7 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(phrase, result)
             self.assertIn('<id:customize>', result)
             view = i.edit_original_response.await_args.kwargs['view']
-            self.assertEqual([b.label for b in view.children], ['找隊友', '主選單'])
+            self.assertEqual([b.label for b in view.children], ['找隊友', '今晚有空', '主選單'])
             self.assertFalse(view.is_persistent())
         self.add.assert_awaited_once()
         self.members[NEW]['pending'] = True
@@ -160,7 +160,7 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(view.children[0].label, expected)
         i.channel = N(permissions_for=lambda user: discord.Permissions(view_channel=True, read_message_history=True))
         i.response.send_message = AsyncMock()
-        plans, menu = N(menu_entry=AsyncMock()), N(open_main_menu=AsyncMock())
+        plans, menu = N(menu_entry=AsyncMock(), tonight_entry=AsyncMock()), N(open_main_menu=AsyncMock())
         i.client = N(get_cog={'SquadPlans': plans, 'Menu': menu}.get)
         for attr, value in [('channel_id', WELCOME+1), ('guild_id', GUILD+1), ('user', N(id=OTHER, bot=False))]:
             with patch.object(i, attr, value):
@@ -177,7 +177,64 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         for b in view.children:
             await b.callback(i)
         plans.menu_entry.assert_awaited_once_with(i)
+        plans.tonight_entry.assert_awaited_once_with(i)
         menu.open_main_menu.assert_awaited_once_with(i)
+        self.add.assert_awaited_once()
+
+    async def test_verified_welcome_to_tonight_and_revoked_game_without_signup(self):
+        from cogs.squad_plans import SquadPlans
+        from features.squad_plans import PlanBook
+
+        welcome = self.click()
+        await self.verify(welcome)
+        steps = welcome.edit_original_response.await_args.kwargs['view']
+        guild = await self.get_guild()
+        channel = 888
+        view_bit = str(discord.Permissions(view_channel=True).value)
+        data = dict(self.source_data, id=str(channel), name='fc-吹水組隊',
+                    permission_overwrites=[
+                        dict(id=str(GUILD), type=0, allow='0', deny=view_bit),
+                        dict(id=str(GAME), type=0, allow=view_bit, deny='0')])
+        self.state.http.get_channel.side_effect = lambda _: deepcopy(data)
+        self.patch(discord.TextChannel, 'fetch_message', AsyncMock(return_value=N(id=999, author=self.bot.user)))
+        self.patch(self.state.http, 'get_roles', AsyncMock(side_effect=lambda *_: deepcopy(self.roles)))
+        book = PlanBook(v.STATS_DB.parent / 'plans.json', clock=lambda: 10000)
+        plan = book.create(guild=GUILD, channel=channel, owner=OTHER, game='EA SPORTS FC',
+                           mode='Clubs', start=11000, party=1, capacity=4, play_style='beginner')
+        book.publish(plan['id'], 999)
+        before = book.path.read_bytes()
+        plans = N(book=book, bot=self.bot)
+        plans.tonight_entry = SquadPlans.tonight_entry.__get__(plans)
+        self.bot.get_cog = {'SquadPlans': plans}.get
+
+        def click():
+            i = self.click()
+            i.guild = guild
+            i.channel = discord.TextChannel(state=self.state, guild=guild, data=self.source_data)
+            i.user = discord.Member(data=deepcopy(self.members[NEW]), guild=guild, state=self.state)
+            i.response.is_done = lambda: bool(i.response.defer.await_count)
+            i.response.send_message = AsyncMock()
+            return i
+
+        i = click()
+        self.assertTrue(await steps.interaction_check(i))
+        await steps.tonight.callback(i)
+        i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        panel = i.edit_original_response.await_args.kwargs
+        self.assertIn('EA SPORTS FC', panel['embed'].fields[0].name)
+        self.assertIn(f'/channels/{GUILD}/{channel}/999', panel['embed'].fields[0].value)
+        self.assertIn('新手友善', panel['embed'].fields[0].value)
+        self.assertEqual(panel['allowed_mentions'].to_dict(), {'parse': []})
+        self.members[NEW]['roles'].remove(str(GAME))
+        refresh = next(b for b in panel['view'].children if b.label == '刷新')
+        # The interaction cache still has the role. The source must fetch it again.
+        i.response.defer.reset_mock()
+        i.edit_original_response.reset_mock()
+        await refresh.callback(i)
+        refreshed = i.edit_original_response.await_args.kwargs['embed']
+        self.assertFalse(refreshed.fields)
+        self.assertNotIn('999', str(refreshed.to_dict()))
+        self.assertEqual(book.path.read_bytes(), before)
         self.add.assert_awaited_once()
 
     async def test_unavailable_is_neutral_by_default_and_localized_for_hk(self):

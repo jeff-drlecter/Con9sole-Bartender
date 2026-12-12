@@ -11,7 +11,8 @@ from features.language_preferences import language, localize_menu, menu_text
 
 # Only labels/aliases affect matching. Never use admin, retired or member-specific data.
 ALIASES = {
-    "squad_plans": ("今晚有空", "新手友善", "再約隊友", "搵隊友", "找隊友", "搵機友", "開局", "約一局", "預約", "lfg"),
+    "tonight": ("今晚有咩玩", "今晚有什麼玩", "新手友善"),
+    "squad_plans": ("再約隊友", "搵隊友", "找隊友", "搵機友", "開局", "約一局", "預約", "lfg"),
     "tempvc": ("語音房", "開咪", "voice"),
     "guild_cards": ("公會卡", "球會", "guild"),
     "daily_bar": ("每日任務", "每日小任務", "daily_bar"),
@@ -64,7 +65,7 @@ def _matches(text, code):
             # Only offer direct buttons that open a private page. Other matches
             # guide the player to their top-level section, as before.
             button = section_button
-            if item.id in {"squad_plans", "guild_cards", "daily_bar"}:
+            if item.id in {"squad_plans", "tonight", "guild_cards", "daily_bar"}:
                 button = item
             elif not parent and item.id in SECTION_MENU_ITEMS:
                 button = item
