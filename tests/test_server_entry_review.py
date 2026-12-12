@@ -130,6 +130,7 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual([b.custom_id for v in registered for b in v.children],
                               [f'entry:{action}:v2' for action in ('games', 'plan', 'entertainment', 'menu', 'help')]
                               + ['entry:invite:v2', 'entry:verify:v1', 'entry:fc-tonight:v1']
+                              + ['member:my-card:v1', 'member:my-ids:v1']
                               + [f'entry:{action}:v1' for action in
                                  ('games', 'menu', 'plan', 'language', 'help', 'observe')])
         i = interaction(channel(2, 'bartender使用指南', writable=False))

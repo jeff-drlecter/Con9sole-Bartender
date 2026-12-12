@@ -178,7 +178,7 @@ asyncio.run(run())
         self.assertTrue(report["daily_checkin_reloaded"])
         self.assertTrue(report["daily_checkin_registered"])
         self.assertFalse(report["daily_checkin_global"])
-        self.assertCountEqual(report["message_commands"], ["開主選單", "幫呢位新人驗證"])
+        self.assertCountEqual(report["message_commands"], ["開主選單", "幫呢位新人驗證", "查看會員卡", "約一局", "請喝一杯或加油"])
         self.assertTrue(report["revoke_verified"])
 
         self.assertEqual(report["community_commands"], sorted(["列表", "查看", "建立", "編輯", "封存", "還原"]))

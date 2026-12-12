@@ -3,7 +3,6 @@ import asyncio
 import re
 
 import aiohttp
-import discord
 
 import config
 from features import game_ids
@@ -79,15 +78,13 @@ async def profile_link(provider, value):
     return None
 
 
-def card(member, provider, value, link):
+def add_registration(embed, provider, value, link):
     # Positive list only. Never call the private card renderer or read wallet/other IDs.
-    embed = discord.Embed(title='🎮 Con9sole 會員卡', colour=0xE5B65B)
-    embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
     text = f'`{value}`'
     if link:
         text += f'  ·  [開啟個人檔案]({link})'
     embed.add_field(name=LABELS[provider], value=text, inline=False)
-    embed.add_field(name='你的會員卡也可以這樣用',
-                    value='從主選單開啟會員卡，管理各平台 ID。組隊時雙方同意，就能私下互加好友。')
+    embed.add_field(name='💡 我的會員卡', inline=False,
+                    value='按「登記 ID」可私下管理遊戲帳號。組隊時雙方同意，就能互加好友。')
     embed.set_footer(text='玩家自填 · 本卡只顯示這次公開登記的 ID · 更改請重新發送')
     return embed

@@ -324,6 +324,15 @@ class Ledger:
             db.execute('INSERT INTO role_jobs VALUES(?,?,?,?) ON CONFLICT(guild,user) DO UPDATE SET total=excluded.total',(guild,user,old+5,old))
         return old,old+5
 
+    def public_card(self, guild, user):
+        """A public view never requests XP sources, position, wallet or private handles."""
+        with connect_sqlite(self.path) as db:
+            total, style = db.execute(
+                """SELECT (SELECT total FROM xp WHERE guild=? AND user=?),
+                          (SELECT style FROM card_style WHERE guild=? AND user=?)""",
+                (guild, user, guild, user)).fetchone()
+        return level_for(total or 0), rank_name(total or 0), style or "classic"
+
     def card_style(self, guild, user):
         with connect_sqlite(self.path) as db:
             row = db.execute('SELECT style FROM card_style WHERE guild=? AND user=?', (guild, user)).fetchone()

@@ -150,6 +150,24 @@ def collection_snapshot(guild_id: int | None, user_id: int) -> dict:
     }
 
 
+def display_title(guild_id: int, user_id: int) -> str | None:
+    """Read only an explicitly selected and earned title. Do not reconcile awards on a view."""
+    from features import drink_storage as storage, theme_collections
+
+    if not storage.STATS_DB.is_file():
+        return None
+    with storage.connect_sqlite(storage.STATS_DB) as conn:
+        row = conn.execute(
+            """SELECT t.milestone_id, m.label FROM drink_collection_titles t
+               LEFT JOIN drink_milestones m USING (guild_key, user_id, milestone_id)
+               WHERE t.guild_key=? AND t.user_id=?""", (guild_key(guild_id), user_id)
+        ).fetchone()
+        if not row or row[1]:
+            return row[1] if row else None
+        return next((a["label"] for a in theme_collections.title_awards(conn, guild_id, user_id)
+                     if a["milestone_id"] == row[0]), None)
+
+
 def select_title(guild_id: int | None, user_id: int, milestone_id: str) -> bool:
     from features import drink_storage as storage
     from features import theme_collections

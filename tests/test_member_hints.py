@@ -162,7 +162,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         from cogs.cheers import Cheers
         self.inter.user.mention = '<@20>'
         self.inter.app_permissions = discord.Permissions(view_channel=True, send_messages=True, embed_links=True)
-        self.inter.response = NS(defer=AsyncMock())
+        self.inter.response = NS(defer=AsyncMock(), is_done=lambda: False)
         self.inter.edit_original_response = AsyncMock()
         self.inter.channel = NS(send=AsyncMock())
         cog = Cheers(self.bot)

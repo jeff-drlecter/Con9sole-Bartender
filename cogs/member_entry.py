@@ -1,4 +1,4 @@
-"""Persistent public entry; every functional reply is private and member-localized."""
+"""Persistent member entry and message Apps. Social sends require explicit confirmation."""
 import asyncio
 from datetime import datetime, timezone
 import discord
@@ -13,6 +13,7 @@ from core.ui import SafeView
 from core.json_storage import atomic_write_json
 from core.storage_paths import DATA_DIR
 from features.welcome_verification import APPROVED_ROLE_ID, VERIFY_BUTTON, WelcomeVerification, remember
+from features import message_apps
 from features.onboarding_wording import DEVELOPMENT_ENTRY_COPY
 
 ENTRY_COPY = (
@@ -116,6 +117,13 @@ class MemberEntry(commands.Cog):
         self.bot = bot
         self.verification = WelcomeVerification()
         self.message_menu = app_commands.ContextMenu(name='開主選單', callback=self.menu_from_message)
+        self.message_apps = (
+            self.message_menu,
+            app_commands.ContextMenu(name='查看會員卡', callback=message_apps.inspect_card),
+            app_commands.ContextMenu(name='約一局', callback=message_apps.plan),
+            app_commands.ContextMenu(name='請喝一杯或加油', callback=message_apps.social),
+        )
+        self.card_actions = message_apps.CardActions()
 
     async def menu_from_message(self, interaction: discord.Interaction, message: discord.Message):
         if (self.bot.user is None or message.author.id != self.bot.user.id
@@ -125,7 +133,9 @@ class MemberEntry(commands.Cog):
         await open_card_menu(interaction)
 
     async def cog_load(self):
-        self.bot.tree.add_command(self.message_menu, guild=discord.Object(id=config.GUILD_ID))
+        for command in self.message_apps:
+            self.bot.tree.add_command(command, guild=discord.Object(id=config.GUILD_ID))
+        self.bot.add_view(self.card_actions)
         from features.welcome_fc_pilot import WelcomeTonightEntry, pilot_active
         if not pilot_active():
             self.bot.add_view(WelcomeTonightEntry())
@@ -134,8 +144,9 @@ class MemberEntry(commands.Cog):
         self.bot.add_view(MemberEntryView(legacy=True))
 
     async def cog_unload(self):
-        self.bot.tree.remove_command(self.message_menu.name, guild=discord.Object(id=config.GUILD_ID),
-                                     type=self.message_menu.type)
+        self.card_actions.stop()
+        for command in self.message_apps:
+            self.bot.tree.remove_command(command.name, guild=discord.Object(id=config.GUILD_ID), type=command.type)
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member):

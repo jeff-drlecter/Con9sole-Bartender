@@ -166,6 +166,16 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.cog._gift_from_picker(j, to=member(20)))
         self.record.assert_not_called()
 
+    async def test_private_apps_confirmation_already_acknowledged(self):
+        i = interaction()
+        target = member(20, guild=i.guild)
+        i.guild.get_member.return_value = target
+        await i.response.defer(ephemeral=True, thinking=True)
+        self.assertTrue(await self.cog.do_drink(i, to=target))
+        i.response.defer.assert_awaited_once()
+        i.channel.send.assert_awaited_once()
+        self.assertEqual(i.channel.send.await_args.kwargs["allowed_mentions"].users, [target])
+
     async def test_gift_uses_gift_cooldown_and_only_mentions_recipient(self):
         i = interaction()
         target = member(20, guild=i.guild)

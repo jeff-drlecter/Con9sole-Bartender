@@ -130,7 +130,9 @@ class Cheers(commands.Cog):
                 return False
             if not await self._check_cheers_cooldown(interaction):
                 return False
-            await interaction.response.defer(thinking=True, ephemeral=True)
+            # The message Apps confirmation already deferred before rechecking its source.
+            if not interaction.response.is_done():
+                await interaction.response.defer(thinking=True, ephemeral=True)
             if to is not None and to.id != interaction.user.id:
                 to = await resolve_member(interaction, to)
                 if to is None or to.bot:

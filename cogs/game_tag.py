@@ -6,7 +6,8 @@ import discord
 from discord.ext import commands, tasks
 
 import config
-from core.card_navigation import MainMenuView
+from features.member_keepsake import shareable_card
+from features.message_apps import CardActions
 from core.private_source import SourceUnavailable, fresh_access
 from core.ui import SafeView
 from features import game_ids as store, game_tag
@@ -37,8 +38,16 @@ async def reply(msg, **kwargs):
     await msg.reply(silent=True, mention_author=False, allowed_mentions=NONE, **kwargs)
 
 
-async def preview(msg):
-    # Explicit, immediate sandbox preview. No queue, no reads or writes to any member card.
+async def registration_card(bot, msg, member, registration, link):
+    me = msg.guild.me
+    permissions = msg.channel.permissions_for(me) if me is not None else discord.Permissions.none()
+    embed, files = await shareable_card(bot.get_cog("CommunityLevels"), msg.guild.id, member, permissions)
+    game_tag.add_registration(embed, *registration, link)
+    return embed, files
+
+
+async def preview(bot, msg):
+    # No queue or member writes. Use the same read-only presentation as registration.
     registration = game_tag.parse(msg.content.removeprefix('試填 '))
     if not registration:
         await reply(msg, content='測試預覽 · ' + game_tag.FORMAT, suppress_embeds=True)
@@ -46,9 +55,9 @@ async def preview(msg):
     link = await game_tag.profile_link(*registration)
     current = await msg.channel.fetch_message(msg.id)
     if current.author.id == msg.author.id and current.content == msg.content and eligible(current):
-        embed = game_tag.card(msg.author, *registration, link)
+        embed, files = await registration_card(bot, current, msg.author, registration, link)
         embed.set_footer(text='測試預覽 · 未寫入會員卡')
-        await reply(current, embed=embed, view=MainMenuView.receipt())
+        await reply(current, embed=embed, files=files, view=CardActions.receipt())
 
 
 async def source(guild, channel_id, owner, post):
@@ -116,8 +125,8 @@ class AccountChoice(SafeView):
         if not result:
             return await i.edit_original_response(content=EXPIRED)
         if result in ('added', 'saved'):
-            update = dict(content=None, embed=game_tag.card(member, *registration, link),
-                          view=MainMenuView.receipt())
+            embed, files = await registration_card(i.client, msg, member, registration, link)
+            update = dict(content=None, embed=embed, attachments=files, view=CardActions.receipt())
             note = '已新增帳號，原主帳號不變。' if result == 'added' else '已取代主帳號。'
         else:
             update = dict(content='這次登記已結束。', view=None)
@@ -150,7 +159,7 @@ class GameTag(commands.Cog):
             return
         if game_tag.is_preview(msg):
             try:
-                await preview(msg)
+                await preview(self.bot, msg)
             except (discord.HTTPException, OSError):
                 log.warning('Game tag preview unavailable')
             return
@@ -182,7 +191,8 @@ class GameTag(commands.Cog):
                         f'僅本次提交的 ID 會顯示在公開會員卡。<t:{int(created + store.POST_TTL)}:R>失效。',
                         view=buttons)
         elif result == 'saved':
-            await reply(msg, embed=game_tag.card(member, *registration, link), view=MainMenuView.receipt())
+            embed, files = await registration_card(self.bot, msg, member, registration, link)
+            await reply(msg, embed=embed, files=files, view=CardActions.receipt())
         elif result in ('same', 'stale'):
             await reply(msg, content='會員卡沒有變動，請在私人會員卡查看。', suppress_embeds=True)
 

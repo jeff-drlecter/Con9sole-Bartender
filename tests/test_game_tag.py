@@ -23,13 +23,13 @@ class Intake(unittest.IsolatedAsyncioTestCase):
         self.user = N(id=91, bot=False, display_name='Player', display_avatar=N(url='https://example.org/avatar'))
         self.channel = N(id=102, type=discord.ChannelType.text, name=config.GAME_ID_REGISTRATION_CHANNEL,
                          permissions_for=lambda _: N(send_messages=True))
-        self.guild = N(id=config.GUILD_ID, text_channels=[self.channel])
+        self.guild = N(id=config.GUILD_ID, text_channels=[self.channel], me=None)
         self.msg = N(id=303, author=self.user, type=discord.MessageType.default, attachments=[], stickers=[],
                      reference=None, webhook_id=None, channel=self.channel, guild=self.guild, created_at=self.start,
                      edited_at=None, content='PSN:Game_01', reply=AsyncMock())
         self.channel.fetch_message = AsyncMock(return_value=self.msg)
         self.fresh = self.enterContext(patch.object(entry, 'fresh_access', AsyncMock(return_value=(self.user, self.channel))))
-        self.bot = N(get_guild=lambda _: self.guild, user=N(id=1))
+        self.bot = N(get_guild=lambda _: self.guild, user=N(id=1), get_cog=lambda _: None)
         self.cog = entry.GameTag(self.bot)
         self.keys = self.guild.id, self.user.id
 
@@ -90,6 +90,26 @@ class Intake(unittest.IsolatedAsyncioTestCase):
         self.msg.content = '普通聊天'
         await CommunityLevels.on_message(levels, self.msg)
         levels.credit.assert_awaited_once()
+
+    def enable_style(self):
+        self.guild.me = self.bot.user
+        self.channel.permissions_for = lambda _: discord.Permissions(send_messages=True, attach_files=True)
+        self.bot.get_cog = lambda _: N(ledger=N(public_card=lambda *_: (51, '俱樂部會員', 'coast')))
+        self.enterContext(patch('features.member_keepsake.display_title', return_value='收藏家'))
+
+    async def test_receipt_with_selected_style_and_private_controls(self):
+        self.enable_style()
+        await self.cog.on_message(self.msg)
+        await self.expire()
+        card = self.msg.reply.await_args.kwargs
+        self.assertEqual(card['files'][0].filename, 'con9sole-coast.jpg')
+        self.assertTrue(card['silent'])
+        text = str(card['embed'].to_dict())
+        for expected in ['Game_01', 'Lv.51', '收藏家', '俱樂部會員']:
+            self.assertIn(expected, text)
+        for private in ['餘額', 'XP', '排名']:
+            self.assertNotIn(private, text)
+        self.assertEqual([item.label for item in card['view'].children], ['我的會員卡', '登記 ID', '開主選單'])
 
     async def test_bare_hint_then_edit_before_cutoff_restart_and_no_repeat(self):
         self.msg.content = 'Game_01'
@@ -228,9 +248,11 @@ class Intake(unittest.IsolatedAsyncioTestCase):
         await view.add.callback(stranger)
         stranger.message.edit.assert_not_awaited()
         self.assertFalse(store.alternates(*self.keys))
+        self.enable_style()
         i = self.click()
         await entry.AccountChoice().add.callback(i)
         i.message.edit.assert_awaited_once()
+        self.assertEqual(i.message.edit.await_args.kwargs['attachments'][0].filename, 'con9sole-coast.jpg')
         self.assertNotIn('Previous', str(i.message.edit.call_args.kwargs['embed'].to_dict()))
         self.assertEqual(store.own(*self.keys)['psn'][0], 'Previous')
         token, provider, value = store.alternates(*self.keys)[0]

@@ -1,5 +1,7 @@
-"""Private member card styling and anniversaries based on the current guild membership."""
+"""Shared member card styling and anniversaries based on the current guild membership."""
 import asyncio
+import logging
+import sqlite3
 from calendar import monthrange
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -10,13 +12,14 @@ import config
 from core.card_navigation import MainMenuButton, MainMenuView
 from core.ui import SafeView
 from features.card_art import banner_file
-from features.community_levels import CARD_STYLES, level_for, rank_name
+from features.community_levels import CARD_STYLES
+from features.collection_milestones import display_title
 from features.menu_actions import is_private_component
 
 HONG_KONG = ZoneInfo("Asia/Hong_Kong")
 
 
-def anniversary(joined_at, today: date):
+def membership_years(joined_at, today: date):
     if not isinstance(joined_at, datetime) or joined_at.utcoffset() is None:
         return None
     joined = joined_at.astimezone(HONG_KONG).date()
@@ -28,21 +31,24 @@ def anniversary(joined_at, today: date):
 
     this_year = anniversary_in(today.year)
     years = today.year - joined.year - (today < this_year)
+    return years, this_year, anniversary_in(today.year + (today >= this_year))
+
+
+def anniversary(joined_at, today: date):
+    age = membership_years(joined_at, today)
+    if age is None:
+        return None
+    years, this_year, next_day = age
     if years and today == this_year:
         return f"🎂 今天是你加入俱樂部 {years} 周年的日子！"
-    next_day = anniversary_in(joined.year + years + 1)
     milestone = f"已滿 {years} 周年" if years else "期待第一個周年"
     return f"{milestone} · 下次紀念日 {next_day:%d/%m/%Y}"
 
 
 def anniversary_milestone(joined_at, today: date):
     """An actual current-membership anniversary, including leap-day joins."""
-    if not isinstance(joined_at, datetime) or joined_at.utcoffset() is None:
-        return None
-    joined = joined_at.astimezone(HONG_KONG).date()
-    years = today.year - joined.year
-    day = min(joined.day, monthrange(today.year, joined.month)[1])
-    return years if years > 0 and today == date(today.year, joined.month, day) else None
+    age = membership_years(joined_at, today)
+    return age[0] if age and age[0] and age[1] == today else None
 
 
 async def show_anniversary(inter):
@@ -80,6 +86,39 @@ def style_attachments(embed, style, inter):
         embed.set_author(name=label)
     artwork = banner_file(embed, style, inter)
     return [artwork] if artwork else []
+
+
+def card_shell(member, style, permissions, *, title, description):
+    embed = discord.Embed(title=title, description=description)
+    avatar = getattr(member, "display_avatar", None)
+    if isinstance(avatar, discord.Asset):
+        embed.set_thumbnail(url=avatar.url)
+    return embed, style_attachments(embed, style, permissions)
+
+
+async def shareable_card(cog, guild_id, member, permissions):
+    """One public allowlist for share preview, message lookup and registration replies."""
+    level = rank = selected = None
+    style = "classic"
+    if cog is not None:
+        try:
+            level, rank, style = await asyncio.to_thread(cog.ledger.public_card, guild_id, member.id)
+            selected = await asyncio.to_thread(display_title, guild_id, member.id)
+        except (sqlite3.Error, OSError):
+            logging.getLogger(__name__).warning("Optional public profile details unavailable")
+    name = discord.utils.escape_markdown(discord.utils.escape_mentions(member.display_name))
+    embed, files = card_shell(member, style, permissions, title="🎖️ Con9sole 會員卡", description=f"**{name}**")
+    lines = []
+    if level is not None:
+        lines.append(f"**Lv.{level}** · {rank or '剛加入俱樂部'}")
+    if selected:
+        lines.append("🏅 " + discord.utils.escape_markdown(selected))
+    age = membership_years(getattr(member, "joined_at", None), datetime.now(HONG_KONG).date())
+    if age and age[0]:
+        lines.append(f"🎂 加入俱樂部已滿 {age[0]} 年")
+    if lines:
+        embed.add_field(name="俱樂部足跡", value="\n".join(lines), inline=False)
+    return embed, files
 
 
 def member_here(inter):
@@ -136,16 +175,7 @@ async def share_preview(cog, inter):
         await inter.response.send_message("請在俱樂部內開啟自己的會員卡。", ephemeral=True)
         return
     await inter.response.defer(ephemeral=True, thinking=True)
-    profile, style = await asyncio.gather(
-        asyncio.to_thread(cog.ledger.profile, inter.guild_id, inter.user.id),
-        asyncio.to_thread(cog.ledger.card_style, inter.guild_id, inter.user.id))
-    total = profile["total"]
-    embed = discord.Embed(title="🎮 Con9sole 玩家名片",
-                          description=discord.utils.escape_markdown(inter.user.display_name))
-    attachments = style_attachments(embed, style, inter)
-    embed.add_field(name="俱樂部足跡", value=f"Lv.{level_for(total)} · {rank_name(total) or '剛加入俱樂部'}")
-    if isinstance(inter.user.display_avatar, discord.Asset):
-        embed.set_thumbnail(url=inter.user.display_avatar.url)
+    embed, attachments = await shareable_card(cog, inter.guild_id, inter.user, inter)
     await inter.edit_original_response(content="可以截圖分享這張名片。", embed=embed, attachments=attachments,
                                        allowed_mentions=discord.AllowedMentions.none(),
                                        view=MainMenuView())
