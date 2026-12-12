@@ -16,6 +16,7 @@ class SearchTests(unittest.TestCase):
         for code in ("hk", "tw", "neutral"):
             self.assertEqual(find_paths("ＢＬＡＣＫＪＡＣＫ", code), ["俱樂部娛樂 → 21 點 Blackjack"])
             self.assertIn("21 點 Blackjack", find_paths("我想睇牌桌示範", code)[0])
+            self.assertEqual(find_paths("今晚有空", code), ["今晚有空"])
             self.assertIn("會員中心", find_paths("exp", code)[0])
             self.assertIn("每日簽到頻道", find_paths("點樣簽到", code)[0])
             self.assertIn("排行榜", find_paths("邀請排行榜", code)[0])

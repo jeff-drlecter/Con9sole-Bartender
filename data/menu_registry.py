@@ -345,7 +345,8 @@ LEGACY_QUICK_MENU_ITEMS += RETIRED_QUICK_MENU_ITEMS
 QUICK_MENU_ITEMS: list[MenuItem] = [
     MenuItem("squad_plans", "搵隊友／約局", "🎮", "primary", "quick", 0, "SquadPlans"),
     MenuItem("tempvc", "開房／房控", "🎧", "primary", "quick", 0, "TempVC"),
-    MenuItem("guild_cards", "公會列表", "🪪", "secondary", "quick", 0, "CommunityDirectory"),
+    MenuItem("tonight", "今晚有空", "🌙", "primary", "quick", 0, "SquadPlans", "tonight_entry"),
+    MenuItem("guild_cards", "公會列表", "🪪", "secondary", "quick", 1, "CommunityDirectory"),
     MenuItem("entertainment", "俱樂部娛樂", "🎲", "primary", "quick", 1, "Menu", "open_entertainment_menu"),
     MenuItem("records", "會員中心", "🎖️", "secondary", "quick", 1, "Menu", "open_records_menu"),
     MenuItem("news", "遊戲情報", "📰", "secondary", "quick", 2, "RSSDelivery"),

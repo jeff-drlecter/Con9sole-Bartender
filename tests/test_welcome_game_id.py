@@ -44,10 +44,10 @@ class WelcomeGameIDTests(unittest.IsolatedAsyncioTestCase):
         self.has_id.assert_called_once_with(config.GUILD_ID, 21, 'riot')
         self.assertIn('同場雙方同意', body)
         self.assertIn('名稱#標籤', body)
-        self.assertEqual([b.label for b in view.children], ['找隊友', '主選單', '設定 Riot ID', '這次略過'])
+        self.assertEqual([b.label for b in view.children], ['找隊友', '今晚有空', '主選單', '設定 Riot ID', '這次略過'])
         self.open.assert_not_awaited()
         click = self.click(TFT)
-        await view.children[2].callback(click)
+        await next(b for b in view.children if b.label == '設定 Riot ID').callback(click)
         self.open.assert_awaited_once_with(click, 'riot')
         click.response.defer.assert_not_awaited()
         click.response.edit_message.assert_not_awaited()
@@ -63,7 +63,7 @@ class WelcomeGameIDTests(unittest.IsolatedAsyncioTestCase):
         reply = click.response.edit_message.await_args.kwargs
         self.assertNotIn('Riot', reply['content'])
         self.assertIn('<id:customize>', reply['content'])
-        self.assertEqual([b.label for b in reply['view'].children], ['搵隊友', '主選單'])
+        self.assertEqual([b.label for b in reply['view'].children], ['搵隊友', '今晚有空', '主選單'])
         self.assertEqual(reply['allowed_mentions'].to_dict(), {'parse': []})
         await setup.callback(self.click('TFT'))
         self.open.assert_not_awaited()
@@ -82,7 +82,7 @@ class WelcomeGameIDTests(unittest.IsolatedAsyncioTestCase):
             body, view = await self.verify('聯盟戰棋')
             self.assertIn(verification.GRANTED, body)
             self.assertNotIn('Riot', body)
-            self.assertEqual(len(view.children), 2)
+            self.assertEqual([b.label for b in view.children], ['找隊友', '今晚有空', '主選單'])
         self.assertEqual(self.has_id.call_count, 3)
 
     async def test_owner_origin_visibility_and_role_rechecked_before_setup(self):
@@ -95,5 +95,5 @@ class WelcomeGameIDTests(unittest.IsolatedAsyncioTestCase):
                 await button.callback(click)
                 self.assertTrue(click.response.send_message.await_args.kwargs['ephemeral'])
                 click.response.edit_message.assert_not_awaited()
-        await view.children[2].callback(self.click())
+        await next(b for b in view.children if b.label == '設定 Riot ID').callback(self.click())
         self.open.assert_not_awaited()

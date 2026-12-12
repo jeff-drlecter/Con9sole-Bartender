@@ -157,6 +157,14 @@ class VerifiedSteps(SafeView):
             return
         await plans.menu_entry(i)
 
+    @discord.ui.button(label='今晚有空', emoji='🌙')
+    async def tonight(self, i, button):
+        plans = i.client.get_cog('SquadPlans')
+        if plans is None:
+            await i.response.send_message(text(i.user, 'unavailable'), ephemeral=True)
+            return
+        await plans.tonight_entry(i)
+
     @discord.ui.button(label='主選單', emoji='🍸')
     async def menu(self, i, button):
         await open_card_menu(i)
@@ -262,8 +270,8 @@ class WelcomeVerification:
         if hk:
             content = HK_COPY.get(content, content)
         if view is not None:
-            content += ('\n去 <id:customize> 揀遊戲，或者直接搵隊友。' if hk else
-                        '\n到 <id:customize> 選擇遊戲，或直接找隊友。')
+            content += ('\n去 <id:customize> 揀遊戲，再撳「今晚有空」私下睇有位嘅局。唔會自動報名或通知人。' if hk else
+                        '\n到 <id:customize> 選擇遊戲，再按「今晚有空」私下查看有名額的約局。不會自動報名或通知其他人。')
             content = await offer_riot_id(interaction, view, content, hk)
         await interaction.edit_original_response(content=content, view=view, allowed_mentions=discord.AllowedMentions.none())
 

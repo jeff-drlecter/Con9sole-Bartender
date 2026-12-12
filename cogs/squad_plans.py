@@ -783,6 +783,17 @@ class SquadPlans(commands.Cog):
             reminder=writable and user_id in confirmed(p) and active)
         return result
 
+    async def tonight_entry(self, interaction):
+        from features.plan_browse_ui import browse, words
+        if not can_read(interaction):
+            await interaction.response.send_message(words(interaction,
+                '請完成驗證，並在可查看的社群文字頻道使用。',
+                '請先完成驗證，再喺你睇到嘅社群文字頻道使用。'), ephemeral=True)
+            return
+        # A persistent button may also live on an older shared message.
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await browse(self, interaction, tonight=True)
+
     async def menu_entry(self, interaction):
         if not can_read(interaction):
             await interaction.response.send_message('請完成驗證，並在可查看的社群文字頻道使用。', ephemeral=True)

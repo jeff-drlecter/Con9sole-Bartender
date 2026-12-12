@@ -66,7 +66,7 @@ NO_COOLDOWN_ITEM_IDS = {
     "news",
     "language",
     "squad_test",
-    "squad_plans",
+    "squad_plans", "tonight",
     "stream_admin",
     "invite_leaderboard", "invite_mine", "platform_invites",
     "community_rank", "club_games", "blackjack", "dice_duel",

@@ -15,7 +15,8 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [(b.label, b.row) for b in view.children],
             [
-                ("搵隊友／約局", 0), ("開房／房控", 0), ("公會列表", 0),
+                ("搵隊友／約局", 0), ("開房／房控", 0), ("今晚有空", 0),
+                ("公會列表", 1),
                 ("俱樂部娛樂", 1), ("會員中心", 1),
                 ("遊戲情報", 2), ("社群資訊", 2), ("搜尋功能", 2),
                 ("搵 Helper", 3), ("偏好同設定", 3),
