@@ -130,6 +130,8 @@ class RoomIntentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sent['allowed_mentions'].to_dict(), {'parse': []})
             self.destination.fetch_message.side_effect = discord.NotFound(N(status=404, reason='missing'), 'missing')
             self.assertFalse(await SquadCards.render(self.cog, self.voice, self.session, existing_only=True))
+            # A normal reconciliation after a restart must respect the deletion.
+            self.assertFalse(await SquadCards.render(self.cog, self.voice, dict(self.session)))
             self.session['message'] = None
             self.assertFalse(await SquadCards.render(self.cog, self.voice, self.session, existing_only=True))
         self.cog.notify_interested.assert_not_awaited()

@@ -864,6 +864,8 @@ class SquadCards(commands.Cog):
                 ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     async def render(self, channel, session, ended=False, *, manual_refresh=False, existing_only=False):
+        if session.get('fc_deleted_card') and session['fc_deleted_card'] == session.get('message'):
+            return False
         if existing_only and not session.get('message'):
             return False
         session["dirty"] = True
@@ -1060,6 +1062,10 @@ class SquadCards(commands.Cog):
                 return True
             except discord.NotFound:
                 if existing_only:
+                    session['fc_deleted_card'] = session['message']
+                    session['missing_card'] = True
+                    session['dirty'] = False
+                    self.save()
                     return False
                 if session.get('voice_invite') and not ended:
                     session['missing_card'] = True

@@ -93,14 +93,22 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False):
             if welcome:
                 from features.welcome_fc_pilot import (authorize as welcome_authorize, current_interests,
                     current_plans, query_interests, query_plans)
+                from features.squad_card_fc import current_rooms, query_rooms
+                cards = i.client.get_cog('SquadCards')
                 checked_plans = await query_plans(cog, i, channel)
                 checked = await query_interests(cog, i, channel)
+                checked_rooms = await query_rooms(cards, i, channel)
                 _, channel, _ = await welcome_authorize(cog, i, channel.id)
                 if cog.book.clock() >= expires:
                     await reply(i, text('提示已到期；請重新開啟約局。', '提示已到期；請重新開約局。'), view=None)
                     return
                 plans = current_plans(cog, checked_plans, i.guild_id, channel.id, i.user.id)
                 existing = current_interests(cog, checked, i.guild_id, channel.id)
+                rooms = current_rooms(cards, checked_rooms, channel.id)
+                if rooms:
+                    await reply(i, text(f"已有可中途加入的球會房：[查看原卡]({rooms[0]['url']})。未建立新卡。",
+                        f"已有可以中途加入嘅球會房：[睇原卡]({rooms[0]['url']})。未開新卡。"), view=None)
+                    return
                 if plans:
                     await reply(i, text(f"已有今晚可加入的 FC 約局：[查看原卡]({plans[0]['url']})。未建立新卡。",
                         f"已有今晚仲有位嘅 FC 約局：[睇原卡]({plans[0]['url']})。未開新卡。"), view=None)

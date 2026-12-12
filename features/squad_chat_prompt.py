@@ -229,7 +229,8 @@ class PromptView(SafeView):
 
     @discord.ui.button(label='查看今晚約局')
     async def browse(self, i, button):
-        await i.response.defer(ephemeral=True)
+        flags = getattr(getattr(i, "message", None), "flags", None)
+        await i.response.defer(ephemeral=True, thinking=not getattr(flags, "ephemeral", False))
         if self.request.kind == 'interest':
             from features.squad_tonight_cards import cards_embed, current_cards, query_cards
             try:

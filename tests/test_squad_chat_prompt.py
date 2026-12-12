@@ -432,7 +432,7 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         _,view=await self.prompt()
         click=self.interaction()
         await view.browse.callback(click)
-        click.response.defer.assert_awaited_once_with(ephemeral=True)
+        click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         result=click.edit_original_response.await_args.kwargs
         self.assertEqual([f.name for f in result['embed'].fields],['有位'])
         self.assertIn('尚有 2 個名額',result['embed'].fields[0].value)
@@ -504,7 +504,7 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         view = await self.tonight_prompt()
         click = self.interaction()
         await view.browse.callback(click)
-        click.response.defer.assert_awaited_once_with(ephemeral=True)
+        click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         result = click.edit_original_response.await_args.kwargs
         self.assertEqual(len(result['embed'].fields), 2)
         rendered = str(result['embed'].to_dict())

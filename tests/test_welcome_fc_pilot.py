@@ -58,6 +58,7 @@ class WelcomePilot(unittest.IsolatedAsyncioTestCase):
         from features import squad_card_fc as fc
         import discord
         from unittest.mock import MagicMock
+        old_view = (await self.open())['view']
         room = MagicMock(spec=discord.VoiceChannel)
         room.id, room.guild = 42, self.guild
         room.category, room.user_limit = N(name='EA SPORTS FC'), 4
@@ -71,6 +72,10 @@ class WelcomePilot(unittest.IsolatedAsyncioTestCase):
         self.client.get_cog = lambda name: {'SquadPlans': self.cog, 'SquadCards': cards}.get(name)
         with patch.object(fc, 'source', new=AsyncMock(return_value=(self.user, self.channel))):
             result = await self.open()
+            old_click = self.interaction()
+            await old_view.gather.callback(old_click)
+            self.assertIn('/30/800', old_click.edit_original_response.await_args.kwargs['content'])
+            self.channel.send.assert_not_awaited()
             self.assertEqual(len(result['embed'].fields), 1)
             text = result['embed'].fields[0].value
             self.assertIn('新手友善', text)
