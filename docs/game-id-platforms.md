@@ -1,6 +1,6 @@
 # 組隊時該交換哪個 ID
 
-依 2026-12-12 伺服器遊戲選項整理。下表提供組隊建議，並列出待核實部分。助手目前只有 PSN、EA、Steam、Riot 四個欄位。可在遊戲內搜尋，不代表有可供助手核對的公開檔案，也不保證版本或伺服器相容。
+依 2026-12-12 伺服器遊戲選項整理。下表提供組隊建議，並列出待核實部分。公開 Game Tag 仍只接受 PSN、EA、Steam、Riot。新欄位限私人會員卡及在場玩家使用。可在遊戲內搜尋，不代表有可供助手核對的公開檔案，也不保證版本或伺服器相容。
 
 ## 11 款現行遊戲
 
@@ -23,6 +23,16 @@
 - FC26、FC25、FC24 共用 EA ID 建議，另選相同版本、主機世代及模式。未逐版實測。
 - NBA 2K26、[NBA 2K25](https://support.nba2k.com/hc/en-us/articles/41839060944403-NBA-2K25-Crossplay-and-Cross-Gen-FAQ) 先比對版本及平台，再交換平台名稱。不要套用 2K27 的 PC 分組或假設舊服仍開放。
 - GTA V 主機先問 PSN 或 Gamertag。PC 先核對 [Legacy 或 Enhanced](https://support.rockstargames.com/articles/7aYtTzuN0hhGi0JxxLUGuv/cannot-play-with-a-friend-in-grand-theft-auto-online-on-pc)，再用 [Rockstar 暱稱搜尋，非官方示範](https://www.youtube.com/watch?v=EbtOjL1PolQ)。
+
+## 招募卡的私人互加
+
+1. 玩家在原語音招募卡按「互加好友」。依所在遊戲分類及已知場次推薦 ID，列出本人設定狀態。通用 GTA、NBA 及未知遊戲不預選。選單可改用其他平台。
+2. 缺少帳號可直接填寫並返回原本的選擇。快速填寫不能刪除或取代已有主帳號，也不會替玩家同意、通知或私訊。永久欄位可從私人「管理遊戲 ID」編輯。
+3. 雙方同場、選擇彼此與同一種 ID，再分別同意，才可看到對方該項資料。接受後首位玩家可按「重新查看」。同名玩家顯示 Discord 使用者名稱協助辨識。
+4. 新增文字欄位為 Xbox Gamertag、Hunter ID、燕雲十六聲 UID、Delta Force UID、第一繼承者遊戲名稱、NBA 2K 遊戲內名稱及 Rockstar 暱稱。只檢查輸入結構，不產生未核對的連結。NBA 遊戲名稱不保證跨平台可搜尋。
+5. 絕地戰兵 2 好友碼只在該遊戲的互加頁提供。選隊友後填寫，首個碼提交起最多 15 分鐘，僅留在目前程序記憶體。撤回會移除該對玩家兩個碼。離場、收局或重啟後不能繼續查看。Discord 先前已顯示的資料無法收回。
+
+離線驗證使用 Python 3.11 執行 `PYTHONPATH=tests python -m unittest test_game_ids test_game_tag test_message_apps test_member_keepsake`。實機驗收應以兩個測試帳戶確認同場、單方面同意、雙方同意、撤回及離場再入。回退時舊程式不顯示新增欄位，SQLite 的私人資料保留。
 
 ## Steam 登記與核對
 
