@@ -150,6 +150,8 @@ class Menu(commands.Cog):
         from features.language_preferences import language, localize_menu
         _, view = localize_menu(interaction.user, view=SectionMenuView(self, "info"))
         content = "⚙️ 前往 <id:customize>，自行選擇遊戲版本、公海、新聞及直播區內容，可隨時更改。" if language(interaction.user) != "hk" else "⚙️ 前往 <id:customize>，自行揀選遊戲版本、公海、新聞及直播區內容。可隨時再更改。"
+        from core.newcomer_routes import add_playtest_link
+        await add_playtest_link(interaction, interaction.user, view)
         await show_private_menu(interaction, content=content, view=view)
 
     async def open_support_menu(self, interaction: discord.Interaction) -> None:

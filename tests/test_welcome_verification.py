@@ -191,6 +191,73 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(i.edit_original_response.await_args.kwargs.get('view'))
         self.add.assert_not_awaited()
 
+    async def test_shared_game_chooser_links_only_readers_with_an_eligible_role(self):
+        forum_id, opt_in = 1279353169671098408, 1574308758182699109
+        forum = dict(self.source_data, id=str(forum_id), type=15, name='遊戲開發與試玩', nsfw=True)
+        game_dev = 1574304000587857930
+        self.roles.extend([role(opt_in, '試玩遊戲', 1), role(game_dev, 'Game Dev', 1),
+                           role(2001, 'Game Dev', 1), role(2002, 'off-topic', 1)])
+        self.members[NEW]['roles'].append(str(opt_in))
+        self.guild_data['channels'] = [self.source_data, forum]
+        guild = await self.get_guild(GUILD)
+        self.patch(self.state.http, 'get_roles', AsyncMock(side_effect=lambda _: deepcopy(self.roles)))
+        fetch_channel = self.patch(self.state.http, 'get_channel', AsyncMock(
+            side_effect=lambda cid: deepcopy(self.source_data if cid == WELCOME else forum)))
+        welcome = guild.get_channel(WELCOME)
+        send = self.patch(discord.TextChannel, 'send', AsyncMock())
+        await WelcomeLog(self.bot).on_member_join(await guild.fetch_member(NEW))
+        shared_view = send.await_args.kwargs['view']
+        self.assertFalse(any(button.url for button in shared_view.children))
+        self.assertIn(v.VERIFY_BUTTON, [b.custom_id for b in shared_view.children])
+        chooser = next(b for b in MemberEntryView(previous=True).children if b.custom_id == 'entry:games:v2')
+
+        async def click_chooser(clicker):
+            i = self.click()
+            i.guild, i.channel, i.user = guild, welcome, clicker
+            i.response.is_done = lambda: False
+            i.followup = N(send=AsyncMock())
+            await chooser.callback(i)
+            result = i.followup.send.await_args.kwargs
+            self.assertTrue(result['ephemeral'])
+            self.assertIn('<id:customize>', result['content'])
+            return [b for b in result['view'].children if b.url]
+
+        self.members[OTHER]['roles'] = [str(HELPER), '2001', '2002']
+        self.assertEqual(await click_chooser(await guild.fetch_member(OTHER)), [])
+        for eligible in (opt_in, game_dev):
+            self.members[NEW]['roles'] = [str(eligible)]
+            reader = await guild.fetch_member(NEW)
+            from cogs.menu import Menu
+            i = self.click()
+            i.guild, i.channel, i.user = guild, welcome, reader
+            i.response.is_done = lambda: i.response.defer.await_count > 0
+            i.followup = N(send=AsyncMock())
+            await Menu.open_customize_menu(N(), i)
+            reply = i.followup.send.await_args.kwargs
+            self.assertTrue(reply['ephemeral'])
+            self.assertEqual([b.url for b in reply['view'].children if b.url],
+                             [f'https://discord.com/channels/{GUILD}/{forum_id}'])
+            links = await click_chooser(reader)
+            self.assertEqual([(str(b.emoji), b.label, b.url) for b in links], [
+                ('🧪', '遊戲開發與試玩', f'https://discord.com/channels/{GUILD}/{forum_id}')])
+            self.members[NEW]['roles'].clear()
+            fetch_channel.reset_mock()
+            self.assertEqual(await click_chooser(reader), [])  # interaction snapshot still holds the role
+            self.assertEqual([call.args[0] for call in fetch_channel.await_args_list], [WELCOME])
+        self.members[NEW]['roles'] = [str(game_dev)]
+        for permission in ('view_channel', 'read_message_history'):
+            forum['permission_overwrites'] = [dict(id=str(NEW), type=1, allow='0',
+                                                   deny=str(discord.Permissions(**{permission: True}).value))]
+            self.assertEqual(await click_chooser(reader), [])
+        forum['permission_overwrites'] = []
+        forum['nsfw'] = False
+        self.assertEqual(await click_chooser(reader), [])
+        forum['nsfw'] = True
+        forum['type'] = 0
+        self.assertEqual(await click_chooser(reader), [])
+        self.add.assert_not_awaited()
+        self.remove.assert_not_awaited()
+
     async def test_multiple_members_can_verify_themselves_on_someone_elses_older_card(self):
         for uid in (NEW, OTHER):
             self.assertIn('已完成', await self.verify(self.click(uid)))
