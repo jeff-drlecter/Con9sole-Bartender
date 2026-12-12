@@ -169,7 +169,7 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         await SquadPlans.on_message(self.cog, message)
         view = message.reply.await_args.kwargs['view']
         self.assertTrue(message.reply.await_args.kwargs['silent'])
-        self.assertEqual(view.children[0].label, '先揪人，時間再夾')
+        self.assertEqual(view.children[0].label, '查看今晚約局與意向卡')
         self.assertEqual(view.draft.label, '已有時間，開約局')
         with patch('features.squad_interest_card.open_interest', new_callable=AsyncMock) as open_card:
             wrong = self.interaction(user=N(id=99))
@@ -475,6 +475,188 @@ class ChatFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIn('無法核對',result['content'])
         self.assertIsNone(result['embed'])
         self.assertEqual(len(self.book.all()),1)
+
+    def interest(self, *, game='EA SPORTS FC', channel=30, owner=20, message=800):
+        row, _ = self.book.begin_interest(guild=self.guild.id, channel=channel,
+            owner=owner, prompt=100 + len(self.book.interests()), game=game)
+        self.book.publish_interest(row['id'], message)
+        return row['id']
+
+    async def tonight_prompt(self):
+        message = self.message(content='今晚？')
+        await SquadPlans.on_message(self.cog, message)
+        return message.reply.await_args.kwargs['view']
+
+    def prepare_gather(self):
+        self.cog.lock = asyncio.Lock()
+        self.guild.fetch_member = AsyncMock(return_value=N(id=self.cog.bot.user.id))
+        self.channel.permissions_for.return_value.embed_links = True
+        self.channel.send = AsyncMock(return_value=N(id=901))
+
+    async def test_tonight_private_discovery_exact_game_originals_and_no_enrollment(self):
+        import copy
+        plan = self.plan()
+        interest = self.interest()
+        self.plan(game='Apex Legends')
+        self.interest(game='Apex Legends', message=801)
+        self.interest(channel=31, message=802)
+        before = copy.deepcopy(self.book.state)
+        view = await self.tonight_prompt()
+        click = self.interaction()
+        await view.browse.callback(click)
+        click.response.defer.assert_awaited_once_with(ephemeral=True)
+        result = click.edit_original_response.await_args.kwargs
+        self.assertEqual(len(result['embed'].fields), 2)
+        rendered = str(result['embed'].to_dict())
+        self.assertIn(f"/{self.book.get(plan)['message']})", rendered)
+        self.assertIn(f"/{self.book.interest(interest)['message']})", rendered)
+        self.assertNotIn('Apex', rendered)
+        self.assertIn('未新增興趣或報名', rendered)
+        self.assertNotIn(result['view'].gather, result['view'].children)
+        self.assertEqual(result['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertEqual(self.book.state, before)
+
+    async def test_second_asker_gather_returns_original_without_new_card_or_interest(self):
+        self.prepare_gather()
+        view = await self.tonight_prompt()
+        with patch('features.squad_interest_card.fresh_source', self.fresh):
+            await view.gather.callback(self.interaction())
+        original = self.book.interests()[0]
+        self.now += 600
+        self.user = N(id=3, roles=[], bot=False)
+        self.fresh.return_value = self.user, self.channel
+        second = await self.tonight_prompt()
+        click = self.interaction()
+        with patch('features.squad_interest_card.fresh_source', self.fresh):
+            await second.gather.callback(click)
+        self.channel.send.assert_awaited_once()
+        self.assertEqual(len(self.book.interests()), 1)
+        self.assertEqual(self.book.interest(original['id'])['members'], [])
+        self.assertEqual(self.book.all(), [])
+        result = click.edit_original_response.await_args.kwargs
+        self.assertIn(f"/{original['message']})", str(result['embed'].to_dict()))
+        self.assertIn('未建立新卡', result['content'])
+        self.assertEqual(result['allowed_mentions'].to_dict(), {'parse': []})
+
+    async def test_tonight_invalid_sources_block_browse_and_creation(self):
+        self.prepare_gather()
+        self.interest()
+        view = await self.tonight_prompt()
+        for reason in ('denied', 'card_deleted', 'source_mismatch', 'temporary_failure'):
+            with self.subTest(reason=reason):
+                self.source.side_effect = AccessError(reason)
+                click = self.interaction()
+                await view.browse.callback(click)
+                self.assertIsNone(click.edit_original_response.await_args.kwargs['embed'])
+                self.assertIsNone(click.edit_original_response.await_args.kwargs['view'])
+                with patch('features.squad_interest_card.fresh_source', self.fresh):
+                    await view.gather.callback(self.interaction())
+        self.channel.send.assert_not_awaited()
+        self.assertEqual(self.book.interests()[0]['members'], [])
+
+    async def test_tonight_plan_original_is_checked_before_creating_interest(self):
+        self.prepare_gather()
+        key = self.plan(status='gathering')
+        view = await self.tonight_prompt()
+        click = self.interaction()
+        with patch('features.squad_interest_card.fresh_source', self.fresh):
+            await view.gather.callback(click)
+        self.channel.send.assert_not_awaited()
+        self.assertEqual(self.book.interests(), [])
+        self.assertIn(f"/{self.book.get(key)['message']})",
+            str(click.edit_original_response.await_args.kwargs['embed'].to_dict()))
+        self.source.side_effect = AccessError('card_deleted')
+        with patch('features.squad_interest_card.fresh_source', self.fresh):
+            await view.gather.callback(self.interaction())
+        self.channel.send.assert_not_awaited()
+
+    async def test_tonight_final_recheck_rejects_replacement_source_and_full_plan(self):
+        key = self.interest()
+        plan = self.plan(capacity=2)
+        view = await self.tonight_prompt()
+        calls = 0
+        async def fresh(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                self.book.state['interests'][key]['message'] = 999
+            return self.user, self.channel
+        self.fresh.side_effect = fresh
+        click = self.interaction()
+        await view.browse.callback(click)
+        self.assertIsNone(click.edit_original_response.await_args.kwargs['embed'])
+        calls = 0
+        async def fill(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                self.book.act(plan, 4, 'join')
+            return self.user, self.channel
+        self.fresh.side_effect = fill
+        click = self.interaction()
+        await view.browse.callback(click)
+        self.assertEqual(len(click.edit_original_response.await_args.kwargs['embed'].fields), 1)
+
+    async def test_tonight_midnight_stays_same_evening_four_am_excludes_old(self):
+        self.now = datetime(2026, 12, 15, 23, 59, tzinfo=HK).timestamp()
+        self.cog.chat_prompts = Prompts(clock=lambda: self.now)
+        key = self.interest()
+        self.now += 120
+        view = await self.tonight_prompt()
+        click = self.interaction()
+        await view.browse.callback(click)
+        self.assertIn(f"/{self.book.interest(key)['message']})",
+            str(click.edit_original_response.await_args.kwargs['embed'].to_dict()))
+        self.now = tonight_end(self.now)
+        self.cog.chat_prompts = Prompts(clock=lambda: self.now)
+        view = await self.tonight_prompt()
+        click = self.interaction()
+        await view.browse.callback(click)
+        result = click.edit_original_response.await_args.kwargs
+        self.assertFalse(result['embed'].fields)
+        self.assertIn(result['view'].gather, result['view'].children)
+
+    async def test_tonight_card_appearing_during_last_permission_check_blocks_empty_result(self):
+        view = await self.tonight_prompt()
+        calls = 0
+        async def appeared(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                self.interest()
+            return self.user, self.channel
+        self.fresh.side_effect = appeared
+        click = self.interaction()
+        await view.browse.callback(click)
+        self.assertIsNone(click.edit_original_response.await_args.kwargs['view'])
+        self.assertIsNone(click.edit_original_response.await_args.kwargs['embed'])
+
+    async def test_tonight_ignores_other_evening_closed_full_and_live_cards(self):
+        self.now = datetime(2026, 12, 15, 20, tzinfo=HK).timestamp()
+        self.cog.chat_prompts = Prompts(clock=lambda: self.now)
+        key = self.interest()
+        self.book.state['interests'][key]['status'] = 'expired'
+        full = self.plan(capacity=2)
+        self.book.act(full, 3, 'join')
+        self.plan(status='live')
+        self.plan(status='cancelled')
+        self.plan(start=tonight_end(self.now))
+        view = await self.tonight_prompt()
+        click = self.interaction()
+        await view.browse.callback(click)
+        self.assertFalse(click.edit_original_response.await_args.kwargs['embed'].fields)
+
+    async def test_tonight_private_locale_uses_roles_with_neutral_conflict_fallback(self):
+        hk = N(name='語境偏好｜香港', managed=False, permissions=N(value=0))
+        tw = N(name='語境偏好｜台灣', managed=False, permissions=N(value=0))
+        self.interest()
+        view = await self.tonight_prompt()
+        for roles, text in (([], '找到'), ([tw], '找到'), ([hk, tw], '找到'), ([hk], '搵到')):
+            with self.subTest(roles=[r.name for r in roles]):
+                self.user.roles = roles
+                click = self.interaction()
+                await view.browse.callback(click)
+                self.assertIn(text, click.edit_original_response.await_args.kwargs['embed'].description)
 
 
 if __name__ == '__main__':

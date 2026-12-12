@@ -136,7 +136,7 @@ class Prompts:
         self.channels[channel.id] = now + self.CHANNEL_SECONDS
         self.users[author.id] = now + self.USER_SECONDS
         if request.kind == 'interest':
-            prompt = '想看看今晚有沒有人一起玩嗎？可以先揪人，時間再夾。'
+            prompt = '想看看今晚有沒有人一起玩嗎？先查看本遊戲已有的約局和意向卡，再決定是否揪人。'
         elif request.kind == 'join':
             prompt = '想找可以加入的約局嗎？'
         elif request.kind == 'recruit' and request.missing is not None:
@@ -164,7 +164,11 @@ class PromptView(SafeView):
         if request.kind == 'interest':
             self.draft.label = '已有時間，開約局'
             self.draft.style = discord.ButtonStyle.secondary
-            self.gather.style = discord.ButtonStyle.primary
+            self.browse.label = '查看今晚約局與意向卡'
+            self.browse.style = discord.ButtonStyle.primary
+            self.clear_items()
+            for button in (self.browse, self.gather, self.draft):
+                self.add_item(button)
         elif request.kind == 'ask':
             self.remove_item(self.gather)
             self.add_item(self.gather)
@@ -226,6 +230,27 @@ class PromptView(SafeView):
     @discord.ui.button(label='查看今晚約局')
     async def browse(self, i, button):
         await i.response.defer(ephemeral=True)
+        if self.request.kind == 'interest':
+            from features.squad_tonight_cards import cards_embed, current_cards, query_cards
+            try:
+                channel = await self.authorize(i)
+                game = configured_game(self.cog, channel)
+                checked = await query_cards(self.cog, i.guild, i.user.id, channel.id, game)
+                channel = await self.authorize(i)
+                if configured_game(self.cog, channel) != game:
+                    raise AccessError('route_changed')
+                plans, interests = current_cards(self.cog, checked, self.guild, self.channel, game)
+            except (AccessError, discord.HTTPException, OSError, TimeoutError, ValueError):
+                await self.denied(i, deferred=True)
+                return
+            view = PromptView(self.cog, self.owner, self.guild, self.channel, request=self.request,
+                clock=self.clock, expires=self.expires, prompt_id=self.prompt_id)
+            view.browse.label = words(i, '重新查看今晚原卡', '再睇今晚原卡')
+            if plans or interests:
+                view.remove_item(view.gather)
+            await i.edit_original_response(content=None, embed=cards_embed(i, plans, interests),
+                view=view, allowed_mentions=NONE)
+            return
         try:
             await self.authorize(i)
             rows = await query(self.cog, i.guild, i.user.id, channel_id=self.channel)
