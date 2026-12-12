@@ -29,3 +29,7 @@ data/*.csv
 *.db
 *.db-wal
 *.db-shm
+
+# compileall runs on the Actions host before the Linux image build.
+**/__pycache__
+**/*.pyc

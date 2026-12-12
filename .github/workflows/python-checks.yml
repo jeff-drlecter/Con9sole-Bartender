@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: python-checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   validate:
     timeout-minutes: 15
@@ -21,13 +25,15 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         id: dependencies
         run: python -m pip install --disable-pip-version-check --require-hashes -r requirements.txt
 
       - name: Verify Python source, agent configuration and regression suite
-        run: timeout 120 python scripts/verify.py all
+        run: timeout 120 python scripts/verify.py all --jobs 2
 
       - name: Replay the four-person draft and capture its SDK responses
         id: replay
@@ -60,8 +66,10 @@ jobs:
         run: |
           mkdir -p migration_private
           python -c "from pathlib import Path; Path('migration_private/never-package.txt').write_text('build exclusion probe'); Path('.env.security-check').write_text('not a credential')"
+          mkdir -p cogs/__pycache__
+          touch cogs/__pycache__/build-probe.pyc
           docker build -t bartender-security-test .
-          docker run --rm --entrypoint python bartender-security-test -c "from pathlib import Path; assert not Path('/app/migration_private').exists(); assert not Path('/app/.env.security-check').exists()"
+          docker run --rm --entrypoint python bartender-security-test -c "from pathlib import Path; assert not Path('/app/cogs/__pycache__/build-probe.pyc').exists(); assert not Path('/app/migration_private').exists(); assert not Path('/app/.env.security-check').exists()"
           docker volume create bartender-security-test
           docker run --rm --user 0 --entrypoint python -v bartender-security-test:/data bartender-security-test -c "from pathlib import Path; Path('/data/existing.txt').write_text('preserve me')"
           docker run --rm -v bartender-security-test:/data bartender-security-test python scripts/verify_runtime_identity.py --self-test

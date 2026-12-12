@@ -70,6 +70,12 @@ data and needs review. After an authorized release, verify the six commands are
 absent and `/約局` still opens; offline tests cannot prove Discord's live command
 registry or delivery.
 
+## Release diagnostics
+
+Use Python 3.11 and `python scripts/verify.py all --jobs 2` to reproduce the CI gate. The first Fly preflight sends the three checked-out scripts in a single SSH command, in order, using separate Python processes. A failure stops before backup. The second idle check after backup still uses a fresh connection immediately before cutover. If the workflow fails, check its summary and the failed step. A previous image is only a rollback candidate. Verify the actual running commit and current activity before any action. Never automatically repeat a deployment or replay an uncertain notification.
+
+In the private Bot health panel an Admin can refresh to sample Linux VM headroom. CPU is the idle and I/O wait fraction since the last sample. The first value is unknown. RAM and data disk show available percentages. At or below 10% the panel warns. Samples are on demand, shared across Admin views, and limited to four in memory until restart. No background polling, automatic cleanup or external alerts are added.
+
 ## Rollback decision
 
 Rollback when a new release repeatedly crashes, cannot log in to Discord, loses a core command, or produces data-write errors. Do not roll back merely for a cosmetic issue that can be fixed forward safely.

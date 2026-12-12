@@ -33,3 +33,4 @@ if __name__ == '__main__':
         with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
             # Only validated, newline-free values become workflow outputs.
             out.write('machine=' + result['machine'] + '\n')
+            out.write('rollback_image=' + result['rollback_image'] + '\n')

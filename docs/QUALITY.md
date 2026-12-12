@@ -38,8 +38,15 @@ FC27、Apex 及其他已核實遊戲的人工更新從 Update Publisher 的版�
 python -m pip install --require-hashes -r requirements.txt
 python scripts/verify.py static
 python scripts/verify.py plans
-python scripts/verify.py all
+python scripts/verify.py map
+python scripts/verify.py changed
+python scripts/verify.py health
+python scripts/verify.py all --jobs 2
 ```
+
+`map` 由 tests 目錄及現有清單列出模組同測試組，可用 `python scripts/verify.py map | grep health` 快速定位。`changed` 對照本機 origin/main 共同祖先及工作樹（包括未追蹤新增），只供開發期間快速回饋。先更新 origin/main。對應同名測試及所屬組別，遇到共用核心、刪除、無對應檔案或基準不明就跑全套。呢個捷徑唔會分析所有間接依賴。
+
+`health` 涵蓋私人健康頁、資源取樣、SQLite 生命週期同通知處理。交付以全套為準。`all --jobs 2` 喺兩個獨立資料目錄各自探索全套，按模組分工，核對兩份清單同實際執行次數，並列出各組最慢三項。整個 class 略過等造成數量不符會停低，請用 `all` 串行查因。PR 及 main 都保留完整檢查，只有同一 PR 被新提交取代時會取消舊嘅檢查。
 
 將 `plans` 換成表內組名即可縮小測試範圍。`static` 強制重新編譯 Git 追蹤嘅 Python 源碼，將 `SyntaxWarning` 升格成錯誤，並驗證 Codex 配置同測試清單。新增 Python 檔後先 stage，先會納入本機編譯。`all` 再以 unittest discovery 執行整個 `tests/`，包括未列入任何快速組別嘅測試。執行器會建立臨時資料目錄，測試子程序唔繼承主機嘅 Bot Token 或資料庫路徑。
 
