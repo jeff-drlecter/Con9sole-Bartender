@@ -6,7 +6,7 @@ from core.squad_modes import PLAN_MODES
 from features.fc_welcome_metrics import (
     DAY, invite_bucket, known_arrival_source, read_arrival_evidence, read_referral_cohort,
 )
-from features.observed_returns import HK, covered
+from features.observed_returns import HK, MAX_GAP, covered
 
 SOURCES = {
     'all': '全部來源',
@@ -14,6 +14,7 @@ SOURCES = {
     'other_verified_invite': '其他已核實邀請',
     'unknown': '來源未知',
 }
+FIRST_WINDOWS = {'first_72h': 3 * DAY, 'first': 7 * DAY}
 
 
 def _metric():
@@ -25,6 +26,19 @@ def _count(metric, mature, seen, complete):
     metric['numerator' if mature else 'pending_success'] += bool(seen)
     if mature:
         metric['covered'] += complete
+
+
+def _record_coverage_gap(gaps, joined, end, first_sample, last_sample, sampled, source_unknown):
+    # Count one timeline reason per window. Unknown sources can overlap any reason.
+    if last_sample is None:
+        gaps['no_samples'] += 1
+    elif joined < first_sample:
+        gaps['before_start'] += 1
+    elif end > last_sample:
+        gaps['after_last'] += 1
+    elif not sampled:
+        gaps['interrupted'] += 1
+    gaps['unknown_source'] += source_unknown
 
 
 def session_game(plan, session):
@@ -51,6 +65,7 @@ def report(outcomes_path, referrals_path, guild, as_of, *, excluded_channels=(),
     joins, personal_codes, referral_since = read_referral_cohort(
         referrals_path, guild, start, as_of, as_of, set(excluded_users))
     intervals, rows, attendance_since = read_arrival_evidence(outcomes_path, guild, start, as_of)
+    last_sample = min(intervals[-1][1], as_of) if intervals else None
     test_channels = set(excluded_channels)
     arrivals = {user: [] for user, _, _ in joins}
     uncertain = {user: [] for user in arrivals}
@@ -62,20 +77,30 @@ def report(outcomes_path, referrals_path, guild, as_of, *, excluded_channels=(),
         else:
             uncertain[user].append(stamp)
 
-    groups = {key: dict(joins=0, first=_metric(), repeat=_metric(), unknown_anchor=0,
+    groups = {key: dict(joins=0, first_72h=_metric(), first=_metric(), repeat=_metric(), unknown_anchor=0,
                         unknown_arrivals=0, different_game=0, unknown_game=0) for key in SOURCES}
+    coverage_gaps = {key: dict(no_samples=0, before_start=0, after_last=0,
+                               interrupted=0, unknown_source=0) for key in FIRST_WINDOWS}
     for user, joined, code in joins:
         metrics = groups['all'], groups[invite_bucket(code, personal_codes)]
-        first_end = joined + 7 * DAY
         events = [event for event in arrivals[user] if joined <= event[0] < joined + 14 * DAY]
         unknown = [stamp for stamp in uncertain[user] if joined <= stamp < joined + 14 * DAY]
-        first = next((event for event in events if event[0] < first_end), None)
-        first_complete = covered(intervals, joined, first_end) and not any(stamp < first_end for stamp in unknown)
+        first = events[0] if events else None
         for group in metrics:
             group['joins'] += 1
             group['unknown_arrivals'] += len(unknown)
-            _count(group['first'], as_of >= first_end, first, first_complete)
-        if first is None:
+        for key, duration in FIRST_WINDOWS.items():
+            end = joined + duration
+            mature = as_of >= end
+            seen = first is not None and first[0] < end
+            sampled = mature and covered(intervals, joined, end)
+            source_unknown = any(stamp < end for stamp in unknown)
+            for group in metrics:
+                _count(group[key], mature, seen, sampled and not source_unknown)
+            if mature:
+                _record_coverage_gap(coverage_gaps[key], joined, end, attendance_since,
+                                     last_sample, sampled, source_unknown)
+        if first is None or first[0] >= joined + FIRST_WINDOWS['first']:
             continue
         anchor, sid, initial_game = first
         if not covered(intervals, joined, anchor) or any(stamp <= anchor for stamp in unknown):
@@ -94,14 +119,19 @@ def report(outcomes_path, referrals_path, guild, as_of, *, excluded_channels=(),
                 group['unknown_game'] += initial_game is None or None in returns
 
     return dict(start=start, as_of=as_of, referral_since=referral_since, attendance_since=attendance_since,
-                groups=groups)
+                last_sample=last_sample, groups=groups, coverage_gaps=coverage_gaps)
+
+
+def _display_count(value):
+    # Keep a single Discord response even with very large cohorts.
+    return str(value) if value < 1_000_000 else f'約{value:.2e}'
 
 
 def _render_metric(metric):
     n, d = metric['numerator'], metric['denominator']
     rate = f"{n / d:.1%}" if d and metric['covered'] == d else '比率未知'
-    return (f"{n}／{d}（{rate}；完整覆蓋 {metric['covered']}；"
-            f"未到期 {metric['pending']}，其中已觀測 {metric['pending_success']}）")
+    c, pending, seen = map(_display_count, (metric['covered'], metric['pending'], metric['pending_success']))
+    return f"{_display_count(n)}／{_display_count(d)}（{rate}｜全 {c}｜待 {pending}〔見 {seen}〕）"
 
 
 def render(result):
@@ -111,20 +141,31 @@ def render(result):
     lines = [
         '**新人跨遊戲到場與邀請來源（管理員私人統計）**',
         f"香港時間加入批次 [{stamp(result['start'])}, {stamp(result['as_of'])})",
-        f"最早可見加入記錄 {stamp(result['referral_since'])}｜最早語音觀測覆蓋 {stamp(result['attendance_since'])}。",
-        '只計首次記錄的新加入非 Bot 帳戶，跨遊戲合計並按帳戶去重。加入後 7 日內首次到場；首次到場後 7 日內到另一場才算再次到場。同場重入不計。',
+        f"最早加入記錄 {stamp(result['referral_since'])}｜語音覆蓋起點 {stamp(result['attendance_since'])}｜批次覆蓋截至 {stamp(result['last_sample'])}",
+        '已觀測／到期樣本｜全＝完整覆蓋｜待＝未到期（見＝其中已觀測）。覆蓋不足只列已觀測下限。',
     ]
     for key, label in SOURCES.items():
         group = result['groups'][key]
         lines += [
-            f"**{label}** · 新加入 {group['joins']}",
-            f"首次 {_render_metric(group['first'])}｜再次 {_render_metric(group['repeat'])}",
-            f"到場來源不明 {group['unknown_arrivals']} 筆｜首次觀測缺口或來源不明，未納入再次分母 {group['unknown_anchor']} 人",
-            f"成熟再次到場中，觀測到不同遊戲 {group['different_game']}／{group['repeat']['numerator']}（遊戲標記有缺 {group['unknown_game']} 人）",
+            f"**{label}** · 新加入 {_display_count(group['joins'])}",
+            f"72 小時首次 {_render_metric(group['first_72h'])}",
+            f"7 日首次 {_render_metric(group['first'])}｜再次 {_render_metric(group['repeat'])}",
+            f"到場來源不明 {_display_count(group['unknown_arrivals'])} 筆｜首次未能核實 {_display_count(group['unknown_anchor'])} 人"
+            f"｜到期再次跨遊戲 {_display_count(group['different_game'])}／{_display_count(group['repeat']['numerator'])}"
+            f"（遊戲不明 {_display_count(group['unknown_game'])} 人）",
         ]
+    lines.append('**已到期首次到場的觀測缺口（全部來源）**')
+    for key, label in [('first_72h', '72 小時'), ('first', '7 日')]:
+        gap = result['coverage_gaps'][key]
+        counts = {reason: _display_count(value) for reason, value in gap.items()}
+        lines.append(f"{label} · 批次無語音取樣 {counts['no_samples']}｜加入早於觀測 {counts['before_start']}"
+                     f"｜窗末未覆蓋 {counts['after_last']}｜中途取樣中斷 {counts['interrupted']}"
+                     f"｜到場來源不明 {counts['unknown_source']}（可重疊）")
     lines += [
-        '分母只含時間窗已結束的樣本，覆蓋缺漏時僅列已觀測下限。窗口為 7×24 小時，含起點與排除結束時刻。',
-        'Threads 分類依已核實投放連結；轉貼仍可能使用同一連結。無法核實點擊平台或計算點擊轉換率，分組差異不證明因果。',
-        '只使用既有約局及自然語音到場記錄；到場無法證明完成遊戲或共同參與。漏接、未辨識的測試帳戶與未知遊戲無法補算。',
+        f'全覆蓋須由加入連續取樣至窗末（相鄰取樣相隔最多 {MAX_GAP} 秒），且無來源不明的到場。全覆蓋為 0 仍可能有人到場。',
+        '如有取樣缺口，可在「約局成效」查看最近成功抽樣及錯誤，再看觀測恢復後到期的新批次。',
+        '只計首次記錄的新加入非 Bot 帳戶。窗口含起點、不含終點；再次只計首次能核實後 7×24 小時內到另一場。',
+        'Threads 依已核實投放連結分組，轉貼仍可能用同一連結。點擊平台、轉換率和因果皆無法確認。',
+        '只觀測已追蹤約局及自然語音的到場，完成遊戲或共同參與仍未知。漏接及未辨識的測試帳戶無法補算。',
     ]
     return '\n'.join(lines)
