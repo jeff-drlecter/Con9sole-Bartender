@@ -23,6 +23,7 @@ class PlayerLikeUI(unittest.IsolatedAsyncioTestCase):
         self.viewer = member(self.origin.user.id, guild=self.guild)
         self.viewer.roles = [N(id=config.VERIFIED_ROLE_ID)]
         self.player = member(502, guild=self.guild)
+        self.viewer.system = self.player.system = False
         self.people = {self.viewer.id: self.viewer, self.player.id: self.player}
         self.guild.fetch_member = AsyncMock(side_effect=lambda uid: self.people[uid])
         self.guild.fetch_roles = AsyncMock(return_value=self.viewer.roles)
@@ -118,6 +119,17 @@ class PlayerLikeUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item.custom_id for item in view.children],
                          ["member:my-card:v1", "member:my-ids:v1", "entry:menu:v2"])
         self.read.assert_not_called()
+        self.write.assert_not_called()
+
+    async def test_system_accounts_are_excluded_on_open_and_on_click(self):
+        self.mock_card()
+        for person in (self.viewer, self.player):
+            view = await self.open_card()
+            with patch.object(person, "system", True):
+                self.assertNotIsInstance(await self.open_card(), apps.PlayerActions)
+                i = self.click()
+                await view.like.callback(i)
+                self.assertNotIsInstance(self.card(i), apps.PlayerActions)
         self.write.assert_not_called()
 
     async def test_wrong_owner_channel_receipt_public_or_expired_denied(self):

@@ -107,6 +107,11 @@ async def resolve_author(i, source, *, sending=False):
     return viewer, member
 
 
+def can_like(viewer, member):
+    return (viewer.id != member.id and is_verified_member(viewer)
+            and not viewer.bot and not member.bot and not viewer.system and not member.system)
+
+
 class PlayerActions(CardActions):
     """Only this short-lived private view may change a like. Keep no message text."""
     def __init__(self, source, viewer, liked):
@@ -132,7 +137,7 @@ class PlayerActions(CardActions):
         await i.response.defer()
         try:
             viewer, member = await resolve_author(i, self.source)
-            if not is_verified_member(viewer):
+            if not can_like(viewer, member):
                 raise SourceUnavailable()
             from features.recognition import set_player_like
             await asyncio.to_thread(set_player_like, i.guild_id, viewer.id, member.id, self.desired)
@@ -145,7 +150,7 @@ class PlayerActions(CardActions):
 
 async def show_card(i, source, viewer, member):
     view = content = None
-    if viewer.id != member.id and is_verified_member(viewer):
+    if can_like(viewer, member):
         from features.recognition import player_liked
         action = "按讚" if language(viewer) == "tw" else "讚好"
         try:
