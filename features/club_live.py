@@ -10,6 +10,9 @@ from core import squad_modes
 from core.private_source import Source
 from core.ui import SafeView
 from features import plan_services as plans
+from features.card_art import banner_file
+from features.club_live_preferences import ALL_GAMES, priorities
+from features.language_preferences import language
 from features.menu_actions import is_private_component
 from features.plan_rescue import rescue_reason
 from features.plan_browse_ui import browse, clipped, order_tonight, tonight_pick, words
@@ -23,14 +26,14 @@ NONE = discord.AllowedMentions.none()
 FAILURES = (plans.AccessError, discord.HTTPException, OSError, ValueError)
 
 
-async def check_plans(cog, i, beginner):
+async def check_plans(cog, i, beginner, ranks):
     now = cog.book.clock()
     end = tonight_end(now)
     snapshot = cog.book.all()
     candidates = [p for p in snapshot if p['guild'] == i.guild_id
                   and (not beginner or p.get('play_style') == 'beginner')
                   and plans.tonight_candidate(p, i.user.id, now, end)]
-    candidates.sort(key=lambda p: (p['channel'] != i.channel_id, p['start'], p['id']))
+    candidates.sort(key=lambda p: (ranks.rank(p['channel']), p['start'], p['id']))
     # Bound the deep-copy snapshot supplied to query, never swap the shared book.
     # Its get() and clock() still see edits, cancellations and the 04:00 cutoff.
     book = SimpleNamespace(all=lambda: candidates[:PLAN_CHECKS], get=cog.book.get, clock=cog.book.clock)
@@ -84,7 +87,7 @@ def host_tip(cog, i, channel, member, own, rows):
     return tip
 
 
-def current_plans(cog, i, checked, end, member):
+def current_plans(cog, i, checked, end, member, ranks):
     rows = []
     now = cog.book.clock()
     for row, channel in checked:
@@ -99,7 +102,12 @@ def current_plans(cog, i, checked, end, member):
                 and all(row[k] == v for k, v in public_status(p).items())
                 and tonight_pick(cog, row, i.user.id, now, end)):
             rows.append(row)
-    order_tonight(cog.book, i, rows)
+    if ranks != ALL_GAMES:
+        # Frequent channels are computed only among already authorized results.
+        order_tonight(cog.book, i, rows)
+        rows.sort(key=lambda row: ranks.rank(row['channel']))
+    else:
+        rows.sort(key=lambda row: (row['start'], row['id']))
     return rows
 
 
@@ -138,12 +146,14 @@ def accessible(voice, member):
     return perms.view_channel and perms.connect
 
 
-async def check_rooms(cog, i, cards, beginner):
+async def check_rooms(cog, i, cards, beginner, ranks):
     if cards is None or not cog.bot.is_ready():
         raise plans.AccessError('temporary_failure')
     checked = []
     attempts = 0
-    for key, session in list(cards.state['sessions'].items()):
+    sessions = list(cards.state['sessions'].items())
+    sessions.sort(key=lambda item: ranks.rank(item[1].get('destination')))
+    for key, session in sessions:
         if attempts >= ROOM_CHECKS:
             break
         voice_id = int(key)
@@ -189,22 +199,33 @@ def current_rooms(cog, cards, checked, beginner, member):
     return rooms
 
 
-def board(i, beginner, rows, rooms, tip=None):
+def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False, selected=False):
     intro = words(i, '先看時間和名額，再到原卡決定是否報名。', '先睇時間同名額，再去原卡決定報唔報名。')
     if beginner:
         intro = words(i, '只列明確標示「新手友善」的局。第一次玩可在原卡選「我參加」或「只報名」，也可退出。',
                          '只列明確標示「新手友善」嘅局。第一次玩可以去原卡揀「我參加」或「只報名」，亦可以退出。')
-    if rows == [] and rooms == []:
-        intro += '\n' + words(i,
-            '時間未定？可在遊戲組隊頻道選「先揪人，時間再夾」，確認後才會靜音發布。',
-            '未定時間？喺遊戲組隊頻道揀「先揪人，時間再夾」，確認後先會靜音出卡。')
-    if rows and len(rows) > 1 and not beginner:
-        intro += words(i, '推薦優先考慮本頻道、你常用來發起約局的頻道，再看新手友善約局。',
-                          '推薦先睇呢個頻道、你常用嚟開局嘅頻道，再睇新手友善嘅局。')
+    if all_games:
+        scope = words(i, '所有可查看的遊戲，約局按時間排列。', '全部睇到嘅遊戲，約局按時間排。')
+    elif selected:
+        scope = words(i, '優先顯示目前分區和你選擇的遊戲。', '優先睇而家分區同你揀嘅遊戲。')
+        if language(i.user) == 'tw':
+            scope = '優先顯示目前專區和你選取的遊戲。'
+    else:
+        scope = words(i, '先看本區和常用頻道，也可到 <id:customize> 選擇遊戲。',
+                         '先睇本區同常用頻道，亦可以去 <id:customize> 揀遊戲。')
+    lines = [scope, intro]
+    if welcome:
+        lines.append(words(i, '按「先揪人，時間再夾」選擇遊戲，先看看有沒有現成的意向卡。',
+                              '撳「先揪人，時間再夾」揀遊戲，先睇吓有冇現成嘅意向卡。'))
+    else:
+        if rows == [] and rooms == []:
+            lines.append(words(i,
+                '時間未定？可在遊戲組隊頻道選「先揪人，時間再夾」，確認後才會靜音發布。',
+                '未定時間？喺遊戲組隊頻道揀「先揪人，時間再夾」，確認後先會靜音出卡。'))
+        lines.append(words(i, '同遊戲配對須雙方在本頻道主動登記才會互見名稱，可隨時撤回。',
+                              '同遊戲配對要雙方喺呢個頻道主動登記先會互見名稱，隨時可以撤回。'))
     embed = discord.Embed(title='🌱 我的第一局' if beginner else '🎮 Live Board · 今晚推薦',
-        description=intro + '\n' + words(i,
-            '同遊戲配對須雙方在本頻道主動登記才會互見名稱，可隨時撤回。',
-            '同遊戲配對要雙方喺呢個頻道主動登記先會互見名稱，隨時可以撤回。'), colour=0x4087DE)
+                          description='\n'.join(lines), colour=0x4087DE)
     if tip:
         embed.add_field(name='📣 我的招募', value=tip, inline=False)
     for section, title, items in [('今晚約局', '今晚有位', rows), ('即時語音房', '語音房進行中', rooms)]:
@@ -213,7 +234,7 @@ def board(i, beginner, rows, rooms, tip=None):
                 '暫時無法核對，請重新整理。', '暫時核對唔到，請重新整理。'))
         elif not items:
             embed.add_field(name=section, inline=False, value=words(i,
-                '這次未找到合適推薦，可試試同遊戲配對。', '今次未搵到合適推薦，可以試吓同遊戲配對。'))
+                '這次未找到合適推薦。', '今次未搵到合適推薦。'))
         else:
             for item in items[:3]:
                 mode = clipped(' '.join(item['mode'].split()), 80)
@@ -234,15 +255,21 @@ def board(i, beginner, rows, rooms, tip=None):
     return embed
 
 
-async def open_live(cog, i, *, beginner=False):
-    view = LiveBoard(cog, Source(i.user.id, i.guild_id, i.channel_id), beginner)
+async def open_live(cog, i, *, beginner=False, welcome=False):
+    view = LiveBoard(cog, Source(i.user.id, i.guild_id, i.channel_id), beginner, welcome=welcome)
     await view.show(i, first=True)
 
 
 class LiveBoard(SafeView):
-    def __init__(self, cog, source, beginner):
+    def __init__(self, cog, source, beginner, *, welcome=False, all_games=False):
         super().__init__(timeout=180)
         self.cog, self.source, self.beginner = cog, source, beginner
+        self.welcome, self.all_games = welcome, all_games
+        if welcome:
+            self.remove_item(self.match)
+            self.remove_item(self.back)
+        if all_games:
+            self.games.label = '返回推薦'
         if beginner:
             self.switch.label = '全部風格'
             self.match.label = '今晚有空'
@@ -256,42 +283,70 @@ class LiveBoard(SafeView):
                                       ephemeral=True, allowed_mentions=NONE)
         return False
 
-    async def show(self, i, *, first=False, switch=False):
-        if not await self.interaction_check(i):
+    async def entry(self, i):
+        member, channel = await plans.fresh_source(i.guild, i.user.id, i.channel_id)
+        if getattr(member, 'pending', True) or channel.id != self.source.channel:
+            raise plans.AccessError('denied')
+        return member, channel
+
+    async def show(self, i, *, first=False, switch=False, toggle=False):
+        # Only the validated public Welcome callback may start a new private
+        # response. All later actions must originate from that private board.
+        if first and self.welcome:
+            if (i.guild is None or i.guild_id != config.GUILD_ID or i.guild.id != i.guild_id
+                    or i.channel_id != config.WELCOME_CHANNEL_ID or i.user.bot
+                    or i.type != discord.InteractionType.component or not i.message
+                    or i.message.flags.ephemeral):
+                await i.response.send_message(words(i, '請從歡迎頻道重新開啟。', '請喺歡迎頻道重新開啟。'),
+                                              ephemeral=True, allowed_mentions=NONE)
+                return
+        elif not await self.interaction_check(i):
             return
         await i.response.defer(ephemeral=True, thinking=first)
-        cog, beginner = self.cog, self.beginner != switch
+        cog, beginner, all_games = self.cog, self.beginner != switch, self.all_games != toggle
         try:
             async with asyncio.timeout(BOARD_TIMEOUT):
-                await plans.fresh_source(i.guild, i.user.id, i.channel_id)
+                member, channel = await self.entry(i)
+                ranks = ALL_GAMES if all_games else priorities(cog, member, channel)
                 end = tonight_end(cog.book.clock())
                 cards = cog.bot.get_cog('SquadCards')
                 try:
-                    rooms = await check_rooms(cog, i, cards, beginner)
+                    rooms = await check_rooms(cog, i, cards, beginner, ranks)
                 except FAILURES:
                     rooms = None
                 try:
-                    rows, own = await check_plans(cog, i, beginner)
+                    rows, own = await check_plans(cog, i, beginner, ranks)
                 except FAILURES:
                     rows = None
                 tip = None
-                member, channel = await plans.fresh_source(i.guild, i.user.id, i.channel_id)
+                member, channel = await self.entry(i)
                 if tonight_end(cog.book.clock()) != end:
                     raise plans.AccessError('cutoff')
                 if rows is not None:
-                    rows = current_plans(cog, i, rows, end, member)
+                    rows = current_plans(cog, i, rows, end, member, ranks)
                     tip = host_tip(cog, i, channel, member, own, rows)
                 if rooms is not None:
                     rooms = current_rooms(cog, cards, rooms, beginner, member)
         except FAILURES:
-            await i.edit_original_response(content=words(i,
-                '時段已變更或暫時無法核對權限，請從主選單重新開啟。',
-                '時段已變更或者暫時核對唔到權限，請由主選單重新開啟。'),
-                embed=None, view=None, allowed_mentions=NONE)
+            error = words(i, '時段已變更或暫時無法核對權限，請從主選單重新開啟。',
+                             '時段已變更或者暫時核對唔到權限，請由主選單重新開啟。')
+            if self.welcome:
+                error = words(i, '請先按「我是人類」完成驗證。如已驗證，請稍後重新開啟看板。',
+                                 '請先撳「我是人類」完成驗證。已驗證就請稍後再開看板。')
+            await i.edit_original_response(content=error, embed=None, view=None, attachments=[], allowed_mentions=NONE)
             return
-        view = LiveBoard(cog, self.source, beginner) if switch else self
-        await i.edit_original_response(content=None, embed=board(i, beginner, rows, rooms, tip),
+        view = self
+        if switch or toggle:
+            view = LiveBoard(cog, self.source, beginner, welcome=self.welcome, all_games=all_games)
+        embed = board(i, beginner, rows, rooms, tip, welcome=self.welcome,
+                      all_games=all_games, selected=bool(ranks.selected))
+        art = banner_file(embed, 'harbour', i)
+        await i.edit_original_response(content=None, embed=embed, attachments=[art] if art else [],
                                        view=view, allowed_mentions=NONE)
+
+    @discord.ui.button(label='全部遊戲')
+    async def games(self, i, button):
+        await self.show(i, toggle=True)
 
     @discord.ui.button(label='重新整理')
     async def refresh(self, i, button):
@@ -307,10 +362,10 @@ class LiveBoard(SafeView):
             return
         await i.response.defer(ephemeral=True)
         try:
-            await plans.fresh_source(i.guild, i.user.id, i.channel_id)
+            await self.entry(i)
         except FAILURES:
             await i.edit_original_response(content=words(i, '請從主選單重新開啟。', '請由主選單重新開啟。'),
-                                           embed=None, view=None, allowed_mentions=NONE)
+                                           embed=None, view=None, attachments=[], allowed_mentions=NONE)
             return
         await browse(self.cog, i, tonight=True, beginner=self.beginner)
 
@@ -322,6 +377,10 @@ class LiveBoard(SafeView):
     @discord.ui.button(label='先揪人，時間再夾', row=1)
     async def gather(self, i, button):
         if await self.interaction_check(i):
+            if self.welcome:
+                from features.welcome_board import gather
+                await gather(self.cog, i, self.source)
+                return
             from features.club_gather import preview
             await preview(self.cog, i, self.source)
 
