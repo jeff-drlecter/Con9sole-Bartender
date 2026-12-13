@@ -43,29 +43,43 @@ async def reject(i):
 
 
 async def gather(cog, i, source):
-    # Resolve actual routes in one channel snapshot. A choice is not authority to post.
+    # Some guilds contain channel kinds unknown to discord.py. Never deserialize
+    # the entire guild for this picker. Re-fetch only configured text destinations.
     if not valid(i, source):
         await reject(i)
         return
     await i.response.defer(ephemeral=True, thinking=True)
     try:
         async with asyncio.timeout(15):
-            channels = await i.guild.fetch_channels()
+            if not cog.bot.is_ready() or not cog.bot.get_cog('SquadCards'):
+                raise plan_services.AccessError('unavailable')
+            member, _ = await plan_services.fresh_source(i.guild, i.user.id, source.channel)
+            if getattr(member, "pending", True):
+                raise plan_services.AccessError('pending')
+            ranks = priorities(cog, member, i.channel)
+            targets = [ch.id for ch in i.guild.text_channels
+                       if ch.id != config.SQUAD_TEST_CHANNEL_ID and configured_game(cog, ch)
+                       and ch.permissions_for(member).view_channel]
+            channels = []
+            for cid in sorted(targets, key=ranks.rank)[:25]:
+                try:
+                    ch = await i.guild.fetch_channel(cid)
+                except (discord.NotFound, discord.Forbidden):
+                    continue
+                if isinstance(ch, discord.TextChannel) and ch.guild.id == i.guild_id and ch.id == cid:
+                    channels.append(ch)
             member, _ = await plan_services.fresh_source(i.guild, i.user.id, source.channel)
             if getattr(member, "pending", True) or not cog.bot.is_ready() or not cog.bot.get_cog('SquadCards'):
                 raise plan_services.AccessError('unavailable')
-            ranks = priorities(cog, member, i.channel)
             choices = {}
             for ch in channels:
-                if not isinstance(ch, discord.TextChannel) or ch.guild.id != i.guild_id:
-                    continue
                 ch.guild = member.guild
                 game = configured_game(cog, ch)
                 perms = ch.permissions_for(member)
                 if (game and ch.id != config.SQUAD_TEST_CHANNEL_ID and not test_channel(ch)
                         and perms.view_channel and perms.read_message_history and perms.send_messages):
                     choices[ch.id] = game
-    except FAILURES:
+    except FAILURES + (discord.InvalidData,):
         await i.edit_original_response(content=words(i, '暫時無法核對組隊頻道，請稍後重試。',
             '暫時核對唔到組隊頻道，請遲啲再試。'), allowed_mentions=NONE)
         return

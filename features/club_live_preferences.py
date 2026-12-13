@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import config
 from features.squad_chat_prompt import configured_game
+from features.welcome_verification import MEMBER_PERMISSIONS
 
 
 # Category titles include emoji, and several differ from their opt-in role.
@@ -51,8 +52,11 @@ def priorities(cog, member, entry):
     names = Counter(r.name for r in getattr(guild, 'roles', ()))
     excluded = {guild.id, config.VERIFIED_ROLE_ID, config.MOD_ROLE_ID,
                 *config.ADMIN_ROLE_IDS, *config.HELPER_ROLE_IDS}
+    # Some game roles also carry ordinary chat permissions (e.g. EA FC can
+    # read history). Only the audited ID pairs may use this exception.
     roles = {r.name: r for r in member.roles
-             if r.id not in excluded and not r.managed and not r.permissions.value
+             if r.id not in excluded and not r.managed
+             and not (r.permissions.value & ~MEMBER_PERMISSIONS.value)
              and names[r.name] == 1 and r.name.casefold() not in config.HELPER_ROLE_NAMES}
     for channel in getattr(guild, 'text_channels', ()):
         if entry.category_id and channel.category_id == entry.category_id:
@@ -63,9 +67,11 @@ def priorities(cog, member, entry):
         expected = GAME_ACCESS.get(channel.id)
         role = (next((r for r in roles.values() if r.id == expected), None)
                 if expected else roles.get(category.name))
-        if role is None:
+        if role is None or (not expected and role.permissions.value):
             continue
-        if (guild.default_role and configured_game(cog, channel)
+        # A verified section can have plans even if automated recruiting is off.
+        # This affects ordering only. Posting still requires configured_game.
+        if (guild.default_role and (expected or configured_game(cog, channel))
                 and category.overwrites_for(guild.default_role).view_channel is False
                 and category.overwrites_for(role).view_channel is True):
             selected.add(channel.id)
