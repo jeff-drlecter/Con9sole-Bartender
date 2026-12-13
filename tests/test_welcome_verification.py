@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import discord
+from PIL import Image
 
 import config
 from cogs.member_entry import MemberEntry, MemberEntryView
@@ -130,6 +131,68 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         joined.pending = False
         await WelcomeLog(self.bot).on_member_join(joined)
         self.assertIn(v.VERIFY_BUTTON, [b.custom_id for b in send.await_args.kwargs['view'].children])
+
+    async def welcome_sender(self):
+        self.guild_data['channels'] = [self.source_data]
+        guild = await self.get_guild(GUILD)
+        bot = await guild.fetch_member(BOT)
+        self.patch(discord.Guild, 'me', property(lambda _: bot))
+        permissions = discord.Permissions(attach_files=True, embed_links=True)
+        self.patch(discord.TextChannel, 'permissions_for', lambda _, actor: permissions)
+        send = self.patch(discord.TextChannel, 'send', AsyncMock())
+        return await guild.fetch_member(NEW), permissions, send
+
+    async def test_welcome_banner_preserves_verification_source_and_controls(self):
+        joined, permissions, send = await self.welcome_sender()
+        welcome = WelcomeLog(self.bot)
+        await welcome.on_member_join(joined)
+        send.assert_awaited_once()
+        card = send.await_args
+        self.assertTrue(card.args[0].startswith(f'🎉 歡迎 <@{NEW}> 加入 **Guild**！'))
+        self.assertEqual(card.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+        picture = card.kwargs['file']
+        self.assertEqual(card.kwargs['embed'].image.url, 'attachment://con9sole-welcome.jpg')
+        self.assertEqual(picture.filename, 'con9sole-welcome.jpg')
+        self.assertIn('手把', picture.description)
+        with Image.open(picture.fp) as image:
+            self.assertEqual(image.width, 4 * image.height)
+            image.load()
+        for flag in ('attach_files', 'embed_links'):
+            with self.subTest(missing=flag):
+                setattr(permissions, flag, False)
+                send.reset_mock()
+                await welcome.on_member_join(joined)
+                send.assert_awaited_once()
+                self.assertEqual(send.await_args.args, card.args)
+                self.assertEqual(set(send.await_args.kwargs), {'allowed_mentions', 'view'})
+                self.assertEqual(send.await_args.kwargs['view'].to_components(), card.kwargs['view'].to_components())
+                setattr(permissions, flag, True)
+
+        send.reset_mock()
+        with patch('features.card_art._banner_bytes', side_effect=FileNotFoundError()), self.assertLogs('features.card_art'):
+            await welcome.on_member_join(joined)
+        send.assert_awaited_once()
+        self.assertEqual(send.await_args.args, card.args)
+        self.assertEqual(set(send.await_args.kwargs), {'allowed_mentions', 'view'})
+
+    async def test_welcome_retries_only_rejected_upload_without_media(self):
+        joined, _, send = await self.welcome_sender()
+        welcome = WelcomeLog(self.bot)
+        denied = discord.HTTPException(N(status=403, reason='Forbidden'), {'code': 50013})
+        send.side_effect = [denied, None]
+        await welcome.on_member_join(joined)
+        first, retry = send.await_args_list
+        self.assertIn('file', first.kwargs)
+        self.assertEqual(retry.args, first.args)
+        self.assertEqual(retry.kwargs, dict(view=first.kwargs['view'], allowed_mentions=first.kwargs['allowed_mentions']))
+        self.assertEqual(retry.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+
+        for error in (TimeoutError(), discord.HTTPException(N(status=502, reason='Bad Gateway'), {})):
+            send.reset_mock()
+            send.side_effect = error
+            with self.assertLogs('con9sole-bartender.welcome', level='ERROR'):
+                await welcome.on_member_join(joined)
+            send.assert_awaited_once()
 
     async def test_private_next_steps_on_new_and_repeat_verification_only(self):
         for phrase in ('已完成', '已經有'):

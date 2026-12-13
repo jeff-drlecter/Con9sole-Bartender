@@ -9,6 +9,7 @@ from discord.ext import commands
 
 import config
 from features import staff_welcome_ui
+from features.card_art import banner_file
 from features.onboarding_wording import DEVELOPMENT_ENTRY_COPY
 
 log = logging.getLogger("con9sole-bartender.welcome")
@@ -27,6 +28,23 @@ def welcome_message(member, rules_mention: str, bot_mention: str) -> str:
         "",
         DEVELOPMENT_ENTRY_COPY,
     ))
+
+
+async def _send_welcome(channel: discord.TextChannel, message: str, view: discord.ui.View):
+    # Keep the original content intact for self-service and staff verification.
+    options = dict(view=view, allowed_mentions=discord.AllowedMentions.none())
+    me = getattr(channel.guild, 'me', None)
+    permissions = channel.permissions_for(me) if me else discord.Permissions.none()
+    embed = discord.Embed()
+    picture = banner_file(embed, "welcome", permissions) if permissions.embed_links else None
+    if picture:
+        try:
+            return await channel.send(message, embed=embed, file=picture, **options)
+        except discord.HTTPException as exc:
+            # Only retry a rejected upload. A timeout may already have delivered the card.
+            if exc.status != 413 and exc.code not in (40005, 50013):
+                raise
+    return await channel.send(message, **options)
 
 
 async def mention_or_id(
@@ -93,8 +111,7 @@ class WelcomeLog(commands.Cog):
                     preference_member = member
                 message = welcome_message(preference_member, rules_mention, bot_mention)
                 from cogs.member_entry import MemberEntryView
-                await channel.send(message, view=MemberEntryView(welcome=True),
-                                   allowed_mentions=discord.AllowedMentions.none())
+                await _send_welcome(channel, message, MemberEntryView(welcome=True))
         except Exception as exc:
             log.exception("Failed to send welcome message: member=%s guild=%s", member.id, member.guild.id)
 
