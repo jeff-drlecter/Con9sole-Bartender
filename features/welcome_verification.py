@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 import re
 import sqlite3
+from typing import NamedTuple
 from weakref import WeakValueDictionary
 
 import discord
@@ -13,6 +14,7 @@ import config
 from core.card_navigation import open_card_menu
 from core.sqlite_storage import connect_sqlite
 from core.ui import SafeView
+from features.first_72h import first_game_steps, in_first_72h
 from features.language_preferences import language
 from features.notification_words import text
 from features.welcome_game_id import offer_riot_id
@@ -132,13 +134,21 @@ def require_resolved_roles(member):
         raise CheckFailed(UNAVAILABLE)
 
 
+class SelfVerification(NamedTuple):
+    message: str
+    joined_at: datetime
+
+
 class VerifiedSteps(SafeView):
     """Private shortcuts only. The destination still checks the current interaction."""
-    def __init__(self, owner, hk):
+    def __init__(self, owner, hk, *, newcomer=False):
         super().__init__(timeout=180)
         self.owner = owner
         if hk:
             self.play.label = '搵隊友'
+        if newcomer:
+            self.play.style = discord.ButtonStyle.secondary
+            self.first_game.style = discord.ButtonStyle.primary
 
     async def interaction_check(self, i):
         if (i.user.id == self.owner and not i.user.bot and i.guild_id == config.GUILD_ID
@@ -257,6 +267,7 @@ class WelcomeVerification:
     async def respond(self, interaction, target_id=None):
         await interaction.response.defer(ephemeral=True, thinking=True)
         view = None
+        newcomer = False
         hk = language(interaction.user) == "hk"
         try:
             if (interaction.guild_id != config.GUILD_ID or not interaction.guild
@@ -264,19 +275,27 @@ class WelcomeVerification:
                 raise CheckFailed(UNAVAILABLE)
             member_id = interaction.user.id if target_id is None else target_id
             async with self.locks.setdefault(member_id, asyncio.Lock()):
-                content = await self.change(interaction, target_id)
+                result = await self.change(interaction, target_id)
         except CheckFailed as exc:
             content = str(exc)
         except (discord.DiscordException, OSError, sqlite3.Error, KeyError, ValueError, TypeError):
             content = UNAVAILABLE
         else:
+            if isinstance(result, SelfVerification):
+                content = result.message
+                newcomer = in_first_72h(result.joined_at)
+            else:
+                content = result
             if target_id is None:
-                view = VerifiedSteps(interaction.user.id, hk)
+                view = VerifiedSteps(interaction.user.id, hk, newcomer=newcomer)
         if hk:
             content = HK_COPY.get(content, content)
         if view is not None:
-            content += ('\n去 <id:customize> 揀遊戲，再撳「今晚有空」私下睇有位嘅局。唔會自動報名或通知人。' if hk else
-                        '\n到 <id:customize> 選擇遊戲，再按「今晚有空」私下查看有名額的約局。不會自動報名或通知其他人。')
+            if newcomer:
+                content += '\n' + first_game_steps(hk=hk)
+            else:
+                content += ('\n去 <id:customize> 揀遊戲，再撳「今晚有空」私下睇有位嘅局。唔會自動報名或通知人。' if hk else
+                            '\n到 <id:customize> 選擇遊戲，再按「今晚有空」私下查看有名額的約局。不會自動報名或通知其他人。')
             content = await offer_riot_id(interaction, view, content, hk)
         await interaction.edit_original_response(content=content, view=view, allowed_mentions=discord.AllowedMentions.none())
 
@@ -331,7 +350,7 @@ class WelcomeVerification:
                 raise CheckFailed(UNAVAILABLE)
             if role in target.roles:
                 await asyncio.to_thread(remember, target.id)
-                return ALREADY
+                return SelfVerification(ALREADY, target.joined_at)
         else:
             helper_roles = [r for r in actor.roles if r.id in config.HELPER_ROLE_IDS]
             admin = actor.guild_permissions.administrator or actor.guild_permissions.manage_guild
@@ -352,7 +371,7 @@ class WelcomeVerification:
                 raise CheckFailed(REVIEW)
             reason = encode_role_audit_reason(actor.id, 'self', 'verification_grant')
             await target.add_roles(role, reason=reason, atomic=True)
-            return GRANTED
+            return SelfVerification(GRANTED, target.joined_at)
 
         # Persist the hold even if the role was already manually removed or the
         # subsequent Discord response is lost. Staff can still restore it natively.

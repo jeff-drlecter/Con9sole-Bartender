@@ -9,6 +9,8 @@ from core.card_navigation import MainMenuButton
 from core.private_source import Source, SourceUnavailable
 from core.squad_modes import category_game
 from core.ui import SafeView
+from features.first_72h import first_game_steps, in_first_72h
+from features.language_preferences import language
 from features.plan_browse_ui import clipped, words
 from features.squad_plans import tonight_end
 from features.squad_reunion import qualified
@@ -37,14 +39,18 @@ async def open_hub(i):
                                        allowed_mentions=NONE)
         return
     game = category_game(channel)
-    title = f'🧭 **{clipped(member.display_name, 60)} 的俱樂部**'
-    lines = [title, f'🎮 {game}' if game else '🎮 <id:customize> · 選擇遊戲後可到各遊戲頻道找隊友。',
-             words(i, '第一次玩？先看新手友善場，有興趣再報名。', '第一次玩？睇吓新手友善場，有興趣先報名。'),
-             '同頻道登記同一遊戲才會互見名稱。登記不會自動報名或私訊。']
+    newcomer = in_first_72h(getattr(member, 'joined_at', None))
+    lines = [f'🧭 **{clipped(member.display_name, 60)} 的俱樂部**']
+    if newcomer:
+        lines.append(first_game_steps(hk=language(i.user) == 'hk', game=game))
+    else:
+        lines.extend([f'🎮 {game}' if game else '🎮 <id:customize> · 選擇遊戲後可到各遊戲頻道找隊友。',
+                      words(i, '第一次玩？先看新手友善場，有興趣再報名。', '第一次玩？睇吓新手友善場，有興趣先報名。')])
+    lines.append('同頻道登記同一遊戲才會互見名稱。登記不會自動報名或私訊。')
     if game:
         lines.append('🌱 新手與願意帶隊的玩家都可選「新手同行」，確認後會取代本頻道今晚的登記。')
     lines.append('玩完可從紀念票讚賞隊友、再約一局。互加好友需要雙方同意。')
-    await i.edit_original_response(content='\n'.join(lines), view=Hub(source, game), allowed_mentions=NONE)
+    await i.edit_original_response(content='\n'.join(lines), view=Hub(source, game, newcomer=newcomer), allowed_mentions=NONE)
 
 
 async def with_plans(i, action, **kwargs):
@@ -61,9 +67,12 @@ async def first_game(i):
 
 
 class Hub(SafeView):
-    def __init__(self, source, game):
+    def __init__(self, source, game, *, newcomer=False):
         super().__init__(timeout=300)
         self.source, self.game = source, game
+        if newcomer:
+            self.live.style = discord.ButtonStyle.secondary
+            self.starter.style = discord.ButtonStyle.primary
         if not game:
             self.remove_item(self.guided)
         self.add_item(MainMenuButton(row=3))

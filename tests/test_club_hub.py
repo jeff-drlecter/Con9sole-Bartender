@@ -1,6 +1,6 @@
 """Enter via the shared menu. All actors, threads and clocks are synthetic."""
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace as N
@@ -14,6 +14,8 @@ from cogs.menu import Menu
 from core.private_source import Source
 from features import club_hub, club_showcase, club_squad_store as store, tonight_matching
 from features.club_weekly_recap import render_week
+from features.first_72h import in_first_72h
+from features.language_preferences import ROLE_NAMES
 from features.menu_views import QuickBarView
 from features.squad_plans import HK, PlanBook, tonight_end
 from private_ui_fakes import attach
@@ -79,6 +81,54 @@ class ClubTests(unittest.IsolatedAsyncioTestCase):
         await next(b for b in result['view'].children if b.label == '同意並登記').callback(self.click())
         self.assertEqual(tonight_matching.snapshot(self.source, until)['label'], '新手同行 · EA SPORTS FC')
         self.assertFalse(self.plans.book.all())
+
+    def test_newcomer_window_uses_elapsed_time(self):
+        now = datetime(2026, 12, 8, 19, tzinfo=timezone.utc)
+        for age, expected in [(-1, False), (0, True), (72 * 3600 - 1, True), (72 * 3600, False)]:
+            joined = (now - timedelta(seconds=age)).astimezone(HK)
+            self.assertEqual(in_first_72h(joined, now=now), expected)
+        for unknown in (None, now.replace(tzinfo=None), now.isoformat()):
+            self.assertFalse(in_first_72h(unknown, now=now))
+
+    async def test_private_newcomer_steps_use_current_channel_and_open_read_only_board(self):
+        self.i.user.joined_at = datetime.now(timezone.utc) - timedelta(hours=71)
+        view = await self.hub()
+        body = self.i.edit_original_response.await_args.kwargs['content']
+        self.assertIn('首 72 小時', body)
+        self.assertLess(body.index('首局指南'), body.index('只報名'))
+        self.assertLess(body.index('只報名'), body.index('今晚有空'))
+        self.assertIn('「全部風格」查看其他約局', body)
+        self.assertIn('「今晚有空」查看同好配對，同意後才會登記', body)
+        self.assertIn('先揪人，時間再夾', body)
+        self.assertEqual(view.starter.style, discord.ButtonStyle.primary)
+        self.assertFalse(await view.interaction_check(self.click(11)))
+        click = self.click()
+        await view.starter.callback(click)
+        click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        self.assertTrue(click.edit_original_response.await_args.kwargs['view'].beginner)
+        self.assertFalse(self.plans.book.all())
+        self.assertFalse(tonight_matching.snapshot(self.source, tonight_end(self.plans.book.clock()))['enabled'])
+        click.followup.send.assert_not_awaited()
+
+    async def test_newcomer_without_game_and_returning_member_keep_private_routes(self):
+        self.i.user.roles.append(N(name=ROLE_NAMES['hk'], id=7, managed=False, permissions=discord.Permissions.none()))
+        now = datetime.now(timezone.utc)
+        for joined in (now, None, now + timedelta(hours=1), now - timedelta(days=4)):
+            i = self.click()
+            i.channel.category = None
+            i.user.joined_at = joined
+            await club_hub.open_hub(i)
+            result = i.edit_original_response.await_args.kwargs
+            self.assertIn('<id:customize>', result['content'])
+            self.assertNotIn(result['view'].guided, result['view'].children)
+            self.assertIn(result['view'].starter, result['view'].children)
+            if joined == now:
+                self.assertIn('撳「首局指南」', result['content'])
+                self.assertIn('同意先會登記', result['content'])
+                self.assertIn('遊戲組隊頻道確認', result['content'])
+            else:
+                self.assertNotIn('首 72 小時', result['content'])
+                self.assertEqual(result['view'].live.style, discord.ButtonStyle.primary)
 
     async def test_denied_pending_member_and_revoked_role(self):
         for pending in (True, False):
