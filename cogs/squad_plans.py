@@ -22,6 +22,7 @@ from features.member_names import member_label, plain_name
 from features.plan_assembly_ui import (AssemblyView, add_assembly_buttons, add_preference_button,
                                       authorize_assembly, voice_link)
 from features.plan_community import edit_plan_community, sync_community_rooms
+from features.plan_rescue import Rescue
 from features.squad_community import active_community, add_community_details, add_community_field
 from features.squad_plans import ACTIVE, HK, PLAY_STYLES, PlanBook, confirmed, counts, deadline, parse_start
 
@@ -29,9 +30,11 @@ log = logging.getLogger(__name__)
 TARGET = discord.Object(id=config.GUILD_ID)
 NONE = discord.AllowedMentions.none()
 PANEL_COPY = '🎮 **約一局**\n現在玩或約定時間，填好遊戲、模式及人數，讓其他人按卡加入。'
+RESCUE_STALE = '無法確認約局或權限，請從原卡重新開啟名單。'
 
 
 PRIVATE_HK = {
+    RESCUE_STALE: '核對唔到約局或者權限，請喺原卡重新開啟名單。',
     '選擇常用選項，或自行填寫。時間為香港／台灣時間。確認後才會發布。': '可以揀常用選項，亦可以自己填。時間用香港／台灣時間，確認後先會發布。',
     '你的常用玩法（可修改）': '你常用嘅玩法（可以改）',
     '本局開局時提醒我：由你主動開啟，可隨時取消。': '呢局開局時提我：由你自己開啟，隨時可以取消。',
@@ -163,8 +166,9 @@ def card(plan, guild=None, *, community=None):
 
 class PlanForm(SafeModal):
     def __init__(self, cog, channel, plan=None, *, instant=False, seed=None, confirmed=False,
-                 delivery_options=None, assembly_host=None, community_key=None, pre_create=None):
+                 delivery_options=None, assembly_host=None, community_key=None, pre_create=None, rescue=None):
         self.pre_create = pre_create
+        self.rescue = rescue
         super().__init__(title='約一局' if plan is None else '修改約局')
         self.cog, self.channel_id, self.plan_id = cog, channel.id, plan and plan['id']
         self.instant = instant or bool(plan and plan.get('instant'))
@@ -198,13 +202,20 @@ class PlanForm(SafeModal):
         self.add_item(discord.ui.Label(text='尚欠人數（選填，留空不限）', component=self.missing))
 
     async def on_submit(self, interaction):
-        from features.plan_services import fresh_source, AccessError
+        from features.plan_services import fresh_source, source, AccessError
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            member,channel=await fresh_source(interaction.guild,interaction.user.id,self.channel_id)
+            if self.rescue:
+                plan = self.cog.book.get(self.plan_id)
+                if not self.rescue.current(plan, interaction, self.cog.book.clock()):
+                    raise AccessError('changed')
+                member, channel = await source(self.cog, interaction.guild, interaction.user.id, plan)
+            else:
+                member, channel = await fresh_source(interaction.guild, interaction.user.id, self.channel_id)
         except (AccessError,discord.HTTPException,OSError):
-            await interaction.edit_original_response(content='無法核對原頻道權限，未發起約局。', view=None)
+            error = private_copy(interaction.user, RESCUE_STALE) if self.rescue else '無法核對原頻道權限，未發起約局。'
+            await interaction.edit_original_response(content=error, view=None)
             return
         from types import SimpleNamespace
         if not allowed(SimpleNamespace(guild_id=interaction.guild_id,user=member,channel=channel)):
@@ -240,6 +251,8 @@ class PlanForm(SafeModal):
             try:
                 if self.plan_id:
                     p = self.cog.book.get(self.plan_id)
+                    if self.rescue and not self.rescue.current(p, interaction, self.cog.book.clock()):
+                        raise ValueError(private_copy(interaction.user, RESCUE_STALE))
                     if not p or p['channel'] != channel.id:
                         raise ValueError('找不到此約局。')
                     p = self.cog.book.act(self.plan_id, interaction.user.id, 'edit', changes=changes)
@@ -374,11 +387,19 @@ class PlanView(SafeView):
             active = p['status'] in ACTIVE
             from features.plan_roster import RosterPages, roster_page
             embeds, page, last = roster_page(interaction.guild, p)
-            controls = {'view': ManageView(self.cog, self.key, interaction.user.id == p['owner'], is_server_admin(interaction.user), community_staff=community_staff)} if active else {"view": MainMenuView()}
+            owner = interaction.user.id == p['owner']
+            rescue = None
+            if active and owner and allowed(interaction):
+                rescue = Rescue.offer(p, interaction.user.id, self.cog.book.clock())
+            view = ManageView(self.cog, self.key, owner, is_server_admin(interaction.user),
+                              community_staff=community_staff, rescue=rescue) if active else MainMenuView()
+            controls = {'view': view}
             if not last:
                 controls['embeds'] = embeds
-            await reply(f"原有 {p['party']} 人（包括發起人）；按卡加入 {len(p['members'])} 人。",
-                **controls, ephemeral=True, allowed_mentions=NONE)
+            summary = f"原有 {p['party']} 人（包括發起人）；按卡加入 {len(p['members'])} 人。"
+            if rescue:
+                summary += '\n' + rescue.prompt(interaction.user)
+            await reply(summary, **controls, ephemeral=True, allowed_mentions=NONE)
             if active and interaction.user.id in p['members']:
                 await interaction.followup.send(private_copy(interaction.user, '本局開局時提醒我：由你主動開啟，可隨時取消。'),
                     view=ReminderView(self.cog, self.key, interaction.user), ephemeral=True)
@@ -568,7 +589,7 @@ class CommunityManageView(SafeView):
 
 
 class ManageView(SafeView):
-    def __init__(self, cog, key, owner, admin, *, community_staff=False):
+    def __init__(self, cog, key, owner, admin, *, community_staff=False, rescue=None):
         super().__init__(timeout=120)
         self.cog, self.key = cog, key
         self.community_staff = community_staff
@@ -577,6 +598,25 @@ class ManageView(SafeView):
         self.start.disabled = not owner
         self.delivery.disabled = not owner
         self.community.disabled = not (owner or community_staff)
+        self.rescue = rescue
+        if rescue and rescue.until:
+            match = discord.ui.Button(label='同遊戲配對', row=1)
+            match.callback = self.match
+            self.add_item(match)
+
+    async def check_rescue(self, interaction, plan):
+        from features.menu_actions import is_private_component
+        if (self.rescue and self.rescue.current(plan, interaction, self.cog.book.clock())
+                and is_private_component(interaction) and can_read(interaction) and allowed(interaction)):
+            return True
+        await interaction.response.send_message(private_copy(interaction.user, RESCUE_STALE),
+                                                ephemeral=True, allowed_mentions=NONE)
+        return False
+
+    async def match(self, interaction):
+        from features.tonight_matching_ui import open_matching
+        if await self.check_rescue(interaction, self.cog.book.get(self.key)):
+            await open_matching(self.cog, interaction)
 
     async def interaction_check(self, interaction):
         if self.community_staff and (interaction.data or {}).get('custom_id') == self.community.custom_id:
@@ -588,10 +628,13 @@ class ManageView(SafeView):
     @discord.ui.button(label='修改時間／模式／人數')
     async def edit(self, interaction, button):
         p = self.cog.book.get(self.key)
-        if p['owner'] != interaction.user.id:
+        if self.rescue and not await self.check_rescue(interaction, p):
+            return
+        if not p or p['owner'] != interaction.user.id:
             await interaction.response.send_message('只有發起人可以修改。', ephemeral=True)
             return
-        await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(self.cog, interaction.channel, p)))
+        await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(
+            self.cog, interaction.channel, p, rescue=self.rescue)))
 
     @discord.ui.button(label='選擇／移除公會', row=1)
     async def community(self, interaction, button):
