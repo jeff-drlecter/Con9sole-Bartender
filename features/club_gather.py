@@ -19,9 +19,9 @@ async def preview(cog, i, source):
     expires = min(cog.book.clock() + 180, tonight_end(cog.book.clock()))
     try:
         async with asyncio.timeout(15):
-            _, channel, game = await destination(cog, i, source.channel)
+            _, channel, game = await destination(cog, i, source.channel, gather=True)
             checked = await query_cards(cog, i.guild, source.owner, channel.id, game)
-            _, channel, current = await destination(cog, i, source.channel)
+            _, channel, current = await destination(cog, i, source.channel, gather=True)
             plans, interests = current_cards(cog, checked, source.guild, channel.id, game)
     except AccessError as exc:
         if exc.reason == 'route_changed':
@@ -41,6 +41,13 @@ async def preview(cog, i, source):
         return
     if plans or interests:
         await i.edit_original_response(embed=cards_embed(i, plans, interests), allowed_mentions=NONE)
+        return
+    if any(row['owner'] == source.owner and row['guild'] == source.guild
+           and row['channel'] == source.channel and row['prompt'] == tonight_end(cog.book.clock())
+           for row in cog.book.interests()):
+        await i.edit_original_response(content=words(i,
+            '今晚已處理過這個頻道的意向卡，請查看原頻道。未建立新卡。',
+            '今晚已處理過呢個頻道嘅意向卡，請睇原頻道。冇開新卡。'), view=None, allowed_mentions=NONE)
         return
     title = clipped(game, 80)
     content = words(i,

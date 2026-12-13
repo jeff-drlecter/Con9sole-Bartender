@@ -149,6 +149,9 @@ class PlanRescueTests(unittest.IsolatedAsyncioTestCase):
             await match.callback(self.click(private=True))
             self.book.publish(self.key, 88)
             self.now += 60
+            text, fresh = await self.manage()
+            self.assertNotIn('只差 1 人', text)
+            self.assertNotIn('同遊戲配對', [b.label for b in fresh.children])
             await match.callback(self.click(private=True))
             open_matching.assert_not_awaited()
 

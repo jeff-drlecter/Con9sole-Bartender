@@ -32,9 +32,13 @@ def interest_card(row):
     return embed
 
 
-async def destination(cog, i, channel_id, *, welcome=False):
+async def destination(cog, i, channel_id, *, welcome=False, gather=False):
     from cogs.squad_plans import allowed
     from features.squad_chat_prompt import configured_game
+    # Fetch the bot first on the board path: check the player's roles and the
+    # game's current route after this network round trip, not before it.
+    if gather:
+        bot_member = copy(await i.guild.fetch_member(cog.bot.user.id))
     if welcome:
         from features.welcome_fc_pilot import authorize
         member, channel, _ = await authorize(cog, i, channel_id)
@@ -42,12 +46,15 @@ async def destination(cog, i, channel_id, *, welcome=False):
         if i.guild is None or i.channel_id != channel_id:
             raise AccessError('wrong_source')
         member, channel = await fresh_source(i.guild, i.user.id, channel_id)
+    if gather and getattr(member, 'pending', True):
+        raise AccessError('pending')
     if not allowed(SimpleNamespace(guild_id=i.guild_id, user=member, channel=channel)):
         raise AccessError('denied')
     game = configured_game(cog, channel)
     if not game:
         raise AccessError('route_changed')
-    bot_member = copy(await i.guild.fetch_member(cog.bot.user.id))
+    if not gather:
+        bot_member = copy(await i.guild.fetch_member(cog.bot.user.id))
     if welcome:
         member, channel, game = await authorize(cog, i, channel_id)
     bot_member.guild = channel.guild
@@ -88,7 +95,8 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False, e
         if type(prompt_id) is not int or prompt_id <= 0:
             raise ValueError('原提示無法核對，未發出意向卡。')
         async with cog.lock:
-            _, channel, game = await destination(cog, i, channel.id, **({'welcome': True} if welcome else {}))
+            gather = expected_game is not None
+            _, channel, game = await destination(cog, i, channel.id, welcome=welcome, gather=gather)
             if expected_game is not None and game != expected_game:
                 raise AccessError('route_changed')
             from features.welcome_fc_pilot import pilot_active
@@ -125,7 +133,7 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False, e
             else:
                 from features.squad_tonight_cards import cards_embed, current_cards, query_cards
                 checked = await query_cards(cog, i.guild, i.user.id, channel.id, game)
-                _, channel, current_game = await destination(cog, i, channel.id)
+                _, channel, current_game = await destination(cog, i, channel.id, gather=gather)
                 if current_game != game:
                     raise AccessError('route_changed')
                 if cog.book.clock() >= expires:
@@ -147,6 +155,14 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False, e
                     allowed_mentions=NONE, silent=True)
                 cog.book.publish_interest(row['id'], message.id)
                 row = cog.book.interest(row['id'])
+            if expected_game is not None and not created:
+                await reply(i, text('今晚已有處理紀錄。未另發新卡或新增興趣，請查看原頻道。',
+                                    '今晚已有處理紀錄。冇再出卡或登記興趣，請睇原頻道。'), view=None)
+                return
+            if expected_game is not None and (row['status'] != 'open' or cog.book.clock() >= row['expires']):
+                await reply(i, text('已發布的意向卡已截止，請重新查看今晚約局。',
+                                    '已發出嘅意向卡已截止，請重新睇今晚約局。'), view=None)
+                return
         content = (text(f"[查看原卡]({url(row)}) · 已計入發起人（有興趣）；尚未確認時間或報名。其他人可自行表態；有人表態後可設定時間。未開啟提醒或遊戲訂閱。",
                         f"[睇原卡]({url(row)}) · 已計入發起人（有興趣）；未確認時間或報名。其他人可以自己表態；有人表態後可以設定時間。未開提醒或遊戲訂閱。") if row.get('message') else
                    text('這個提示已有發送紀錄，但未能核實結果；不會重發，請查看原頻道。',

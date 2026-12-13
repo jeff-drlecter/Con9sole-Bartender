@@ -10,7 +10,7 @@ def rescue_reason(plan, actor_id, now):
     """Classify a local snapshot. Callers must separately authorize the source."""
     if (not plan or plan['owner'] != actor_id or plan['status'] not in {'open', 'due'}
             or not plan.get('message') or plan.get('availability', 'available') != 'available'
-            or 'capacity' not in plan or now > deadline(plan)
+            or 'capacity' not in plan or now > deadline(plan) or plan['start'] < tonight_end(now) - 86400
             or any(plan.get(k) for k in ('analytics_test', 'test', 'is_test', 'unavailable',
                                          'voice', 'voice_attempt', 'session', 'unconfirmed'))
             or any(plan.get('assembly', {}).get(k) for k in ('opened', 'closed'))):
