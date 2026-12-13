@@ -1,5 +1,7 @@
 """Private message Apps → player card. Synthetic Discord transport and recognition storage."""
 import asyncio
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace as N
 import unittest
 from unittest.mock import AsyncMock, Mock, call, patch
@@ -7,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, call, patch
 import discord
 
 import config
-from features import message_apps as apps
+from features import message_apps as apps, recognition
 from quick_bar_fakes import interaction, member
 
 
@@ -30,6 +32,10 @@ class PlayerLikeUI(unittest.IsolatedAsyncioTestCase):
                         content="private source", webhook_id=None)
         self.channel.fetch_message = AsyncMock(return_value=self.source)
         self.channel.send = AsyncMock()
+        self.db = self.enterContext(patch.object(recognition, "STATS_DB",
+            Path(self.enterContext(tempfile.TemporaryDirectory())) / "stats.db"))
+
+    def mock_card(self):
         self.read = self.enterContext(patch("features.recognition.player_liked", return_value=False))
         self.write = self.enterContext(patch("features.recognition.set_player_like", return_value=True))
         self.render = self.enterContext(patch.object(apps, "shareable_card", new_callable=AsyncMock))
@@ -56,7 +62,25 @@ class PlayerLikeUI(unittest.IsolatedAsyncioTestCase):
         await apps.inspect_card(self.origin, self.source)
         return self.card(self.origin)
 
+    async def test_card_updates_real_counts_in_place(self):
+        self.player.display_name, self.player.joined_at, self.player.display_avatar = "Test", None, None
+        recognition.add_work_like(1, config.PLAYTEST_FORUM_ID, 99, 10, 502)
+        self.origin.client.get_cog.return_value = None
+        view = await self.open_card()
+        stale = await self.open_card()
+        for expected in (1, 1, 0):
+            i = self.click()
+            i.client.get_cog.return_value = None
+            await view.like.callback(i)
+            current = self.card(i)
+            embed = i.edit_original_response.await_args.kwargs["embed"]
+            totals, = [f.value for f in embed.fields if f.name == "社群認同"]
+            self.assertIn(f"玩家讚好 **{expected}** 人", totals)
+            self.assertIn("作品獲讚 **1** 次", totals)
+            view, stale = stale or current, None
+
     async def test_private_like_refresh_cancel_and_stale_double_click(self):
+        self.mock_card()
         self.read.side_effect = [False, True, False]
         view = await self.open_card()
         self.origin.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
@@ -84,6 +108,7 @@ class PlayerLikeUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.render.await_count, 3)
 
     async def test_unverified_or_self_keep_existing_navigation_only(self):
+        self.mock_card()
         self.origin.user.roles = self.viewer.roles
         self.viewer.roles = []
         self.assertNotIsInstance(await self.open_card(), apps.PlayerActions)
@@ -96,6 +121,7 @@ class PlayerLikeUI(unittest.IsolatedAsyncioTestCase):
         self.write.assert_not_called()
 
     async def test_wrong_owner_channel_receipt_public_or_expired_denied(self):
+        self.mock_card()
         view = await self.open_card()
         foreign, public, other = self.click(), self.click(), self.click()
         foreign.channel_id = 111
@@ -111,6 +137,7 @@ class PlayerLikeUI(unittest.IsolatedAsyncioTestCase):
         self.write.assert_not_called()
 
     async def test_revoked_verification_or_history_deleted_or_forged_source_departed_target(self):
+        self.mock_card()
         for obj, key, value in (
             (self.viewer, "roles", []),
             (self.viewer, "bot", True),
@@ -133,6 +160,7 @@ class PlayerLikeUI(unittest.IsolatedAsyncioTestCase):
                 self.write.assert_not_called()
 
     async def test_explicit_desired_state_on_second_card_already_liked_and_localization(self):
+        self.mock_card()
         self.viewer.roles.append(N(id=42, managed=False, permissions=discord.Permissions.none(), name="語境偏好｜台灣"))
         view = await self.open_card()
         self.assertEqual(view.like.label, "給玩家按讚")
@@ -144,6 +172,7 @@ class PlayerLikeUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.card(i).like.label, "已按讚・取消")
 
     async def test_storage_failure_never_assumes_unliked(self):
+        self.mock_card()
         view = await self.open_card()
         self.write.side_effect = OSError()
         i = self.click()
