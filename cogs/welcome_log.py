@@ -19,7 +19,7 @@ def welcome_message(member, rules_mention: str, bot_mention: str) -> str:
     return "\n".join((
         f"🎉 歡迎 {member.mention} 加入 **{member.guild.name}**！",
         f"✅ 同意 {rules_mention} 後，按 **「我是人類」** 解鎖完整功能。",
-        "🎮 想找隊友？按「認識助手」。",
+        "🎮 找隊友按「今晚玩什麼？」或「認識助手」。",
         "-# 按鈕沒反應？10 秒後再試，或按「聯絡 Helper」。",
     ))
 

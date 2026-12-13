@@ -1,0 +1,102 @@
+"""A permanent public entry to a private board. No implicit signups or posts."""
+import asyncio
+
+import discord
+import config
+from core.ui import SafeView
+from features.community_outcomes import test_channel
+from features.language_preferences import language
+from features.menu_actions import is_private_component
+from features.club_live_preferences import priorities
+from features.plan_browse_ui import words
+from features import plan_services
+from features.squad_chat_prompt import configured_game
+from features.squad_interest_card import FAILURES, NONE
+from features.squad_plans import tonight_end
+
+
+async def enter(i):
+    from features.club_live import open_live
+    cog = i.client.get_cog('SquadPlans')
+    message = i.message
+    if (not cog or i.guild is None or i.guild.id != config.GUILD_ID or i.guild_id != config.GUILD_ID
+            or i.channel_id != config.WELCOME_CHANNEL_ID or i.user.bot
+            or i.type != discord.InteractionType.component or not message or message.flags.ephemeral
+            or message.channel.id != i.channel_id or message.author.id != i.client.user.id
+            or message.webhook_id is not None):
+        await i.response.send_message(words(i, '請從新成員頻道的歡迎卡重新開啟。',
+            '請由新成員頻道嘅歡迎卡再開。'), ephemeral=True, allowed_mentions=NONE)
+        return
+    await open_live(cog, i, welcome=True)
+
+
+def valid(i, source):
+    return (is_private_component(i) and i.guild is not None and not i.user.bot
+            and i.guild.id == i.guild_id == source.guild == config.GUILD_ID
+            and i.channel_id == source.channel == config.WELCOME_CHANNEL_ID
+            and i.user.id == source.owner)
+
+
+async def reject(i):
+    await i.response.send_message(words(i, '請重新開啟自己的私人看板。', '請重新開自己嘅私人看板。'),
+                                  ephemeral=True, allowed_mentions=NONE)
+
+
+async def gather(cog, i, source):
+    # Resolve actual routes in one channel snapshot. A choice is not authority to post.
+    if not valid(i, source):
+        await reject(i)
+        return
+    await i.response.defer(ephemeral=True, thinking=True)
+    try:
+        async with asyncio.timeout(15):
+            channels = await i.guild.fetch_channels()
+            member, _ = await plan_services.fresh_source(i.guild, i.user.id, source.channel)
+            if getattr(member, "pending", True) or not cog.bot.is_ready() or not cog.bot.get_cog('SquadCards'):
+                raise plan_services.AccessError('unavailable')
+            ranks = priorities(cog, member, i.channel)
+            choices = {}
+            for ch in channels:
+                if not isinstance(ch, discord.TextChannel) or ch.guild.id != i.guild_id:
+                    continue
+                ch.guild = member.guild
+                game = configured_game(cog, ch)
+                perms = ch.permissions_for(member)
+                if (game and ch.id != config.SQUAD_TEST_CHANNEL_ID and not test_channel(ch)
+                        and perms.view_channel and perms.read_message_history and perms.send_messages):
+                    choices[ch.id] = game
+    except FAILURES:
+        await i.edit_original_response(content=words(i, '暫時無法核對組隊頻道，請稍後重試。',
+            '暫時核對唔到組隊頻道，請遲啲再試。'), allowed_mentions=NONE)
+        return
+    if not choices:
+        await i.edit_original_response(content=words(i, '請先在 <id:customize> 選擇遊戲，再開啟看板。',
+            '請先喺 <id:customize> 揀遊戲，再開看板。'), allowed_mentions=NONE)
+        return
+    prompt = words(i, '選擇遊戲，先查看已有的約局和意向卡。確認前不會發布。',
+                   '揀款遊戲，先睇有冇人開咗局或者揪緊人。確認前唔會出卡。')
+    if language(i.user) == 'tw':
+        prompt = '選擇遊戲，先看看有沒有人在揪團。確認前不會發文。'
+    await i.edit_original_response(content=prompt, allowed_mentions=NONE,
+                                   view=GamePicker(cog, source, choices, i, ranks))
+
+
+class GamePicker(SafeView):
+    def __init__(self, cog, source, choices, i, ranks):
+        super().__init__(timeout=180)
+        self.cog, self.source = cog, source
+        self.until = tonight_end(cog.book.clock())
+        self.choices = dict(sorted(choices.items(), key=lambda item: (ranks.rank(item[0]), item[1]))[:25])
+        self.pick.placeholder = words(i, '選擇遊戲', '揀遊戲')
+        self.pick.options = [discord.SelectOption(label=name[:100], value=str(cid))
+                             for cid, name in self.choices.items()]
+
+    @discord.ui.select()
+    async def pick(self, i, select):
+        from features.club_gather import preview
+        cid = next((key for key in self.choices if select.values == [str(key)]), None)
+        if (not cid or self.is_finished() or not valid(i, self.source)
+                or self.until != tonight_end(self.cog.book.clock())):
+            await reject(i)
+            return
+        await preview(self.cog, i, self.source, target=cid, selected=self.choices[cid])

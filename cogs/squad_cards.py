@@ -7,6 +7,7 @@ from copy import copy, deepcopy
 from contextlib import AsyncExitStack
 import logging
 import os
+import re
 import sqlite3
 import time
 import uuid
@@ -23,6 +24,7 @@ from core.storage_paths import DATA_DIR
 from core.ui import SafeView
 from core.card_navigation import MainMenuButton, MainMenuView
 from features import game_id_reunion, squad_interest, squad_participants, voice_invites, voice_invite_trial as invite_trial
+from features.card_art import banner_file
 from features.menu_stats import run_stats
 
 log = logging.getLogger(__name__)
@@ -1048,7 +1050,8 @@ class SquadCards(commands.Cog):
             try:
                 message = await checked(destination.fetch_message(session["message"]))
                 if ended and session.get('id'):
-                    await checked(self.finish_footprint(destination, message, session, embed, view, value))
+                    await checked(self.finish_footprint(destination, message, session, embed, view, value,
+                                                        game_label=game_label))
                     if plan:
                         closed = plans.book.sync_session(plan['id'], plan['voice'], session['id'],
                                                          ended=True, footprint=session.get('footprint'))
@@ -1138,7 +1141,7 @@ class SquadCards(commands.Cog):
         if not ended:
             await checked(self.notify_interested(channel, session))
 
-    async def finish_footprint(self, destination, original, session, embed, view, value):
+    async def finish_footprint(self, destination, original, session, embed, view, value, *, game_label=""):
         """Journal the separate closing post before sending; never replay uncertainty."""
         async with shared_async_lock('squad-footprint', config.GUILD_ID, session['id']):
             await original.edit(content='本局已結束 · 正在整理足跡', embed=None,
@@ -1161,16 +1164,36 @@ class SquadCards(commands.Cog):
                 if record:
                     view.add_game_ids()
                     embed.set_footer(text='曾到場不代表同時遊玩；時長為房間場次時間。互加好友限曾同時在場的隊友，結束後 24 小時內有效。')
-                attempt = await run_stats(squad_interest.begin_card_post, journal_id, destination.id, 0)
-                try:
-                    footprint = await destination.send(embed=embed, view=view,
-                        allowed_mentions=discord.AllowedMentions.none())
-                except discord.HTTPException as exc:
-                    if 400 <= exc.status < 500 and exc.status != 408:
+                # Use the game shown on this ticket, never an old notification gate or mode.
+                files = {}
+                if re.fullmatch(r"(?:EA\s*(?:SPORTS\s*)?)?FC(?:\s*\d{2})?", game_label.strip(), re.I):
+                    me = getattr(getattr(destination, "guild", None), "me", None)
+                    if me is not None:
+                        artwork = banner_file(embed, "arena", destination.permissions_for(me))
+                        if artwork:
+                            files["file"] = artwork
+                # A definite upload rejection can fall back once. An ambiguous result
+                # stays uncertain in the journal, including on the text-only attempt.
+                while True:
+                    attempt = await run_stats(squad_interest.begin_card_post, journal_id, destination.id, 0)
+                    try:
+                        footprint = await destination.send(embed=embed, view=view,
+                            allowed_mentions=discord.AllowedMentions.none(), **files)
+                    except discord.HTTPException as exc:
+                        if not (400 <= exc.status < 500 and exc.status != 408):
+                            raise
                         await run_stats(squad_interest.finish_card_post, attempt, rejected=True)
-                    raise
-                footprint_id = footprint.id
-                await run_stats(squad_interest.finish_card_post, attempt, message_id=footprint_id)
+                        if not files or (exc.status != 413 and exc.code not in (40005, 50013)):
+                            raise
+                        files.pop("file").close()
+                        embed = embed.copy()
+                        embed.set_image(url=None)
+                        if not self.bot.is_ready():
+                            raise
+                        continue
+                    footprint_id = footprint.id
+                    await run_stats(squad_interest.finish_card_post, attempt, message_id=footprint_id)
+                    break
             session['footprint'] = footprint_id
             if record:
                 self.state.setdefault('game_id_reunions', {}).setdefault(str(footprint_id), record)

@@ -39,8 +39,8 @@ class WelcomePilot(unittest.IsolatedAsyncioTestCase):
 
     async def open(self, i=None):
         i = i or self.interaction()
-        button = next(b for b in MemberEntryView(welcome=True).children if b.custom_id == pilot.BUTTON_ID)
-        await button.callback(i)
+        # Legacy pilot controls retain their cutoff. The public ID now opens the multi-game board.
+        await pilot.open_tonight(i)
         i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         return i.edit_original_response.await_args.kwargs
 
@@ -116,9 +116,9 @@ class WelcomePilot(unittest.IsolatedAsyncioTestCase):
         ids = {b.custom_id for b in first.children}
         self.assertTrue({'entry:plan:v2','entry:menu:v2','entry:invite:v2',pilot.BUTTON_ID} <= ids)
         self.now += pilot.DURATION
-        self.assertNotIn(pilot.BUTTON_ID,{b.custom_id for b in MemberEntryView(welcome=True).children})
+        self.assertIn(pilot.BUTTON_ID,{b.custom_id for b in MemberEntryView(welcome=True).children})
         i = self.interaction()
-        await next(b for b in first.children if b.custom_id == pilot.BUTTON_ID).callback(i)
+        await pilot.open_tonight(i)
         self.assertIsNone(i.edit_original_response.await_args.kwargs['view'])
         self.pilot_source.assert_not_awaited()
         self.channel.send.assert_not_awaited()

@@ -43,6 +43,17 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("image", embed.to_dict())
             self.assertEqual(embed.author.name, "霓虹街機")
 
+    def test_default_and_explicit_styles_agree_on_private_and_public_cards_after_restart(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "test.sqlite3"
+        ledger = Ledger(path)
+        for user, style in enumerate(("classic", "arcade", "coast", "jade"), 1):
+            ledger.set_card_style(1, user, style)
+        restored = Ledger(path)
+        for user, style in enumerate(("jade", "classic", "arcade", "coast", "jade")):
+            self.assertEqual(restored.card_style(1, user), style)
+            self.assertEqual(restored.public_card(1, user)[2], style)
+            self.assertEqual(restored.card_style(2, user), "jade")
+
     def test_current_membership_anniversary_uses_hk_date_and_february_end(self):
         joined = datetime(2024, 2, 28, 16, 30, tzinfo=timezone.utc)
         self.assertIn("已滿 1 周年", anniversary(joined, date(2025, 3, 1)))
@@ -104,6 +115,8 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
         i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         view = i.edit_original_response.await_args.kwargs["view"]
         picker = next(child for child in view.children if isinstance(child, discord.ui.Select))
+        self.assertEqual([o.value for o in picker.options if o.default], ["jade"])
+        self.assertEqual({o.value for o in picker.options}, {"jade", "classic", "arcade", "coast"})
         picker._values = ["arcade"]
         def selection(user):
             click = interaction(user)
@@ -115,7 +128,7 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
         wrong = selection(other)
         self.assertFalse(await view.interaction_check(wrong))
         self.assertTrue(wrong.response.send_message.await_args.kwargs["ephemeral"])
-        self.assertEqual(cog.ledger.card_style(1, member.id), "classic")
+        self.assertEqual(cog.ledger.card_style(1, member.id), "jade")
         shared = selection(member)
         shared.message.flags = discord.MessageFlags()
         self.assertFalse(await view.interaction_check(shared))
@@ -124,7 +137,7 @@ class KeepsakeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await view.interaction_check(click))
         await picker.callback(click)
         self.assertEqual(Ledger(path).card_style(1, member.id), "arcade")
-        self.assertEqual(cog.ledger.card_style(1, other.id), "classic")
+        self.assertEqual(cog.ledger.card_style(1, other.id), "jade")
         preview = selection(member)
         preview.app_permissions = discord.Permissions(attach_files=True)
         with patch.object(cog, "member_card", side_effect=AssertionError("loaded private member card")), \

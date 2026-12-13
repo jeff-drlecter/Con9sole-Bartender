@@ -5,6 +5,7 @@ from pathlib import Path
 import aiohttp
 import discord
 
+from features.card_art import banner_file
 from features.menu_helpers import build_menu_file
 from features.menu_views import build_full_menu_view
 
@@ -92,27 +93,38 @@ async def report_social_delivery_failure(
         # Reporting is best-effort and must never lead to another public attempt.
         pass
 
-async def edit_collection_result(message, embed, style, permissions):
-    """Show a glass from the matching series on a newly recorded collection only."""
+
+async def edit_collection_result(message, embed, style, permissions, *, milestone=False):
+    """Keep the glass thumbnail and add a lounge banner only for a new milestone."""
     glasses = {"short": "高腳淺杯", "sparkling": "高身氣泡杯", "whisky": "威士忌杯",
                "tropical": "熱帶飲品杯", "beer": "啤酒杯", "wine": "葡萄酒杯"}
     quiet = discord.AllowedMentions.none()
-    if style in glasses and getattr(permissions, "attach_files", False):
-        filename = f"{style}.jpg"
+    if getattr(permissions, "attach_files", False):
+        art = embed.copy()
+        uploads = []
         try:
-            upload = discord.File(Path(__file__).resolve().parents[1] / "assets" / "glassware" / filename,
-                                  description=glasses[style] + "系列插畫")
-        except OSError:
-            upload = None
-        if upload:
-            try:
-                art = embed.copy().set_thumbnail(url=f"attachment://{filename}")
+            if style in glasses:
+                filename = f"{style}.jpg"
                 try:
-                    await message.edit(embed=art, attachments=[upload], allowed_mentions=quiet)
+                    glass = discord.File(Path(__file__).resolve().parents[1] / "assets" / "glassware" / filename,
+                                         description=glasses[style] + "系列插畫")
+                except OSError:
+                    pass
+                else:
+                    uploads.append(glass)
+                    art.set_thumbnail(url=f"attachment://{filename}")
+            if milestone and not art.image.url:
+                banner = banner_file(art, "lounge", permissions)
+                if banner:
+                    uploads.append(banner)
+            if uploads:
+                try:
+                    await message.edit(embed=art, attachments=uploads, allowed_mentions=quiet)
                     return
                 except discord.HTTPException as exc:
                     if exc.status != 413 and exc.code not in (40005, 50013):
                         raise
-            finally:
+        finally:
+            for upload in uploads:
                 upload.close()
     await message.edit(embed=embed, allowed_mentions=quiet)

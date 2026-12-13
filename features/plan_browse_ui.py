@@ -147,7 +147,7 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
         view.children[3].label='揀遊戲篩選'
     if view.ideas_button is not None:
         view.ideas_button.label=words(i,'✨ 今晚玩什麼？','✨ 今晚玩咩好？')
-    await i.edit_original_response(content=None,embed=embed,view=view,allowed_mentions=discord.AllowedMentions.none())
+    await i.edit_original_response(attachments=[], content=None,embed=embed,view=view,allowed_mentions=discord.AllowedMentions.none())
 
 
 class BrowsePages(SafeView):
@@ -214,7 +214,7 @@ class BrowsePages(SafeView):
             rows=await query(self.cog,i.guild,i.user.id,mine=self.mine,game=self.game,tonight=self.tonight,
                              beginner=self.beginner)
         except (AccessError,discord.HTTPException,OSError):
-            await i.edit_original_response(content=words(i,'暫時無法核對約局；請重新整理。','暫時核對唔到約局，請重新整理。'),embed=None,view=self,allowed_mentions=discord.AllowedMentions.none())
+            await i.edit_original_response(attachments=[], content=words(i,'暫時無法核對約局；請重新整理。','暫時核對唔到約局，請重新整理。'),embed=None,view=self,allowed_mentions=discord.AllowedMentions.none())
             return
         choices=[r for r in rows if can_pick(self.cog,r,i.user.id)]
         if self.beginner:
@@ -224,7 +224,7 @@ class BrowsePages(SafeView):
             end=tonight_end(now)
             choices=[r for r in choices if tonight_pick(self.cog,r,i.user.id,now,end)]
         if not choices:
-            await i.edit_original_response(content=words(i,'目前沒有可核對為尚有空位的約局，請重新整理或清除篩選。','暫時冇核對到尚有空位嘅約局，請重新整理或清除篩選。'),embed=None,view=self,allowed_mentions=discord.AllowedMentions.none())
+            await i.edit_original_response(attachments=[], content=words(i,'目前沒有可核對為尚有空位的約局，請重新整理或清除篩選。','暫時冇核對到尚有空位嘅約局，請重新整理或清除篩選。'),embed=None,view=self,allowed_mentions=discord.AllowedMentions.none())
             return
         from random import choice
         row=choice(choices)
@@ -236,7 +236,7 @@ class BrowsePages(SafeView):
         if self.tonight:
             embed.description+='\n今晚有空 · 截至 '+datetime.fromtimestamp(end,HK).strftime('%d/%m 04:00')+' UTC+8（不含截止時間）'
         embed.set_footer(text=words(i,'未代你報名 · 名額以原卡最新狀態為準','未幫你報名 · 名額以原卡最新狀態為準'))
-        await i.edit_original_response(content=None,embed=embed,view=self,allowed_mentions=discord.AllowedMentions.none())
+        await i.edit_original_response(attachments=[], content=None,embed=embed,view=self,allowed_mentions=discord.AllowedMentions.none())
 
     async def clear(self,i):
         if not await self.interaction_check(i):return
@@ -300,7 +300,7 @@ class InstantDraft(SafeView):
             if not squad_channel(ch) or not allowed(SimpleNamespace(guild_id=i.guild_id,user=member,channel=ch)):
                 raise AccessError('denied')
         except (AccessError,discord.HTTPException,OSError):
-            await i.edit_original_response(content=words(i,'目的地目前無法使用，草稿未發起。','目的地暫時用唔到，草稿未發起。'),view=None);return
+            await i.edit_original_response(attachments=[], content=words(i,'目的地目前無法使用，草稿未發起。','目的地暫時用唔到，草稿未發起。'),view=None);return
         from features.plan_delivery import options
         from features.squad_plans import counts
         party,capacity=counts(self.seed['party'],self.seed['missing'])
