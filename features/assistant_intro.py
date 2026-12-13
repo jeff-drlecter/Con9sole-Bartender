@@ -131,10 +131,10 @@ async def open_intro(i):
     }[code]
     if not qualified(i.user) or i.user.pending:
         channel = f"<#{config.WELCOME_CHANNEL_ID}>"
-        body += (
-            f"\n\n同意守則後就可以打招呼、搵隊友。喺 {channel} 任何一張歡迎卡撳「我是人類」，就可以約局同睇公會目錄。"
+        body = (
+            f"同意守則後，可以喺聊天頻道打招呼、搵隊友。\n去 {channel} 任何一張歡迎卡撳「我是人類」，就可以用助手約局同睇公會目錄。"
             if code == "hk" else
-            f"\n\n同意守則後就能打招呼、找隊友。在 {channel} 任何一張歡迎卡按「我是人類」，即可約局和查看公會目錄。"
+            f"同意守則後，可以在聊天頻道打招呼、找隊友。\n在 {channel} 任何一張歡迎卡按「我是人類」，即可用助手約局和查看公會目錄。"
         )
     footer = "只有你看到這個選單，查看不會報名或通知其他人。"
     view = Intro(i, code)

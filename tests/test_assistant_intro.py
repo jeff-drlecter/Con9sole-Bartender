@@ -81,7 +81,7 @@ class IntroTests(unittest.IsolatedAsyncioTestCase):
         await open_intro(i)
         reply = i.response.send_message.await_args.kwargs
         self.assertTrue(reply['ephemeral'])
-        for term in ('打招呼', '任何一張歡迎卡', '我是人類', '約局', '公會目錄'):
+        for term in ('聊天頻道打招呼', '任何一張歡迎卡', '我是人類', '用助手約局', '公會目錄'):
             self.assertIn(term, reply['embed'].description)
         for action in (reply['view'].team, reply['view'].friends, GuideActions().team):
             other = click(private=True, verified=False)
@@ -99,6 +99,8 @@ class IntroTests(unittest.IsolatedAsyncioTestCase):
                 await button(MemberEntryView(welcome=True), 'entry:intro:v2').callback(i)
                 reply = i.response.send_message.await_args.kwargs
                 self.assertTrue(reply['ephemeral'])
+                self.assertIn('聊天頻道打招呼', reply['content'])
+                self.assertIn('用助手約局', reply['content'])
                 self.assertIn(f'任何一張歡迎卡{action}「我是人類」', reply['content'])
 
     async def test_guide_persistent_team_button_opens_actual_plan_menu_without_writes(self):
