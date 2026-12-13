@@ -110,12 +110,13 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(view.is_persistent())
         self.assertNotIn(v.VERIFY_BUTTON, [item.custom_id for item in MemberEntryView().children])
         copy = welcome_message(N(mention='<@22>', guild=N(name='x')), '<#7>', '')
-        headline = copy.splitlines()[1]
-        for word in ('我是人類', '解鎖完整會員功能', '約局', '公會目錄'):
-            self.assertIn(word, headline)
-        self.assertLess(len(copy), 2000)
-        for word in ('<#7>', '打招呼', '找隊友', '我是人類', '任何一張歡迎卡', '解鎖完整會員功能', '聯絡 Helper'):
-            self.assertIn(word, copy)
+        greeting, first_step, team, help_line = copy.splitlines()
+        self.assertEqual(greeting, '🎉 歡迎 <@22> 加入 **x**！')
+        self.assertLessEqual(len(copy) - len(greeting), 100)
+        self.assertRegex(first_step, r'<#7>.*「我是人類」.*解鎖完整功能')
+        self.assertEqual(copy.count('我是人類'), 1)
+        self.assertRegex(team, r'找隊友.*「認識助手」')
+        self.assertRegex(help_line, r'^-# .*10 秒後再試.*「聯絡 Helper」')
         guild = await self.get_guild(GUILD)
         ch = await guild.fetch_channel(WELCOME)
         self.patch(discord.Guild, 'get_channel', lambda _, rid: ch if rid == WELCOME else None)
@@ -123,7 +124,7 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         joined = await guild.fetch_member(NEW)
         joined.pending = True
         await WelcomeLog(self.bot).on_member_join(joined)
-        self.assertRegex(send.await_args.args[0], r'「我是人類」[^\n]*\n[^\n]*10 秒再試一次[^\n]*本頻道找 Helper')
+        self.assertEqual(send.await_args.args[0], welcome_message(joined, f'<#{config.RULES_CHANNEL_ID}>', ''))
         self.assertEqual(send.await_args.args[0].count('「認識助手」'), 1)
         self.assertIn('entry:intro:v2', [b.custom_id for b in send.await_args.kwargs['view'].children])
         self.assertIn(v.VERIFY_BUTTON, [b.custom_id for b in send.await_args.kwargs['view'].children])
@@ -156,7 +157,7 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         for item in ('香港', '台北', '手把', '鍵盤', '滑鼠'):
             self.assertIn(item, picture.description)
         with Image.open(picture.fp) as image:
-            self.assertEqual(image.width, 4 * image.height)
+            self.assertEqual(image.width, 8 * image.height)
             image.load()
         for flag in ('attach_files', 'embed_links'):
             with self.subTest(missing=flag):

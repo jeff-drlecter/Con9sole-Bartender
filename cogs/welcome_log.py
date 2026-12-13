@@ -10,23 +10,17 @@ from discord.ext import commands
 import config
 from features import staff_welcome_ui
 from features.card_art import banner_file
-from features.onboarding_wording import DEVELOPMENT_ENTRY_COPY
 
 log = logging.getLogger("con9sole-bartender.welcome")
 
 
 def welcome_message(member, rules_mention: str, bot_mention: str) -> str:
-    """Explain what the newcomer can already do and what the button grants."""
+    """Keep the verification source line intact and give newcomers one first step."""
     return "\n".join((
         f"🎉 歡迎 {member.mention} 加入 **{member.guild.name}**！",
-        "✅ **我是人類 → 解鎖完整會員功能**｜約局、公會目錄等。",
-        f"📜 在 Discord 確認 {rules_mention} 的入群守則後，就可以和大家打招呼、找隊友。",
-        "按下任何一張歡迎卡上的「我是人類」，就能為自己取得 Verified 身分組，解鎖完整會員功能。",
-        "如果按鈕沒有回應，請等約 10 秒再試一次。如果仍無法驗證，可以在本頻道找 Helper 幫忙。",
-        "按「認識助手」，私下查看如何找隊友和使用會員卡。",
-        "下方可按 📅 約一局、按 🎲 開啟俱樂部娛樂，或開啟主選單及「聯絡 Helper」。遊戲身分組可在主選單的「偏好與設定」選擇。",
-        "",
-        DEVELOPMENT_ENTRY_COPY,
+        f"✅ 同意 {rules_mention} 後，按 **「我是人類」** 解鎖完整功能。",
+        "🎮 想找隊友？按「認識助手」。",
+        "-# 按鈕沒反應？10 秒後再試，或按「聯絡 Helper」。",
     ))
 
 

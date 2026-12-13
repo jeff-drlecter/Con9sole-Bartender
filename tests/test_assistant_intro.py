@@ -80,12 +80,26 @@ class IntroTests(unittest.IsolatedAsyncioTestCase):
         i = click(verified=False)
         await open_intro(i)
         reply = i.response.send_message.await_args.kwargs
-        self.assertIn('我是人類', reply['embed'].description)
+        self.assertTrue(reply['ephemeral'])
+        for term in ('打招呼', '任何一張歡迎卡', '我是人類', '約局', '公會目錄'):
+            self.assertIn(term, reply['embed'].description)
         for action in (reply['view'].team, reply['view'].friends, GuideActions().team):
             other = click(private=True, verified=False)
             await action.callback(other)
             self.assertTrue(other.response.send_message.await_args.kwargs['ephemeral'])
             other.client.get_cog.assert_not_called()
+
+    async def test_unverified_private_help_uses_member_language_without_embeds(self):
+        for region, action in (('香港', '撳'), ('台灣', '按')):
+            with self.subTest(region=region):
+                i = click(verified=False)
+                i.app_permissions.embed_links = False
+                i.user.roles.append(N(id=22, name='語境偏好｜' + region, managed=False,
+                                      permissions=discord.Permissions.none()))
+                await button(MemberEntryView(welcome=True), 'entry:intro:v2').callback(i)
+                reply = i.response.send_message.await_args.kwargs
+                self.assertTrue(reply['ephemeral'])
+                self.assertIn(f'任何一張歡迎卡{action}「我是人類」', reply['content'])
 
     async def test_guide_persistent_team_button_opens_actual_plan_menu_without_writes(self):
         i = click()
