@@ -305,3 +305,45 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.result()['view'])
         self.assertIn('重新開啟', self.result()['content'])
         self.assertEqual(self.text(102).fetch_message.await_count, 2)
+
+    async def test_host_tip_is_read_only_and_uses_current_same_mode_cards(self):
+        mine = self.plan('Apex', 100, owner=10)
+        mine['created_at'] = self.now - 900
+        peer = self.plan('Apex', 100, offset=2400)
+        await self.open()
+        self.assertIn('至少 15 分鐘', self.body())
+        self.assertIn('可先商量', self.body())
+        self.assertIn('/100/901', self.body())
+        self.assertNotIn(10, peer['members'])
+        peer['start'] += 1
+        self.book.state['plans'][mine['id']]['members'] = [11]
+        await self.click('重新整理')
+        self.assertIn('只差 1 人', self.body())
+        self.assertNotIn('可先商量', self.body())
+        await self.click('🌱 我的第一局')
+        self.assertNotIn('我的招募', self.body())
+        self.assertIn('先揪人', self.body())
+        self.assertIn('今晚有空', [b.label for b in self.result()['view'].children])
+        self.assertFalse(tonight_matching.STATS_DB.exists())
+
+    async def test_stale_or_forged_host_card_does_not_offer_rescue(self):
+        mine = self.plan('Apex', 100, owner=10)
+        mine['capacity'] = 2
+        self.text(100).fetch_message.return_value = N(author=N(id=999))
+        await self.open()
+        self.assertNotIn('我的招募', self.body())
+        async def signup(mid):
+            mine['members'] = [11]
+            return N(author=self.bot.user)
+        self.text(100).fetch_message.side_effect = signup
+        await self.click('重新整理')
+        self.assertNotIn('我的招募', self.body())
+
+    async def test_no_route_shows_private_guidance_without_posting(self):
+        self.cards.state['settings'] = {}
+        self.people[500] = self.bot.user
+        await self.open(beginner=True)
+        await self.click('先揪人，時間再夾')
+        self.assertIn('<id:customize>', self.result()['content'])
+        self.assertIsNone(self.result()['view'])
+        self.assertEqual(self.book.interests(), [])

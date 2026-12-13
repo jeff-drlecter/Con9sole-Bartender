@@ -13,7 +13,7 @@ SUITES = {
                 "test_member_menu_search", "test_game_ids", "test_game_id_reunion", "test_welcome_game_id", "test_participation"),
     "assembly": ("test_plan_assembly_state", "test_plan_assembly_delivery", "test_plan_assembly_ui",
                  "test_unified_squad_flow", "test_plan_response_deadline"),
-    "plans": ("test_club_live", "test_club_events", "test_plan_services", "test_plan_delivery", "test_plan_draft_replay", "test_squad_plans", "test_squad_interest",
+    "plans": ("test_plan_rescue", "test_squad_interest_card", "test_club_live", "test_club_events", "test_plan_services", "test_plan_delivery", "test_plan_draft_replay", "test_squad_plans", "test_squad_interest",
               "test_squad_integration", "test_unified_squad_flow", "test_plan_card_navigation",
               "test_squad_cards_navigation", "test_squad_participants", "test_squad_reunion", "test_squad_thanks", "test_tonight_matching",
               "test_plan_browse_shortcuts", "test_plan_inspiration"),

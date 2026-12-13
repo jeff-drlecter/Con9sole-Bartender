@@ -32,10 +32,11 @@ class GrowthEvidence:
         self.outcomes.observe(guild, session, None, [NS(id=user, bot=bot)], test=test,
                               source=dict(channel=source, voice=102, origin='natural', game=game) if source else None)
 
-    def cover(self, offset=0):
+    def cover(self, offset=0, *, until=None):
         with connect_sqlite(self.outcomes.path) as db:
             db.execute('INSERT INTO outcome_coverage VALUES(?, ?, ?, ?)',
-                       (1, 'synthetic-coverage', self.start+offset, self.cutoff))
+                       (1, 'synthetic-coverage', self.start+offset,
+                        self.cutoff if until is None else self.start+until))
 
     def query(self, **kwargs):
         return report(self.outcomes.path, self.invites.path, 1, self.cutoff, **kwargs)
@@ -80,6 +81,7 @@ class GrowthReportTests(unittest.TestCase):
         self.assertEqual(d.ledger.profile(1, 1)['total'], 0)
         groups = result['groups']
         self.assertEqual([g['joins'] for g in groups.values()], [4, 1, 2, 1])
+        self.assertEqual([g['first_72h']['numerator'] for g in groups.values()], [3, 1, 1, 1])
         self.assertEqual(groups['all']['first'], dict(numerator=3, denominator=4, pending=0,
                                                       pending_success=0, covered=4))
         self.assertEqual(groups['all']['repeat']['numerator'], 3)
@@ -127,6 +129,72 @@ class GrowthReportTests(unittest.TestCase):
         self.assertEqual(summary['unknown_arrivals'], 1)
         self.assertIn('比率未知', render(d.query()))
 
+    def test_72h_join_and_cutoff_boundaries_are_rolling_per_account(self):
+        d = self.data
+        cutoff = d.cutoff-d.start
+        d.cover()
+        d.join(1, 60, code='mpWqwsJMX3')
+        d.arrive(1, 'before-join', 59)
+        d.arrive(1, 'at-join', 60)
+        d.arrive(1, 'at-join', 61)  # Re-sampling the same session is idempotent.
+        d.arrive(1, 'another-session', 62)  # Only one success per account.
+        d.join(2, 60, code='other-verified-link')
+        d.arrive(2, 'other-before-join', 59)
+        d.arrive(2, 'at-end', 3*DAY+60)
+        d.join(3, cutoff-3*DAY)
+        d.arrive(3, 'exact-cutoff', cutoff)  # At the exclusive end of a mature window.
+        d.join(4, cutoff-3*DAY+1, code='mpWqwsJMX3')
+        d.arrive(4, 'pending-success', cutoff)
+        d.join(5, 60, code='other-verified-link')
+        d.arrive(5, 'before-end', 3*DAY+59)
+        d.join(6, 60)
+        d.arrive(6, 'unknown-source', DAY, source=None)
+        d.arrive(6, 'within-seven-days', 5*DAY)
+        d.join(7, cutoff-DAY)
+        d.arrive(7, 'future', cutoff+1)
+        result = d.query()
+        groups = result['groups']
+        self.assertEqual(groups['all']['first_72h'], dict(numerator=2, denominator=5, pending=2,
+                                                          pending_success=1, covered=4))
+        self.assertEqual(groups['threads_campaign']['first_72h'], dict(numerator=1, denominator=1, pending=1,
+                                                                       pending_success=1, covered=1))
+        self.assertEqual(groups['other_verified_invite']['first_72h']['numerator'], 1)
+        self.assertEqual(groups['unknown']['first_72h']['numerator'], 0)
+        self.assertEqual(groups['all']['first']['numerator'], 4)
+        self.assertEqual(result['coverage_gaps']['first_72h']['unknown_source'], 1)
+
+    def test_zero_complete_windows_preserve_known_attendance_and_explain_gaps(self):
+        d = self.data
+        d.cover(DAY, until=5*DAY)
+        d.cover(6*DAY, until=20*DAY)
+        for user in range(1, 9):
+            d.join(user)
+            d.join(user+8, 2*DAY)
+            d.join(user+16, 17*DAY)
+        d.arrive(1, 'observed-despite-gap', DAY)
+        d.arrive(9, 'uncertain-during-gap', 3*DAY, source=None)
+        result = d.query()
+        self.assertEqual(result['groups']['all']['first'], dict(numerator=1, denominator=24, pending=0,
+                                                               pending_success=0, covered=0))
+        self.assertEqual(result['groups']['all']['first_72h']['covered'], 15)
+        self.assertEqual(result['coverage_gaps']['first'], dict(no_samples=0, before_start=8, after_last=8,
+                                                               interrupted=8, unknown_source=1))
+        self.assertEqual(result['coverage_gaps']['first_72h']['interrupted'], 0)
+        self.assertEqual(result['last_sample'], d.start+20*DAY)
+        output = render(result)
+        self.assertIn('7 日首次 1／24（比率未知｜全 0', output)
+        self.assertIn('加入早於觀測 8｜窗末未覆蓋 8｜中途取樣中斷 8', output)
+        self.assertIn('全覆蓋為 0 仍可能有人到場', output)
+
+    def test_no_coverage_samples_are_explicitly_unknown(self):
+        d = self.data
+        d.join(1)
+        result = d.query()
+        self.assertIsNone(result['attendance_since'])
+        self.assertIsNone(result['last_sample'])
+        self.assertEqual(result['coverage_gaps']['first']['no_samples'], 1)
+        self.assertIn('0／1（比率未知｜全 0', render(result))
+
     def test_missing_db_is_not_created(self):
         missing = self.data.outcomes.path.with_name('missing.sqlite3')
         with self.assertRaises(Exception):
@@ -170,6 +238,7 @@ class PrivateGrowthReportTests(unittest.IsolatedAsyncioTestCase):
                 await growth.callback(inter)
                 sent = inter.followup.send.call_args
                 self.assertIn('已核實 Threads 投放連結** · 新加入 1', sent.args[0])
+                self.assertIn('72 小時首次 0／1（比率未知｜全 0', sent.args[0])
                 self.assertTrue(inter.response.defer.call_args.kwargs['ephemeral'])
                 self.assertTrue(sent.kwargs['ephemeral'])
                 self.assertEqual(sent.kwargs['allowed_mentions'].to_dict(), {'parse': []})
@@ -183,6 +252,43 @@ class PrivateGrowthReportTests(unittest.IsolatedAsyncioTestCase):
                 with patch('features.club_growth.report') as query:
                     await growth.callback(denied)
                 query.assert_not_called()
+
+    async def test_private_followup_fits_discord_limit_with_large_counts(self):
+        from cogs.community_outcomes import CommunityOutcomes
+        with TemporaryDirectory() as tmp:
+            d = GrowthEvidence(Path(tmp))
+            d.join(1)
+            d.cover()
+            result = d.query()
+            maximum = 2**63-1  # Upper bound for SQLite counts.
+            for group in result['groups'].values():
+                for key, value in group.items():
+                    if isinstance(value, dict):
+                        for field in value:
+                            value[field] = maximum
+                    else:
+                        group[key] = maximum
+            for gaps in result['coverage_gaps'].values():
+                for reason in gaps:
+                    gaps[reason] = maximum
+            cog = object.__new__(CommunityOutcomes)
+            cog.bot = NS(get_cog=lambda _: NS(store=d.invites))
+            cog.store = d.outcomes
+            cog.excluded = set()
+            cog.authorized = AsyncMock(return_value=True)
+            inter = self.interaction()
+            with patch('features.club_growth.report', return_value=result):
+                await cog.club_growth_report(inter)
+            inter.followup.send.assert_awaited_once()
+            sent = inter.followup.send.call_args
+            output = sent.args[0]
+            self.assertLessEqual(len(output.encode('utf-16-le')) // 2, 2000)
+            self.assertIn('100.0%', output)
+            self.assertEqual(output.count('72 小時首次'), 4)
+            self.assertIn('中途取樣中斷', output)
+            self.assertIn('完成遊戲或共同參與仍未知', output)
+            self.assertTrue(sent.kwargs['ephemeral'])
+            self.assertEqual(sent.kwargs['allowed_mentions'].to_dict(), {'parse': []})
 
     async def test_disconnected_referral_store_fails_closed(self):
         from cogs.community_outcomes import CommunityOutcomes

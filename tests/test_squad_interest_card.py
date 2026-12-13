@@ -25,7 +25,7 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         self.path = Path(tmp.name) / 'plans.json'
         self.now = datetime(2026, 12, 15, 20, 0, tzinfo=HK).timestamp()
         self.book = PlanBook(self.path, clock=lambda: self.now)
-        self.owner = N(id=2, bot=False, roles=[], display_name='Synthetic owner', name='synthetic')
+        self.owner = N(id=2, bot=False, pending=False, roles=[], display_name='Synthetic owner', name='synthetic')
         self.guild = N(id=config.GUILD_ID, me=N(id=9), fetch_member=AsyncMock(return_value=N(id=9)))
         self.channel = MagicMock(spec=discord.TextChannel)
         self.channel.id, self.channel.guild = 30, self.guild
@@ -63,6 +63,93 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
             edit_original_response=AsyncMock(), followup=N(send=AsyncMock()))
         data.update(changes)
         return N(**data)
+
+    def private(self, actor=2):
+        return self.interaction(actor, message=N(flags=discord.MessageFlags(ephemeral=True)),
+                                type=discord.InteractionType.component)
+
+    async def gather(self):
+        from core.private_source import Source
+        from features.club_live import LiveBoard
+        board = LiveBoard(self.cog, Source(2, self.guild.id, 30), True)
+        click = self.private()
+        await board.gather.callback(click)
+        click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        return click.edit_original_response.await_args.kwargs
+
+    async def test_board_preview_then_competing_confirm_reuses_silent_card(self):
+        view = (await self.gather())['view']
+        self.channel.send.assert_not_awaited()
+        self.assertFalse(self.book.interests())
+        await view.confirm.callback(self.private(actor=9))
+        self.channel.send.assert_not_awaited()
+        await asyncio.gather(view.confirm.callback(self.private()), view.confirm.callback(self.private()))
+        self.channel.send.assert_awaited_once()
+        sent = self.channel.send.await_args.kwargs
+        self.assertTrue(sent['silent'])
+        self.assertEqual(sent['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertEqual(self.book.interests()[0]['members'], [])
+        self.assertFalse(self.book.all())
+        repeated = await self.gather()
+        self.assertIn('/30/300', str(repeated['embed'].to_dict()))
+        self.assertIsNone(repeated.get('view'))
+
+    async def test_board_confirm_rejects_expiry_other_game_or_lost_access(self):
+        view = (await self.gather())['view']
+        self.allowed.return_value = False
+        await view.confirm.callback(self.private())
+        self.allowed.return_value = True
+        with patch('features.squad_chat_prompt.configured_game', return_value='Changed'):
+            await view.confirm.callback(self.private())
+        self.now += 180
+        await view.confirm.callback(self.private())
+        self.channel.send.assert_not_awaited()
+        self.assertFalse(self.book.interests())
+
+    async def test_board_pending_or_route_removed_during_final_lookup_blocks_send(self):
+        self.owner.pending = True
+        self.assertIsNone((await self.gather())['view'])
+        self.owner.pending = False
+        view = (await self.gather())['view']
+        self.owner.pending = True
+        await view.confirm.callback(self.private())
+        self.owner.pending = False
+        self.guild.fetch_member.reset_mock()
+        async def remove_route(uid):
+            if self.guild.fetch_member.await_count == 2:
+                self.routes.clear()
+            return N(id=uid)
+        self.guild.fetch_member.side_effect = remove_route
+        await view.confirm.callback(self.private())
+        self.channel.send.assert_not_awaited()
+        self.assertFalse(self.book.interests())
+
+    async def test_board_old_receipt_never_claims_success_or_reveals_stale_link(self):
+        from features.squad_plans import tonight_end
+        view = (await self.gather())['view']
+        row = await self.opened(prompt=tonight_end(self.now))
+        self.book.state['interests'][row['id']]['game'] = 'Former route'
+        i = self.private()
+        await view.confirm.callback(i)
+        self.channel.send.assert_awaited_once()
+        reply = i.edit_original_response.await_args.kwargs['content']
+        self.assertIn('未另發', reply)
+        self.assertNotIn('discord.com', reply)
+        self.assertNotIn('已計入', reply)
+        self.assertIsNone((await self.gather())['view'])
+
+    async def test_board_expired_during_send_does_not_claim_open_card(self):
+        from features.squad_plans import tonight_end
+        self.now = tonight_end(self.now) - 1
+        view = (await self.gather())['view']
+        async def delayed(**kwargs):
+            self.now += 2
+            return self.message
+        self.channel.send.side_effect = delayed
+        i = self.private()
+        await view.confirm.callback(i)
+        self.assertEqual(self.book.interests()[0]['status'], 'expired')
+        self.assertIn('已截止', i.edit_original_response.await_args.kwargs['content'])
 
     async def opened(self, prompt=100):
         click = self.interaction()

@@ -11,6 +11,7 @@ from core.private_source import Source
 from core.ui import SafeView
 from features import plan_services as plans
 from features.menu_actions import is_private_component
+from features.plan_rescue import rescue_reason
 from features.plan_browse_ui import browse, clipped, order_tonight, tonight_pick, words
 from features.squad_plans import PLAY_STYLES, public_status, tonight_end
 from features.tonight_matching_ui import open_matching
@@ -25,7 +26,8 @@ FAILURES = (plans.AccessError, discord.HTTPException, OSError, ValueError)
 async def check_plans(cog, i, beginner):
     now = cog.book.clock()
     end = tonight_end(now)
-    candidates = [p for p in cog.book.all() if p['guild'] == i.guild_id
+    snapshot = cog.book.all()
+    candidates = [p for p in snapshot if p['guild'] == i.guild_id
                   and (not beginner or p.get('play_style') == 'beginner')
                   and plans.tonight_candidate(p, i.user.id, now, end)]
     candidates.sort(key=lambda p: (p['channel'] != i.channel_id, p['start'], p['id']))
@@ -45,7 +47,41 @@ async def check_plans(cog, i, beginner):
             continue
         if channel.permissions_for(member).send_messages:
             writable[channel_id] = channel
-    return [(r, writable[r['channel']]) for r in rows if r['channel'] in writable]
+    checked = [(r, writable[r['channel']]) for r in rows if r['channel'] in writable]
+    # One extra source check at most. Never mix host guidance into beginner results.
+    own = None
+    if not beginner:
+        own = min((p for p in snapshot if p['guild'] == i.guild_id and p['channel'] == i.channel_id
+                   and p['start'] < end and rescue_reason(p, i.user.id, now)),
+                  key=lambda p: p['start'], default=None)
+        if own:
+            try:
+                await plans.source(cog, i.guild, i.user.id, own)
+            except FAILURES:
+                own = None
+    return checked, own
+
+
+def host_tip(cog, i, channel, member, own, rows):
+    if not own or not channel.permissions_for(member).send_messages:
+        return None
+    p = cog.book.get(own['id'])
+    if p != own:
+        return None
+    reason = rescue_reason(p, member.id, cog.book.clock())
+    if not reason:
+        return None
+    text = (words(i, '只差 1 人', '仲欠 1 人') if reason == 'one_left' else
+            words(i, '開卡至少 15 分鐘，尚無人按卡報名', '開咗卡至少 15 分鐘，仲未有人按卡報名'))
+    url = f"https://discord.com/channels/{p['guild']}/{p['channel']}/{p['message']}"
+    tip = f"{text} · [名單／管理]({url})"
+    for row in rows:
+        if (row['channel'] == p['channel'] and row['game'] == p['game']
+                and p['mode'].strip() and row['mode'].strip().casefold() == p['mode'].strip().casefold()
+                and abs(row['start'] - p['start']) <= 1800):
+            label = words(i, '附近時段有同玩法約局，可先商量一起玩。', '附近時段有同玩法嘅局，可以先傾吓一齊玩。')
+            return tip + f"\n[{label}]({row['url']})"
+    return tip
 
 
 def current_plans(cog, i, checked, end, member):
@@ -153,11 +189,15 @@ def current_rooms(cog, cards, checked, beginner, member):
     return rooms
 
 
-def board(i, beginner, rows, rooms):
+def board(i, beginner, rows, rooms, tip=None):
     intro = words(i, '先看時間和名額，再到原卡決定是否報名。', '先睇時間同名額，再去原卡決定報唔報名。')
     if beginner:
         intro = words(i, '只列明確標示「新手友善」的局。第一次玩可在原卡選「我參加」或「只報名」，也可退出。',
                          '只列明確標示「新手友善」嘅局。第一次玩可以去原卡揀「我參加」或「只報名」，亦可以退出。')
+    if rows == [] and rooms == []:
+        intro += '\n' + words(i,
+            '時間未定？可在遊戲組隊頻道選「先揪人，時間再夾」，確認後才會靜音發布。',
+            '未定時間？喺遊戲組隊頻道揀「先揪人，時間再夾」，確認後先會靜音出卡。')
     if rows and len(rows) > 1 and not beginner:
         intro += words(i, '推薦優先考慮本頻道、你常用來發起約局的頻道，再看新手友善約局。',
                           '推薦先睇呢個頻道、你常用嚟開局嘅頻道，再睇新手友善嘅局。')
@@ -165,6 +205,8 @@ def board(i, beginner, rows, rooms):
         description=intro + '\n' + words(i,
             '同遊戲配對須雙方在本頻道主動登記才會互見名稱，可隨時撤回。',
             '同遊戲配對要雙方喺呢個頻道主動登記先會互見名稱，隨時可以撤回。'), colour=0x4087DE)
+    if tip:
+        embed.add_field(name='📣 我的招募', value=tip, inline=False)
     for section, title, items in [('今晚約局', '今晚有位', rows), ('即時語音房', '語音房進行中', rooms)]:
         if items is None:
             embed.add_field(name=section, inline=False, value=words(i,
@@ -203,6 +245,7 @@ class LiveBoard(SafeView):
         self.cog, self.source, self.beginner = cog, source, beginner
         if beginner:
             self.switch.label = '全部風格'
+            self.match.label = '今晚有空'
 
     async def interaction_check(self, i):
         if (not self.is_finished() and is_private_component(i) and not i.user.bot
@@ -228,14 +271,16 @@ class LiveBoard(SafeView):
                 except FAILURES:
                     rooms = None
                 try:
-                    rows = await check_plans(cog, i, beginner)
+                    rows, own = await check_plans(cog, i, beginner)
                 except FAILURES:
                     rows = None
-                member, _ = await plans.fresh_source(i.guild, i.user.id, i.channel_id)
+                tip = None
+                member, channel = await plans.fresh_source(i.guild, i.user.id, i.channel_id)
                 if tonight_end(cog.book.clock()) != end:
                     raise plans.AccessError('cutoff')
                 if rows is not None:
                     rows = current_plans(cog, i, rows, end, member)
+                    tip = host_tip(cog, i, channel, member, own, rows)
                 if rooms is not None:
                     rooms = current_rooms(cog, cards, rooms, beginner, member)
         except FAILURES:
@@ -245,7 +290,7 @@ class LiveBoard(SafeView):
                 embed=None, view=None, allowed_mentions=NONE)
             return
         view = LiveBoard(cog, self.source, beginner) if switch else self
-        await i.edit_original_response(content=None, embed=board(i, beginner, rows, rooms),
+        await i.edit_original_response(content=None, embed=board(i, beginner, rows, rooms, tip),
                                        view=view, allowed_mentions=NONE)
 
     @discord.ui.button(label='重新整理')
@@ -273,6 +318,12 @@ class LiveBoard(SafeView):
     async def match(self, i, button):
         if await self.interaction_check(i):
             await open_matching(self.cog, i)
+
+    @discord.ui.button(label='先揪人，時間再夾', row=1)
+    async def gather(self, i, button):
+        if await self.interaction_check(i):
+            from features.club_gather import preview
+            await preview(self.cog, i, self.source)
 
     @discord.ui.button(label='返回俱樂部', row=1)
     async def back(self, i, button):

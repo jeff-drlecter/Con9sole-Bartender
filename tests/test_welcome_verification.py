@@ -135,7 +135,13 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
             result = await self.verify(i)
             self.assertIn(phrase, result)
             self.assertIn('<id:customize>', result)
+            self.assertIn('首 72 小時', result)
+            self.assertIn('首局指南', result)
+            self.assertIn('只報名', result)
+            self.assertIn('先揪人，時間再夾', result)
+            self.assertIn('不會登記、報名或通知', result)
             view = i.edit_original_response.await_args.kwargs['view']
+            self.assertEqual(view.first_game.style, discord.ButtonStyle.primary)
             self.assertEqual([b.label for b in view.children], ['找隊友', '今晚有空', '首局指南', '主選單'])
             self.assertFalse(view.is_persistent())
         self.add.assert_awaited_once()
@@ -149,13 +155,31 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         self.remove.assert_awaited_once()
         self.assertIsNone(staff.edit_original_response.await_args.kwargs.get('view'))
 
+    async def test_first_72_hours_use_fresh_clicker_join_not_card_age_or_verification_time(self):
+        self.message.created_at = JOINED - timedelta(days=7)
+        i = self.click()
+        i.user.joined_at = self.message.created_at
+        self.assertIn('首 72 小時', await self.verify(i))
+        for fresh in (JOINED - timedelta(days=4), JOINED + timedelta(days=1)):
+            self.members[NEW]['joined_at'] = fresh.isoformat()
+            i = self.click()
+            i.user.joined_at = JOINED
+            body = await self.verify(i)
+            self.assertNotIn('首 72 小時', body)
+            self.assertIn('今晚有空', body)
+            view = i.edit_original_response.await_args.kwargs['view']
+            self.assertEqual(view.play.style, discord.ButtonStyle.primary)
+            self.assertIn(view.first_game, view.children)
+        self.add.assert_awaited_once()
+
     async def test_private_routes_use_clicker_locale_and_check_origin(self):
         from features.language_preferences import ROLE_NAMES
         for choices, expected in [(('hk',), '搵隊友'), (('tw',), '找隊友'), (('tw', 'hk'), '找隊友')]:
             i = self.click()
             i.user.roles = [N(name=ROLE_NAMES[code], managed=False, permissions=discord.Permissions.none())
                             for code in choices]
-            await self.verify(i)
+            body = await self.verify(i)
+            self.assertIn('撳「首局指南」' if choices == ('hk',) else '按「首局指南」', body)
             view = i.edit_original_response.await_args.kwargs['view']
             self.assertEqual(view.children[0].label, expected)
         i.channel = N(permissions_for=lambda user: discord.Permissions(view_channel=True, read_message_history=True))
@@ -179,6 +203,35 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         plans.menu_entry.assert_awaited_once_with(i)
         plans.tonight_entry.assert_awaited_once_with(i)
         menu.open_main_menu.assert_awaited_once_with(i)
+        self.add.assert_awaited_once()
+
+    async def test_verified_welcome_to_first_game_rechecks_role_without_enrolling(self):
+        from features.squad_plans import PlanBook
+
+        welcome = self.click()
+        await self.verify(welcome)
+        steps = welcome.edit_original_response.await_args.kwargs['view']
+        guild = await self.get_guild()
+        self.patch(self.state.http, 'get_roles', AsyncMock(side_effect=lambda *_: deepcopy(self.roles)))
+        book = PlanBook(v.STATS_DB.parent / 'plans.json')
+        self.bot.get_cog = {'SquadPlans': N(book=book, bot=self.bot)}.get
+        i = self.click()
+        i.type = discord.InteractionType.component
+        i.message.flags = discord.MessageFlags(ephemeral=True)
+        i.guild = guild
+        i.channel = await guild.fetch_channel(WELCOME)
+        i.user = await guild.fetch_member(NEW)
+        self.assertTrue(await steps.interaction_check(i))
+        await steps.first_game.callback(i)
+        i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        result = i.edit_original_response.await_args.kwargs
+        self.assertTrue(result['view'].beginner)
+        self.assertEqual(result['allowed_mentions'].to_dict(), {'parse': []})
+        self.members[NEW]['roles'].remove(str(VERIFIED))
+        i.edit_original_response.reset_mock()
+        await steps.first_game.callback(i)
+        self.assertIsNone(i.edit_original_response.await_args.kwargs['view'])
+        self.assertFalse(book.all())
         self.add.assert_awaited_once()
 
     async def test_verified_welcome_to_tonight_and_revoked_game_without_signup(self):
