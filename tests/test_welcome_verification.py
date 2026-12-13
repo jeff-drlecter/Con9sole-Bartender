@@ -154,7 +154,7 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         picture = card.kwargs['file']
         self.assertEqual(card.kwargs['embed'].image.url, 'attachment://con9sole-welcome.jpg')
         self.assertEqual(picture.filename, 'con9sole-welcome.jpg')
-        for item in ('香港', '台北', '手把', '鍵盤', '滑鼠'):
+        for item in ('香港', '台北', '天星小輪'):
             self.assertIn(item, picture.description)
         with Image.open(picture.fp) as image:
             self.assertEqual(image.width, 8 * image.height)
