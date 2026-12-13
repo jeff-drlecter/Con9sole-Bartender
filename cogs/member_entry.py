@@ -27,7 +27,14 @@ LEGACY_BUTTONS = (
     ('games', '🎮 選擇遊戲'), ('menu', '🍸 開啟功能'), ('plan', '📅 約一局'),
     ('language', '🌐 語言設定'), ('help', '求助／建議'), ('observe', '先觀望'),
 )
-GUIDE_NAMES = {'bartender使用指南', '組隊與語音指南', '如何加入不同遊戲分區'}
+BARTENDER_GUIDE_NAME = 'bartender使用指南'
+BARTENDER_GUIDE_CHANNEL_ID = 1570030381133205534
+BARTENDER_GUIDE_MESSAGE_ID = 1570705017378447401
+BARTENDER_GUIDE_CONTROLS = (
+    {'entry:plan:v1', 'entry:language:v1', 'entry:menu:v1', 'entry:games:v1'},
+    {'entry:menu:v2', 'entry:intro:v2', 'assistant:team:v1', 'assistant:card:v1'},
+)
+GUIDE_NAMES = {BARTENDER_GUIDE_NAME, '組隊與語音指南', '如何加入不同遊戲分區'}
 
 
 def game_entry_moves(guild):
@@ -70,6 +77,9 @@ class MemberEntryView(SafeView):
             from features.welcome_fc_pilot import WelcomeTonightEntry, pilot_active
             if pilot_active():
                 self.add_item(WelcomeTonightEntry().children[0])
+            intro = discord.ui.Button(label='認識助手', custom_id='entry:intro:v2', row=1)
+            intro.callback = self.intro
+            self.add_item(intro)
             invite = discord.ui.Button(label='邀請朋友', emoji='🤝', style=discord.ButtonStyle.primary,
                                        custom_id='entry:invite:v2', row=1)
             invite.callback = self.invite
@@ -78,6 +88,10 @@ class MemberEntryView(SafeView):
                                        custom_id=VERIFY_BUTTON, row=1)
             button.callback = self.verify
             self.add_item(button)
+
+    async def intro(self, interaction):
+        from features.assistant_intro import open_intro
+        await open_intro(interaction)
 
     async def invite(self, interaction):
         await self.open(interaction, 'invite')
@@ -206,6 +220,25 @@ class MemberEntry(commands.Cog):
                 break
         await interaction.followup.send(f'已調整 {updated}／{len(moves)} 個遊戲入口；原排序已備份。未修改身份組或權限。', ephemeral=True)
 
+    async def _update_bartender_guide(self, interaction):
+        channel = interaction.channel
+        if channel.id != BARTENDER_GUIDE_CHANNEL_ID or plain_channel_name(channel.name) != BARTENDER_GUIDE_NAME:
+            return None
+        try:
+            message = await channel.fetch_message(BARTENDER_GUIDE_MESSAGE_ID)
+        except discord.HTTPException:
+            return None
+        if (message.id != BARTENDER_GUIDE_MESSAGE_ID or self.bot.user is None
+                or message.author.id != self.bot.user.id or message.webhook_id
+                or message.mentions or message.role_mentions or message.mention_everyone
+                or any(not getattr(row, 'children', None) for row in message.components)):
+            return None
+        ids = [getattr(item, 'custom_id', None) for row in message.components for item in row.children]
+        if len(ids) != len(set(ids)) or set(ids) not in BARTENDER_GUIDE_CONTROLS:
+            return None
+        from features.assistant_intro import guide_payload
+        return await message.edit(**guide_payload(interaction))
+
     @app_commands.command(name='社群入口', description='管理員：在教學頻道建立或更新固定功能按鈕')
     @app_commands.guilds(discord.Object(id=config.GUILD_ID))
     @app_commands.default_permissions(manage_guild=True)
@@ -219,6 +252,13 @@ class MemberEntry(commands.Cog):
             await interaction.response.send_message('請在遊戲加入指南、組隊與語音指南或 bartender使用指南設定入口。', ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
+        if channel.id == BARTENDER_GUIDE_CHANNEL_ID or plain_channel_name(channel.name) == BARTENDER_GUIDE_NAME:
+            message = await self._update_bartender_guide(interaction)
+            if message is None:
+                await interaction.followup.send('無法確認原有的助手指南，未更新或新增訊息。', ephemeral=True)
+            else:
+                await interaction.followup.send(f'固定功能入口已就緒：{message.jump_url}', ephemeral=True)
+            return
         # Update only our functional entry; never alter another author's guide.
         async for message in channel.history(limit=50):
             ids = {getattr(item, 'custom_id', None) for row in message.components for item in row.children}

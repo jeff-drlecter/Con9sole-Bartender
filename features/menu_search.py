@@ -11,6 +11,7 @@ from features.language_preferences import language, localize_menu, menu_text
 
 # Only labels/aliases affect matching. Never use admin, retired or member-specific data.
 ALIASES = {
+    "intro": ("認識助手", "新手教學", "使用指南"),
     "tonight": ("今晚有咩玩", "今晚有什麼玩", "新手友善"),
     "squad_plans": ("再約隊友", "搵隊友", "找隊友", "搵機友", "開局", "約一局", "預約", "lfg"),
     "tempvc": ("語音房", "開咪", "voice"),

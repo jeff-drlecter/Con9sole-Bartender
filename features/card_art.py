@@ -9,6 +9,7 @@ import discord
 
 BANNER_DIR = Path(__file__).resolve().parents[1] / "assets" / "member_cards"
 BANNER_DESCRIPTIONS = {
+    "assistant": "夜幕下的海港，俱樂部助手在擺著兩支遊戲手把的吧台後揮手。",
     "classic": "夕陽下的海港吧台上放著遊戲手把和冰檸檬茶。",
     "arcade": "紫色霓虹映照著街機搖桿和發光按鍵。",
     "coast": "晴朗海岸的長椅上放著掌上遊戲機，遠處有一艘渡輪。",

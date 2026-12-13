@@ -129,7 +129,7 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(v.is_persistent() for v in registered))
         self.assertCountEqual([b.custom_id for v in registered for b in v.children],
                               [f'entry:{action}:v2' for action in ('games', 'plan', 'entertainment', 'menu', 'help')]
-                              + ['entry:invite:v2', 'entry:verify:v1', 'entry:fc-tonight:v1']
+                              + ['entry:intro:v2', 'entry:invite:v2', 'entry:verify:v1', 'entry:fc-tonight:v1']
                               + ['member:my-card:v1', 'member:my-ids:v1']
                               + [f'entry:{action}:v1' for action in
                                  ('games', 'menu', 'plan', 'language', 'help', 'observe')])
@@ -221,7 +221,7 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         view = MemberEntryView(welcome=True)
         self.assertEqual([b.custom_id for b in view.children],
                          ['entry:plan:v2', 'entry:entertainment:v2', 'entry:menu:v2',
-                          'entry:help:v2', 'entry:invite:v2', 'entry:verify:v1'])
+                          'entry:help:v2', 'entry:intro:v2', 'entry:invite:v2', 'entry:verify:v1'])
 
 
 class CredentialTests(unittest.TestCase):
