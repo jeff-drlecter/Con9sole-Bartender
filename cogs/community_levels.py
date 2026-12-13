@@ -722,7 +722,7 @@ class CommunityLevels(commands.Cog):
 
     async def member_card(self,inter,member=None):
         """Keep other-member lookups out of the owner's detailed card path."""
-        from features.member_keepsake import HONG_KONG, anniversary, card_shell, shareable_card
+        from features.member_keepsake import HONG_KONG, add_recognition, anniversary, card_shell, shareable_card
         from features.community_levels import next_rank
         if member is not None and member.id != inter.user.id:
             from features.message_apps import CardActions
@@ -751,6 +751,7 @@ class CommunityLevels(commands.Cog):
             e.add_field(name='下一個不同稱號',value=f'Lv.{next_level} · {next_title}\n還差 {remaining:,} XP',inline=False)
         else:
             e.add_field(name='等級稱號進度',value='已達目前最後一個稱號，仍可繼續累積 XP 及升級。',inline=False)
+        await add_recognition(e, inter.guild_id, target.id)
         e.add_field(name='總榜排名',value=str(position) if position else '未上榜')
         e.add_field(name='XP 來源',value=f"文字 {p['text']:,}｜互動 {p['activity']:,}｜語音 {p['voice']:,}\n匯入基準 {p['imported']:,}\n調整通知偏好不計 EXP",inline=False)
         coins=wording_text(inter.user,'暫時讀取唔到，請稍後再試。')

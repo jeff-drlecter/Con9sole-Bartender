@@ -96,6 +96,18 @@ def card_shell(member, style, permissions, *, title, description):
     return embed, style_attachments(embed, style, permissions)
 
 
+async def add_recognition(embed, guild_id, member_id):
+    from features.recognition import counts
+    if guild_id != config.GUILD_ID:
+        return
+    try:
+        players, works = await asyncio.to_thread(counts, guild_id, member_id)
+    except (sqlite3.Error, OSError):
+        logging.getLogger(__name__).warning("Recognition totals unavailable")
+        return
+    embed.add_field(name="社群認同", value=f"❤️ 玩家讚好 **{players:,}** 人　💖 作品獲讚 **{works:,}** 次", inline=False)
+
+
 async def shareable_card(cog, guild_id, member, permissions, *, showcase=False):
     """One public allowlist for share preview, message lookup and registration replies."""
     level = rank = selected = count = None
@@ -111,6 +123,7 @@ async def shareable_card(cog, guild_id, member, permissions, *, showcase=False):
     name = discord.utils.escape_markdown(discord.utils.escape_mentions(member.display_name))
     embed, files = card_shell(member, style, permissions, title="🎖️ Con9sole 會員卡", description=f"**{name}**")
     age = membership_years(getattr(member, "joined_at", None), datetime.now(HONG_KONG).date())
+    await add_recognition(embed, guild_id, member.id)
     if showcase:
         if level is not None:
             embed.description += f"\n**Lv.{level}** · {rank or '剛加入俱樂部'}"

@@ -102,11 +102,21 @@ async def run():
         directory_before = directory
         await bot.reload_extension("cogs.community_directory")
         directory = bot.tree.get_command("公會", guild=guild)
+        old_works = bot.get_cog("WorkLikes")
+        assert old_works is not None
+        await bot.reload_extension("cogs.work_likes")
+        works = bot.get_cog("WorkLikes")
+        assert works is not None and works is not old_works and bot.intents.guild_reactions
+        for event, listener in old_works.get_listeners():
+            assert listener not in bot.extra_events[event]
+        for event, listener in works.get_listeners():
+            handlers = bot.extra_events[event]
+            assert handlers.count(listener) == 1
         checkin_before = bot.get_cog("DailyCheckin")
         await bot.reload_extension("cogs.daily_checkin")
         checkin = bot.get_cog("DailyCheckin")
         checkin_command = bot.tree.get_command("簽到", guild=guild)
-        print(json.dumps({"extensions": len(bot.extensions), "missing": missing,\n            "community_commands": sorted(c.name for c in directory.commands),
+        print(json.dumps({"extensions": sorted(bot.extensions), "missing": missing,\n            "community_commands": sorted(c.name for c in directory.commands),
             "revoke_verified": bot.tree.get_command("撤回會員驗證", guild=discord.Object(config.GUILD_ID)) is not None,
             "removed_aliases": [name for name in ("community", "community_hub", "daily_bar") if bot.tree.get_command(name, guild=guild)],
             "community_reloaded": directory is not directory_before,
@@ -168,7 +178,15 @@ asyncio.run(run())
             self.assertEqual(list(Path(folder).glob("activity.json*")), [legacy_path])
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout.strip().splitlines()[-1])
-        self.assertEqual(report["extensions"], 39, result.stderr)
+        expected = """
+            audit_monitor bot_health cheers community_audit community_directory community_levels
+            community_outcomes confession daily_bar daily_checkin drink duplicate game_tag gta_translation
+            helper_sandbox invites language_preferences maintenance member_entry menu news_permissions
+            permission_audit ping reload repeated_message_monitor role role_channel_factory rss_delivery
+            rss_trial service_access squad_cards squad_plans stream_alerts teams tempvc title_roles
+            twitch_relay update_publisher welcome_log work_likes
+        """.split()
+        self.assertCountEqual(report["extensions"], [f"cogs.{name}" for name in expected], result.stderr)
         self.assertEqual(report["missing"], [])
         self.assertTrue(report["plans_loaded"])
         self.assertTrue(report["sweeper_restarted"])
