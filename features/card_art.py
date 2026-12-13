@@ -10,7 +10,7 @@ from PIL import Image
 
 BANNER_DIR = Path(__file__).resolve().parents[1] / "assets" / "member_cards"
 BANNER_DESCRIPTIONS = {
-    "welcome": "海港夜景前，吧台上放著黃色遊戲手把、發光的機械鍵盤和滑鼠。",
+    "welcome": "香港中銀大廈、天星小輪與台北 101 同框，前方是黃色遊戲手把、機械鍵盤和滑鼠。",
     "assistant": "夜幕下的海港，俱樂部助手在擺著兩支遊戲手把的吧台後揮手。",
     "classic": "夕陽下的海港吧台上放著遊戲手把和冰檸檬茶。",
     "arcade": "紫色霓虹映照著街機搖桿和發光按鍵。",
