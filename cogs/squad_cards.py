@@ -1172,16 +1172,28 @@ class SquadCards(commands.Cog):
                         artwork = banner_file(embed, "arena", destination.permissions_for(me))
                         if artwork:
                             files["file"] = artwork
-                attempt = await run_stats(squad_interest.begin_card_post, journal_id, destination.id, 0)
-                try:
-                    footprint = await destination.send(embed=embed, view=view,
-                        allowed_mentions=discord.AllowedMentions.none(), **files)
-                except discord.HTTPException as exc:
-                    if 400 <= exc.status < 500 and exc.status != 408:
+                # A definite upload rejection can fall back once. An ambiguous result
+                # stays uncertain in the journal, including on the text-only attempt.
+                while True:
+                    attempt = await run_stats(squad_interest.begin_card_post, journal_id, destination.id, 0)
+                    try:
+                        footprint = await destination.send(embed=embed, view=view,
+                            allowed_mentions=discord.AllowedMentions.none(), **files)
+                    except discord.HTTPException as exc:
+                        if not (400 <= exc.status < 500 and exc.status != 408):
+                            raise
                         await run_stats(squad_interest.finish_card_post, attempt, rejected=True)
-                    raise
-                footprint_id = footprint.id
-                await run_stats(squad_interest.finish_card_post, attempt, message_id=footprint_id)
+                        if not files or (exc.status != 413 and exc.code not in (40005, 50013)):
+                            raise
+                        files.pop("file").close()
+                        embed = embed.copy()
+                        embed.set_image(url=None)
+                        if not self.bot.is_ready():
+                            raise
+                        continue
+                    footprint_id = footprint.id
+                    await run_stats(squad_interest.finish_card_post, attempt, message_id=footprint_id)
+                    break
             session['footprint'] = footprint_id
             if record:
                 self.state.setdefault('game_id_reunions', {}).setdefault(str(footprint_id), record)

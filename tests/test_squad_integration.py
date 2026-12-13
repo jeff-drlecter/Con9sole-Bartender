@@ -385,6 +385,35 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(notice.edit.call_args.kwargs['view'], MainMenuView)
         view.stop()
 
+    async def test_arena_upload_rejection_falls_back_once_with_receipt(self):
+        cog, original, dest, session = self.footprint_fixture()
+        dest.guild = types.SimpleNamespace(me=object())
+        dest.permissions_for = MagicMock(return_value=discord.Permissions.all())
+        rejected = discord.Forbidden(types.SimpleNamespace(status=403, reason='Forbidden'),
+                                     {'code': 50013, 'message': 'upload denied'})
+        dest.send.side_effect = [rejected, types.SimpleNamespace(id=501)]
+        for _ in range(2):
+            await cog.finish_footprint(dest, original, session, discord.Embed(title='ticket'),
+                                       None, None, game_label='EA SPORTS FC')
+        first, fallback = dest.send.await_args_list
+        self.assertEqual(first.kwargs['file'].filename, 'con9sole-arena.jpg')
+        self.assertNotIn('file', fallback.kwargs)
+        self.assertIsNone(fallback.kwargs['embed'].image.url)
+        self.assertEqual(fallback.kwargs['embed'].title, 'ticket')
+        self.assertEqual(fallback.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertEqual(store.latest_card_post('s:footprint'), {'state': 'sent', 'message_id': 501})
+
+    async def test_arena_unknown_result_never_falls_back(self):
+        cog, original, dest, session = self.footprint_fixture()
+        dest.guild = types.SimpleNamespace(me=object())
+        dest.permissions_for = MagicMock(return_value=discord.Permissions.all())
+        dest.send.side_effect = discord.HTTPException(types.SimpleNamespace(status=503, reason='down'), 'unknown')
+        for exc in (discord.HTTPException, RuntimeError):
+            with self.assertRaises(exc):
+                await cog.finish_footprint(dest, original, session, discord.Embed(), None, None, game_label='FC')
+        dest.send.assert_awaited_once()
+        self.assertIsNotNone(store.uncertain_card('s:footprint'))
+
     async def test_uncertain_footprint_send_is_not_replayed(self):
         cog,original,destination,session=self.footprint_fixture()
         destination.send.side_effect=TimeoutError('unknown result')

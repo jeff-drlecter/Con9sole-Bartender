@@ -9,7 +9,7 @@ from features.language_preferences import language
 from features.menu_actions import is_private_component
 from features.club_live_preferences import priorities
 from features.plan_browse_ui import words
-from features.plan_services import AccessError, fresh_source
+from features import plan_services
 from features.squad_chat_prompt import configured_game
 from features.squad_interest_card import FAILURES, NONE
 from features.squad_plans import tonight_end
@@ -51,9 +51,9 @@ async def gather(cog, i, source):
     try:
         async with asyncio.timeout(15):
             channels = await i.guild.fetch_channels()
-            member, _ = await fresh_source(i.guild, i.user.id, source.channel)
+            member, _ = await plan_services.fresh_source(i.guild, i.user.id, source.channel)
             if getattr(member, "pending", True) or not cog.bot.is_ready() or not cog.bot.get_cog('SquadCards'):
-                raise AccessError('unavailable')
+                raise plan_services.AccessError('unavailable')
             ranks = priorities(cog, member, i.channel)
             choices = {}
             for ch in channels:
