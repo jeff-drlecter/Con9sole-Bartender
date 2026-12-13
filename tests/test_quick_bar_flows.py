@@ -76,7 +76,23 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         i.channel.send.assert_awaited_once()
         payload = i.public_message.edit.await_args.kwargs
         self.assertEqual(payload["embed"].thumbnail.url, "attachment://short.jpg")
+        self.assertEqual([f.filename for f in payload["attachments"]], ["short.jpg", "con9sole-lounge.jpg"])
+        self.assertEqual(payload["embed"].image.url, "attachment://con9sole-lounge.jpg")
+        self.assertTrue(all(f.description for f in payload["attachments"]))
+        self.assertEqual(payload["allowed_mentions"].to_dict(), {"parse": []})
+        i.public_message.edit.assert_awaited_once()
+
+        def no_milestone(**kwargs):
+            kwargs["progress"].update(is_new=True, unlocked=[], total=2)
+            return True
+
+        self.record.side_effect = no_milestone
+        ordinary = interaction()
+        ordinary.app_permissions.attach_files = True
+        self.assertTrue(await self.cog.do_drink(ordinary))
+        payload = ordinary.public_message.edit.await_args.kwargs
         self.assertEqual([f.filename for f in payload["attachments"]], ["short.jpg"])
+        self.assertIsNone(payload["embed"].image.url)
         self.record.side_effect = None
         self.record.return_value = True
         repeat = interaction()
@@ -84,6 +100,23 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.cog.do_drink(repeat))
         self.assertNotIn("file", repeat.channel.send.await_args.kwargs)
         self.assertFalse(any("attachments" in call.kwargs for call in repeat.public_message.edit.await_args_list))
+
+    async def test_milestone_upload_rejection_keeps_text_on_same_message(self):
+        i = interaction()
+        i.app_permissions.attach_files = True
+        i.public_message.edit.side_effect = [
+            discord.HTTPException(MagicMock(status=413), "too large"), None
+        ]
+        self.assertTrue(await self.cog.do_drink(i))
+        i.channel.send.assert_awaited_once()
+        self.record.assert_called_once()
+        self.assertEqual(i.public_message.edit.await_count, 2)
+        payload = i.public_message.edit.await_args.kwargs
+        self.assertNotIn("attachments", payload)
+        self.assertIsNone(payload["embed"].image.url)
+        self.assertIsNone(payload["embed"].thumbnail.url)
+        self.assertIn("初嚐一杯", payload["embed"].fields[0].value)
+        self.assertEqual(payload["allowed_mentions"].to_dict(), {"parse": []})
 
     async def test_unpersisted_drink_does_not_complete_daily_task(self):
         self.record.side_effect = None
@@ -100,6 +133,8 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.record.assert_called_once()
         payload = i.channel.send.await_args.kwargs
         self.assertEqual(payload["embed"].fields[0].name, "✨ 新收藏")
+        self.assertNotIn("attachments", i.public_message.edit.await_args.kwargs)
+        self.assertIsNone(i.public_message.edit.await_args.kwargs["embed"].image.url)
         self.assertNotIn("file", payload)
 
     async def test_storage_failure_never_claims_collection_or_milestone(self):

@@ -302,6 +302,8 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_closeout_entry_renders_ticket_and_first_action_opens_private_rebook(self):
         cog, original, destination, session = self.footprint_fixture()
         session.update(game='EA FC', mode='Clubs 球會', interest_topic=self.topic)
+        destination.guild = types.SimpleNamespace(me=object())
+        destination.permissions_for = MagicMock(return_value=discord.Permissions(attach_files=True))
         destination.fetch_message = AsyncMock(return_value=original)
         cog.bot.get_channel.return_value = destination
         await cog.render(None, session, ended=True)
@@ -309,6 +311,10 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         destination.send.assert_awaited_once()
         result = destination.send.call_args.kwargs
         embed, view = result['embed'], result['view']
+        destination.permissions_for.assert_called_once_with(destination.guild.me)
+        self.assertEqual(result['file'].filename, 'con9sole-arena.jpg')
+        self.assertTrue(result['file'].description)
+        self.assertEqual(embed.image.url, 'attachment://con9sole-arena.jpg')
         self.assertEqual(embed.title, '🎟️ 本局紀念票 · 已結束')
         self.assertEqual(embed.description.splitlines(), [
             '🎮 EA FC · Clubs 球會', '⏱️ <t:100:f> – <t:200:t> · 1 分鐘',
@@ -334,6 +340,23 @@ class SquadIntegrationTests(unittest.IsolatedAsyncioTestCase):
         inter.channel.send.assert_not_called()
         self.assertEqual(store.preferences(self.scope), {})
         self.addCleanup(view.stop)
+
+    async def test_ticket_without_attachments_or_for_other_game_stays_text_only(self):
+        for game, can_attach in (('EA SPORTS FC', False), ('Apex Legends', True)):
+            cog, original, destination, session = self.footprint_fixture()
+            session.update(id=game, game=game, mode='FC27', fc_notification_gate=True)
+            destination.guild = types.SimpleNamespace(me=object())
+            destination.permissions_for = MagicMock(return_value=discord.Permissions(attach_files=can_attach))
+            destination.fetch_message = AsyncMock(return_value=original)
+            cog.bot.get_channel.return_value = destination
+            await cog.render(None, session, ended=True)
+            destination.send.assert_awaited_once()
+            result = destination.send.call_args.kwargs
+            self.assertIn(game, result['embed'].description)
+            self.assertIsNone(result['embed'].image.url)
+            self.assertNotIn('file', result)
+            self.assertEqual(result['allowed_mentions'].to_dict(), {'parse': []})
+            self.addCleanup(result['view'].stop)
 
     async def test_separate_footprint_retry_reuses_post_and_redirects_notice(self):
         self.reserve();rev=store.claim_delivery('s',self.scope,0)

@@ -243,14 +243,17 @@ class Drink(commands.Cog):
                     text += (
                         "\n🏅 達成："
                         + "、".join(progress["unlocked"])
-                        + "！已加入收酒者嘅收藏頁。"
+                        + "！已加入收酒者的收藏頁。"
                     )
                 result_embed.add_field(name="✨ 新收藏", value=text, inline=False)
             if recorded and (progress.get("is_new") or xp_hint):
                 try:
-                    await edit_collection_result(result_message, result_embed,
-                                                 drink.typ if progress.get("is_new") else None,
-                                                 getattr(interaction, "app_permissions", None))
+                    await edit_collection_result(
+                        result_message, result_embed,
+                        drink.typ if progress.get("is_new") else None,
+                        getattr(interaction, "app_permissions", None),
+                        milestone=bool(progress.get("is_new") and progress.get("unlocked")),
+                    )
                 except PUBLIC_DELIVERY_ERRORS:
                     log.warning(
                         "Saved collection, but could not update milestone hint: interaction=%s",

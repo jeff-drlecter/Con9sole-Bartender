@@ -12,7 +12,7 @@ import config
 from core.card_navigation import MainMenuButton, MainMenuView
 from core.ui import SafeView
 from features.card_art import banner_file
-from features.community_levels import CARD_STYLES, next_title
+from features.community_levels import CARD_STYLES, DEFAULT_CARD_STYLE, next_title
 from features.collection_milestones import collection_size, display_title
 from features.menu_actions import is_private_component
 
@@ -111,7 +111,7 @@ async def add_recognition(embed, guild_id, member_id):
 async def shareable_card(cog, guild_id, member, permissions, *, showcase=False):
     """One public allowlist for share preview, message lookup and registration replies."""
     level = rank = selected = count = None
-    style = "classic"
+    style = DEFAULT_CARD_STYLE
     if cog is not None:
         try:
             level, rank, style = await asyncio.to_thread(cog.ledger.public_card, guild_id, member.id)

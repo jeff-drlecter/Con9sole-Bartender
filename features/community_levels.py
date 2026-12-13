@@ -10,9 +10,15 @@ from zoneinfo import ZoneInfo
 
 from core.sqlite_storage import connect_sqlite, enable_wal
 
-CARD_STYLES = {"classic": ("經典吧台", 0xE5B65B), "arcade": ("霓虹街機", 0x9971F3),
-          "coast": ("海岸日光", 0x48B6A3)}
 from core.storage_paths import DATA_DIR
+
+DEFAULT_CARD_STYLE = "jade"
+CARD_STYLES = {
+    "jade": ("翡翠金章", 0x25987E),
+    "classic": ("經典吧台", 0xE5B65B),
+    "arcade": ("霓虹街機", 0x9971F3),
+    "coast": ("海岸日光", 0x48B6A3),
+}
 
 TZ = ZoneInfo('Asia/Hong_Kong')
 GUIDE_THREAD_BONUS = 50
@@ -352,12 +358,12 @@ class Ledger:
                 """SELECT (SELECT total FROM xp WHERE guild=? AND user=?),
                           (SELECT style FROM card_style WHERE guild=? AND user=?)""",
                 (guild, user, guild, user)).fetchone()
-        return level_for(total or 0), rank_name(total or 0), style or "classic"
+        return level_for(total or 0), rank_name(total or 0), style or DEFAULT_CARD_STYLE
 
     def card_style(self, guild, user):
         with connect_sqlite(self.path) as db:
             row = db.execute('SELECT style FROM card_style WHERE guild=? AND user=?', (guild, user)).fetchone()
-        return row[0] if row else 'classic'
+        return row[0] if row else DEFAULT_CARD_STYLE
 
     def set_card_style(self, guild, user, style):
         if style not in CARD_STYLES:
