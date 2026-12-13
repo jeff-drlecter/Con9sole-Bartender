@@ -221,7 +221,7 @@ class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
         view = MemberEntryView(welcome=True)
         self.assertEqual([b.custom_id for b in view.children],
                          ['entry:plan:v2', 'entry:entertainment:v2', 'entry:menu:v2',
-                          'entry:help:v2', 'entry:intro:v2', 'entry:invite:v2', 'entry:verify:v1'])
+                          'entry:help:v2', 'entry:fc-tonight:v1', 'entry:intro:v2', 'entry:invite:v2', 'entry:verify:v1'])
 
 
 class CredentialTests(unittest.TestCase):

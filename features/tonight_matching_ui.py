@@ -85,10 +85,10 @@ class Matching(SafeView):
                 if row['conflict']:
                     lines.append('登記已在另一個畫面變更；已顯示最新狀態，未套用舊選擇。')
                 self.controls(i, row, proposed)
-                await i.edit_original_response(content='\n'.join(lines), embed=None, view=self,
+                await i.edit_original_response(attachments=[], content='\n'.join(lines), embed=None, view=self,
                                                allowed_mentions=discord.AllowedMentions.none())
             except (SourceUnavailable, OSError, ValueError, sqlite3.Error):
-                await i.edit_original_response(content=words(i,
+                await i.edit_original_response(attachments=[], content=words(i,
                     '暫時無法核對登記或權限，請從今晚入口重新開啟；這不代表沒有玩家。',
                     '暫時核對唔到登記或者權限，請返今晚入口重新開啟；唔代表冇玩家。'),
                     embed=None, view=None, allowed_mentions=discord.AllowedMentions.none())

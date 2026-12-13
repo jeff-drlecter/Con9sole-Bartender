@@ -13,15 +13,19 @@ from features.squad_plans import tonight_end
 from features.squad_tonight_cards import cards_embed, current_cards, query_cards
 
 
-async def preview(cog, i, source):
+async def preview(cog, i, source, *, target=None, selected=None):
     # Called only by the owner-bound private board. No writes on this path.
     await i.response.defer(ephemeral=True, thinking=True)
+    channel_id = target if target is not None else source.channel
+    cross = target is not None
     expires = min(cog.book.clock() + 180, tonight_end(cog.book.clock()))
     try:
         async with asyncio.timeout(15):
-            _, channel, game = await destination(cog, i, source.channel, gather=True)
+            _, channel, game = await destination(cog, i, channel_id, gather=True, board=cross)
+            if cross and game != selected:
+                raise AccessError("changed")
             checked = await query_cards(cog, i.guild, source.owner, channel.id, game)
-            _, channel, current = await destination(cog, i, source.channel, gather=True)
+            _, channel, current = await destination(cog, i, channel_id, gather=True, board=cross)
             plans, interests = current_cards(cog, checked, source.guild, channel.id, game)
     except AccessError as exc:
         if exc.reason == 'route_changed':
@@ -43,7 +47,7 @@ async def preview(cog, i, source):
         await i.edit_original_response(embed=cards_embed(i, plans, interests), allowed_mentions=NONE)
         return
     if any(row['owner'] == source.owner and row['guild'] == source.guild
-           and row['channel'] == source.channel and row['prompt'] == tonight_end(cog.book.clock())
+           and row['channel'] == channel_id and row['prompt'] == tonight_end(cog.book.clock())
            for row in cog.book.interests()):
         await i.edit_original_response(content=words(i,
             '今晚已處理過這個頻道的意向卡，請查看原頻道。未建立新卡。',
@@ -55,7 +59,7 @@ async def preview(cog, i, source):
         '有人表示有興趣後再定時間。這不會替任何人報名或開啟通知。',
         f'🌙 **{title}** · 私人預覽\n確認後會喺 <#{channel.id}> 靜音出意向卡，你會係發起人。'
         '有人想玩先再夾時間。唔會幫任何人報名或開通知。')
-    await i.edit_original_response(content=content, view=ConfirmGather(cog, source, game, expires),
+    await i.edit_original_response(content=content, view=ConfirmGather(cog, source, game, expires, target=target),
                                    allowed_mentions=NONE)
 
 
@@ -67,7 +71,8 @@ async def unavailable(i):
 
 
 class ConfirmGather(SafeView):
-    def __init__(self, cog, source, game, expires):
+    def __init__(self, cog, source, game, expires, *, target=None):
+        self.target = target
         super().__init__(timeout=180)
         self.cog, self.source, self.game, self.expires = cog, source, game, expires
 
@@ -86,4 +91,4 @@ class ConfirmGather(SafeView):
         await i.response.defer(ephemeral=True)
         # Same per-member, per-channel night receipt as the existing Welcome flow.
         await open_interest(self.cog, i, i.channel, prompt_id=int(tonight_end(now)),
-                            expires=self.expires, expected_game=self.game)
+                            expires=self.expires, expected_game=self.game, board_target=self.target)

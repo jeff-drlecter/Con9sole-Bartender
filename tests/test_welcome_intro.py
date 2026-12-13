@@ -39,7 +39,7 @@ class WelcomeIntroTests(unittest.IsolatedAsyncioTestCase):
                 intro = next(b for b in buttons if b.custom_id == 'entry:intro:v2')
                 self.assertEqual(intro.label, '認識助手')
                 self.assertTrue(intro.view.is_persistent())
-                self.assertEqual(pilot.BUTTON_ID in [b.custom_id for b in intro.view.children], active)
+                self.assertIn(pilot.BUTTON_ID, [b.custom_id for b in intro.view.children])
                 interaction = N()
                 await intro.callback(interaction)
                 self.module.open_intro.assert_awaited_once_with(interaction)

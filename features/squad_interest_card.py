@@ -32,14 +32,24 @@ def interest_card(row):
     return embed
 
 
-async def destination(cog, i, channel_id, *, welcome=False, gather=False):
+async def destination(cog, i, channel_id, *, welcome=False, gather=False, board=False):
     from cogs.squad_plans import allowed
     from features.squad_chat_prompt import configured_game
     # Fetch the bot first on the board path: check the player's roles and the
     # game's current route after this network round trip, not before it.
     if gather:
         bot_member = copy(await i.guild.fetch_member(cog.bot.user.id))
-    if welcome:
+    if board:
+        import config
+        from features.menu_actions import is_private_component
+        if (not gather or welcome or not is_private_component(i) or i.channel_id != config.WELCOME_CHANNEL_ID
+                or channel_id in (i.channel_id, config.SQUAD_TEST_CHANNEL_ID) or not cog.bot.is_ready()):
+            raise AccessError('wrong_source')
+        origin, _ = await fresh_source(i.guild, i.user.id, i.channel_id)
+        member, channel = await fresh_source(i.guild, i.user.id, channel_id)
+        if getattr(origin, "pending", True) or test_channel(channel) or channel.id != channel_id or not cog.bot.get_cog("SquadCards"):
+            raise AccessError('denied')
+    elif welcome:
         from features.welcome_fc_pilot import authorize
         member, channel, _ = await authorize(cog, i, channel_id)
     else:
@@ -84,7 +94,7 @@ async def reply(i, content, **kwargs):
     await i.edit_original_response(content=content, allowed_mentions=NONE, **kwargs)
 
 
-async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False, expected_game=None):
+async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False, expected_game=None, board_target=None):
     """Called after the prompt owner/route check and ephemeral defer."""
     from features.plan_browse_ui import words
 
@@ -96,7 +106,9 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False, e
             raise ValueError('原提示無法核對，未發出意向卡。')
         async with cog.lock:
             gather = expected_game is not None
-            _, channel, game = await destination(cog, i, channel.id, welcome=welcome, gather=gather)
+            board = board_target is not None
+            _, channel, game = await destination(cog, i, board_target if board else channel.id,
+                                                  welcome=welcome, gather=gather, board=board)
             if expected_game is not None and game != expected_game:
                 raise AccessError('route_changed')
             from features.welcome_fc_pilot import pilot_active
@@ -133,12 +145,27 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False, e
             else:
                 from features.squad_tonight_cards import cards_embed, current_cards, query_cards
                 checked = await query_cards(cog, i.guild, i.user.id, channel.id, game)
-                _, channel, current_game = await destination(cog, i, channel.id, gather=gather)
+                if board:
+                    from features.squad_card_fc import room_sources, query_rooms, current_rooms
+                    cards = cog.bot.get_cog('SquadCards')
+                    if not cards:
+                        raise AccessError('unavailable')
+                    initial = room_sources(cards, channel.id)
+                    verified_rooms = await query_rooms(cards, i, channel)
+                _, channel, current_game = await destination(cog, i, channel.id, gather=gather, board=board)
                 if current_game != game:
                     raise AccessError('route_changed')
                 if cog.book.clock() >= expires:
                     await reply(i, text('提示已到期；請重新開啟約局。', '提示已到期；請重新開約局。'), view=None)
                     return
+                if board:
+                    if cards is not cog.bot.get_cog('SquadCards') or room_sources(cards, channel.id) - initial:
+                        raise AccessError('source_changed')
+                    rooms = current_rooms(cards, verified_rooms, channel.id)
+                    if rooms:
+                        await reply(i, text(f"已有可加入的球會房。[查看原卡]({rooms[0]['url']})",
+                                            f"已有可以加入嘅球會房。[睇原卡]({rooms[0]['url']})"), view=None)
+                        return
                 plans, existing = current_cards(cog, checked, i.guild_id, channel.id, game)
                 if plans or existing:
                     await reply(i, text('請先查看已有原卡；未建立新卡，亦未新增興趣或報名。',

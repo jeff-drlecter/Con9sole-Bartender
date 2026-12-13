@@ -35,7 +35,7 @@ async def main():
         bot=N(user=N(id=9),get_channel=lambda ident:{20:destination,50:voice}.get(ident),get_cog=lambda name:plans if name=='SquadPlans' else None,is_ready=lambda:True)
         cog=N(bot=bot,save=lambda:None,notify_interested=AsyncMock())
         session=dict(id='voice-session',started=10000,participants={'3':'host'},destination=20,first_member=3)
-        async def close(destination,original,session,*args):session['footprint']=900
+        async def close(destination,original,session,*args,game_label=""):session['footprint']=900
         cog.finish_footprint=AsyncMock(side_effect=close)
         with patch('cogs.squad_cards.run_stats',new=AsyncMock(return_value=None)), patch('cogs.squad_cards.interest_topic',return_value=None):
             await SquadCards.render(cog,voice,session)

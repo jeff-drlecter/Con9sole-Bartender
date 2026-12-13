@@ -74,9 +74,8 @@ class MemberEntryView(SafeView):
             self.add_item(button)
 
         if welcome:
-            from features.welcome_fc_pilot import WelcomeTonightEntry, pilot_active
-            if pilot_active():
-                self.add_item(WelcomeTonightEntry().children[0])
+            from features.welcome_fc_pilot import WelcomeTonightEntry
+            self.add_item(WelcomeTonightEntry().children[0])
             intro = discord.ui.Button(label='認識助手', custom_id='entry:intro:v2', row=1)
             intro.callback = self.intro
             self.add_item(intro)
@@ -150,9 +149,6 @@ class MemberEntry(commands.Cog):
         for command in self.message_apps:
             self.bot.tree.add_command(command, guild=discord.Object(id=config.GUILD_ID))
         self.bot.add_view(self.card_actions)
-        from features.welcome_fc_pilot import WelcomeTonightEntry, pilot_active
-        if not pilot_active():
-            self.bot.add_view(WelcomeTonightEntry())
         self.bot.add_view(MemberEntryView(previous=True))
         self.bot.add_view(MemberEntryView(welcome=True))
         self.bot.add_view(MemberEntryView(legacy=True))

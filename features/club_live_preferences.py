@@ -6,6 +6,23 @@ import config
 from features.squad_chat_prompt import configured_game
 
 
+# Category titles include emoji, and several differ from their opt-in role.
+# Verified destination -> game access role pairs. These NEVER grant access.
+GAME_ACCESS = {
+    1205604775089938483: 1205603859725291590,  # Helldivers 2
+    1279062114429833218: 1279061780097925173,  # The First Descendant
+    1345409820802547794: 1464936601825316878,  # Monster Hunter
+    1460576849741611116: 1460932913343496192,  # GTA
+    1464858702065696882: 1464858658876690495,  # Apex
+    1564314696855724033: 1460917071549435978,  # NBA 2K
+    1564314780989268048: 1460889317604986880,  # EA FC
+    1564316427341664306: 1440622020063662152,  # WWM
+    1564316495046246490: 1433362441005436938,  # Battlefield 6
+    1564316531129589810: 1409812209273667679,  # Delta Force
+    1580883346966183936: 1580883274400665730,  # TFT
+}
+
+
 @dataclass(frozen=True)
 class Priorities:
     current: int | None
@@ -41,9 +58,13 @@ def priorities(cog, member, entry):
         if entry.category_id and channel.category_id == entry.category_id:
             section.add(channel.id)
         category = channel.category
-        if not category or category.name not in roles or channel.id == config.SQUAD_TEST_CHANNEL_ID:
+        if not category or channel.id == config.SQUAD_TEST_CHANNEL_ID:
             continue
-        role = roles[category.name]
+        expected = GAME_ACCESS.get(channel.id)
+        role = (next((r for r in roles.values() if r.id == expected), None)
+                if expected else roles.get(category.name))
+        if role is None:
+            continue
         if (guild.default_role and configured_game(cog, channel)
                 and category.overwrites_for(guild.default_role).view_channel is False
                 and category.overwrites_for(role).view_channel is True):

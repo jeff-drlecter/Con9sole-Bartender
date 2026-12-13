@@ -198,9 +198,10 @@ class WelcomeTonightView(SafeView):
 
 
 class WelcomeTonightEntry(SafeView):
-    """Register even when disabled: old public controls fail closed after cutoff."""
+    """Keep the old public ID. The pilot cutoff still governs legacy private actions."""
     def __init__(self):
         super().__init__(timeout=None)
-        button = discord.ui.Button(label='今晚有咩玩？', emoji='🎮', custom_id=BUTTON_ID, row=2)
-        button.callback = open_tonight
+        from features.welcome_board import enter
+        button = discord.ui.Button(label='今晚玩什麼？', emoji='🎮', custom_id=BUTTON_ID, row=2)
+        button.callback = enter
         self.add_item(button)

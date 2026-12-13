@@ -23,7 +23,7 @@ PLAN_CHECKS = 5
 ROOM_CHECKS = 3
 BOARD_TIMEOUT = 20
 NONE = discord.AllowedMentions.none()
-FAILURES = (plans.AccessError, discord.HTTPException, OSError, ValueError)
+FAILURES = (plans.AccessError, discord.HTTPException, discord.RateLimited, OSError, ValueError)
 
 
 async def check_plans(cog, i, beginner, ranks):
@@ -340,9 +340,16 @@ class LiveBoard(SafeView):
             view = LiveBoard(cog, self.source, beginner, welcome=self.welcome, all_games=all_games)
         embed = board(i, beginner, rows, rooms, tip, welcome=self.welcome,
                       all_games=all_games, selected=bool(ranks.selected))
-        art = banner_file(embed, 'harbour', i)
-        await i.edit_original_response(content=None, embed=embed, attachments=[art] if art else [],
-                                       view=view, allowed_mentions=NONE)
+        art = banner_file(embed, 'harbour', i) if getattr(getattr(i, "app_permissions", None), "embed_links", True) else None
+        try:
+            await i.edit_original_response(content=None, embed=embed, attachments=[art] if art else [],
+                                           view=view, allowed_mentions=NONE)
+        except discord.HTTPException as error:
+            if not art or (error.status != 413 and error.code not in (40005, 50013)):
+                raise
+            embed.set_image(url=None)
+            await i.edit_original_response(content=None, embed=embed, attachments=[], view=view,
+                                           allowed_mentions=NONE)
 
     @discord.ui.button(label='全部遊戲')
     async def games(self, i, button):

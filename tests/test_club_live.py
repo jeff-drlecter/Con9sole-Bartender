@@ -96,6 +96,103 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         button = next(b for b in self.result()['view'].children if b.label == label)
         await button.callback(self.i)
 
+    async def welcome_click(self):
+        from cogs.member_entry import MemberEntryView
+        self.enterContext(patch.object(config, 'WELCOME_CHANNEL_ID', 100))
+        self.enterContext(patch.object(config, 'FC_WELCOME_PILOT_START', 0))
+        self.i.message.flags = discord.MessageFlags(ephemeral=False)
+        self.i.message.author, self.i.message.webhook_id = self.bot.user, None
+        self.i.client = self.bot
+        self.i.app_permissions = discord.Permissions.all()
+        self.bot.get_cog = {'SquadCards': self.cards, 'SquadPlans': self.cog}.get
+        self.cog.lock = asyncio.Lock()
+        self.people[500] = N(id=500, bot=True, pending=False)
+        self.guild.fetch_member = AsyncMock(side_effect=self.people.__getitem__)
+        panel = MemberEntryView(welcome=True)
+        self.assertEqual(len(panel.children), 8)
+        button = next(b for b in panel.children if b.custom_id == 'entry:fc-tonight:v1')
+        self.assertEqual(button.label, '今晚玩什麼？')
+        await button.callback(self.i)
+        self.i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        self.i.message.flags = discord.MessageFlags(ephemeral=True)
+        return button
+
+    async def test_legacy_welcome_after_cutoff_real_art_and_private_refresh(self):
+        self.game_route()
+        self.plan('Apex Legends', 112)
+        before = self.book.path.read_bytes()
+        button = await self.welcome_click()
+        self.assertIn('Apex Legends', self.body())
+        self.assertEqual(self.result()['attachments'][0].filename, 'con9sole-harbour.jpg')
+        await self.click('重新整理')
+        self.i.response.defer.assert_awaited_with(ephemeral=True, thinking=False)
+        self.assertEqual(self.book.path.read_bytes(), before)
+        self.i.message.edit.assert_not_awaited()
+        self.i.response.edit_message.assert_not_awaited()
+        self.i.message.flags = discord.MessageFlags(ephemeral=False)
+        self.i.message.author = self.i.user
+        self.i.edit_original_response.reset_mock()
+        await button.callback(self.i)
+        self.i.edit_original_response.assert_not_awaited()
+        self.assertTrue(self.i.response.send_message.await_args.kwargs['ephemeral'])
+
+    async def test_real_section_and_role_can_have_different_labels(self):
+        role = self.game_route()
+        role.id, role.name = 1460889317604986880, 'EA FC'
+        channel = self.text(112)
+        channel.category.name = '⚽｜EA SPORTS FC'
+        channel.name, channel.id = 'fc-吹水組隊💬', 1564314780989268048
+        self.cards.state['settings']['routes']['333'] = channel.id
+        from features.club_live_preferences import priorities
+        self.assertEqual(priorities(self.cog, self.i.user, self.i.channel).selected, {channel.id})
+        role.id = 500
+        self.assertFalse(priorities(self.cog, self.i.user, self.i.channel).selected)
+
+    async def picker(self):
+        self.game_route()
+        ch = self.text(112)
+        ch.send = AsyncMock(return_value=N(id=700))
+        self.guild.fetch_channels = AsyncMock(return_value=[ch])
+        await self.welcome_click()
+        await self.click('先揪人，時間再夾')
+        picker = self.result()['view']
+        self.assertEqual([o.label for o in picker.pick.options], ['Apex Legends'])
+        picker.pick._values = ['112']
+        await picker.pick.callback(self.i)
+        ch.send.assert_not_awaited()
+        self.assertFalse(self.book.interests())
+        return ch, self.result()['view']
+
+    async def test_game_choice_requires_explicit_confirmation_and_rechecks_access(self):
+        ch, preview = await self.picker()
+        self.assertIn('<#112>', self.result()['content'])
+        ch.permissions_for.return_value = discord.Permissions.none()
+        await preview.confirm.callback(self.i)
+        ch.send.assert_not_awaited()
+        self.assertFalse(self.book.interests())
+
+    async def test_welcome_intent_reuses_night_receipt_and_no_signup(self):
+        ch, preview = await self.picker()
+        await preview.confirm.callback(self.i)
+        await preview.confirm.callback(self.i)
+        ch.send.assert_awaited_once()
+        self.assertTrue(ch.send.await_args.kwargs['silent'])
+        self.assertEqual(ch.send.await_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertEqual(len(self.book.interests()), 1)
+        self.assertFalse(self.book.all())
+        self.assertFalse(tonight_matching.STATS_DB.exists())
+
+    def test_four_compact_cards_with_alt_text(self):
+        from features.card_art import banner_file
+        from PIL import Image
+        for key in ('arena', 'jade', 'lounge', 'harbour'):
+            art = banner_file(discord.Embed(), key, discord.Permissions.all())
+            self.assertTrue(art.description)
+            self.assertLess(len(art.fp.getvalue()), 100_000)
+            with Image.open(art.fp) as image:
+                self.assertEqual(image.size, (1200, 300))
+            self.assertIsNone(banner_file(discord.Embed(), key, discord.Permissions.none()))
+
     def game_route(self):
         role = N(id=212, name='Apex Legends', managed=False, permissions=discord.Permissions.none())
         self.i.user.roles.append(role)
