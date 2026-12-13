@@ -100,7 +100,7 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
     async def test_welcome_only_and_copy_before_press(self):
         view = MemberEntryView(welcome=True)
         self.assertEqual([item.label for item in view.children],
-                         ['', '', '開啟主選單', '聯絡 Helper', '邀請朋友', '我是人類'])
+                         ['', '', '開啟主選單', '聯絡 Helper', '認識助手', '邀請朋友', '我是人類'])
         invite, verify = view.children[-2:]
         self.assertEqual((invite.row, verify.row), (1, 1))
         self.assertEqual((invite.style, verify.style), (discord.ButtonStyle.primary, discord.ButtonStyle.success))
@@ -123,6 +123,8 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         joined.pending = True
         await WelcomeLog(self.bot).on_member_join(joined)
         self.assertRegex(send.await_args.args[0], r'「我是人類」[^\n]*\n[^\n]*10 秒再試一次[^\n]*本頻道找 Helper')
+        self.assertEqual(send.await_args.args[0].count('「認識助手」'), 1)
+        self.assertIn('entry:intro:v2', [b.custom_id for b in send.await_args.kwargs['view'].children])
         self.assertIn(v.VERIFY_BUTTON, [b.custom_id for b in send.await_args.kwargs['view'].children])
         self.assertEqual(send.await_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
         joined.pending = False
