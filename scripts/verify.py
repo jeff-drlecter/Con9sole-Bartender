@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = {
     "members": ("test_message_apps", "test_player_like_ui", "test_club_hub", "test_staff_boundaries", "test_role_authorization", "test_private_notification_center",
-                "test_assistant_intro", "test_welcome_intro", "test_quick_bar_menu",
+                "test_assistant_intro", "test_welcome_intro", "test_server_entry_review", "test_quick_bar_menu",
                 "test_welcome_verification", "test_staff_welcome_service", "test_staff_welcome_ui", "test_card_navigation",
                 "test_member_menu_search", "test_game_ids", "test_game_id_reunion", "test_welcome_game_id", "test_participation"),
     "assembly": ("test_plan_assembly_state", "test_plan_assembly_delivery", "test_plan_assembly_ui",
