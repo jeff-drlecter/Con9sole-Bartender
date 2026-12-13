@@ -59,6 +59,7 @@ TARGET_MANAGED_COOLDOWN_ITEM_IDS = {
 }
 
 NO_COOLDOWN_ITEM_IDS = {
+    "intro",
     "menu_search",
     "intelligence_settings",
     "community_outcomes",

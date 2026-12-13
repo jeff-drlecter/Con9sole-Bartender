@@ -4,6 +4,7 @@
 
 | 要驗證嘅行為 | 先睇邊度 | 測試組 |
 | --- | --- | --- |
+| 歡迎卡「認識助手」、主選單「第一次使用？」及指南 | `features/assistant_intro.py` 私人導覽及公開版面，`cogs/member_entry.py` 核對原有指南，`cogs/menu.py` 註冊持久按鈕 | `members` |
 | 我的俱樂部、首局指南、固定小隊、本月精華及試玩 | `features/club_hub.py` 入口、`club_squad.py` 及 `club_squad_store.py` 處理小隊、`club_showcase.py` 僅連回現有論壇 | `members` |
 | 即時看板及活動提案 | `features/club_live.py` 依原卡與語音權限推薦，`features/club_events.py` 沿用約局草稿及確認 | `plans` |
 | 管理員新人到場及邀請來源 | `features/club_growth.py` 依現有邀請及到場資料生成私人報表 | `growth` |
@@ -167,3 +168,9 @@ Con9sole 的初心是連結玩家，讓第一次來的人找到玩伴，也讓�
 - 兩個數字獨立，會員卡只顯示讀取當刻的總數。分享後的圖片或既有公開卡面不會自動更新。沒有來源連結、讚好者名單、通知、排行榜或額外 EXP，與賜酒、每局隊友讚賞無關。
 - 使用現有統計資料庫中的 player_likes 和 work_likes。離線驗收用 Python 3.11 執行 `python scripts/verify.py members` 及 `python scripts/verify.py growth`。回復舊版可保留新增資料表。
 - 論壇快捷反應不隨啟動修改。在已授權的正式環境執行 `python -m scripts.forum_hearts`，核對清單後用 `--apply` 加上該次摘要，再執行一次唯讀核對。只改四個已核實的差異。若中斷，重新核對剩餘清單。還原時按腳本 BEFORE 逐一核對原值，只在目前仍為 ❤️ 且另獲授權時復原。
+
+## 助手導覽驗收
+
+執行 `python scripts/verify.py members`。歡迎卡與指南開啟私人導覽，私人主選單可原位切換。檢查未驗證提示、語言、舊按鈕、讀取權限及圖片不可用時的文字。單純查看不會報名或通知隊友。
+
+部署只影響新歡迎卡及新開啟的選單。另行獲准更新公開指南後，管理員在原 bartender使用指南 頻道使用 `/社群入口`。先記錄原文及按鈕，確認同一則助手訊息更新、沒有新增訊息或提及。找不到指定指南或按鈕不符時停止，不另發。若需回退，須一併還原公開指南的原文及舊按鈕，單靠回退程式不會復原 Discord 訊息。

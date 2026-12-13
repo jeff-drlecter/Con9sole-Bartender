@@ -109,6 +109,10 @@ class Menu(commands.Cog):
             edit_existing=edit_existing,
         )
 
+    async def intro_entry(self, interaction: discord.Interaction) -> None:
+        from features.assistant_intro import open_intro
+        await open_intro(interaction)
+
     async def club_hub_entry(self, interaction: discord.Interaction) -> None:
         from features.club_hub import open_hub
         await open_hub(interaction)
@@ -217,6 +221,8 @@ class Menu(commands.Cog):
     async def cog_load(self) -> None:
         if self._views_registered:
             return
+        from features.assistant_intro import GuideActions
+        self.bot.add_view(GuideActions())
         self.bot.add_view(QuickBarView(self, include_admin=True))
         for section in ("entertainment", "records", "rankings", "social", "info"):
             self.bot.add_view(SectionMenuView(self, section))

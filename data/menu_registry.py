@@ -355,6 +355,7 @@ QUICK_MENU_ITEMS: list[MenuItem] = [
     MenuItem("club_hub", "我的俱樂部", "🧭", "primary", "quick", 3, "Menu", "club_hub_entry"),
     MenuItem("support", "搵 Helper", "🛟", "secondary", "quick", 3, "Menu", "open_support_menu"),
     MenuItem("info", "偏好同設定", "⚙️", "secondary", "quick", 3, "Menu", "open_info_menu"),
+    MenuItem("intro", "第一次使用？", "👋", "secondary", "quick", 4, "Menu", "intro_entry"),
     MenuItem("admin_tool", "管理工具", "🛠️", "secondary", "quick", 4, "Menu", "open_admin_tool_from_button", admin_only=True),
 ]
 

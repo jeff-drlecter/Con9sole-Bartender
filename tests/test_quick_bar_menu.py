@@ -10,7 +10,7 @@ from features.menu_views import HomeMenuView, LegacyMenuView, QuickBarView, Sect
 
 
 class MenuTests(unittest.IsolatedAsyncioTestCase):
-    async def test_main_menu_has_four_rows_with_member_and_entertainment_sections(self):
+    async def test_main_menu_has_five_rows_with_member_and_entertainment_sections(self):
         view = QuickBarView(MagicMock())
         self.assertEqual(
             [(b.label, b.row) for b in view.children],
@@ -20,6 +20,7 @@ class MenuTests(unittest.IsolatedAsyncioTestCase):
                 ("俱樂部娛樂", 1), ("會員中心", 1),
                 ("遊戲情報", 2), ("社群資訊", 2), ("搜尋功能", 2),
                 ("我的俱樂部", 3), ("搵 Helper", 3), ("偏好同設定", 3),
+                ("第一次使用？", 4),
             ],
         )
         self.assertTrue(view.is_persistent())
