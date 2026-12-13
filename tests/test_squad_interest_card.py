@@ -64,6 +64,48 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         data.update(changes)
         return N(**data)
 
+    def private(self, actor=2):
+        return self.interaction(actor, message=N(flags=discord.MessageFlags(ephemeral=True)),
+                                type=discord.InteractionType.component)
+
+    async def gather(self):
+        from core.private_source import Source
+        from features.club_live import LiveBoard
+        board = LiveBoard(self.cog, Source(2, self.guild.id, 30), True)
+        click = self.private()
+        await board.gather.callback(click)
+        click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        return click.edit_original_response.await_args.kwargs
+
+    async def test_board_preview_then_competing_confirm_reuses_silent_card(self):
+        view = (await self.gather())['view']
+        self.channel.send.assert_not_awaited()
+        self.assertFalse(self.book.interests())
+        await view.confirm.callback(self.private(actor=9))
+        self.channel.send.assert_not_awaited()
+        await asyncio.gather(view.confirm.callback(self.private()), view.confirm.callback(self.private()))
+        self.channel.send.assert_awaited_once()
+        sent = self.channel.send.await_args.kwargs
+        self.assertTrue(sent['silent'])
+        self.assertEqual(sent['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertEqual(self.book.interests()[0]['members'], [])
+        self.assertFalse(self.book.all())
+        repeated = await self.gather()
+        self.assertIn('/30/300', str(repeated['embed'].to_dict()))
+        self.assertIsNone(repeated.get('view'))
+
+    async def test_board_confirm_rejects_expiry_other_game_or_lost_access(self):
+        view = (await self.gather())['view']
+        self.allowed.return_value = False
+        await view.confirm.callback(self.private())
+        self.allowed.return_value = True
+        with patch('features.squad_chat_prompt.configured_game', return_value='Changed'):
+            await view.confirm.callback(self.private())
+        self.now += 180
+        await view.confirm.callback(self.private())
+        self.channel.send.assert_not_awaited()
+        self.assertFalse(self.book.interests())
+
     async def opened(self, prompt=100):
         click = self.interaction()
         await open_interest(self.cog, click, self.channel, prompt_id=prompt, expires=self.now+600)

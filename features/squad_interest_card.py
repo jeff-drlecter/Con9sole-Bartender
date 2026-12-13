@@ -77,7 +77,7 @@ async def reply(i, content, **kwargs):
     await i.edit_original_response(content=content, allowed_mentions=NONE, **kwargs)
 
 
-async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False):
+async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False, expected_game=None):
     """Called after the prompt owner/route check and ephemeral defer."""
     from features.plan_browse_ui import words
 
@@ -89,6 +89,8 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False):
             raise ValueError('原提示無法核對，未發出意向卡。')
         async with cog.lock:
             _, channel, game = await destination(cog, i, channel.id, **({'welcome': True} if welcome else {}))
+            if expected_game is not None and game != expected_game:
+                raise AccessError('route_changed')
             from features.welcome_fc_pilot import pilot_active
             if welcome:
                 from features.welcome_fc_pilot import (authorize as welcome_authorize, current_interests,
