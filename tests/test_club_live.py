@@ -145,16 +145,41 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.cards.state['settings']['routes']['333'] = channel.id
         from features.club_live_preferences import priorities
         self.assertEqual(priorities(self.cog, self.i.user, self.i.channel).selected, {channel.id})
+        role.permissions = discord.Permissions(read_message_history=True)
+        self.cards.state['settings']['routes'].clear()
+        self.assertEqual(priorities(self.cog, self.i.user, self.i.channel).selected, {channel.id})
+        role.permissions.manage_roles = True
+        self.assertFalse(priorities(self.cog, self.i.user, self.i.channel).selected)
+        role.permissions.manage_roles = False
         role.id = 500
         self.assertFalse(priorities(self.cog, self.i.user, self.i.channel).selected)
+
+    async def test_unknown_channel_and_unrouted_game_never_become_picker_targets(self):
+        self.game_route()
+        self.guild.fetch_channels = AsyncMock(side_effect=discord.InvalidData("Unknown channel type 20"))
+        self.guild.text_channels.append(self.text(115))
+        self.guild.text_channels[-1].name = 'fc-吹水組隊'
+        await self.welcome_click()
+        async def incoming(cid):
+            if cid == 112:
+                raise discord.InvalidData("Channel type changed")
+            self.assertEqual(cid, 100)
+            return self.i.channel
+        self.guild.fetch_channel.side_effect = incoming
+        await self.click('先揪人，時間再夾')
+        self.guild.fetch_channels.assert_not_awaited()
+        self.assertIn("核對", self.result()['content'])
+        self.assertIsNone(self.result().get('view'))
+        self.assertFalse(self.book.interests())
 
     async def picker(self):
         self.game_route()
         ch = self.text(112)
         ch.send = AsyncMock(return_value=N(id=700))
-        self.guild.fetch_channels = AsyncMock(return_value=[ch])
+        self.guild.fetch_channels = AsyncMock(side_effect=discord.InvalidData("Unknown channel type 20"))
         await self.welcome_click()
         await self.click('先揪人，時間再夾')
+        self.guild.fetch_channels.assert_not_awaited()
         picker = self.result()['view']
         self.assertEqual([o.label for o in picker.pick.options], ['Apex Legends'])
         picker.pick._values = ['112']
