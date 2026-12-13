@@ -130,7 +130,12 @@ async def open_intro(i):
         "neutral": ("👋 第一次使用？想先做什麼？", "想一起玩就按「找隊友」。也可以從「認識新朋友」看看歡迎新手參加的場次。"),
     }[code]
     if not qualified(i.user) or i.user.pending:
-        body += f"\n\n先到 <#{config.WELCOME_CHANNEL_ID}> 確認守則，按「我是人類」即可解鎖完整功能。"
+        channel = f"<#{config.WELCOME_CHANNEL_ID}>"
+        body = (
+            f"同意守則後，可以喺聊天頻道打招呼、搵隊友。\n去 {channel} 任何一張歡迎卡撳「我是人類」，就可以用助手約局同睇公會目錄。"
+            if code == "hk" else
+            f"同意守則後，可以在聊天頻道打招呼、找隊友。\n在 {channel} 任何一張歡迎卡按「我是人類」，即可用助手約局和查看公會目錄。"
+        )
     footer = "只有你看到這個選單，查看不會報名或通知其他人。"
     view = Intro(i, code)
     if not i.app_permissions.embed_links:

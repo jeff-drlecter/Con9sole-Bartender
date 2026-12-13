@@ -10,11 +10,12 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import discord
+from PIL import Image
 
 import config
 from cogs.member_entry import MemberEntry, MemberEntryView
 from cogs.welcome_log import WelcomeLog, welcome_message
-from features import welcome_verification as v
+from features import card_art, welcome_verification as v
 from features.role_audit_reason import RoleAuditReason, parse_role_audit_reason
 
 
@@ -109,12 +110,13 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(view.is_persistent())
         self.assertNotIn(v.VERIFY_BUTTON, [item.custom_id for item in MemberEntryView().children])
         copy = welcome_message(N(mention='<@22>', guild=N(name='x')), '<#7>', '')
-        headline = copy.splitlines()[1]
-        for word in ('我是人類', '解鎖完整會員功能', '約局', '公會目錄'):
-            self.assertIn(word, headline)
-        self.assertLess(len(copy), 2000)
-        for word in ('<#7>', '打招呼', '找隊友', '我是人類', '任何一張歡迎卡', '解鎖完整會員功能', '聯絡 Helper'):
-            self.assertIn(word, copy)
+        greeting, first_step, team, help_line = copy.splitlines()
+        self.assertEqual(greeting, '🎉 歡迎 <@22> 加入 **x**！')
+        self.assertLessEqual(len(copy) - len(greeting), 100)
+        self.assertRegex(first_step, r'<#7>.*「我是人類」.*解鎖完整功能')
+        self.assertEqual(copy.count('我是人類'), 1)
+        self.assertRegex(team, r'找隊友.*「認識助手」')
+        self.assertRegex(help_line, r'^-# .*10 秒後再試.*「聯絡 Helper」')
         guild = await self.get_guild(GUILD)
         ch = await guild.fetch_channel(WELCOME)
         self.patch(discord.Guild, 'get_channel', lambda _, rid: ch if rid == WELCOME else None)
@@ -122,7 +124,7 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         joined = await guild.fetch_member(NEW)
         joined.pending = True
         await WelcomeLog(self.bot).on_member_join(joined)
-        self.assertRegex(send.await_args.args[0], r'「我是人類」[^\n]*\n[^\n]*10 秒再試一次[^\n]*本頻道找 Helper')
+        self.assertEqual(send.await_args.args[0], welcome_message(joined, f'<#{config.RULES_CHANNEL_ID}>', ''))
         self.assertEqual(send.await_args.args[0].count('「認識助手」'), 1)
         self.assertIn('entry:intro:v2', [b.custom_id for b in send.await_args.kwargs['view'].children])
         self.assertIn(v.VERIFY_BUTTON, [b.custom_id for b in send.await_args.kwargs['view'].children])
@@ -130,6 +132,72 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         joined.pending = False
         await WelcomeLog(self.bot).on_member_join(joined)
         self.assertIn(v.VERIFY_BUTTON, [b.custom_id for b in send.await_args.kwargs['view'].children])
+
+    async def welcome_sender(self):
+        self.guild_data['channels'] = [self.source_data]
+        guild = await self.get_guild(GUILD)
+        bot = await guild.fetch_member(BOT)
+        self.patch(discord.Guild, 'me', property(lambda _: bot))
+        permissions = discord.Permissions(attach_files=True, embed_links=True)
+        self.patch(discord.TextChannel, 'permissions_for', lambda _, actor: permissions)
+        send = self.patch(discord.TextChannel, 'send', AsyncMock())
+        return await guild.fetch_member(NEW), permissions, send
+
+    async def test_welcome_banner_preserves_verification_source_and_controls(self):
+        joined, permissions, send = await self.welcome_sender()
+        welcome = WelcomeLog(self.bot)
+        await welcome.on_member_join(joined)
+        send.assert_awaited_once()
+        card = send.await_args
+        self.assertTrue(card.args[0].startswith(f'🎉 歡迎 <@{NEW}> 加入 **Guild**！'))
+        self.assertEqual(card.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+        picture = card.kwargs['file']
+        self.assertEqual(card.kwargs['embed'].image.url, 'attachment://con9sole-welcome.jpg')
+        self.assertEqual(picture.filename, 'con9sole-welcome.jpg')
+        for item in ('香港', '台北', '天星小輪'):
+            self.assertIn(item, picture.description)
+        with Image.open(picture.fp) as image:
+            self.assertEqual(image.width, 8 * image.height)
+            image.load()
+        for flag in ('attach_files', 'embed_links'):
+            with self.subTest(missing=flag):
+                setattr(permissions, flag, False)
+                send.reset_mock()
+                await welcome.on_member_join(joined)
+                send.assert_awaited_once()
+                self.assertEqual(send.await_args.args, card.args)
+                self.assertEqual(set(send.await_args.kwargs), {'allowed_mentions', 'view'})
+                self.assertEqual(send.await_args.kwargs['view'].to_components(), card.kwargs['view'].to_components())
+                setattr(permissions, flag, True)
+
+        send.reset_mock()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(card_art, 'BANNER_DIR', Path(tmp)):
+            card_art._banner_bytes.cache_clear()
+            Path(tmp, 'welcome.jpg').write_bytes(b'bad-jpeg')
+            with self.assertLogs('features.card_art'):
+                await welcome.on_member_join(joined)
+        send.assert_awaited_once()
+        self.assertEqual(send.await_args.args, card.args)
+        self.assertEqual(set(send.await_args.kwargs), {'allowed_mentions', 'view'})
+
+    async def test_welcome_retries_only_rejected_upload_without_media(self):
+        joined, _, send = await self.welcome_sender()
+        welcome = WelcomeLog(self.bot)
+        denied = discord.HTTPException(N(status=403, reason='Forbidden'), {'code': 50013})
+        send.side_effect = [denied, None]
+        await welcome.on_member_join(joined)
+        first, retry = send.await_args_list
+        self.assertIn('file', first.kwargs)
+        self.assertEqual(retry.args, first.args)
+        self.assertEqual(retry.kwargs, dict(view=first.kwargs['view'], allowed_mentions=first.kwargs['allowed_mentions']))
+        self.assertEqual(retry.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+
+        for error in (TimeoutError(), discord.HTTPException(N(status=502, reason='Bad Gateway'), {})):
+            send.reset_mock()
+            send.side_effect = error
+            with self.assertLogs('con9sole-bartender.welcome', level='ERROR'):
+                await welcome.on_member_join(joined)
+            send.assert_awaited_once()
 
     async def test_private_next_steps_on_new_and_repeat_verification_only(self):
         for phrase in ('已完成', '已經有'):

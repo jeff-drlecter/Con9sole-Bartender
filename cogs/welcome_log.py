@@ -9,24 +9,36 @@ from discord.ext import commands
 
 import config
 from features import staff_welcome_ui
-from features.onboarding_wording import DEVELOPMENT_ENTRY_COPY
+from features.card_art import banner_file
 
 log = logging.getLogger("con9sole-bartender.welcome")
 
 
 def welcome_message(member, rules_mention: str, bot_mention: str) -> str:
-    """Explain what the newcomer can already do and what the button grants."""
+    """Keep the verification source line intact and give newcomers one first step."""
     return "\n".join((
         f"🎉 歡迎 {member.mention} 加入 **{member.guild.name}**！",
-        "✅ **我是人類 → 解鎖完整會員功能**｜約局、公會目錄等。",
-        f"📜 在 Discord 確認 {rules_mention} 的入群守則後，就可以和大家打招呼、找隊友。",
-        "按下任何一張歡迎卡上的「我是人類」，就能為自己取得 Verified 身分組，解鎖完整會員功能。",
-        "如果按鈕沒有回應，請等約 10 秒再試一次。如果仍無法驗證，可以在本頻道找 Helper 幫忙。",
-        "按「認識助手」，私下查看如何找隊友和使用會員卡。",
-        "下方可按 📅 約一局、按 🎲 開啟俱樂部娛樂，或開啟主選單及「聯絡 Helper」。遊戲身分組可在主選單的「偏好與設定」選擇。",
-        "",
-        DEVELOPMENT_ENTRY_COPY,
+        f"✅ 同意 {rules_mention} 後，按 **「我是人類」** 解鎖完整功能。",
+        "🎮 想找隊友？按「認識助手」。",
+        "-# 按鈕沒反應？10 秒後再試，或按「聯絡 Helper」。",
     ))
+
+
+async def _send_welcome(channel: discord.TextChannel, message: str, view: discord.ui.View):
+    # Keep the original content intact for self-service and staff verification.
+    options = dict(view=view, allowed_mentions=discord.AllowedMentions.none())
+    me = getattr(channel.guild, 'me', None)
+    permissions = channel.permissions_for(me) if me else discord.Permissions.none()
+    embed = discord.Embed()
+    picture = banner_file(embed, "welcome", permissions) if permissions.embed_links else None
+    if picture:
+        try:
+            return await channel.send(message, embed=embed, file=picture, **options)
+        except discord.HTTPException as exc:
+            # Only retry a rejected upload. A timeout may already have delivered the card.
+            if exc.status != 413 and exc.code not in (40005, 50013):
+                raise
+    return await channel.send(message, **options)
 
 
 async def mention_or_id(
@@ -93,8 +105,7 @@ class WelcomeLog(commands.Cog):
                     preference_member = member
                 message = welcome_message(preference_member, rules_mention, bot_mention)
                 from cogs.member_entry import MemberEntryView
-                await channel.send(message, view=MemberEntryView(welcome=True),
-                                   allowed_mentions=discord.AllowedMentions.none())
+                await _send_welcome(channel, message, MemberEntryView(welcome=True))
         except Exception as exc:
             log.exception("Failed to send welcome message: member=%s guild=%s", member.id, member.guild.id)
 
