@@ -15,7 +15,7 @@ from PIL import Image
 import config
 from cogs.member_entry import MemberEntry, MemberEntryView
 from cogs.welcome_log import WelcomeLog, welcome_message
-from features import welcome_verification as v
+from features import card_art, welcome_verification as v
 from features.role_audit_reason import RoleAuditReason, parse_role_audit_reason
 
 
@@ -153,7 +153,8 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         picture = card.kwargs['file']
         self.assertEqual(card.kwargs['embed'].image.url, 'attachment://con9sole-welcome.jpg')
         self.assertEqual(picture.filename, 'con9sole-welcome.jpg')
-        self.assertIn('手把', picture.description)
+        for item in ('手把', '鍵盤', '滑鼠'):
+            self.assertIn(item, picture.description)
         with Image.open(picture.fp) as image:
             self.assertEqual(image.width, 4 * image.height)
             image.load()
@@ -169,8 +170,11 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
                 setattr(permissions, flag, True)
 
         send.reset_mock()
-        with patch('features.card_art._banner_bytes', side_effect=FileNotFoundError()), self.assertLogs('features.card_art'):
-            await welcome.on_member_join(joined)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(card_art, 'BANNER_DIR', Path(tmp)):
+            card_art._banner_bytes.cache_clear()
+            Path(tmp, 'welcome.jpg').write_bytes(b'bad-jpeg')
+            with self.assertLogs('features.card_art'):
+                await welcome.on_member_join(joined)
         send.assert_awaited_once()
         self.assertEqual(send.await_args.args, card.args)
         self.assertEqual(set(send.await_args.kwargs), {'allowed_mentions', 'view'})

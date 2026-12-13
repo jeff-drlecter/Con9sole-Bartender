@@ -5,11 +5,12 @@ from io import BytesIO
 from pathlib import Path
 
 import discord
+from PIL import Image
 
 
 BANNER_DIR = Path(__file__).resolve().parents[1] / "assets" / "member_cards"
 BANNER_DESCRIPTIONS = {
-    "welcome": "海港夜景前，吧台上的兩支遊戲手把正等著玩家一起開局。",
+    "welcome": "海港夜景前，吧台上放著黃色遊戲手把、發光的機械鍵盤和滑鼠。",
     "assistant": "夜幕下的海港，俱樂部助手在擺著兩支遊戲手把的吧台後揮手。",
     "classic": "夕陽下的海港吧台上放著遊戲手把和冰檸檬茶。",
     "arcade": "紫色霓虹映照著街機搖桿和發光按鍵。",
@@ -19,7 +20,11 @@ BANNER_DESCRIPTIONS = {
 
 @cache
 def _banner_bytes(style):
-    return (BANNER_DIR / f"{style}.jpg").read_bytes()
+    artwork = (BANNER_DIR / f"{style}.jpg").read_bytes()
+    # Decode once per bundled asset so a damaged JPEG follows the missing-file fallback.
+    with Image.open(BytesIO(artwork), formats=["JPEG"]) as image:
+        image.load()
+    return artwork
 
 
 def banner_file(embed: discord.Embed, style: str, inter: discord.Interaction | discord.Permissions) -> discord.File | None:
