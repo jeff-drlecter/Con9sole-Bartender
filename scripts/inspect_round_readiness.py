@@ -111,6 +111,13 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False):
     plans = book['plans']
     sessions=json.loads(path('squad_cards.json','SQUAD_CARDS_PATH').read_text())['sessions']
     if not isinstance(plans,dict) or not isinstance(sessions,dict):raise ValueError('Invalid activity store')
+    interests = book.get('interests', {})
+    if not isinstance(interests, dict):
+        raise ValueError('Invalid interest store')
+    interest_inflight = any(not isinstance(row, dict)
+                            or row.get('status') not in ('open', 'converted', 'expired')
+                            or 'pending' in row or row.get('dirty') is not False
+                            for row in interests.values())
     active={'open','due','gathering','live'}
     evidence = {}
     if snapshot:
@@ -128,7 +135,7 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False):
         pending_receipts_present=pending,uncertain_receipts_present=uncertain,
         uncertain_card_posts_present=card_unknown,
         active_plans_present=any(p['status'] in active for p in plans.values()),
-        plan_posting_or_voice_attempt_present=any(p['status']=='posting' or (p['status'] in active and p.get('voice_attempt')) for p in plans.values()),
+        plan_posting_or_voice_attempt_present=interest_inflight or any(p['status']=='posting' or (p['status'] in active and p.get('voice_attempt')) for p in plans.values()),
         plan_event_unresolved_present=any(p.get('delivery',{}).get('event',{}).get('state') in {'creating','unknown','syncing','unknown_sync','conflict'} for p in plans.values()),
         host_notice_unresolved_present=any(n.get('state') in {'queued','sending','unknown'} for p in plans.values() for n in p.get('delivery',{}).get('notices',[])),
         assembly_delivery_unresolved_present=any(

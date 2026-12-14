@@ -77,6 +77,29 @@ class QuietRecruitment(unittest.TestCase):
         with self.assertRaises(ValueError):
             require_idle(self.read(), preserve_instant=True)
 
+    def test_pending_interest_during_quiet_card(self):
+        self.book.clock = lambda: 1700000000  # A fixed time well before the nightly cutoff.
+        item, _ = self.book.begin_interest(guild=2, channel=3, owner=6, prompt=5, game="FC")
+        key = item["id"]
+        def held():
+            result = self.read()
+            self.assertTrue(result["plan_posting_or_voice_attempt_present"])
+            with self.assertRaises(ValueError):
+                require_idle(result, preserve_instant=True)
+        held()
+        self.book.publish_interest(key, 99)
+        require_idle(self.read(), preserve_instant=True)
+        response = self.book.respond_interest(key, 7, join=True)
+        held()
+        self.book.clean_interest(key, response["revision"])
+        self.book.reserve_interest_plan(key, 6, response["revision"],
+            dict(mode="Clubs", start=self.book.clock()+600, party=1, capacity=3))
+        held()
+        record = json.loads(self.file.read_text())
+        record["interests"][key] = {"status": "future", "dirty": False}
+        self.file.write_text(json.dumps(record))
+        held()
+
     def test_cli_restore_and_racing_signup(self):
         def run(*args):
             return subprocess.run([sys.executable,*args], cwd=self.path, env=self.env, text=True, capture_output=True)
