@@ -154,6 +154,7 @@ class InterestState:
                 if not describe(recruit_rank, ladder(plan['game'], plan['mode'])):
                     raise ValueError('請重新選擇排位。')
                 plan['recruit_rank'] = copy.deepcopy(recruit_rank)
+                plan['recruit_scope'] = [plan['game'], plan['mode']]
             row.update(status='converting', pending=plan, dirty=True)
             self._write(state)
             return copy.deepcopy(row)

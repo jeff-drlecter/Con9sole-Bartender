@@ -134,6 +134,33 @@ class DraftContext(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(any(o.default for o in modal.tags.options))
             self.assertNotIn('組隊偏好', draft.summary())
 
+    def test_reload_after_older_writer_changes_game_or_mode(self):
+        import json
+        from features.recruit_rank import declaration
+        def publish(owner, game, mode, context=None, rank=None):
+            p = self.book.create(guild=1, channel=2, owner=owner, game=game, mode=mode,
+                party=1, capacity=2, start=self.now + 3600, team_context=context)
+            self.book.publish(p['id'], 100 + owner, recruit_rank=rank)
+            return p['id']
+
+        first = publish(1, 'EA SPORTS FC', 'Clubs', {'detail': 'GK'})
+        second = publish(2, 'EA SPORTS FC', 'Clubs', {'detail': 'GK'})
+        rank = declaration('duo', '金牌')
+        third = publish(3, TFT, DOUBLE_UP, {'tags': ['text']}, rank)
+        same = publish(4, TFT, DOUBLE_UP, rank=rank)
+        raw = json.loads(self.book.path.read_text())
+        raw['plans'][first]['game'] = 'Apex Legends'
+        raw['plans'][second]['game'] = 'Monster Hunter'
+        raw['plans'][third]['mode'] = 'PC／' + DOUBLE_UP
+        self.book.path.write_text(json.dumps(raw))
+        after = PlanBook(self.book.path)
+        self.assertEqual(len(after.all()), 4)
+        for key in (first, second, third):
+            self.assertFalse({'team_context', 'recruit_rank', 'recruit_scope'} & after.get(key).keys())
+            self.assertEqual(after.get(key)['status'], 'open')
+        self.assertEqual(after.get(same)['recruit_rank'], rank)
+        self.assertEqual(after.state['recruit_ranks']['1/3/duo'], rank)
+
     async def test_edit_instant_draft_keeps_preferences_for_same_mode_only(self):
         draft = await self.enter('EA SPORTS FC', 'Clubs 球會', instant=True)
         await self.submit(await self.form(draft), voice=['cantonese'], detail='GK')
