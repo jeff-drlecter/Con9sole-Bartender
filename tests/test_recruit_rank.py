@@ -10,6 +10,8 @@ from core.squad_modes import TFT, DOUBLE_UP
 from features.plan_browse_ui import InstantDraft
 from features.plan_delivery_ui import Draft
 from features.recruit_rank import RECENT, declaration, describe, ladder, member_lines, remember
+# Bind the real destination resolver before the draft fixture patches fresh_source.
+from features.squad_interest_card_form import InterestDraft
 from features.squad_plans import PlanBook
 from features import voice_rank
 
@@ -89,7 +91,6 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('recruit_ranks', self.book.state)
 
     async def test_conversion_must_reconfirm_after_a_change_during_authorization(self):
-        from features.squad_interest_card_form import InterestDraft
         draft = InterestDraft(self.cog, dict(id='a', owner=42, channel=200, revision=1), self.member,
                               dict(self.data))
         async def changed(*args, **kwargs):

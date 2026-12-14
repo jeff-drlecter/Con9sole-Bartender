@@ -139,10 +139,12 @@ class EventDraft(Draft):
             await i.response.send_message('此時段正在確認中，請稍後再查看原卡。', ephemeral=True)
             return
         preview = dict(self.data), dict(self.settings), self.assembly_host
+        rank = getattr(self, 'recruit_rank', None)
         _confirming.add(key)
         try:
             if await lookup(self.cog, i, self.event, self.data['start']):
-                if self.used or self.is_finished() or preview != (self.data, self.settings, self.assembly_host):
+                if (self.used or self.is_finished() or preview != (self.data, self.settings, self.assembly_host)
+                        or getattr(self, 'rank_busy', False) or rank is not getattr(self, 'recruit_rank', None)):
                     await i.edit_original_response(content='草稿已關閉或有變更，請重新確認。', view=None)
                     return
                 # Keep the normal single-use guard, form validation and posting lock.
