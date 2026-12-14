@@ -22,6 +22,7 @@ log = logging.getLogger("con9sole-bartender")
 
 intents = discord.Intents.default()
 intents.members = True
+intents.presences = config.GAME_DISCOVERY_ENABLED
 intents.guilds = True
 intents.messages = True
 intents.voice_states = True

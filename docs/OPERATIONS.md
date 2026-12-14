@@ -19,6 +19,30 @@ Never place Discord, Twitch, GitHub, or Fly.io tokens in repository files or log
 5. Confirm the workflow's `Verify Fly.io machine status` step succeeds. It verifies the runtime commit and runs the nine checks in `scripts/verify_release.py` over one SSH connection. Each check runs in a separate Python process. The log names and times each check. A failure stops the remaining checks. If the connection drops, verify the live image and investigate the last started check before considering a retry.
 6. Run `/ping` and one read-only command such as `/menu` in Discord.
 
+## Optional private Live Board game check
+
+Disabled by default. Only the exact environment value `GAME_DISCOVERY_ENABLED=1`
+adds the private button and requests the privileged Discord Presence Intent.
+Before an approved rollout, explain the new access to members and confirm that
+the application may use the intent in the Developer Portal. Requesting an
+unauthorized intent can prevent the whole bot from connecting.
+
+The intent applies across the gateway connection. Discord can send other members’
+presence updates and discord.py can hold them in memory even without a click.
+This feature has no presence listener, history, analytics or background matching.
+Only an explicit click requests that member's current presence (cache disabled
+on this query). Compare only recognized playing titles to the account's current
+game roles. Treat this as a hint, never proof of a game, eligibility or intent.
+The member chooses sections in Discord's own Channels & Roles. No role write,
+message to others, signup, subscription or XP event is part of this check.
+
+Check a verified test account with a shared game, hidden activity and a selected
+role. Confirm Welcome stays intact, the board stays open, and no game-specific
+result appears for unavailable activity. Compare machine memory and gateway
+health before and after enabling. To roll back, unset the flag and restart by
+the normal approved release path before disabling the portal intent. No data
+migration is required.
+
 ## Routine checks
 
 ```bash

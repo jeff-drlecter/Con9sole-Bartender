@@ -14,6 +14,7 @@ from features import plan_services as plans
 from features.card_art import banner_file
 from features.club_live_preferences import ALL_GAMES, priorities
 from features.club_live_status import PRIORITY, RoomStatus, room_field, room_status
+from features.game_discovery import compare_game
 from features.language_preferences import language
 from features.menu_actions import is_private_component
 from features.plan_rescue import rescue_reason
@@ -234,6 +235,9 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False,
         scope = words(i, '先看本區和常用頻道，也可到 <id:customize> 選擇遊戲。',
                          '先睇本區同常用頻道，亦可以去 <id:customize> 揀遊戲。')
     lines = [scope, intro]
+    if config.GAME_DISCOVERY_ENABLED:
+        lines.append(words(i, '按「比對目前遊戲」只查這次分享的遊戲，私人顯示可選專區，不記錄遊玩歷史。',
+                              '撳「比對目前遊戲」只查今次分享緊嘅遊戲，私下睇有咩區可以揀，唔留遊玩紀錄。'))
     if welcome:
         lines.append(words(i, '按「先揪人，時間再夾」選擇遊戲，先看看有沒有現成的意向卡。',
                               '撳「先揪人，時間再夾」揀遊戲，先睇吓有冇現成嘅意向卡。'))
@@ -286,6 +290,8 @@ class LiveBoard(SafeView):
         super().__init__(timeout=180)
         self.cog, self.source, self.beginner = cog, source, beginner
         self.welcome, self.all_games = welcome, all_games
+        if not config.GAME_DISCOVERY_ENABLED:
+            self.remove_item(self.discover)
         if welcome:
             self.remove_item(self.match)
             self.remove_item(self.back)
@@ -411,6 +417,11 @@ class LiveBoard(SafeView):
                 return
             from features.club_gather import preview
             await preview(self.cog, i, self.source)
+
+    @discord.ui.button(label='比對目前遊戲', emoji='🎮', row=1)
+    async def discover(self, i, button):
+        if await self.interaction_check(i):
+            await compare_game(self, i)
 
     @discord.ui.button(label='返回俱樂部', row=1)
     async def back(self, i, button):
