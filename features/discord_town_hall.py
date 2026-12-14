@@ -7,7 +7,7 @@ import discord
 import config
 from core.automatic_updates import Notice
 from core.fc27_publication import ReviewError
-from core.gta_translation import DISCORD_INFO, english_prose, source_text
+from core.gta_translation import DISCORD_INFO, LOCAL_LINK, english_prose, source_text
 
 
 TOWN_HALL = 169256939211980800
@@ -28,8 +28,13 @@ def visible_text(components):
                 yield from visible_text(part.children)
 
 
+DECORATION = re.compile(r"<a?:\w+:\d+>|(?<!\w)@(?:everyone|here)\b", re.I)
+HAN = re.compile(r"[\u3400-\u9fff]")
+
+
 def body(msg):
-    return source_text(msg, extra=visible_text(getattr(msg, "components", ())), rich_only=True)
+    text = source_text(msg, extra=visible_text(getattr(msg, "components", ())), rich_only=True)
+    return DECORATION.sub("", text).strip()
 
 
 def notice(msg, now):
@@ -45,7 +50,9 @@ def notice(msg, now):
     if published > now + 60:
         return None
     text = body(msg)
-    if not english_prose(text):
+    # Skip mixed-language announcements rather than retranslate local copy
+    # containing English product names. Ignore Han characters inside URLs.
+    if HAN.search(LOCAL_LINK.sub("", text)) or not english_prose(text):
         return None
     return Notice(DISCORD_INFO, (f"follow:{source}",), "Discord Town Hall", "", msg.jump_url,
                   published, text, source, "english")
@@ -66,7 +73,7 @@ async def original(channel, item, parent, since):
         if not msg.reference:
             continue
         if msg.type == discord.MessageType.reply:
-            if re.search(r"[\u3400-\u9fff]", body(msg)):
+            if HAN.search(body(msg)):
                 replies.add(msg.reference.message_id)
             continue
         if msg.reference.message_id != item.follow_source or not msg.flags.is_crossposted:

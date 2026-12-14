@@ -153,6 +153,22 @@ class EventCoverageTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('`22`） → 未連接', events['離開語音'])
             self.assertNotIn('<#', ''.join(events.values()))
 
+    async def test_departure_and_stream_end_share_one_snapshot(self):
+        cog = CommunityAudit(NS())
+        member = NS(id=77, bot=False, guild=NS(id=config.GUILD_ID))
+        room = NS(id=11, name='original', category=NS(name='FC'))
+
+        async def remove_room(*args, **kwargs):
+            room.category = None
+            room.name = 'renamed'
+
+        cog.emit = AsyncMock(side_effect=remove_room)
+        await cog.on_voice_state_update(member, NS(channel=room, self_stream=True),
+                                        NS(channel=None, self_stream=False))
+        self.assertEqual(cog.emit.await_count, 2)
+        for call in cog.emit.await_args_list:
+            self.assertIn('**FC** ／ original', call.args[2])
+
     async def test_voice_area_missing_or_untrusted(self):
         cog = CommunityAudit(NS())
         cog.emit = AsyncMock()

@@ -104,6 +104,20 @@ class TownHallTests(IsolatedAsyncioTestCase):
         await self.intake(msg)
         self.assertIsNone(self.cog.store.claim(NOW + 700, message_id=msg.id))
 
+    async def test_skip_local_copy_and_emoji_without_spending_quota(self):
+        for i, text in enumerate(("立即領取 Discord Nitro！", "Discord Quests 新任務",
+                                  "<:discord_nitro:123456789012345678>", "@everyone @here")):
+            await self.intake(self.post(text, delta=i))
+        await self.send()
+        self.cog.translate_reviewed.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+        with connect_sqlite(self.path) as db:
+            self.assertFalse(db.execute("SELECT * FROM usage").fetchall())
+        msg = self.post("New sounds <a:snow_comfy:123456789012345678> @here", delta=5)
+        await self.intake(msg)
+        await self.send()
+        self.cog.translate_reviewed.assert_awaited_once_with("New sounds", channel_id=DISCORD_INFO)
+
     async def test_prior_game_install_does_not_enable_historical_discord_posts(self):
         with connect_sqlite(self.path) as db:
             db.execute("DROP TABLE discord_info_start")

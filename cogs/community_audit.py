@@ -232,6 +232,10 @@ class CommunityAudit(commands.Cog):
     async def on_voice_state_update(self,member,before,after):
         if member.guild.id!=config.GUILD_ID or member.bot:
             return
+        # Both records must describe the same instant, even if the room is
+        # renamed or removed while the first record is being persisted.
+        previous = voice_location(before.channel)
+        current = voice_location(after.channel)
         if before.channel!=after.channel:
             key=member.id
             elapsed=''
@@ -240,10 +244,12 @@ class CommunityAudit(commands.Cog):
                 elapsed=f'\n上一頻道停留約 {int(time.monotonic()-started)} 秒' if started else '\n上一頻道時長未知（重啟／斷線或加入時間未觀察到）'
             if after.channel: self.voice_started[key]=time.monotonic()
             title='加入語音' if before.channel is None else ('離開語音' if after.channel is None else '切換語音')
-            path = f'{voice_location(before.channel)} → {voice_location(after.channel)}'
+            path = f'{previous} → {current}'
             await self.emit('voice',title,f'{who(member)}\n{path}{elapsed}',subject=member)
         lines=changes(before,after,[('mute','伺服器靜音'),('deaf','伺服器拒聽'),('self_stream','分享畫面'),('self_video','視訊')])
-        if lines: await self.emit('voice','語音狀態變更',who(member)+'\n'+voice_location(after.channel or before.channel)+'\n'+'\n'.join(lines),subject=member)
+        if lines:
+            location = current if after.channel else previous
+            await self.emit('voice','語音狀態變更',who(member)+'\n'+location+'\n'+'\n'.join(lines),subject=member)
 
     def message_scope(self,payload):
         return payload.guild_id==config.GUILD_ID and payload.channel_id not in EXCLUDED

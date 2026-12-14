@@ -127,6 +127,6 @@ Follow 發送明確收到 Discord HTTP 429 時，兩份 posting 收據以同一�
 
 `AUTOMATIC_OFFICIAL_UPDATES=1` 時，`官方資訊-discordℹ️` 只接收目前三條 Discord Town Hall 轉發，分別為 discord-updates、product-announcements、gaming-collabs。來源伺服器、來源頻道、Follow webhook 和本地目的地須相符。重新訂閱後須覆核 `features/discord_town_hall.py` 的配對。沒有新增網站輪詢或遊戲發布入口。
 
-只處理首次啟用時間 `discord_info_start` 之後的上游英文新帖。讀取訊息、rich embed 和新版文字元件，略過媒體、網址預覽及已是中文的內容。沿用每月 45 萬字元共用額度、原帖收據及靜音回覆。翻譯前和發送前會核對來源、正文、討論串及已有中文回覆。原帖失效時停止，不另開帖。回退保留啟用時間、收據和共同帳本，舊版本不處理此目的地。
+只處理首次啟用時間 `discord_info_start` 之後的上游英文新帖。讀取訊息、rich embed 和新版文字元件，略過媒體、網址預覽、純表情及正文含漢字的內容（包括中英混合公告）。沿用每月 45 萬字元共用額度、原帖收據及靜音回覆。翻譯前和發送前會核對來源、正文、討論串及已有中文回覆。原帖失效時停止，不另開帖。回退保留啟用時間、收據和共同帳本，舊版本不處理此目的地。
 
 離線測試可用 `python -m unittest discover -s tests -p test_discord_town_hall.py`。
