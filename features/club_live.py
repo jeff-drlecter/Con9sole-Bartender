@@ -2,6 +2,7 @@
 import asyncio
 from copy import copy
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import discord
 
@@ -12,6 +13,7 @@ from core.ui import SafeView
 from features import plan_services as plans
 from features.card_art import banner_file
 from features.club_live_preferences import ALL_GAMES, priorities
+from features.club_live_status import PRIORITY, RoomStatus, room_field, room_status
 from features.language_preferences import language
 from features.menu_actions import is_private_component
 from features.plan_rescue import rescue_reason
@@ -111,17 +113,26 @@ def current_plans(cog, i, checked, end, member, ranks):
     return rows
 
 
+class RoomSnapshot(NamedTuple):
+    session: str
+    destination: int
+    message: int
+    game: str
+    mode: str
+    style: str | None
+    status: RoomStatus
+
+
 def room(cog, voice, session, beginner):
     """Never infer a game from a room or member name, or treat presence as a vacancy."""
     if (not isinstance(voice, discord.VoiceChannel) or voice.guild.id != config.GUILD_ID
             or not session or not session.get('id') or session.get('ended') is not None
             or any(type(session.get(k)) is not int or session[k] <= 0 for k in ('destination', 'message'))
-            or session.get('fc_drop_in') is False or session.get('missing') == 0
             or any(session.get(k) for k in ('empty_since', 'missing_card', 'share_waiting', 'dirty',
                                             'voice_invite', 'analytics_test', 'test', 'is_test'))
-            or not any(not m.bot for m in voice.members)
-            or (voice.user_limit and len(voice.members) >= voice.user_limit)):
+            or not any(not m.bot for m in voice.members)):
         return None
+    p = None
     if session.get('plan_id'):
         p = cog.book.get(session['plan_id'])
         if (not p or p['status'] != 'live' or p.get('voice') != voice.id
@@ -138,7 +149,8 @@ def room(cog, voice, session, beginner):
         return None
     if beginner and style != 'beginner':
         return None
-    return (session['id'], session['destination'], session['message'], game, mode, style)
+    return RoomSnapshot(session['id'], session['destination'], session['message'], game, mode, style,
+                        room_status(voice, session, game, p))
 
 
 def accessible(voice, member):
@@ -146,22 +158,22 @@ def accessible(voice, member):
     return perms.view_channel and perms.connect
 
 
-async def check_rooms(cog, i, cards, beginner, ranks):
+async def check_rooms(cog, i, cards, beginner, ranks, *, channel_id=None, game=None):
     if cards is None or not cog.bot.is_ready():
         raise plans.AccessError('temporary_failure')
     checked = []
-    attempts = 0
-    sessions = list(cards.state['sessions'].items())
-    sessions.sort(key=lambda item: ranks.rank(item[1].get('destination')))
-    for key, session in sessions:
-        if attempts >= ROOM_CHECKS:
-            break
-        voice_id = int(key)
-        snapshot = room(cog, cog.bot.get_channel(voice_id), session, beginner)
-        if not snapshot:
+    candidates = []
+    for key, session in cards.state['sessions'].items():
+        if channel_id is not None and session.get('destination') != channel_id:
             continue
-        attempts += 1
-        _, destination, message, *_ = snapshot
+        snapshot = room(cog, cog.bot.get_channel(int(key)), session, beginner)
+        if snapshot and (game is None or snapshot.game == game):
+            candidates.append((key, session, snapshot))
+    # Rank before the lookup cap so a full room cannot crowd out a usable one.
+    candidates.sort(key=lambda item: (PRIORITY[item[2].status.availability], ranks.rank(item[2].destination)))
+    for key, session, snapshot in candidates[:ROOM_CHECKS]:
+        voice_id = int(key)
+        destination, message = snapshot.destination, snapshot.message
         try:
             member, text = await plans.source(cog, i.guild, i.user.id,
                 dict(guild=i.guild_id, channel=destination, message=message))
@@ -169,7 +181,7 @@ async def check_rooms(cog, i, cards, beginner, ranks):
             if not isinstance(voice, discord.VoiceChannel) or voice.guild.id != i.guild_id or voice.id != voice_id:
                 continue
             voice.guild = member.guild
-            if accessible(voice, member) and room(cog, voice, session, beginner) == snapshot:
+            if text.id == destination and accessible(voice, member) and room(cog, voice, session, beginner) == snapshot:
                 checked.append((key, snapshot, text, voice))
         except plans.AccessError as exc:
             if exc.reason == 'temporary_failure':
@@ -190,11 +202,19 @@ def current_rooms(cog, cards, checked, beginner, member):
         perms = text.permissions_for(member)
         if not perms.view_channel or not perms.read_message_history or not accessible(fetched, member):
             continue
+        # A gateway overwrite can revoke access while later lookups are pending.
+        cached = cog.bot.get_channel(snapshot.destination)
+        if not isinstance(cached, discord.TextChannel) or cached.guild.id != config.GUILD_ID:
+            continue
+        current = cached.permissions_for(member)
+        if not current.view_channel or not current.read_message_history:
+            continue
         voice = cog.bot.get_channel(int(key))
         session = cards.state['sessions'].get(key)
-        if room(cog, voice, session, beginner) == snapshot and accessible(voice, member):
-            _, dest, message, game, mode, style = snapshot
-            rooms.append(dict(game=game, mode=mode, play_style=style,
+        if (room(cog, voice, session, beginner) == snapshot and accessible(voice, member)
+                and room(cog, fetched, session, beginner) == snapshot):
+            _, dest, message, game, mode, style, status = snapshot
+            rooms.append(dict(game=game, mode=mode, play_style=style, channel=dest, **status._asdict(),
                               url=f'https://discord.com/channels/{config.GUILD_ID}/{dest}/{message}'))
     return rooms
 
@@ -228,7 +248,7 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False,
                           description='\n'.join(lines), colour=0x4087DE)
     if tip:
         embed.add_field(name='📣 我的招募', value=tip, inline=False)
-    for section, title, items in [('今晚約局', '今晚有位', rows), ('即時語音房', '語音房進行中', rooms)]:
+    for section, items in [('今晚約局', rows), ('即時語音房', rooms)]:
         if items is None:
             embed.add_field(name=section, inline=False, value=words(i,
                 '暫時無法核對，請重新整理。', '暫時核對唔到，請重新整理。'))
@@ -237,18 +257,19 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False,
                 '這次未找到合適推薦。', '今次未搵到合適推薦。'))
         else:
             for item in items[:3]:
+                if 'start' not in item:
+                    name, value = room_field(i, item)
+                    embed.add_field(name=name, value=value, inline=False)
+                    continue
                 mode = clipped(' '.join(item['mode'].split()), 80)
                 style = PLAY_STYLES.get(item.get('play_style'))
-                if 'start' in item:
-                    places = '招募人數不限' if item['remaining'] is None else f"尚有 {item['remaining']} 個名額"
-                    detail = f"<t:{int(item['start'])}:f> · {places}"
-                    action = '查看原卡及報名'
-                else:
-                    detail = words(i, '空位及中途加入請先向房主確認。', '有冇位同可唔可以中途加入，請先問房主。')
-                    action = '查看原招募卡'
+                places = '招募人數不限' if item['remaining'] is None else words(
+                    i, f"尚有 {item['remaining']} 個名額", f"仲有 {item['remaining']} 個位")
+                detail = f"<t:{int(item['start'])}:f> · {places}"
+                action = words(i, '查看原卡及報名', '睇原卡及報名')
                 info = ' · '.join(filter(None, (mode, style)))
                 link = f"[{action}]({item['url']})"
-                embed.add_field(name=f"{title} · {clipped(' '.join(item['game'].split()), 64)}",
+                embed.add_field(name=f"📅 今晚約局 · {clipped(' '.join(item['game'].split()), 64)}",
                                 value='\n'.join(filter(None, (detail, info, link))), inline=False)
     embed.set_footer(text=words(i, '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽不會報名或通知',
                                   '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽唔會報名或通知'))
