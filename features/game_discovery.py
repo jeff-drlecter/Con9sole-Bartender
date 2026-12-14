@@ -91,7 +91,7 @@ async def compare_game(board, i):
                 raise AccessError('denied')
             # REST member objects have no presence. Avoid stale/offline results
             # and never fall back to scanning the guild or stored activities.
-            players = await i.guild.query_members(user_ids=[owner], limit=1, presences=True, cache=False)
+            players = await i.guild.query_members(user_ids=[owner], limit=5, presences=True, cache=False)
             if len(players) != 1 or not verified(players[0], owner):
                 raise AccessError('unavailable')
             member, _ = await board.entry(i)

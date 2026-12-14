@@ -18,6 +18,13 @@ from core.storage_paths import DATA_DIR
 from features.welcome_verification import VERIFY_BUTTON
 
 configure_logging()
+if config.GAME_DISCOVERY_ENABLED:
+    # discord.py DEBUG logs entire Gateway payloads, including bystanders'
+    # activities. Keep application debugging separate from transport logs.
+    for logger_name in ("discord", "discord.gateway", "discord.http", "discord.webhook.async_"):
+        transport = logging.getLogger(logger_name)
+        if transport.getEffectiveLevel() < logging.INFO:
+            transport.setLevel(logging.INFO)
 log = logging.getLogger("con9sole-bartender")
 
 intents = discord.Intents.default()

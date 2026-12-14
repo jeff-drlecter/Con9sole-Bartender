@@ -1,4 +1,8 @@
 """No Discord, real members or live credentials. Exercise the actual private button."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 from types import SimpleNamespace as N
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -88,7 +92,7 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
                 seen.add(rid)
                 self.assertIn(label, await self.check())
         self.assertEqual(seen, set(GAME_ACCESS.values()))
-        self.assertTrue(all(c.kwargs == dict(user_ids=[10], limit=1, presences=True, cache=False)
+        self.assertTrue(all(c.kwargs == dict(user_ids=[10], limit=5, presences=True, cache=False)
                             for c in self.i.guild.query_members.await_args_list))
 
     async def test_welcome_and_duplicate_titles_show_only_new_sections(self):
@@ -158,3 +162,27 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
         self.assertIn('核對', await self.check())
         self.i.guild.query_members.return_value = []
         self.assertIn('核對', await self.check())
+
+
+class DiscoveryStartup(unittest.TestCase):
+    def test_gateway_payloads_remain_private_even_during_app_debugging(self):
+        probe = """
+import bot, logging
+print(bot.intents.presences)
+for name in ('discord.gateway', 'discord.http', 'discord.webhook.async_'):
+    logging.getLogger(name).debug('Synthetic private activity')
+    logging.getLogger(name).info('Synthetic transport info')
+logging.getLogger('con9sole-bartender').debug('App debug')
+"""
+        with tempfile.TemporaryDirectory() as path:
+            for switch, level in [('1', 'DEBUG'), ('1', 'WARNING'), ('yes', 'DEBUG'), ('', 'DEBUG')]:
+                with self.subTest(switch=switch, level=level):
+                    check = subprocess.run(
+                        [sys.executable, '-c', probe], cwd=Path(__file__).resolve().parents[1],
+                        env=dict(DRINK_DATA_DIR=path, GAME_DISCOVERY_ENABLED=switch, LOG_LEVEL=level),
+                        capture_output=True, text=True, check=True, timeout=15)
+                    self.assertEqual(check.stdout.strip(), str(switch == '1'))
+                    if switch == '1':
+                        self.assertNotIn('Synthetic private activity', check.stderr)
+                    self.assertEqual('App debug' in check.stderr, level == 'DEBUG')
+                    self.assertEqual('Synthetic transport info' in check.stderr, level == 'DEBUG')
