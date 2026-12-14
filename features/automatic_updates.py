@@ -14,7 +14,8 @@ from core.automatic_updates import (
     riot_chinese, TFT, TFT_INDEX, TFT_EN_INDEX, tft_notices, ea_notices, APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
 )
 from core.fc27_publication import BOT_ID, ReviewError
-from core.gta_translation import HONG_KONG, OFFICIAL_UPDATE_CHANNELS, LOCAL_LINK, english_prose, source_text
+from core.gta_translation import DISCORD_INFO, FOLLOW_CHANNELS, HONG_KONG, OFFICIAL_UPDATE_CHANNELS, LOCAL_LINK, english_prose, source_text
+from features import discord_town_hall
 from features.fc27_publisher import message_text
 
 
@@ -117,6 +118,8 @@ def describe(msg, name):
 
 
 def from_follow(msg, now):
+    if msg.channel.id == DISCORD_INFO:
+        return discord_town_hall.notice(msg, now)
     if not native(msg) or msg.channel.id not in OFFICIAL_UPDATE_CHANNELS:
         return None
     name = OFFICIAL_UPDATE_CHANNELS[msg.channel.id]
@@ -234,8 +237,8 @@ async def deliver(cog, job):
     key, item, parent, aliases = job
     store = cog.automatic
     channel = cog.bot.get_channel(item.channel)
-    if (not channel or channel.guild.id != config.GUILD_ID or cog.bot.user.id != BOT_ID
-            or item.channel not in OFFICIAL_UPDATE_CHANNELS):
+    if (not channel or channel.id != item.channel or channel.guild.id != config.GUILD_ID
+            or cog.bot.user.id != BOT_ID or item.channel not in FOLLOW_CHANNELS):
         raise RuntimeError("Unverified update destination")
     perms = channel.permissions_for(channel.guild.me)
     if not (perms.view_channel and perms.read_message_history and perms.send_messages):
@@ -243,6 +246,8 @@ async def deliver(cog, job):
     # Include older origins and the whole delivery window, bounded independently of server lifetime.
     since = datetime.fromtimestamp(item.published - 7 * 86400, HONG_KONG)
     async def locate():
+        if item.channel == DISCORD_INFO:
+            return await discord_town_hall.original(channel, item, parent, since)
         return await destination(channel, item, aliases, parent, since)
     async def attach_original(found):
         if found is None or item.follow_source:
@@ -261,7 +266,7 @@ async def deliver(cog, job):
         await asyncio.to_thread(store.finish, key, "held", from_stage="pending")
         return
     follow_job = None
-    if (OFFICIAL_UPDATE_CHANNELS[item.channel] == TFT and not riot_chinese(item)
+    if (FOLLOW_CHANNELS[item.channel] == TFT and not riot_chinese(item)
             and any(alias.startswith("tft:") for alias in aliases)):
         # A Discord relay can arrive before the hourly website poll.
         for official in await fetch(cog.session, TFT, store):

@@ -15,7 +15,7 @@ from discord.ext import commands, tasks
 
 import config
 from core.gta_translation import (
-    APEX_CHANNEL_ID, FC_CHANNEL_ID, GTA_CHANNEL_ID, OFFICIAL_UPDATE_CHANNELS, Job, TranslationLimit, TranslationQueue,
+    APEX_CHANNEL_ID, FC_CHANNEL_ID, FOLLOW_CHANNELS, GTA_CHANNEL_ID, OFFICIAL_UPDATE_CHANNELS, Job, TranslationLimit, TranslationQueue,
     source_text, translation_input,
 )
 from core import apex_updates, reviewed_games
@@ -76,7 +76,7 @@ async def reply_with_translation(channel, job: Job):
         return await channel.send(content, **options)
     else:
         with io.BytesIO(job.text.encode("utf-8")) as data:
-            game = OFFICIAL_UPDATE_CHANNELS[job.channel_id]
+            game = FOLLOW_CHANNELS[job.channel_id]
             return await channel.send(heading, file=discord.File(data, filename=f"{game}-繁中翻譯.txt"), **options)
 
 
@@ -108,7 +108,7 @@ class GTATranslation(commands.Cog):
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
         if (message.guild is None or message.guild.id != config.GUILD_ID
-                or message.channel.id not in OFFICIAL_UPDATE_CHANNELS or not message.webhook_id
+                or message.channel.id not in FOLLOW_CHANNELS or not message.webhook_id
                 or not message.flags.is_crossposted or message.type != discord.MessageType.default):
             return
         if self.automatic is not None:
@@ -117,6 +117,8 @@ class GTATranslation(commands.Cog):
             if item is not None:
                 await asyncio.to_thread(self.automatic.observe, item, message.id, now=now)
             return
+        if message.channel.id not in OFFICIAL_UPDATE_CHANNELS:
+            return  # No legacy fallback for Town Hall.
         body = source_text(message)
         channel_id = message.channel.id
         text = "\n".join([body, message.content or "", *(e.url or "" for e in message.embeds)])

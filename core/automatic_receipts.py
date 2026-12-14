@@ -4,7 +4,7 @@ import json
 
 from core.automatic_updates import Notice, riot_chinese
 from core.fc27_publication import Receipts
-from core.gta_translation import MAX_ATTEMPTS, TFT_CHANNEL_ID, TranslationQueue
+from core.gta_translation import DISCORD_INFO, MAX_ATTEMPTS, TFT_CHANNEL_ID, TranslationQueue
 from core.sqlite_storage import connect_sqlite
 
 
@@ -13,6 +13,7 @@ class AutomaticReceipts(Receipts):
         super().__init__(path)
         with connect_sqlite(path) as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS discord_info_start (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS tft_news_start (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS fc_news_start (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS auto_start (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
@@ -28,6 +29,8 @@ class AutomaticReceipts(Receipts):
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR IGNORE INTO auto_start VALUES (1,?)", (now,))
             db.execute("INSERT OR IGNORE INTO fc_news_start VALUES (1,?)", (now,))
+            db.execute("INSERT OR IGNORE INTO discord_info_start VALUES (1,?)", (now,))
+            self.discord_started = db.execute("SELECT started FROM discord_info_start WHERE singleton=1").fetchone()[0]
             db.execute("INSERT OR IGNORE INTO tft_news_start VALUES (1,?)", (now,))
             self.tft_started = db.execute("SELECT started FROM tft_news_start WHERE singleton=1").fetchone()[0]
             self.fc_started = db.execute("SELECT started FROM fc_news_start WHERE singleton=1").fetchone()[0]
@@ -47,6 +50,9 @@ class AutomaticReceipts(Receipts):
             return db.execute("SELECT 1 FROM auto_alias WHERE channel=? AND alias=?", (channel, alias)).fetchone() is not None
 
     def observe(self, item, parent=None, *, now):
+        if item.channel == DISCORD_INFO and (not parent or not item.follow_source
+                                             or item.published <= self.discord_started):
+            return
         if not item.keys:
             return
         marks = ",".join("?" for _ in item.keys)

@@ -122,3 +122,11 @@ Follow 發送明確收到 Discord HTTP 429 時，兩份 posting 收據以同一�
 ### 聯盟戰棋 TFT
 
 每小時讀取 Riot 英文及[繁中版本公告索引](https://teamfighttactics.leagueoflegends.com/zh-tw/news/tags/patch-notes/)。只接納符合版本網址的官方公告，發送官方繁中標題、導言及全文連結至 `1580883422228774983`。索引結構失效會記錄錯誤。繁中尚未發布時翻譯英文標題及導言，共用每月 45 萬字元上限。第一次啟用前的文章只作基線。可識別版本的英文原帖送譯前會再查繁中索引，已有官方繁中則直接靜音回覆官方標題、導言及連結。英文與繁中網址共用版本收據；已有可核實的英文 Follow 原帖時沿用靜音回覆及共用翻譯額度。
+
+## Discord 官方資訊
+
+`AUTOMATIC_OFFICIAL_UPDATES=1` 時，`官方資訊-discordℹ️` 只接收目前三條 Discord Town Hall 轉發，分別為 discord-updates、product-announcements、gaming-collabs。來源伺服器、來源頻道、Follow webhook 和本地目的地須相符。重新訂閱後須覆核 `features/discord_town_hall.py` 的配對。沒有新增網站輪詢或遊戲發布入口。
+
+只處理首次啟用時間 `discord_info_start` 之後的上游英文新帖。讀取訊息、rich embed 和新版文字元件，略過媒體、網址預覽及已是中文的內容。沿用每月 45 萬字元共用額度、原帖收據及靜音回覆。翻譯前和發送前會核對來源、正文、討論串及已有中文回覆。原帖失效時停止，不另開帖。回退保留啟用時間、收據和共同帳本，舊版本不處理此目的地。
+
+離線測試可用 `python -m unittest discover -s tests -p test_discord_town_hall.py`。
