@@ -12,6 +12,23 @@ def valid_interest_mode(game, mode):
     return mode is None or isinstance(mode, str) and mode in PLAN_MODES.get(game, ())
 
 
+def valid_context(mode, focus, needed):
+    if needed is not None and (not mode or type(needed) is not int or not 1 <= needed <= 99):
+        return False
+    if focus is None:
+        return True
+    if not mode or not isinstance(focus, str):
+        return False
+    if focus == '不開麥':
+        return True
+    focus = focus.removesuffix(' · 不開麥')
+    if focus == '希望有人帶領':
+        return True
+    detail = focus.removesuffix(' · 希望有人帶領')
+    return (mode == 'Clubs 球會' and detail == '守門員'
+            or mode == '積分聯賽' and detail in ('銅牌', '銀牌', '金牌', '白金', '鑽石', '大師', '頂獵'))
+
+
 def validate_interests(state):
     rows = state.get('interests', {})
     if not isinstance(rows, dict):
@@ -22,6 +39,7 @@ def validate_interests(state):
                 or any(type(row.get(field)) is not int or row[field] <= 0
                        for field in ('guild', 'channel', 'owner', 'prompt', 'expires'))
                 or not isinstance(row.get('game'), str) or not row['game'].strip()
+                or not valid_context(row.get('mode'), row.get('focus'), row.get('needed'))
                 # Existing cards may predate modes or a later change in presets.
                 or 'mode' in row and (not isinstance(row['mode'], str) or not row['mode'].strip()
                                       or len(row['mode']) > 80)
@@ -61,9 +79,10 @@ class InterestState:
             return [copy.deepcopy(row) for row in self.state.get('interests', {}).values()
                     if (statuses is None or row['status'] in statuses) and (not dirty_only or row.get('dirty'))]
 
-    def begin_interest(self, *, guild, channel, owner, prompt, game, mode=None, analytics_test=False):
+    def begin_interest(self, *, guild, channel, owner, prompt, game, mode=None, analytics_test=False,
+                       focus=None, needed=None):
         from features.squad_plans import tonight_end
-        if not valid_interest_mode(game, mode):
+        if not valid_interest_mode(game, mode) or not valid_context(mode, focus, needed):
             raise ValueError('請重新選擇本遊戲的玩法。')
         with self.lock:
             key = hashlib.sha256(f'{guild}:{channel}:{owner}:{prompt}'.encode()).hexdigest()[:32]
@@ -76,6 +95,10 @@ class InterestState:
                 created_at=self.clock(), expires=tonight_end(self.clock()), analytics_test=bool(analytics_test))
             if mode is not None:
                 row['mode'] = mode
+            if focus:
+                row['focus'] = focus
+            if needed:
+                row['needed'] = needed
             state.setdefault('interests', {})[key] = row
             self._write(state)  # Reserve before send; an uncertain send is never repeated.
             return copy.deepcopy(row), True

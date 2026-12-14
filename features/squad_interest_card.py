@@ -30,6 +30,10 @@ def interest_card(row):
         '有興趣不等於報名；正式約局後請自行按卡報名。')
     if row.get('mode'):
         mode = discord.utils.escape_mentions(discord.utils.escape_markdown(row['mode']))
+        if row.get('focus'):
+            mode += ' · ' + row['focus']
+        if row.get('needed'):
+            mode += f" · 尚缺 {row['needed']} 人"
         embed.add_field(name='玩法', value=mode, inline=False)
     embed.set_footer(text='不公開興趣名單 · 不會開啟語音房或發送提醒')
     embed.add_field(name='截止時間', value=f"<t:{row['expires']}:f>（香港／台灣時間 04:00）", inline=False)
@@ -95,11 +99,12 @@ async def authorize(cog, i, key, *, owner=False, public=False):
 
 
 async def reply(i, content, **kwargs):
+    kwargs.setdefault('embed', None)
     await i.edit_original_response(content=content, allowed_mentions=NONE, **kwargs)
 
 
 async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False,
-                        expected_game=None, board_target=None, mode=None):
+                        expected_game=None, board_target=None, mode=None, focus=None, needed=None):
     """Called after the prompt owner/route check and ephemeral defer."""
     from features.plan_browse_ui import words
 
@@ -154,20 +159,22 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False,
             else:
                 from features.squad_tonight_cards import cards_embed, current_cards, query_cards
                 checked = await query_cards(cog, i.guild, i.user.id, channel.id, game)
-                if board:
+                from features.squad_recommend import checked_rooms, visible_rooms
+                live = await checked_rooms(cog, i, game, channel.id) if gather else None
+                if board and live is None:
                     from features.squad_card_fc import room_sources, query_rooms, current_rooms
                     cards = cog.bot.get_cog('SquadCards')
                     if not cards:
                         raise AccessError('unavailable')
                     initial = room_sources(cards, channel.id)
                     verified_rooms = await query_rooms(cards, i, channel)
-                _, channel, current_game = await destination(cog, i, channel.id, gather=gather, board=board)
+                member, channel, current_game = await destination(cog, i, channel.id, gather=gather, board=board)
                 if current_game != game:
                     raise AccessError('route_changed')
                 if cog.book.clock() >= expires:
                     await reply(i, text('提示已到期；請重新開啟約局。', '提示已到期；請重新開約局。'), view=None)
                     return
-                if board:
+                if board and live is None:
                     if cards is not cog.bot.get_cog('SquadCards') or room_sources(cards, channel.id) - initial:
                         raise AccessError('source_changed')
                     rooms = current_rooms(cards, verified_rooms, channel.id)
@@ -175,17 +182,19 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False,
                         await reply(i, text(f"已有可加入的球會房。[查看原卡]({rooms[0]['url']})",
                                             f"已有可以加入嘅球會房。[睇原卡]({rooms[0]['url']})"), view=None)
                         return
+                active_rooms = visible_rooms(cog, live, member)
                 plans, existing = current_cards(cog, checked, i.guild_id, channel.id, game)
-                if plans or existing:
+                if plans or existing or any(r['availability'] == 'open' for r in active_rooms):
                     await reply(i, text('請先查看已有原卡；未建立新卡，亦未新增興趣或報名。',
                         '請先睇已有嘅原卡；未開新卡，亦未新增興趣或報名。'),
-                        embed=cards_embed(i, plans, existing), view=None)
+                        embed=cards_embed(i, plans, existing, rooms=active_rooms), view=None)
                     return
             if cog.book.clock() >= expires or welcome and not pilot_active():
                 await reply(i, text('提示已到期；請重新開啟約局。', '提示已到期；請重新開約局。'), view=None)
                 return
             row, created = cog.book.begin_interest(guild=i.guild_id, channel=channel.id,
-                owner=i.user.id, prompt=prompt_id, game=game, mode=mode, analytics_test=test_channel(channel))
+                owner=i.user.id, prompt=prompt_id, game=game, mode=mode, analytics_test=test_channel(channel),
+                focus=focus, needed=needed)
             if created:
                 message = await channel.send(embed=interest_card(row), view=InterestView(cog, row),
                     allowed_mentions=NONE, silent=True)

@@ -13,6 +13,7 @@ from core.channel_names import is_squad_chat_name, plain_channel_name
 from core.ui import SafeView
 from core.squad_modes import DOUBLE_UP
 from features.squad_game_chat import GATHER_ROUTES, approved_chat, mode_intent
+from features.squad_natural import natural_intent
 from features.plan_browse_ui import can_pick, clipped, words
 from features.plan_services import AccessError, fresh_source, query
 from features.squad_plans import confirmed, tonight_end
@@ -28,6 +29,18 @@ class Request:
     kind: str
     missing: int | None = None
     mode: str | None = None
+    beginner: bool = False
+    detail: str | None = None
+    no_mic: bool = False
+
+    @property
+    def focus(self):
+        return ' · '.join(filter(None, (self.detail, '希望有人帶領' if self.beginner else None,
+                                        '不開麥' if self.no_mic else None)))
+
+    @property
+    def label(self):
+        return ' · '.join(filter(None, (self.mode, self.focus)))
 
 
 TIME = r'(?:今晚|而家|現在)'
@@ -48,6 +61,11 @@ def intent(content, game=None):
     text = re.sub(r'[ \t\u3000]', '', content.strip())
     if game and game not in ('EA SPORTS FC', '測試遊戲') and '踢' in text:
         return None
+    if game == 'EA SPORTS FC' and re.fullmatch(r'今晚有[冇無]波[?？!！。]*', text):
+        return Request('interest')
+    if match := natural_intent(text, game):
+        return Request('recruit' if match.missing else 'interest', match.missing,
+                       match.mode, match.beginner, match.detail, match.no_mic)
     if match := mode_intent(text, game):
         mode, missing = match
         return Request('recruit' if missing else 'interest', missing, mode)
@@ -62,10 +80,16 @@ def intent(content, game=None):
     return None
 
 
+# These two still need the administrator's live routing configuration.
+SPORTS = {
+    1564314780989268048: (1395299532904075386, 'fc', 'EA SPORTS FC'),
+    1564314696855724033: (1415844389393010831, '2k', 'NBA 2K'),
+}
+GAME_CHATS = {**GATHER_ROUTES, **SPORTS}
+
+
 def channel_intent(text, channel_id, game):
-    # A legacy configured channel may have the same game label. Never offer a
-    # new mode there: legacy buttons have no private mode-confirmation step.
-    route = GATHER_ROUTES.get(channel_id)
+    route = GAME_CHATS.get(channel_id)
     return intent(text, game if route and route[2] == game else None)
 
 
@@ -84,6 +108,12 @@ def configured_game(cog, channel):
         routes.setdefault(str(settings['category']), settings.get('destination'))
     if not approved_chat(channel, routes, game_hint(channel)):
         return ''
+    if channel.id in SPORTS:
+        parent, slug, game = SPORTS[channel.id]
+        if (channel.category_id != parent or game_hint(channel) != game
+                or channel.name.removesuffix('💬').rstrip() != slug + '-吹水組隊'
+                or any(k != str(parent) and v == channel.id for k, v in routes.items())):
+            return ''
     if channel.id == config.SQUAD_TEST_CHANNEL_ID:
         if (plain_channel_name(channel.name) == '體驗交流'
                 and plain_channel_name(getattr(channel.category, 'name', '')) == '功能測試區'
@@ -164,8 +194,10 @@ class Prompts:
         else:
             prompt = '想約一局找隊友嗎？'
         try:
-            if channel.id in GATHER_ROUTES:
+            if channel.id in GAME_CHATS:
                 subject = game + (' · ' + request.mode if request.mode else '')
+                if request.mode:
+                    prompt = '先看看有沒有合適的隊伍？也可以預覽自己的招募。'
                 prompt = f'🎮 **{subject}**\n{prompt}'
             await message.reply(prompt + '\n只有發問人可以選擇。提示 10 分鐘後到期。',
                 view=PromptView(cog, author.id, message.guild.id, channel.id, request=request, clock=self.clock, prompt_id=message.id),
@@ -184,10 +216,10 @@ class PromptView(SafeView):
         self.cog, self.owner, self.guild, self.channel = cog, owner, guild, channel
         self.request = request
         self.prompt_id = prompt_id
-        if request.kind == 'interest':
+        if request.kind == 'interest' or request.mode:
             self.draft.label = '已有時間，開約局'
             self.draft.style = discord.ButtonStyle.secondary
-            self.browse.label = '查看今晚約局與意向卡'
+            self.browse.label = '先找現有隊伍' if request.mode else '查看今晚約局與意向卡'
             self.browse.style = discord.ButtonStyle.primary
             self.clear_items()
             for button in (self.browse, self.gather, self.draft):
@@ -205,16 +237,18 @@ class PromptView(SafeView):
         self.clock = clock
         self.expires = clock() + 600 if expires is None else expires
 
-    async def authorize(self, i):
+    async def authorize(self, i, *, with_member=False):
         from cogs.squad_plans import allowed
         if (i.user.id != self.owner or i.guild_id != self.guild or i.channel_id != self.channel
                 or self.is_finished() or self.clock() >= self.expires):
             raise AccessError('denied')
         member, channel = await fresh_source(i.guild, self.owner, self.channel)
         if (self.clock() >= self.expires or not configured_game(self.cog, channel)
+                or getattr(member, 'pending', False) or getattr(member, 'bot', False)
+                or channel.id != self.channel
                 or not allowed(SimpleNamespace(guild_id=i.guild_id, user=member, channel=channel))):
             raise AccessError('denied')
-        return channel
+        return (member, channel) if with_member else channel
 
     async def denied(self, i, *, deferred=False):
         content = words(i, '提示已到期，或目前無法核對你的頻道權限。請開啟自己的 /約局。',
@@ -232,7 +266,7 @@ class PromptView(SafeView):
         except (AccessError, discord.HTTPException, OSError):
             await self.denied(i, deferred=True)
             return
-        if channel.id in GATHER_ROUTES:
+        if channel.id in GAME_CHATS:
             from features.club_gather import preview
             await preview(self.cog, i, self, selected=configured_game(self.cog, channel), mode=self.request.mode)
             return
@@ -251,7 +285,7 @@ class PromptView(SafeView):
         from features.wording import modal_copy
         seed = {'game': configured_game(self.cog, channel)}
         if self.request.mode:
-            seed['mode'] = self.request.mode
+            seed['mode'] = self.request.label
             if self.request.mode == DOUBLE_UP:
                 seed['missing'] = 1
         if self.request.missing is not None:
@@ -262,25 +296,29 @@ class PromptView(SafeView):
     async def browse(self, i, button):
         flags = getattr(getattr(i, "message", None), "flags", None)
         await i.response.defer(ephemeral=True, thinking=not getattr(flags, "ephemeral", False))
-        if self.request.kind == 'interest':
+        if self.request.kind == 'interest' or self.request.mode:
             from features.squad_tonight_cards import cards_embed, current_cards, query_cards
+            from features.squad_recommend import checked_rooms, visible_rooms
             try:
                 channel = await self.authorize(i)
                 game = configured_game(self.cog, channel)
                 checked = await query_cards(self.cog, i.guild, i.user.id, channel.id, game)
-                channel = await self.authorize(i)
+                live = await checked_rooms(self.cog, i, game, self.channel)
+                member, channel = await self.authorize(i, with_member=True)
+                rooms = visible_rooms(self.cog, live, member)
                 if configured_game(self.cog, channel) != game:
                     raise AccessError('route_changed')
                 plans, interests = current_cards(self.cog, checked, self.guild, self.channel, game)
-            except (AccessError, discord.HTTPException, OSError, TimeoutError, ValueError):
+            except (AccessError, discord.HTTPException, discord.RateLimited, OSError, TimeoutError, ValueError):
                 await self.denied(i, deferred=True)
                 return
             view = PromptView(self.cog, self.owner, self.guild, self.channel, request=self.request,
                 clock=self.clock, expires=self.expires, prompt_id=self.prompt_id)
             view.browse.label = words(i, '重新查看今晚原卡', '再睇今晚原卡')
-            if plans or interests:
+            if plans or interests or any(r['availability'] == 'open' for r in rooms):
                 view.remove_item(view.gather)
-            await i.edit_original_response(content=None, embed=cards_embed(i, plans, interests),
+            await i.edit_original_response(content=None, embed=cards_embed(
+                i, plans, interests, request=self.request, rooms=rooms),
                 view=view, allowed_mentions=NONE)
             return
         try:

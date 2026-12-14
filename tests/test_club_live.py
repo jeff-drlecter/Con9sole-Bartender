@@ -511,13 +511,14 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         p = self.plan('Linked', beginner=True)
         p.update(voice=201, status='live', session='s201')
         self.voice(201, plan_id=p['id'], destination=p['channel'], message=p['message'])
-        for n, flags in enumerate([{'ended': 123}, {'missing_card': True}, {'fc_drop_in': False},
-                                    {'voice_invite': {'state': 'active'}}, {'missing': 0}, {'test': True}]):
+        for n, flags in enumerate([{'ended': 123}, {'missing_card': True}, {'dirty': True},
+                                    {'voice_invite': {'state': 'active'}}, {'share_waiting': True}, {'test': True}]):
             self.voice(210+n, game='Excluded', **flags)
-        self.voice(220, game='Excluded').user_limit = 1
         self.voice(221, game='Excluded').members = [N(bot=True)]
         await self.open()
         self.assertIn('Linked', self.body())
+        self.assertIn('約局尚有 2 個名額', self.body())
+        self.assertIn('新手友善', self.body())
         self.assertNotIn('Excluded', self.body())
         self.text(102).fetch_message.assert_not_awaited()
         await self.open(beginner=True)
@@ -525,6 +526,95 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.book.state['plans'][p['id']]['status'] = 'ended'
         await self.click('重新整理')
         self.assertNotIn('Linked', self.body())
+
+    async def test_live_availability_before_cap_and_voice_capacity_is_not_game_capacity(self):
+        self.enterContext(patch.object(config, 'FC_WELCOME_PILOT_CHANNEL_ID', 102))
+        self.enterContext(patch('features.welcome_fc_pilot.pilot_active', return_value=True))
+        self.voice(200, game='Full voice').user_limit = 1
+        self.voice(201, game='Full team', missing=0)
+        self.voice(202, game='Closed', fc_drop_in=False)
+        self.voice(203, game='Ask', missing=1, fc_drop_in=True)
+        room = self.voice(204, game='EA SPORTS FC', mode='Clubs Rush', fc_drop_in=True,
+                          missing=2, play_style='beginner')
+        room.category = N(name='EA SPORTS FC')
+        await self.open()
+        body = self.body()
+        self.assertLess(body.index('可中途加入'), body.index('請先向房主確認'))
+        self.assertLess(body.index('請先向房主確認'), body.index('暫不接受中途加入'))
+        self.assertNotIn('Full', body)
+        self.assertIn('Clubs Rush', body)
+        self.assertIn('新手友善', body)
+        self.assertIn('語音房內 1 位玩家（上限 6 人） · 招募尚缺 2 人', body)
+        self.assertNotIn('尚缺 5 人', body)
+        self.assertEqual(self.text(102).fetch_message.await_count, club_live.ROOM_CHECKS)
+        self.text(102).send.assert_not_awaited()
+        self.assertFalse(self.book.all())
+        self.assertFalse(tonight_matching.STATS_DB.exists())
+
+    async def test_room_full_and_team_full_are_separate_and_private(self):
+        room = self.voice(200, game='Apex Legends')
+        room.members.append(N(bot=True))
+        room.user_limit = 2
+        self.voice(201, game='GTA', missing=0)
+        await self.open()
+        self.assertIn('Apex Legends · 語音房已滿', self.body())
+        self.assertIn('GTA · 招募已滿', self.body())
+        self.assertIn('語音房內 1 位玩家', self.body())
+        self.assertNotIn('可中途加入', self.body())
+        self.text(102).permissions_for.return_value.read_message_history = False
+        await self.click('重新整理')
+        self.assertNotIn('GTA', self.body())
+        self.assertNotIn('Apex Legends', self.body())
+
+    async def test_room_current_auth_and_session_facts_change_while_other_cards_load(self):
+        self.plan('Upcoming')
+        room = self.voice(200, game='Hidden', missing=2)
+        async def change(mid):
+            self.sessions['200']['missing'] = 1
+            return N(author=self.bot.user)
+        self.text(101).fetch_message.side_effect = change
+        await self.open()
+        self.assertNotIn('Hidden', self.body())
+        self.text(101).fetch_message.side_effect = None
+        self.i.user.roles.append(N(id=55, managed=False, permissions=discord.Permissions.none(), name='語境偏好｜香港'))
+        await self.click('重新整理')
+        self.assertIn('請先問房主', self.body())
+        self.assertIn('招募仲欠 1 人', self.body())
+        self.i.user.roles[-1].name = '語境偏好｜台灣'
+        await self.click('重新整理')
+        self.assertIn('請先向房主確認', self.body())
+        self.assertIn('招募尚缺 1 人', self.body())
+        self.assertNotIn('仲欠', self.body())
+        room.permissions_for.return_value.connect = False
+        await self.click('重新整理')
+        self.assertNotIn('Hidden', self.body())
+
+    async def test_scoped_rooms_filter_before_cap_and_recheck_after_lookup(self):
+        from features.club_live_preferences import ALL_GAMES
+        for n in range(5):
+            self.voice(200+n, game='GTA')
+        self.text(112)
+        self.voice(211, game='GTA', destination=112)
+        room = self.voice(212, game='Apex Legends', destination=112, mode='積分聯賽')
+        checked = await club_live.check_rooms(self.cog, self.i, self.cards, False, ALL_GAMES,
+                                             channel_id=112, game='Apex Legends')
+        self.text(102).fetch_message.assert_not_awaited()
+        self.text(112).fetch_message.assert_awaited_once_with(712)
+        member, _ = await club_live.plans.fresh_source(self.guild, self.i.user.id, 100)
+        def current():
+            return club_live.current_rooms(self.cog, self.cards, checked, False, member)
+        row, = current()
+        self.assertEqual((row['channel'], row['mode'], row['availability']), (112, '積分聯賽', 'ask'))
+        self.assertNotIn('Private', str(row))
+        replacement = MagicMock(spec=discord.TextChannel)
+        replacement.guild = self.guild
+        replacement.permissions_for.return_value = discord.Permissions.none()
+        with patch.dict(self.channels, {112: replacement}):
+            self.assertEqual(current(), [])
+        room.user_limit = 1
+        self.assertEqual(current(), [])
+        self.bot.is_ready = lambda: False
+        self.assertIsNone(current())
 
     async def test_bounded_checks_and_text(self):
         for n in range(12):

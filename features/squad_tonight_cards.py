@@ -3,7 +3,8 @@ import discord
 
 from features.plan_browse_ui import clipped, words
 from features.plan_services import AccessError
-from features.squad_plans import confirmed, deadline, public_status, tonight_end
+from features.squad_recommend import recommended, same_mode
+from features.squad_plans import PLAY_STYLES, confirmed, deadline, public_status, tonight_end
 
 
 def link(row):
@@ -72,24 +73,49 @@ def current_cards(cog, checked, guild, channel, game):
     return plans, interests
 
 
-def cards_embed(i, plans, interests):
+def cards_embed(i, plans, interests, *, request=None, rooms=()):
+    from features.club_live_status import room_field
+    mode = getattr(request, 'mode', None)
+    plans, interests, rooms = (recommended(rows, request) for rows in (plans, interests, rooms))
+
+    def title(row):
+        game = clipped(row['game'], 64)
+        if not mode:
+            return game
+        return (words(i, '相同玩法', '同玩法') if same_mode(row, mode)
+                else words(i, '其他或未指定玩法', '其他或未揀玩法')) + ' · ' + game
+
     embed = discord.Embed(title=words(i, '本遊戲今晚約局與意向卡', '呢隻遊戲今晚嘅約局同意向卡'), colour=0x4087DE)
+    for room in rooms[:3]:
+        name, value = room_field(i, room)
+        embed.add_field(name=name, value=value, inline=False)
     for row in plans[:10]:
         spaces = '招募人數不限' if row['remaining'] is None else f"尚有 {row['remaining']} 個名額"
-        embed.add_field(name=clipped(row['game'], 80), inline=False,
+        style = PLAY_STYLES.get(row.get('play_style'), '')
+        embed.add_field(name=title(row) + (' · ' + style if style else ''), inline=False,
             value=f"<t:{int(row['start'])}:f> · {spaces}\n{clipped(row['mode'], 100)}\n[查看原約局卡]({row['url']})")
     for row in interests[:10]:
-        mode = (' · ' + clipped(row['mode'], 80)) if row.get('mode') else ''
-        embed.add_field(name=clipped(row['game'], 80) + mode + ' · 時間待定', inline=False,
+        topic = ' · '.join(filter(None, (row.get('mode'), row.get('focus'))))
+        embed.add_field(name=title(row) + (' · ' + clipped(topic, 80) if topic else '') + ' · 時間待定', inline=False,
             value=f"有興趣 {1 + len(row['members'])} 人（包括發起人）\n"
                   f"<t:{row['expires']}:f> 截止 · 有興趣不等於確認報名\n[查看原意向卡]({link(row)})")
     embed.description = words(i,
         f'找到 {len(plans)} 個仍有名額的約局、{len(interests)} 張意向卡，各顯示前 10 項。請到原卡自行選擇；本次查看未新增興趣或報名。',
         f'搵到 {len(plans)} 個仲有位嘅局、{len(interests)} 張意向卡，各顯示頭 10 項。請去原卡自己揀；今次查看未新增興趣或報名。')
-    if not plans and not interests:
+    if not plans and not interests and not rooms:
         embed.description = words(i,
             '目前沒有核對到本遊戲今晚仍有名額的約局或意向卡。可選擇先揪人，或在已有時間時開啟私人約局草稿。未新增興趣或報名。',
             '暫時未搵到呢隻遊戲今晚仲有位嘅局或意向卡。可以先揪人，或者有時間時開私人約局草稿。未新增興趣或報名。')
+    if rooms:
+        embed.description = words(i, f'正在遊玩 · {len(rooms)} 個語音房。', f'玩緊 · {len(rooms)} 個語音房。') + embed.description
+    if mode:
+        lead = words(i, '優先顯示相同玩法', '同玩法排先')
+        if request.beginner:
+            lead += words(i, '及新手友善的隊伍', '同新手友善嘅隊伍')
+        embed.description = f'🔎 **{request.label}** · {lead}\n' + embed.description
+    # Discord caps all embed text at 6,000 characters per message.
+    while len(embed) > 5900 and embed.fields:
+        embed.remove_field(len(embed.fields) - 1)
     embed.set_footer(text=words(i, '香港／台灣時間 04:00 截止 · 未開啟提醒或遊戲訂閱',
         '香港／台灣時間 04:00 截止 · 未開提醒或遊戲訂閱'))
     return embed
