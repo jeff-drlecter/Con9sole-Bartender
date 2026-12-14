@@ -4,6 +4,7 @@ import asyncio
 import discord
 
 import config
+from core.squad_modes import PLAN_MODES
 from core.ui import SafeView
 from features.menu_actions import is_private_component
 from features.plan_browse_ui import clipped, words
@@ -13,16 +14,33 @@ from features.squad_plans import tonight_end
 from features.squad_tonight_cards import cards_embed, current_cards, query_cards
 
 
-async def preview(cog, i, source, *, target=None, selected=None):
-    # Called only by the owner-bound private board. No writes on this path.
-    await i.response.defer(ephemeral=True, thinking=True)
+def same_source(i, source):
+    return (not i.user.bot and i.user.id == source.owner and i.channel is not None
+            and i.channel.id == i.channel_id == source.channel and i.guild is not None
+            and i.guild.id == i.guild_id == source.guild == config.GUILD_ID)
+
+
+async def preview(cog, i, source, *, target=None, selected=None, mode=None):
+    # PromptView has already deferred a new private reply before authorizing.
+    if not hasattr(source, 'prompt_id'):
+        await i.response.defer(ephemeral=True, thinking=True)
+    now = cog.book.clock()
+    expires = min(now + 180, tonight_end(now), getattr(source, 'expires', now + 180))
+    prompt_id = getattr(source, 'prompt_id', tonight_end(now))
+    if (not same_source(i, source) or now >= expires or type(prompt_id) is not int or prompt_id <= 0
+            or (hasattr(source, 'prompt_id') and target is not None)):
+        await unavailable(i)
+        return
+    await show_preview(cog, i, source, target, selected, mode, expires, prompt_id)
+
+
+async def show_preview(cog, i, source, target, selected, mode, expires, prompt_id):
     channel_id = target if target is not None else source.channel
     cross = target is not None
-    expires = min(cog.book.clock() + 180, tonight_end(cog.book.clock()))
     try:
         async with asyncio.timeout(15):
             _, channel, game = await destination(cog, i, channel_id, gather=True, board=cross)
-            if cross and game != selected:
+            if (cross or selected is not None) and game != selected:
                 raise AccessError("changed")
             checked = await query_cards(cog, i.guild, source.owner, channel.id, game)
             _, channel, current = await destination(cog, i, channel_id, gather=True, board=cross)
@@ -40,14 +58,16 @@ async def preview(cog, i, source, *, target=None, selected=None):
     except FAILURES:
         await unavailable(i)
         return
-    if game != current or cog.book.clock() >= expires:
+    if (game != current or cog.book.clock() >= expires
+            or mode is not None and mode not in PLAN_MODES.get(game, ())):
         await unavailable(i)
         return
     if plans or interests:
-        await i.edit_original_response(embed=cards_embed(i, plans, interests), allowed_mentions=NONE)
+        await i.edit_original_response(content=None, embed=cards_embed(i, plans, interests),
+                                       view=None, allowed_mentions=NONE)
         return
     if any(row['owner'] == source.owner and row['guild'] == source.guild
-           and row['channel'] == channel_id and row['prompt'] == tonight_end(cog.book.clock())
+           and row['channel'] == channel_id and row['prompt'] == prompt_id
            for row in cog.book.interests()):
         await i.edit_original_response(content=words(i,
             '今晚已處理過這個頻道的意向卡，請查看原頻道。未建立新卡。',
@@ -59,8 +79,11 @@ async def preview(cog, i, source, *, target=None, selected=None):
         '有人表示有興趣後再定時間。這不會替任何人報名或開啟通知。',
         f'🌙 **{title}** · 私人預覽\n確認後會喺 <#{channel.id}> 靜音出意向卡，你會係發起人。'
         '有人想玩先再夾時間。唔會幫任何人報名或開通知。')
-    await i.edit_original_response(content=content, view=ConfirmGather(cog, source, game, expires, target=target),
-                                   allowed_mentions=NONE)
+    if game in PLAN_MODES:
+        content += "\n" + words(i, "玩法（選填）：", "玩法（可唔揀）：") + (mode or "不限")
+    view = ConfirmGather(cog, source, game, expires, target=target, mode=mode, prompt_id=prompt_id, i=i)
+    message = await i.edit_original_response(content=content, view=view, allowed_mentions=NONE)
+    view.preview_id = message.id
 
 
 async def unavailable(i):
@@ -71,24 +94,46 @@ async def unavailable(i):
 
 
 class ConfirmGather(SafeView):
-    def __init__(self, cog, source, game, expires, *, target=None):
-        self.target = target
+    def __init__(self, cog, source, game, expires, *, target, mode, prompt_id, i):
         super().__init__(timeout=180)
         self.cog, self.source, self.game, self.expires = cog, source, game, expires
+        self.target, self.mode, self.prompt_id = target, mode, prompt_id
+        self.preview_id = None
+        modes = PLAN_MODES.get(game, ())
+        if modes:
+            self.pick.placeholder = words(i, '選擇玩法（選填）', '揀玩法（可唔揀）')
+            self.pick.options = [discord.SelectOption(label='不限玩法', value='__any__', default=mode is None)]
+            self.pick.options.extend(discord.SelectOption(label=m, value=m, default=m == mode) for m in modes)
+        else:
+            self.remove_item(self.pick)
 
-    @discord.ui.button(label='確認靜音發布', style=discord.ButtonStyle.primary)
-    async def confirm(self, i, button):
-        source = self.source
-        now = self.cog.book.clock()
-        if (self.is_finished() or not is_private_component(i) or i.user.bot
-                or i.user.id != source.owner or i.channel_id != source.channel
-                or i.channel is None or i.channel.id != source.channel
-                or i.guild is None or not i.guild.id == i.guild_id == source.guild == config.GUILD_ID
-                or now >= self.expires):
+    async def claim(self, i, mode):
+        if (self.is_finished() or not is_private_component(i) or not same_source(i, self.source)
+                or self.preview_id is None or i.message.id != self.preview_id
+                or self.cog.book.clock() >= self.expires
+                or mode is not None and mode not in PLAN_MODES.get(self.game, ())):
             await i.response.send_message(words(i, '請重新開啟自己的預覽。', '請重新開自己嘅預覽。'),
                                           ephemeral=True, allowed_mentions=NONE)
-            return
+            return False
+        # Consume this exact preview before yielding. A selection creates a fresh
+        # view with new component IDs, so a stale confirm cannot publish another mode.
+        self.stop()
         await i.response.defer(ephemeral=True)
-        # Same per-member, per-channel night receipt as the existing Welcome flow.
-        await open_interest(self.cog, i, i.channel, prompt_id=int(tonight_end(now)),
-                            expires=self.expires, expected_game=self.game, board_target=self.target)
+        return True
+
+    @discord.ui.select(row=0)
+    async def pick(self, i, select):
+        values = select.values
+        mode = values[0] if len(values) == 1 and isinstance(values[0], str) else ''
+        if mode == '__any__' and self.game in PLAN_MODES:
+            mode = None
+        if await self.claim(i, mode):
+            await show_preview(self.cog, i, self.source, self.target, self.game, mode,
+                               self.expires, self.prompt_id)
+
+    @discord.ui.button(label='確認靜音發布', style=discord.ButtonStyle.primary, row=1)
+    async def confirm(self, i, button):
+        if await self.claim(i, self.mode):
+            await open_interest(self.cog, i, i.channel, prompt_id=self.prompt_id,
+                                expires=self.expires, expected_game=self.game, board_target=self.target,
+                                **({'mode': self.mode} if self.mode else {}))
