@@ -12,13 +12,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import config
 import discord
 from cogs.squad_plans import PlanView, SquadPlans
+from core import squad_modes
 from features.plan_services import AccessError
 from features.squad_interest_card import InterestView, interest_card, open_interest
 from features.squad_interest_card_form import InterestDraft, InterestForm
 from features.squad_plans import HK, PlanBook
 
 
-class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
+class InterestFixture:
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -65,7 +66,7 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         return N(**data)
 
     def private(self, actor=2):
-        return self.interaction(actor, message=N(flags=discord.MessageFlags(ephemeral=True)),
+        return self.interaction(actor, message=N(id=400, flags=discord.MessageFlags(ephemeral=True)),
                                 type=discord.InteractionType.component)
 
     async def gather(self):
@@ -73,10 +74,14 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         from features.club_live import LiveBoard
         board = LiveBoard(self.cog, Source(2, self.guild.id, 30), True)
         click = self.private()
+        click.edit_original_response.return_value = N(id=400)
         await board.gather.callback(click)
         click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         return click.edit_original_response.await_args.kwargs
 
+
+
+class InterestLifecycle(InterestFixture, unittest.IsolatedAsyncioTestCase):
     async def test_board_preview_then_competing_confirm_reuses_silent_card(self):
         view = (await self.gather())['view']
         self.channel.send.assert_not_awaited()
@@ -99,8 +104,10 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         self.allowed.return_value = False
         await view.confirm.callback(self.private())
         self.allowed.return_value = True
+        view = (await self.gather())['view']
         with patch('features.squad_chat_prompt.configured_game', return_value='Changed'):
             await view.confirm.callback(self.private())
+        view = (await self.gather())['view']
         self.now += 180
         await view.confirm.callback(self.private())
         self.channel.send.assert_not_awaited()
@@ -114,6 +121,7 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         self.owner.pending = True
         await view.confirm.callback(self.private())
         self.owner.pending = False
+        view = (await self.gather())['view']
         self.guild.fetch_member.reset_mock()
         async def remove_route(uid):
             if self.guild.fetch_member.await_count == 2:
@@ -187,6 +195,86 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
 
     async def tick(self):
         await SquadPlans.tick.coro(self.cog)
+
+    async def test_double_up_survives_restart_and_prefills_same_card_after_interest(self):
+        self.channel.category.name = squad_modes.TFT
+        self.channel.name = 'tft-吹水組隊💬'
+        await open_interest(self.cog, self.private(), self.channel, prompt_id=100, expires=self.now+600,
+                            expected_game=squad_modes.TFT, mode=squad_modes.DOUBLE_UP)
+        sent = self.channel.send.await_args.kwargs
+        self.assertTrue(sent['silent'])
+        self.assertEqual(sent['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertIn(squad_modes.DOUBLE_UP, str(sent['embed'].to_dict()))
+        self.assertNotIn('Synthetic', str(sent['embed'].to_dict()))
+        await self.reload()
+        row = self.book.interests()[0]
+        self.assertEqual(row['mode'], squad_modes.DOUBLE_UP)
+        self.assertEqual(row['members'], [])
+        (await self.click('time', actor=2)).response.send_modal.assert_not_awaited()
+        await self.click('join', actor=3)
+        self.assertIn(squad_modes.DOUBLE_UP, str(self.message.edit.await_args.kwargs['embed'].to_dict()))
+        click = await self.click('time', actor=2)
+        modal = click.response.send_modal.await_args.args[0]
+        self.assertEqual((modal.mode.default, modal.party.default, modal.missing.default),
+                         (squad_modes.DOUBLE_UP, '1', '1'))
+        modal.start._value = '2130'
+        submit = self.interaction()
+        await modal.on_submit(submit)
+        draft = submit.edit_original_response.await_args.kwargs['view']
+        self.assertIn(squad_modes.DOUBLE_UP, draft.summary())
+        self.assertEqual(self.book.all(), [])
+        await draft.confirm.callback(self.interaction())
+        plan = self.book.get(row['id'])
+        self.assertEqual((plan['mode'], plan['capacity'], plan['message']),
+                         (squad_modes.DOUBLE_UP, 2, self.message.id))
+        self.assertEqual(plan['members'], [])
+        self.assertEqual(plan['reminders'], [])
+        self.assertNotIn('delivery', plan)
+        self.channel.send.assert_awaited_once()
+
+    async def test_different_valid_modes_never_duplicate_or_replace_original_selection(self):
+        for prompt, mode in ((100, 'Clubs Rush'), (100, 'UT Rush'), (101, 'UT Rush')):
+            await open_interest(self.cog, self.private(), self.channel, prompt_id=prompt,
+                                expires=self.now+600, expected_game='EA SPORTS FC', mode=mode)
+        self.channel.send.assert_awaited_once()
+        self.assertEqual([row['mode'] for row in self.book.interests()], ['Clubs Rush'])
+        await self.click('join', actor=3)
+        modal = (await self.click('time', actor=2)).response.send_modal.await_args.args[0]
+        self.assertEqual(modal.mode.default, 'Clubs Rush')
+        self.assertEqual(modal.missing.default, '')
+        self.assertEqual(self.book.all(), [])
+
+    async def test_wrong_game_invalid_mode_or_changed_route_never_reserves_or_sends(self):
+        for mode in (squad_modes.DOUBLE_UP, '', 'Clubs Rush ', '@everyone', 1, ['UT Rush']):
+            with self.subTest(mode=mode):
+                click = self.private()
+                await open_interest(self.cog, click, self.channel, prompt_id=100, expires=self.now+600,
+                                    expected_game='EA SPORTS FC', mode=mode)
+                self.assertIn('玩法', click.edit_original_response.await_args.kwargs['content'])
+                with self.assertRaises(ValueError):
+                    self.book.begin_interest(guild=self.guild.id, channel=30, owner=2, prompt=100,
+                                             game='EA SPORTS FC', mode=mode)
+        with patch('features.squad_chat_prompt.configured_game', side_effect=['EA SPORTS FC', 'GTA']):
+            await open_interest(self.cog, self.private(), self.channel, prompt_id=100, expires=self.now+600,
+                                expected_game='EA SPORTS FC', mode='UT Rush')
+        self.assertEqual(self.book.interests(), [])
+        self.channel.send.assert_not_awaited()
+
+    async def test_legacy_interest_without_mode_remains_editable_and_corrupt_mode_is_rejected(self):
+        row = await self.opened()
+        self.assertNotIn('mode', row)
+        await self.reload()
+        await self.click('join', actor=3)
+        modal = (await self.click('time', actor=2)).response.send_modal.await_args.args[0]
+        self.assertEqual((modal.mode.default, modal.missing.default), ('', ''))
+        state = json.loads(self.path.read_text())
+        for invalid in (False, [], '', 'x' * 81):
+            state['interests'][row['id']]['mode'] = invalid
+            self.path.write_text(json.dumps(state))
+            before = self.path.read_bytes()
+            with self.assertRaises(ValueError):
+                PlanBook(self.path)
+            self.assertEqual(self.path.read_bytes(), before)
 
     async def test_complete_real_callback_lifecycle_same_card_no_rsvp_no_pings(self):
         row = await self.opened()

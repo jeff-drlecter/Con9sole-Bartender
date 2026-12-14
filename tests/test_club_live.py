@@ -182,11 +182,49 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.guild.fetch_channels.assert_not_awaited()
         picker = self.result()['view']
         self.assertEqual([o.label for o in picker.pick.options], ['Apex Legends'])
+        self.i.message.id = 9901
+        self.i.edit_original_response.return_value = N(id=9901)
         picker.pick._values = ['112']
         await picker.pick.callback(self.i)
         ch.send.assert_not_awaited()
         self.assertFalse(self.book.interests())
         return ch, self.result()['view']
+
+    async def test_welcome_sees_only_visible_approved_games_and_previews_tft(self):
+        from features.squad_game_chat import GATHER_ROUTES
+        from core.squad_modes import DOUBLE_UP, TFT
+        self.game_route()
+        self.guild.text_channels = []
+        self.cards.state['settings']['routes'].clear()
+        expected = []
+        for cid, (parent, slug, game) in GATHER_ROUTES.items():
+            ch = self.text(cid)
+            ch.name, ch.category_id = slug + '-吹水組隊💬', parent
+            ch.category = N(id=parent, name=game)
+            self.guild.text_channels.append(ch)
+            if game == 'GTA':
+                ch.permissions_for.return_value = discord.Permissions.none()
+            else:
+                expected.append(game)
+            if game == TFT:
+                target = ch
+        await self.welcome_click()
+        await self.click('先揪人，時間再夾')
+        picker = self.result()['view']
+        self.assertCountEqual([o.label for o in picker.pick.options], expected)
+        picker.pick._values = [str(target.id)]
+        self.i.message.id = 9901
+        self.i.edit_original_response.return_value = N(id=9901)
+        await picker.pick.callback(self.i)
+        preview = self.result()['view']
+        preview.pick._values = [DOUBLE_UP]
+        await preview.pick.callback(self.i)
+        self.assertEqual(self.result()['view'].mode, DOUBLE_UP)
+        self.assertIn(DOUBLE_UP, self.result()['content'])
+        self.assertFalse(self.book.interests())
+        self.assertFalse(self.book.all())
+        target.send.assert_not_awaited()
+        self.i.message.edit.assert_not_awaited()
 
     async def test_game_choice_requires_explicit_confirmation_and_rechecks_access(self):
         ch, preview = await self.picker()

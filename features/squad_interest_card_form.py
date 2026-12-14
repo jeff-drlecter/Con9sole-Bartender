@@ -4,6 +4,7 @@ from datetime import datetime
 import discord
 
 from cogs.squad_plans import PlanForm
+from core import squad_modes
 from core.ui import SafeView
 from features.member_names import member_label
 from features.plan_browse_ui import words
@@ -15,7 +16,10 @@ from features.squad_plans import HK, counts, parse_start
 
 class InterestForm(PlanForm):
     def __init__(self, cog, channel, row):
-        super().__init__(cog, channel, seed=dict(game=row['game'], party=1))
+        seed = dict(game=row['game'], party=1, mode=row.get('mode', ''))
+        if row['game'] == squad_modes.TFT and seed['mode'] == squad_modes.DOUBLE_UP:
+            seed['missing'] = 1
+        super().__init__(cog, channel, seed=seed)
         self.interest_id, self.owner, self.revision = row['id'], row['owner'], row['revision']
 
     async def on_submit(self, i):

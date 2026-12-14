@@ -79,7 +79,8 @@ def cards_embed(i, plans, interests):
         embed.add_field(name=clipped(row['game'], 80), inline=False,
             value=f"<t:{int(row['start'])}:f> · {spaces}\n{clipped(row['mode'], 100)}\n[查看原約局卡]({row['url']})")
     for row in interests[:10]:
-        embed.add_field(name=clipped(row['game'], 80) + ' · 時間待定', inline=False,
+        mode = (' · ' + clipped(row['mode'], 80)) if row.get('mode') else ''
+        embed.add_field(name=clipped(row['game'], 80) + mode + ' · 時間待定', inline=False,
             value=f"有興趣 {1 + len(row['members'])} 人（包括發起人）\n"
                   f"<t:{row['expires']}:f> 截止 · 有興趣不等於確認報名\n[查看原意向卡]({link(row)})")
     embed.description = words(i,

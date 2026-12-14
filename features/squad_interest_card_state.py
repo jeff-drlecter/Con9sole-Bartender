@@ -5,6 +5,12 @@ import copy
 import hashlib
 import math
 
+from core.squad_modes import PLAN_MODES
+
+
+def valid_interest_mode(game, mode):
+    return mode is None or isinstance(mode, str) and mode in PLAN_MODES.get(game, ())
+
 
 def validate_interests(state):
     rows = state.get('interests', {})
@@ -16,6 +22,9 @@ def validate_interests(state):
                 or any(type(row.get(field)) is not int or row[field] <= 0
                        for field in ('guild', 'channel', 'owner', 'prompt', 'expires'))
                 or not isinstance(row.get('game'), str) or not row['game'].strip()
+                # Existing cards may predate modes or a later change in presets.
+                or 'mode' in row and (not isinstance(row['mode'], str) or not row['mode'].strip()
+                                      or len(row['mode']) > 80)
                 or not isinstance(row.get('members'), list)
                 or any(type(uid) is not int or uid <= 0 or uid == row['owner'] for uid in row['members'])
                 or len(set(row['members'])) != len(row['members'])
@@ -52,8 +61,10 @@ class InterestState:
             return [copy.deepcopy(row) for row in self.state.get('interests', {}).values()
                     if (statuses is None or row['status'] in statuses) and (not dirty_only or row.get('dirty'))]
 
-    def begin_interest(self, *, guild, channel, owner, prompt, game, analytics_test=False):
+    def begin_interest(self, *, guild, channel, owner, prompt, game, mode=None, analytics_test=False):
         from features.squad_plans import tonight_end
+        if not valid_interest_mode(game, mode):
+            raise ValueError('請重新選擇本遊戲的玩法。')
         with self.lock:
             key = hashlib.sha256(f'{guild}:{channel}:{owner}:{prompt}'.encode()).hexdigest()[:32]
             old = self.interest(key)
@@ -63,6 +74,8 @@ class InterestState:
             row = dict(id=key, guild=guild, channel=channel, owner=owner, prompt=prompt, game=game,
                 status='posting', message=None, members=[], revision=0, dirty=False,
                 created_at=self.clock(), expires=tonight_end(self.clock()), analytics_test=bool(analytics_test))
+            if mode is not None:
+                row['mode'] = mode
             state.setdefault('interests', {})[key] = row
             self._write(state)  # Reserve before send; an uncertain send is never repeated.
             return copy.deepcopy(row), True
