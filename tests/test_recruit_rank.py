@@ -88,6 +88,20 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
             self.channel.send.assert_not_awaited()
             self.assertNotIn('recruit_ranks', self.book.state)
 
+    async def test_conversion_must_reconfirm_after_a_change_during_authorization(self):
+        from features.squad_interest_card_form import InterestDraft
+        draft = InterestDraft(self.cog, dict(id='a', owner=42, channel=200, revision=1), self.member,
+                              dict(self.data))
+        async def changed(*args, **kwargs):
+            draft.recruit_rank = declaration('duo', '銀牌')
+            return {'id':'a'}, self.member, None, None
+        with patch('features.squad_interest_card_form.authorize', side_effect=changed), \
+             patch('features.squad_interest_card_form.reply', new_callable=AsyncMock) as reply, \
+             patch.object(self.book,'reserve_interest_plan') as reserve:
+            await draft.confirm.callback(self.click())
+            self.assertIn('重新確認', reply.await_args.args[1])
+            reserve.assert_not_called()
+
     async def test_two_drafts_post_snapshot_only_after_confirm(self):
         for draft in (InstantDraft(self.cog,self.channel,42,dict(game=TFT,mode=DOUBLE_UP,party=1,missing=1),self.member),
                       Draft(self.cog,self.channel,self.member,self.data)):
