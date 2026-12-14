@@ -1,6 +1,8 @@
 """Build one Fly SSH command using the candidate scripts, never the old image copies."""
 from pathlib import Path
+import re
 import shlex
+import sys
 
 CHECKS = (
     ("inspect_round_readiness", ["--require-idle"]),
@@ -9,8 +11,11 @@ CHECKS = (
 )
 
 
-def command(directory):
+def command(directory, *, record_plans=False):
     checks = [(name, (directory / f"{name}.py").read_text(), flags) for name, flags in CHECKS]
+    if record_plans:
+        name, source, flags = checks[0]
+        checks[0] = name, source, [*flags, '--record-plans']
     script = f"""import subprocess, sys, time
 for name, source, flags in {checks!r}:
     start = time.monotonic()
@@ -23,5 +28,23 @@ for name, source, flags in {checks!r}:
     return shlex.join(["python", "-c", script])
 
 
+def compare(first, backup):
+    def marker(text):
+        values = [line for line in text.splitlines() if line.startswith("checked_plans=")]
+        if len(values) != 1 or not re.fullmatch(r"checked_plans=[a-f0-9]{64}", values[0]):
+            raise ValueError("Expected one plan snapshot per step")
+        return values[0].split("=")[1]
+
+    digest = marker(first)
+    if digest != marker(backup):
+        raise ValueError("Plan backup does not match preflight")
+    return digest
+
+
 if __name__ == "__main__":
-    print(command(Path(__file__).resolve().parent))
+    if len(sys.argv) == 4 and sys.argv[1] == "--compare":
+        print(compare(Path(sys.argv[2]).read_text(), Path(sys.argv[3]).read_text()))
+    elif len(sys.argv) == 1:
+        print(command(Path(__file__).resolve().parent, record_plans=True))
+    else:
+        raise SystemExit("Unexpected preflight arguments")

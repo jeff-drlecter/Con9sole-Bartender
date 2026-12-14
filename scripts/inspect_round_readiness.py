@@ -3,7 +3,10 @@
 No migrations, data writes, credential output, member IDs or private activity details.
 A successful inspection is not deployment approval or live account acceptance.
 """
+import hashlib
 import json
+import re
+import time
 import os
 from pathlib import Path
 import sqlite3
@@ -44,7 +47,42 @@ def inspect_legacy_activity(root, environ, app_root):
                 legacy_activity_records=len(raw['activities']), legacy_activity_slots=slots)
 
 
-def inspect(root, environ=None, *, app_root=None):
+def quiet_instant(key, plan, now):
+    """Only untouched instant cards with one host and no scheduled work can resume."""
+    required = set('id guild channel owner game mode start party capacity members status message '
+                   'dirty instant late unconfirmed reminders withdrawn revision created_at '
+                   'analytics_test origin delivery'.split())
+    # Future plan features must explicitly opt in after a restart review.
+    if not required <= plan.keys() <= required | {'owner_label', 'play_style'}:
+        return False
+    if not (isinstance(key, str) and re.fullmatch('[0-9a-f]{32}', key) and key == plan['id']
+            and all(type(plan[k]) is int and plan[k] > 0 for k in ('guild', 'owner', 'channel', 'message', 'party'))
+            and plan['party'] == 1 and plan['instant'] is True and plan['origin'] == 'instant'
+            and plan['analytics_test'] is False and plan['dirty'] is False
+            and plan['status'] == 'due' and type(plan['revision']) is int and plan['revision'] == 0
+            and all(plan[k] == [] for k in ('members', 'late', 'reminders', 'unconfirmed', 'withdrawn'))
+            and type(plan['start']) is int and plan['start'] + 300 <= now < plan['start'] + 6*3600 - 300
+            and type(plan['created_at']) in (int, float) and abs(plan['created_at'] - plan['start']) <= 5
+            and all(isinstance(plan[k], str) for k in ('game', 'mode')) and plan['game'].strip()
+            and plan.get('play_style') in (None, 'beginner', 'casual', 'competitive')
+            and isinstance(plan.get('owner_label', ''), str)):
+        return False
+    capacity = plan['capacity']
+    if capacity is not None and not (type(capacity) is int and 2 <= capacity <= 100):
+        return False
+    delivery = plan['delivery']
+    if not (isinstance(delivery, dict) and delivery.keys() == {'event', 'notices', 'seen', 'settings'}
+            and delivery['event'] == {} and delivery['notices'] == [] and delivery['seen'] == []):
+        return False
+    settings = delivery['settings']
+    if not (isinstance(settings, dict) and settings.keys() == {'minimum', 'auto_event', 'host_notices'}
+            and settings['auto_event'] is False and type(settings['host_notices']) is bool):
+        return False
+    n = settings['minimum']
+    return n is None or (type(n) is int and 1 <= n <= (capacity or 198))
+
+
+def inspect(root, environ=None, *, app_root=None, snapshot=False):
     environ = os.environ if environ is None else environ
     root = Path(root).resolve(strict=True)
     def path(name, override=None):
@@ -68,11 +106,24 @@ def inspect(root, environ=None, *, app_root=None):
             unknown |= any(not isinstance(origins.get(str(uid)),dict) or any(type(origins[str(uid)].get(k)) is not bool for k in ('game','plan')) for uid in json.loads(users))
             uncertain |= state=='uncertain';pending |= state=='pending'
         card_unknown=bool(db.execute("SELECT 1 FROM squad_card_posts WHERE state='uncertain' LIMIT 1").fetchone())
-    plans=json.loads(path('squad_plans.json').read_text())['plans']
+    payload = path('squad_plans.json').read_bytes()
+    book = json.loads(payload)
+    plans = book['plans']
     sessions=json.loads(path('squad_cards.json','SQUAD_CARDS_PATH').read_text())['sessions']
     if not isinstance(plans,dict) or not isinstance(sessions,dict):raise ValueError('Invalid activity store')
     active={'open','due','gathering','live'}
-    return dict(**legacy, inspection='completed_read_only',notification_store='integrity_checked',
+    evidence = {}
+    if snapshot:
+        known = active | {'posting', 'started', 'history', 'expired', 'ended', 'cancelled'}
+        if any(p['status'] not in known for p in plans.values()):
+            raise ValueError('Unknown plan status')
+        current = [(k, p) for k, p in plans.items() if p['status'] in active]
+        now = time.time()
+        eligible = (book.get('schema') == 2 and bool(current)
+                    and all(quiet_instant(k, p, now) for k, p in current))
+        evidence = dict(plan_snapshot=hashlib.sha256(payload).hexdigest(),
+                        resumable_instant_only=eligible)
+    return dict(**legacy, **evidence, inspection='completed_read_only',notification_store='integrity_checked',
         receipt_origin_column=has_origins,unclassified_active_receipts_present=unknown,
         pending_receipts_present=pending,uncertain_receipts_present=uncertain,
         uncertain_card_posts_present=card_unknown,
@@ -90,7 +141,7 @@ def inspect(root, environ=None, *, app_root=None):
         deployment_approved=False)
 
 
-def require_idle(result):
+def require_idle(result, *, preserve_instant=False):
     """A deployment guard, not a substitute for identity acceptance.
 
     Refuse even valid pending work: this release must not replace a dispatcher
@@ -102,7 +153,12 @@ def require_idle(result):
              'active_plans_present', 'plan_posting_or_voice_attempt_present',
              'plan_event_unresolved_present', 'host_notice_unresolved_present',
              'assembly_delivery_unresolved_present', 'persisted_active_voice_sessions_present')
-    blocked = [key for key in flags if result.get(key) is not False]
+    if preserve_instant and not re.fullmatch('[0-9a-f]{64}', result.get('plan_snapshot', '')):
+        raise ValueError('Missing plan snapshot')
+    resumable = (preserve_instant and result.get('active_plans_present') is True
+                 and result.get('resumable_instant_only') is True)
+    blocked = [key for key in flags if result.get(key) is not False
+               and not (key == 'active_plans_present' and resumable)]
     legacy_state = result.get('legacy_activity_state')
     if legacy_state == 'checked_read_only':
         for key in ('legacy_activity_records', 'legacy_activity_slots'):
@@ -120,12 +176,21 @@ def require_idle(result):
 
 if __name__=='__main__':
     try:
-        result=inspect(os.getenv('DRINK_DATA_DIR') or '/data')
+        args = sys.argv[1:]
+        recording = args == ['--require-idle', '--record-plans']
+        matching = len(args) == 3 and args[:2] == ['--require-idle', '--match-plans']
+        if args and args != ['--require-idle'] and not (recording or matching):
+            raise ValueError('Unknown inspection arguments')
+        result=inspect(os.getenv('DRINK_DATA_DIR') or '/data', snapshot=recording or matching)
+        if matching and result['plan_snapshot'] != args[2]:
+            raise SystemExit('Plan book changed after preflight. Deployment held.')
     except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
         raise SystemExit('Readiness inspection unavailable; deployment remains unverified') from None
     print(json.dumps(result,ensure_ascii=False))
     if '--require-idle' in sys.argv:
         try:
-            require_idle(result)
+            require_idle(result, preserve_instant=recording or matching)
+            if recording:
+                print('checked_plans=' + result['plan_snapshot'])
         except ValueError as exc:
             raise SystemExit(str(exc)) from None

@@ -282,6 +282,9 @@ if __name__ == '__main__':
     folder, result = backup(os.getenv('DRINK_DATA_DIR') or '/data', args.target, prune_if_needed=args.prune_if_needed,
                             maintain_reserve=args.maintain_reserve)
     usage = checked_usage(folder)
+    for item in result['files']:
+        if item['path'] == 'squad_plans.json':
+            print('checked_plans=' + item['sha256'])
     print(json.dumps(dict(backup_ready=True, target_sha=result['target_sha'],
                          backup_id=folder.name, stores=len(result['files']),
                          consistency=result['consistency'], pruned_backups=result['pruned_backups'] + result['reserve_pruned'],
