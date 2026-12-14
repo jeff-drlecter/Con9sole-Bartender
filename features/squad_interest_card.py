@@ -160,8 +160,8 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False,
                 from features.squad_tonight_cards import cards_embed, current_cards, query_cards
                 checked = await query_cards(cog, i.guild, i.user.id, channel.id, game)
                 from features.squad_recommend import checked_rooms, visible_rooms
-                live = await checked_rooms(cog, i, game, channel.id) if gather and not board else None
-                if board:
+                live = await checked_rooms(cog, i, game, channel.id) if gather else None
+                if board and live is None:
                     from features.squad_card_fc import room_sources, query_rooms, current_rooms
                     cards = cog.bot.get_cog('SquadCards')
                     if not cards:
@@ -174,7 +174,7 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False,
                 if cog.book.clock() >= expires:
                     await reply(i, text('提示已到期；請重新開啟約局。', '提示已到期；請重新開約局。'), view=None)
                     return
-                if board:
+                if board and live is None:
                     if cards is not cog.bot.get_cog('SquadCards') or room_sources(cards, channel.id) - initial:
                         raise AccessError('source_changed')
                     rooms = current_rooms(cards, verified_rooms, channel.id)

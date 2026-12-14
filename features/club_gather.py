@@ -35,7 +35,7 @@ async def preview(cog, i, source, *, target=None, selected=None, mode=None):
     await show_preview(cog, i, source, target, selected, mode, expires, prompt_id)
 
 
-async def show_preview(cog, i, source, target, selected, mode, expires, prompt_id):
+async def show_preview(cog, i, source, target, selected, mode, expires, prompt_id, *, keep_context=True):
     channel_id = target if target is not None else source.channel
     cross = target is not None
     try:
@@ -54,7 +54,7 @@ async def show_preview(cog, i, source, target, selected, mode, expires, prompt_i
                 '請先到遊戲的組隊頻道，再從「我的俱樂部 → 首局指南」選「先揪人，時間再夾」。'
                 '找不到頻道？請到 <id:customize> 選擇遊戲。未發布。',
                 '請先去遊戲嘅組隊頻道，再喺「我的俱樂部 → 首局指南」揀「先揪人，時間再夾」。'
-                '搵唔到頻道？去 <id:customize> 揀遊戲。未出卡。'), view=None, allowed_mentions=NONE)
+                '搵唔到頻道？去 <id:customize> 揀遊戲。未出卡。'), embed=None, view=None, allowed_mentions=NONE)
             return
         await unavailable(i)
         return
@@ -65,7 +65,7 @@ async def show_preview(cog, i, source, target, selected, mode, expires, prompt_i
             or mode is not None and mode not in PLAN_MODES.get(game, ())):
         await unavailable(i)
         return
-    request = getattr(source, 'request', None)
+    request = getattr(source, 'request', None) if keep_context else None
     if request and request.mode != mode:
         request = None
     if plans or interests or any(r['availability'] == 'open' for r in rooms):
@@ -148,7 +148,7 @@ class ConfirmGather(SafeView):
             mode = None
         if await self.claim(i, mode):
             await show_preview(self.cog, i, self.source, self.target, self.game, mode,
-                               self.expires, self.prompt_id)
+                               self.expires, self.prompt_id, keep_context=bool(self.context) and self.mode == mode)
 
     @discord.ui.button(label='確認靜音發布', style=discord.ButtonStyle.primary, row=1)
     async def confirm(self, i, button):

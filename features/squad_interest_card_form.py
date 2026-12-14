@@ -21,7 +21,7 @@ class InterestForm(PlanForm):
             seed['mode'] += ' · ' + row['focus']
         if row.get('needed'):
             seed['missing'] = row['needed']
-        if row['game'] == squad_modes.TFT and seed['mode'] == squad_modes.DOUBLE_UP:
+        if row['game'] == squad_modes.TFT and row.get('mode') == squad_modes.DOUBLE_UP:
             seed['missing'] = 1
         super().__init__(cog, channel, seed=seed)
         self.interest_id, self.owner, self.revision = row['id'], row['owner'], row['revision']

@@ -222,6 +222,12 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('守門員', result['content'])
         self.assertFalse(result['view'].context)
         await confirm.confirm.callback(click)
+        replacement = result['view']
+        replacement.pick._values = ['Clubs 球會']
+        click.message.id = 401
+        await replacement.pick.callback(click)
+        self.assertFalse(click.edit_original_response.await_args.kwargs['view'].context)
+        self.assertNotIn('守門員', click.edit_original_response.await_args.kwargs['content'])
         self.channel.send.assert_not_awaited()
 
     async def test_help_request_prefers_checked_friendly_team_without_adding_member(self):
@@ -280,3 +286,71 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(intent('今晚有冇人打本，我唔玩', 'Where Winds Meet'))
         self.assertIsNone(intent('今晚有冇波', 'Monster Hunter'))
         self.assertTrue(intent('今晚想刷素材，有人可以帶我嗎？', 'Monster Hunter').beginner)
+
+    async def test_tft_quiet_and_guided_duo_still_needs_one_after_restart(self):
+        from features.squad_interest_card_form import InterestForm
+        from features.squad_plans import PlanBook
+        cid = 1580883346966183936
+        self.configure(cid, *GATHER_ROUTES[cid])
+        prompt = (await self.receive('今晚有冇人雙排，無咪')).await_args.kwargs['view']
+        confirm = (await self.preview(prompt))['view']
+        click = self.private()
+        click.channel_id = cid
+        await confirm.confirm.callback(click)
+        row, = PlanBook(self.path, clock=lambda: self.now).interests()
+        self.assertEqual(row['focus'], '不開麥')
+        for focus in ('希望有人帶領', '不開麥', '希望有人帶領 · 不開麥'):
+            form = InterestForm(self.cog, self.channel, dict(row, focus=focus))
+            self.assertEqual(form.mode.default, DOUBLE_UP + ' · ' + focus)
+            self.assertEqual(form.missing.default, '1')
+
+    async def test_uncertain_open_room_never_publishes_or_leaks_source(self):
+        import config
+        from unittest.mock import MagicMock
+        from features.plan_services import AccessError
+        cid = self.sports()
+        self.enterContext(patch.object(config, 'FC_WELCOME_PILOT_CHANNEL_ID', cid))
+        self.enterContext(patch('features.welcome_fc_pilot.pilot_active', return_value=True))
+        self.owner.guild = self.guild
+        voice = MagicMock(spec=discord.VoiceChannel)
+        voice.id, voice.guild, voice.user_limit = 777, self.guild, 6
+        voice.category, voice.members = self.channel.category, [self.owner]
+        voice.permissions_for.return_value = discord.Permissions.all()
+        self.guild.fetch_channel = AsyncMock(return_value=voice)
+        self.bot.get_channel = {777: voice, cid: self.channel}.get
+        cards = self.bot.get_cog('SquadCards')
+        self.bot.get_cog = {'SquadCards': cards}.get
+        for change in ('missing', 'members', 'mode', 'source_mismatch', 'card_deleted', 'unchanged'):
+            self.sports()
+            cards.state['sessions'] = {}
+            voice.members = [self.owner]
+            prompt = (await self.receive('今晚有冇人踢Clubs')).await_args.kwargs['view']
+            confirm = (await self.preview(prompt))['view']
+            session = dict(id='abc', destination=cid, message=558, game='EA SPORTS FC',
+                           mode='Clubs 球會', fc_drop_in=True, missing=2)
+            cards.state['sessions']['777'] = session
+
+            async def source(*args):
+                if change == 'missing':
+                    session['missing'] = 1
+                elif change == 'members':
+                    voice.members.append(N(bot=False))
+                elif change == 'mode':
+                    session['mode'] = 'Clubs Rush'
+                elif change != 'unchanged':
+                    raise AccessError(change)
+                return self.owner, self.channel
+
+            click = self.private()
+            click.channel_id = cid
+            with patch('features.plan_services.source', side_effect=source) as lookup:
+                await confirm.confirm.callback(click)
+                lookup.assert_awaited_once()
+            self.channel.send.assert_not_awaited()
+            self.assertFalse(self.book.interests())
+            result = click.edit_original_response.await_args.kwargs
+            if change == 'unchanged':
+                self.assertIn('/558)', str(result['embed'].to_dict()))
+            else:
+                self.assertIsNone(result.get('embed'))
+                self.assertNotIn('558', result['content'])

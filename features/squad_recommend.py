@@ -28,7 +28,7 @@ def openings(cog, cards, channel, game):
             continue
         snapshot = room(cog, cog.bot.get_channel(int(key)), session, False)
         if snapshot and snapshot.game == game and snapshot.status.availability == 'open':
-            result.add((key, snapshot.session, snapshot.message))
+            result.add((key, snapshot))
     return result
 
 
@@ -38,12 +38,14 @@ def visible_rooms(cog, live, member):
     from features.club_live import current_rooms
     channel, game, before, checked = live
     cards = cog.bot.get_cog('SquadCards')
-    if not cards or not cog.bot.is_ready() or openings(cog, cards, channel, game) - before:
+    if not cards or not cog.bot.is_ready() or openings(cog, cards, channel, game) != before:
         raise AccessError('source_changed')
     if not checked:
         return []
     rooms = current_rooms(cog, *checked, False, member)
-    if rooms is None:
+    # Filtering a stale, inaccessible or unverified source does not prove
+    # the absence of a drop-in team. Fail privately instead of posting again.
+    if rooms is None or (before and not any(r['availability'] == 'open' for r in rooms)):
         raise AccessError('source_changed')
     return rooms
 
