@@ -28,13 +28,14 @@ def visible_text(components):
                 yield from visible_text(part.children)
 
 
-DECORATION = re.compile(r"<a?:\w+:\d+>|(?<!\w)@(?:everyone|here)\b", re.I)
+# Match whole links first so a path or query containing @here stays intact.
+LINK_OR_DECORATION = re.compile(LOCAL_LINK.pattern + r"|<a?:\w+:\d+>|(?<!\w)@(?:everyone|here)\b", re.I)
 HAN = re.compile(r"[\u3400-\u9fff]")
 
 
 def body(msg):
     text = source_text(msg, extra=visible_text(getattr(msg, "components", ())), rich_only=True)
-    return DECORATION.sub("", text).strip()
+    return LINK_OR_DECORATION.sub(lambda m: m[0] if m[1] else "", text).strip()
 
 
 def notice(msg, now):

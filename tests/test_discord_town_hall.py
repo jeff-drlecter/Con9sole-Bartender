@@ -68,6 +68,14 @@ class TownHallTests(IsolatedAsyncioTestCase):
             "# A holiday surprise\n\nVisit news <https://discord.com/blog>", channel_id=DISCORD_INFO)
         self.assertEqual(self.channel.send.await_args.kwargs["file"].filename, "Discord-繁中翻譯.txt")
 
+    async def test_mentions_outside_links_only(self):
+        url = "https://discord.com/blog/@everyone-settings?section=@here"
+        msg = self.post(f"@everyone See new settings [here]({url}) @here")
+        await self.intake(msg)
+        await self.send()
+        self.cog.translate_reviewed.assert_awaited_once_with(
+            f"See new settings here <{url}>", channel_id=DISCORD_INFO)
+
     async def test_rich_embed_only_and_repeated_upstream_id(self):
         msg = self.post("")
         msg.embeds = [discord.Embed(title="Discord news", description="Check the new features.")]
