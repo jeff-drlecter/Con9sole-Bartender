@@ -11,6 +11,7 @@ from core.ui import SafeView
 from core.card_navigation import MainMenuButton
 from features.community_outcomes import test_channel
 from features.plan_services import AccessError, fresh_source
+from features.squad_interest_card_state import valid_interest_mode
 
 NONE = discord.AllowedMentions.none()
 FAILURES = (AccessError, discord.HTTPException, discord.RateLimited, OSError, asyncio.TimeoutError, ValueError)
@@ -27,6 +28,9 @@ def interest_card(row):
     embed.description = ('本晚意向已結束。想另約時間，可開啟新的約局。' if expired else
         f"有興趣 {1 + len(row['members'])} 人（包括發起人）\n時間待定 · 有其他人表態後，由原發起人設定時間。\n"
         '有興趣不等於報名；正式約局後請自行按卡報名。')
+    if row.get('mode'):
+        mode = discord.utils.escape_mentions(discord.utils.escape_markdown(row['mode']))
+        embed.add_field(name='玩法', value=mode, inline=False)
     embed.set_footer(text='不公開興趣名單 · 不會開啟語音房或發送提醒')
     embed.add_field(name='截止時間', value=f"<t:{row['expires']}:f>（香港／台灣時間 04:00）", inline=False)
     return embed
@@ -94,7 +98,8 @@ async def reply(i, content, **kwargs):
     await i.edit_original_response(content=content, allowed_mentions=NONE, **kwargs)
 
 
-async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False, expected_game=None, board_target=None):
+async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False,
+                        expected_game=None, board_target=None, mode=None):
     """Called after the prompt owner/route check and ephemeral defer."""
     from features.plan_browse_ui import words
 
@@ -111,6 +116,10 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False, e
                                                   welcome=welcome, gather=gather, board=board)
             if expected_game is not None and game != expected_game:
                 raise AccessError('route_changed')
+            if not valid_interest_mode(game, mode):
+                await reply(i, text('請重新選擇本遊戲的玩法。未發布意向卡。',
+                                    '請重新揀呢隻遊戲嘅玩法。未出意向卡。'), view=None)
+                return
             from features.welcome_fc_pilot import pilot_active
             if welcome:
                 from features.welcome_fc_pilot import (authorize as welcome_authorize, current_interests,
@@ -176,7 +185,7 @@ async def open_interest(cog, i, channel, *, prompt_id, expires, welcome=False, e
                 await reply(i, text('提示已到期；請重新開啟約局。', '提示已到期；請重新開約局。'), view=None)
                 return
             row, created = cog.book.begin_interest(guild=i.guild_id, channel=channel.id,
-                owner=i.user.id, prompt=prompt_id, game=game, analytics_test=test_channel(channel))
+                owner=i.user.id, prompt=prompt_id, game=game, mode=mode, analytics_test=test_channel(channel))
             if created:
                 message = await channel.send(embed=interest_card(row), view=InterestView(cog, row),
                     allowed_mentions=NONE, silent=True)
