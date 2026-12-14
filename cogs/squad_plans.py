@@ -129,6 +129,11 @@ def card(plan, guild=None, *, community=None):
     safe = discord.utils.escape_markdown
     embed = discord.Embed(title=f"📅 {safe(plan['game'])} · {state}", colour=0x5865F2)
     embed.description = f"🕙 <t:{plan['start']}:F> · <t:{plan['start']}:R>"
+    if plan.get('recruit_rank') and plan['status'] in {'open', 'due', 'gathering', 'live'}:
+        from features.recruit_rank import describe, ladder
+        rank = describe(plan['recruit_rank'], ladder(plan['game'], plan['mode']))
+        if rank:
+            embed.description += f"\n🏅 發起人排位（自報） · {rank}"
     if plan.get('play_style') in PLAY_STYLES:
         embed.add_field(name='約局風格', value=PLAY_STYLES[plan['play_style']], inline=False)
     target = f"／{plan['capacity']}" if plan['capacity'] is not None else ''
@@ -166,7 +171,8 @@ def card(plan, guild=None, *, community=None):
 
 class PlanForm(SafeModal):
     def __init__(self, cog, channel, plan=None, *, instant=False, seed=None, confirmed=False,
-                 delivery_options=None, assembly_host=None, community_key=None, pre_create=None, rescue=None):
+                 delivery_options=None, assembly_host=None, community_key=None, pre_create=None, rescue=None, recruit_rank=None):
+        self.recruit_rank = recruit_rank if confirmed and not plan else None
         self.pre_create = pre_create
         self.rescue = rescue
         super().__init__(title='約一局' if plan is None else '修改約局')
@@ -272,6 +278,12 @@ class PlanForm(SafeModal):
                     if self.community_key and community is None:
                         raise ValueError('所選公會已無法查閱，請重新開啟草稿選擇公會。')
                     # Revalidate a proposal under the existing writer lock, with no await before creation.
+                    rank = self.recruit_rank
+                    if rank is not None:
+                        from features.recruit_rank import describe, ladder
+                        if (not describe(rank, ladder(game, changes['mode']))
+                                or (game_hint(channel) and game_hint(channel) != game)):
+                            raise ValueError('排位與遊戲或玩法不符，請重新開啟招募。')
                     if self.pre_create is not None:
                         self.pre_create(channel, start)
                     p = self.cog.book.create(guild=interaction.guild_id, channel=channel.id,
@@ -281,9 +293,11 @@ class PlanForm(SafeModal):
                         play_style=self.play_style, **changes)
                     # Persist the posting attempt first. An ambiguous send is never replayed.
                     posted = dict(p, status='due' if self.instant else 'open')
+                    if rank:
+                        posted['recruit_rank'] = rank
                     view = PlanView(self.cog, posted)
                     message = await channel.send(embed=card(posted, interaction.guild, community=community), view=view, allowed_mentions=NONE)
-                    self.cog.book.publish(p['id'], message.id)
+                    self.cog.book.publish(p['id'], message.id, **({'recruit_rank': rank} if rank else {}))
                     refreshed = True
             except ValueError as exc:
                 await interaction.followup.send(str(exc), ephemeral=True)

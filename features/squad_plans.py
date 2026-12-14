@@ -265,10 +265,17 @@ class PlanBook(InterestState):
             plan['delivery'] = new_delivery(validated)
         return plan
 
-    def publish(self, key, message):
+    def publish(self, key, message, *, recruit_rank=None):
         with self.lock:
             state = copy.deepcopy(self.state)
             p = state['plans'][key]
+            if recruit_rank is not None:
+                from features.recruit_rank import describe, ladder, remember
+                if (p['status'] != 'posting' or p.get('message') or type(message) is not int or message <= 0
+                        or not describe(recruit_rank, ladder(p['game'], p['mode']))):
+                    raise ValueError('排位或招募狀態已變更。')
+                p['recruit_rank'] = copy.deepcopy(recruit_rank)
+                remember(state, p['guild'], p['owner'], p['recruit_rank'])
             p.update(message=message, status='due' if p['start'] <= self.clock() else 'open')
             self._write(state)
 
@@ -306,6 +313,8 @@ class PlanBook(InterestState):
                     instant = p.get('instant', False) and changes['start'] == p['start']
                     self._validate(changes['start'], changes['party'], changes['capacity'], instant=changes['start'] == p['start'])
                     material = any(changes[k] != p[k] for k in ('game', 'mode', 'start'))
+                    if any(changes[k] != p[k] for k in ('game', 'mode')):
+                        p.pop('recruit_rank', None)
                     if changes['capacity'] is not None and not material and changes['party'] + len(confirmed(p)) > changes['capacity']:
                         raise ValueError('目標人數不可少於現有參加人數。')
                     if material:

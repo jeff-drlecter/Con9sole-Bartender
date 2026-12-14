@@ -514,7 +514,9 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
     async def test_member_card_own_entry_and_other_card_never_load_private_ids(self):
         from features.game_id_ui import ManageButton
         self.member.mention = '<@10>'
-        self.cog.bot.get_cog = lambda name: None
+        from features.recruit_rank import declaration
+        ranks = {'1/10/solo': declaration('solo','翡翠'), '1/11/solo': declaration('solo','宗師')}
+        self.cog.bot.get_cog = lambda name: types.SimpleNamespace(state={'recruit_ranks': ranks}) if name == 'SquadCards' else None
         other = types.SimpleNamespace(id=11, display_name='Other', mention='<@11>', joined_at=None)
         inter = types.SimpleNamespace(guild_id=1, guild=self.guild, user=self.member)
         with patch('features.collection_milestones.collection_snapshot', return_value={
@@ -524,6 +526,8 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
             foreign = await self.cog.member_card(inter, other)
         self.assertEqual([b.owner for b in own['view'].children if isinstance(b, ManageButton)], [10])
         self.assertFalse(any(isinstance(b, ManageButton) for b in foreign['view'].children))
+        self.assertIn('翡翠', str(own['embed'].to_dict()))
+        self.assertNotIn('宗師', str(foreign['embed'].to_dict()))
         self.assertNotIn('PSN', str(own['embed'].to_dict()))
         self.assertNotIn('EA ID', str(foreign['embed'].to_dict()))
 

@@ -52,9 +52,13 @@ class InterestDraft(SafeView):
         super().__init__(timeout=180)
         self.cog, self.row, self.member, self.data = cog, row, member, data
         self.used = False
+        from features.recruit_rank_ui import add_rank
+        add_rank(self, data, row['owner'], channel_id=row['channel'])
 
     def summary(self):
+        from features.recruit_rank_ui import draft_rank_line
         return (summary(self.member, self.data, options(self.data['party'], self.data['capacity'], auto=False, notices=False))
+            + draft_rank_line(self)
             + '\n確認後把原意向卡更新為正式約局，不會另發一張卡。'
             + '\n興趣名單不會轉為報名；所有隊友需重新按卡報名。'
             + '\n不會自動開啟語音房或發送提醒。')
@@ -70,7 +74,8 @@ class InterestDraft(SafeView):
                 if self.used or self.is_finished():
                     raise ValueError('此預覽已處理；請查看原卡。')
                 row = self.cog.book.reserve_interest_plan(row['id'], i.user.id,
-                    self.row['revision'], self.data, owner_label=member_label(member))
+                    self.row['revision'], self.data, owner_label=member_label(member),
+                    recruit_rank=getattr(self, 'recruit_rank', None))
                 self.used = True
                 refreshed = await refresh_interest(self.cog, row)
             await reply(i, (words(i,

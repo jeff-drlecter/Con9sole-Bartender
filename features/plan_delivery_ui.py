@@ -46,6 +46,8 @@ class Draft(SafeView):
         self.publish.label = text(owner, '確認發起', '確認發起')
         self.notice.label = text(owner, '切換報名提醒', '切換報名提醒')
         add_draft_picker(self, self.data, owner.id)
+        from features.recruit_rank_ui import add_rank
+        add_rank(self, self.data, owner.id)
         if not data.get('instant'):
             self.add_item(PlayStyle(self.data.get('play_style')))
 
@@ -53,6 +55,8 @@ class Draft(SafeView):
         preview = summary(self.owner, self.data, self.settings) + draft_line(self.cog, self.data)
         if not self.data.get('instant'):
             preview += '\n約局風格（選填）：'+PLAY_STYLES.get(self.data.get('play_style'), '未指定')
+        from features.recruit_rank_ui import draft_rank_line
+        preview += draft_rank_line(self)
         preview += f'\n確認後發布至 <#{self.channel.id}>'
         if self.assembly_host is None:
             return preview
@@ -107,7 +111,8 @@ class Draft(SafeView):
             seed['start'] = datetime.fromtimestamp(self.data['start'], HK).strftime('%Y-%m-%d %H:%M')
         form = PlanForm(self.cog, self.channel, instant=self.data.get('instant', False), seed=seed,
                         confirmed=True, delivery_options=self.settings, assembly_host=self.assembly_host,
-                        community_key=self.data.get('community_key'), pre_create=self.pre_create)
+                        community_key=self.data.get('community_key'), pre_create=self.pre_create,
+                        recruit_rank=getattr(self, 'recruit_rank', None))
         await form.on_submit(i)
 
     @discord.ui.button(label='成局／最高人數')
