@@ -19,7 +19,7 @@ from core.storage_paths import DATA_DIR
 from core.audit_monitor import WriteFailures
 from core.audit_privacy import require_private_audit_channel
 from core.secret_redaction import redact_credentials
-from features.audit_format import safe, who, user_identity, where, changes, role_label, identity_footer, ACTIONS
+from features.audit_format import safe, who, user_identity, where, voice_location, changes, role_label, identity_footer, ACTIONS
 from features.member_names import account_label
 from features.member_role_log import attribution, role_change_lines, role_changes, role_delta_key
 
@@ -240,9 +240,10 @@ class CommunityAudit(commands.Cog):
                 elapsed=f'\n上一頻道停留約 {int(time.monotonic()-started)} 秒' if started else '\n上一頻道時長未知（重啟／斷線或加入時間未觀察到）'
             if after.channel: self.voice_started[key]=time.monotonic()
             title='加入語音' if before.channel is None else ('離開語音' if after.channel is None else '切換語音')
-            await self.emit('voice',title,f'{who(member)}\n{where(before.channel)} → {where(after.channel)}{elapsed}',subject=member)
+            path = f'{voice_location(before.channel)} → {voice_location(after.channel)}'
+            await self.emit('voice',title,f'{who(member)}\n{path}{elapsed}',subject=member)
         lines=changes(before,after,[('mute','伺服器靜音'),('deaf','伺服器拒聽'),('self_stream','分享畫面'),('self_video','視訊')])
-        if lines: await self.emit('voice','語音狀態變更',who(member)+'\n'+where(after.channel or before.channel)+'\n'+'\n'.join(lines),subject=member)
+        if lines: await self.emit('voice','語音狀態變更',who(member)+'\n'+voice_location(after.channel or before.channel)+'\n'+'\n'.join(lines),subject=member)
 
     def message_scope(self,payload):
         return payload.guild_id==config.GUILD_ID and payload.channel_id not in EXCLUDED

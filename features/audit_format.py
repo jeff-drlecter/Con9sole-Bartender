@@ -27,6 +27,19 @@ def where(channel):
     return f'**{safe(channel.name,100)}** · <#{int(channel.id)}>' if channel else '未連接'
 
 
+def voice_location(channel):
+    """Record the event-time area and room without a disappearing channel mention."""
+    if channel is None:
+        return '未連接'
+    category = getattr(channel, 'category', None)
+    area = plain_name(getattr(category, 'name', '') or '')
+    if not area:
+        category_id = getattr(channel, 'category_id', None)
+        area = f'分區 ID `{int(category_id)}`' if category_id else '未分類'
+    room = plain_name(channel.name) or '未取得房名'
+    return f'**{area}** ／ {room}（頻道 ID `{int(channel.id)}`）'
+
+
 PERMISSIONS={
     'administrator':'管理員','view_audit_log':'查看審核紀錄','manage_guild':'管理伺服器',
     'manage_roles':'管理身份組','manage_channels':'管理頻道','manage_webhooks':'管理 Webhook',
