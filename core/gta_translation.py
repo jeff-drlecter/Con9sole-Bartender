@@ -26,6 +26,9 @@ OFFICIAL_UPDATE_CHANNELS = {
     1440622034597052526: "Where Winds Meet",
     APEX_CHANNEL_ID: "Apex Legends",
 }
+DISCORD_INFO = 1426666904692457624
+# Discord is Follow-only. Never include it in the website poll or game publisher.
+FOLLOW_CHANNELS = {**OFFICIAL_UPDATE_CHANNELS, DISCORD_INFO: "Discord"}
 MONTHLY_LIMIT = 450_000
 
 
@@ -124,10 +127,12 @@ def next_month_start(local: datetime) -> float:
                     1, tzinfo=HONG_KONG).timestamp()
 
 
-def source_text(message) -> str:
+def source_text(message, *, extra=(), rich_only=False) -> str:
     """Only visible text on the post. Do not retrieve linked articles or media."""
-    parts = [message.content]
+    parts = [message.content, *extra]
     for embed in message.embeds:
+        if rich_only and embed.type != "rich":
+            continue  # An automatic URL preview is not part of the announcement.
         parts.extend((embed.title, embed.description, getattr(embed, "url", None)))
         for field in embed.fields:
             parts.extend((field.name, field.value))
@@ -215,7 +220,9 @@ class TranslationQueue:
         # Single transaction across processes: check the budget and debit BEFORE HTTP.
         with connect_sqlite(self.path) as db:
             db.execute("BEGIN IMMEDIATE")
-            channels = tuple(OFFICIAL_UPDATE_CHANNELS.keys() - self.paused_follow_channels)
+            # Only a scoped automatic receipt may drain the Town Hall queue.
+            routes = FOLLOW_CHANNELS if message_id is not None else OFFICIAL_UPDATE_CHANNELS
+            channels = tuple(routes.keys() - self.paused_follow_channels)
             eligible = "channel_id IN (" + ",".join("?" for _ in channels) + ")"
             if message_id is not None:
                 eligible += " AND message_id=?"

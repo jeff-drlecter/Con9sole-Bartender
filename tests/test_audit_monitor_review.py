@@ -126,6 +126,67 @@ class EventCoverageTests(unittest.IsolatedAsyncioTestCase):
         await cog.on_voice_state_update(member,state(None),state(None,self_mute=True))
         self.assertEqual(cog.emit.await_count,3)
 
+    async def test_voice_area_survives_same_named_rooms_and_deletion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cog = CommunityAudit(NS())
+            cog.store = AuditStore(Path(tmp) / "audit.db")
+            member = NS(id=77, bot=False, guild=NS(id=config.GUILD_ID))
+            fc = NS(id=11, name='小隊call • 1', category=NS(name='⚽｜EA SPORTS FC'))
+            tft = NS(id=22, name=fc.name, category=NS(name='聯盟戰棋 TFT'))
+
+            def state(room, stream=False):
+                return NS(channel=room, mute=False, deaf=False, self_stream=stream, self_video=False)
+
+            for before, after in ((state(None), state(fc)), (state(fc), state(tft)),
+                                  (state(tft), state(tft, True)), (state(tft), state(None))):
+                await cog.on_voice_state_update(member, before, after)
+            fc.category = tft.category = None
+            fc.name = tft.name = 'renamed'
+            rows = AuditStore(cog.store.path).pending('voice', now=time.time() + 60)
+            events = {p['title']: p['description'] for _, _, p in rows}
+            self.assertEqual(len(rows), 4)
+            self.assertIn('未連接 → **⚽｜EA SPORTS FC** ／ 小隊call • 1', events['加入語音'])
+            self.assertIn('`11`） → **聯盟戰棋 TFT**', events['切換語音'])
+            self.assertIn('⚽｜EA SPORTS FC', events['切換語音'])
+            self.assertIn('聯盟戰棋 TFT', events['語音狀態變更'])
+            self.assertIn('聯盟戰棋 TFT', events['離開語音'])
+            self.assertIn('`22`） → 未連接', events['離開語音'])
+            self.assertNotIn('<#', ''.join(events.values()))
+
+    async def test_departure_and_stream_end_share_one_snapshot(self):
+        cog = CommunityAudit(NS())
+        member = NS(id=77, bot=False, guild=NS(id=config.GUILD_ID))
+        room = NS(id=11, name='original', category=NS(name='FC'))
+
+        async def remove_room(*args, **kwargs):
+            room.category = None
+            room.name = 'renamed'
+
+        cog.emit = AsyncMock(side_effect=remove_room)
+        await cog.on_voice_state_update(member, NS(channel=room, self_stream=True),
+                                        NS(channel=None, self_stream=False))
+        self.assertEqual(cog.emit.await_count, 2)
+        for call in cog.emit.await_args_list:
+            self.assertIn('**FC** ／ original', call.args[2])
+
+    async def test_voice_area_missing_or_untrusted(self):
+        cog = CommunityAudit(NS())
+        cog.emit = AsyncMock()
+        member = NS(id=77, bot=False, guild=NS(id=config.GUILD_ID))
+        room = NS(id=11, name='@everyone <#123>', category=None, category_id=42)
+        start = NS(channel=None)
+        for expected in ('分區 ID `42`', '未分類', '安全'):
+            await cog.on_voice_state_update(member, start, NS(channel=room))
+            text = cog.emit.await_args.args[2]
+            self.assertIn(expected, text)
+            self.assertNotIn('@everyone', text)
+            self.assertNotIn('<#', text)
+            self.assertNotIn('<@', text)
+            if room.category_id:
+                room.category_id = None
+            else:
+                room.category = NS(name='安全 <@&222> ** @everyone')
+
     async def test_member_role_and_nickname_change_are_one_event(self):
         cog=CommunityAudit(NS()); cog.emit=AsyncMock(); guild=NS(id=config.GUILD_ID)
         before=NS(id=77,guild=guild,nick='before',roles=[NS(id=1,name='one')],pending=False,timed_out_until=None)
