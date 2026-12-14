@@ -117,6 +117,28 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.i.message.flags = discord.MessageFlags(ephemeral=True)
         return button
 
+    async def test_welcome_to_game_comparison_is_a_separate_private_response(self):
+        self.enterContext(patch.object(config, 'GAME_DISCOVERY_ENABLED', True))
+        before = self.book.all()
+        self.guild.roles = [N(id=1464936601825316878, name='Monster Hunter', managed=False)]
+        user = self.people[10]
+        user.activities = [discord.Game(name='Monster Hunter Wilds')]
+        user.status = discord.Status.online
+        self.guild.query_members = AsyncMock(return_value=[user])
+        self.bot.intents = discord.Intents.all()
+        await self.welcome_click()
+        await self.click('重新整理')
+        self.guild.query_members.assert_not_called()
+        view = self.result()['view']
+        await self.click('比對目前遊戲')
+        self.i.response.defer.assert_awaited_with(ephemeral=True, thinking=True)
+        self.assertIn('Monster Hunter', self.result()['content'])
+        self.assertIn('<id:customize>', self.result()['content'])
+        self.assertFalse(view.is_finished())
+        self.i.message.edit.assert_not_awaited()
+        self.i.response.edit_message.assert_not_awaited()
+        self.assertEqual(self.book.all(), before)
+
     async def test_legacy_welcome_after_cutoff_real_art_and_private_refresh(self):
         self.game_route()
         self.plan('Apex Legends', 112)
