@@ -263,7 +263,7 @@ class PreviewForm(SafeModal):
             self.phrase.value, self.scope, lambda text: channel_intent(text, self.scope, game), overlay=self.draft))
         text = '保持安靜' if result is None else LABELS[result.kind] + (f'｜尚欠 {result.missing} 人' if result.missing else '')
         if result and result.mode:
-            text += ' · ' + result.mode
+            text += ' · ' + result.label
         prefix = draft_text(self.draft) + '\n\n' if self.draft else ''
         await i.edit_original_response(content=prefix + f'預覽判斷：{text}。\n沒有發文、報名或訂閱；實際提示仍須符合頻道、會員權限與冷卻條件。',
             view=DraftView(self.ctx, self.draft, state=self.state) if self.draft else AssistantView(self.ctx), allowed_mentions=NONE)

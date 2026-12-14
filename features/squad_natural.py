@@ -12,6 +12,7 @@ class NaturalIntent:
     missing: int | None = None
     beginner: bool = False
     detail: str | None = None
+    no_mic: bool = False
 
 
 FC = 'EA SPORTS FC'
@@ -88,6 +89,9 @@ def natural_intent(text, game):
         return None
     text = text.casefold()
     body = re.sub(rf'^{TIME}[，,]?', '', text)
+    quiet = re.search(r'[，,](?:我)?(?:無咪|冇咪|不開麥|唔開咪|只能聽|只聽)[?？!！。]*$', body)
+    if quiet:
+        body = body[:quiet.start()]
     match = REQUEST.fullmatch(body)
     if not match:
         return None
@@ -125,4 +129,4 @@ def natural_intent(text, game):
         if game != FC or mode != 'Clubs 球會':
             return None
         detail = '守門員'
-    return NaturalIntent(mode, missing, beginner, detail)
+    return NaturalIntent(mode, missing, beginner, detail, bool(quiet))

@@ -17,6 +17,10 @@ from features.squad_plans import HK, counts, parse_start
 class InterestForm(PlanForm):
     def __init__(self, cog, channel, row):
         seed = dict(game=row['game'], party=1, mode=row.get('mode', ''))
+        if row.get('focus'):
+            seed['mode'] += ' · ' + row['focus']
+        if row.get('needed'):
+            seed['missing'] = row['needed']
         if row['game'] == squad_modes.TFT and seed['mode'] == squad_modes.DOUBLE_UP:
             seed['missing'] = 1
         super().__init__(cog, channel, seed=seed)
