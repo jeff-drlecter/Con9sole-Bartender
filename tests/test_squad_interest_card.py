@@ -19,7 +19,7 @@ from features.squad_interest_card_form import InterestDraft, InterestForm
 from features.squad_plans import HK, PlanBook
 
 
-class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
+class InterestFixture:
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -66,7 +66,7 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         return N(**data)
 
     def private(self, actor=2):
-        return self.interaction(actor, message=N(flags=discord.MessageFlags(ephemeral=True)),
+        return self.interaction(actor, message=N(id=400, flags=discord.MessageFlags(ephemeral=True)),
                                 type=discord.InteractionType.component)
 
     async def gather(self):
@@ -74,10 +74,14 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         from features.club_live import LiveBoard
         board = LiveBoard(self.cog, Source(2, self.guild.id, 30), True)
         click = self.private()
+        click.edit_original_response.return_value = N(id=400)
         await board.gather.callback(click)
         click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         return click.edit_original_response.await_args.kwargs
 
+
+
+class InterestLifecycle(InterestFixture, unittest.IsolatedAsyncioTestCase):
     async def test_board_preview_then_competing_confirm_reuses_silent_card(self):
         view = (await self.gather())['view']
         self.channel.send.assert_not_awaited()
@@ -100,8 +104,10 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         self.allowed.return_value = False
         await view.confirm.callback(self.private())
         self.allowed.return_value = True
+        view = (await self.gather())['view']
         with patch('features.squad_chat_prompt.configured_game', return_value='Changed'):
             await view.confirm.callback(self.private())
+        view = (await self.gather())['view']
         self.now += 180
         await view.confirm.callback(self.private())
         self.channel.send.assert_not_awaited()
@@ -115,6 +121,7 @@ class InterestLifecycle(unittest.IsolatedAsyncioTestCase):
         self.owner.pending = True
         await view.confirm.callback(self.private())
         self.owner.pending = False
+        view = (await self.gather())['view']
         self.guild.fetch_member.reset_mock()
         async def remove_route(uid):
             if self.guild.fetch_member.await_count == 2:

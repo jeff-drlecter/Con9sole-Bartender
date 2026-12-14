@@ -109,7 +109,7 @@ class ConfirmGather(SafeView):
 
     async def claim(self, i, mode):
         if (self.is_finished() or not is_private_component(i) or not same_source(i, self.source)
-                or self.preview_id is None or i.message.id != self.preview_id
+                or self.preview_id is None or getattr(i.message, 'id', None) != self.preview_id
                 or self.cog.book.clock() >= self.expires
                 or mode is not None and mode not in PLAN_MODES.get(self.game, ())):
             await i.response.send_message(words(i, '請重新開啟自己的預覽。', '請重新開自己嘅預覽。'),

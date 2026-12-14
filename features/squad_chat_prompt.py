@@ -11,6 +11,8 @@ import discord
 import config
 from core.channel_names import is_squad_chat_name, plain_channel_name
 from core.ui import SafeView
+from core.squad_modes import DOUBLE_UP
+from features.squad_game_chat import GATHER_ROUTES, approved_chat, mode_intent
 from features.plan_browse_ui import can_pick, clipped, words
 from features.plan_services import AccessError, fresh_source, query
 from features.squad_plans import confirmed, tonight_end
@@ -25,6 +27,7 @@ NONE = discord.AllowedMentions.none()
 class Request:
     kind: str
     missing: int | None = None
+    mode: str | None = None
 
 
 TIME = r'(?:今晚|而家|現在)'
@@ -39,10 +42,15 @@ RULES = (
 )
 
 
-def intent(content):
+def intent(content, game=None):
     if not isinstance(content, str) or len(content) > 60:
         return None
     text = re.sub(r'[ \t\u3000]', '', content.strip())
+    if game and game not in ('EA SPORTS FC', '測試遊戲') and '踢' in text:
+        return None
+    if match := mode_intent(text, game):
+        mode, missing = match
+        return Request('recruit' if missing else 'interest', missing, mode)
     for kind, pattern in RULES:
         match = pattern.fullmatch(text)
         if match:
@@ -61,11 +69,13 @@ def configured_game(cog, channel):
             or channel.category_id == config.TEMPLATE_CATEGORY_ID):
         return ''
     cards = cog.bot.get_cog('SquadCards')
-    settings = cards.state.get('settings', {}) if cards else {}
+    settings = cards.state.get('settings') if cards else None
+    if not isinstance(settings, dict) or not isinstance(settings.get('routes', {}), dict):
+        return ''
     routes = dict(settings.get('routes', {}))
     if 'category' in settings:
         routes.setdefault(str(settings['category']), settings.get('destination'))
-    if routes.get(str(channel.category_id)) != channel.id:
+    if not approved_chat(channel, routes, game_hint(channel)):
         return ''
     if channel.id == config.SQUAD_TEST_CHANNEL_ID:
         if (plain_channel_name(channel.name) == '體驗交流'
@@ -78,7 +88,8 @@ def configured_game(cog, channel):
 
 def eligible(cog, guild, channel, member):
     from cogs.squad_plans import allowed, can_read
-    if member is None or channel is None or guild.me is None or not configured_game(cog, channel):
+    if (member is None or channel is None or guild.me is None or not configured_game(cog, channel)
+            or getattr(member, 'pending', False) or getattr(member, 'bot', False)):
         return False
     interaction = SimpleNamespace(guild_id=guild.id, user=member, channel=channel)
     bot_permissions = channel.permissions_for(guild.me)
@@ -116,7 +127,8 @@ class Prompts:
         # Read the same live rules as the admin preview. A failed read must not
         # reactivate a disabled built-in phrase. Keep SQLite off the event loop.
         try:
-            request = await asyncio.to_thread(self.resolve, message.content, channel.id)
+            game = configured_game(cog, channel)
+            request = await asyncio.to_thread(self.resolve, message.content, channel.id, game)
         except (OSError, sqlite3.Error, ValueError):
             log.warning('Squad prompt rules unavailable; skipped message')
             return
@@ -125,8 +137,9 @@ class Prompts:
         now = self.clock()
         # Route, member roles and permissions can change during the rule lookup.
         guild = message.guild
-        if (now - message.created_at.timestamp() > 120
-                or not eligible(cog, guild, guild.get_channel(channel.id), guild.get_member(author.id))):
+        current = guild.get_channel(channel.id)
+        if (now - message.created_at.timestamp() > 120 or configured_game(cog, current) != game
+                or not eligible(cog, guild, current, guild.get_member(author.id))):
             return
         # Reserve before sending; retain on uncertain failure and never retry.
         self.channels = {k: until for k, until in self.channels.items() if until > now}
@@ -144,6 +157,9 @@ class Prompts:
         else:
             prompt = '想約一局找隊友嗎？'
         try:
+            if channel.id in GATHER_ROUTES:
+                subject = game + (' · ' + request.mode if request.mode else '')
+                prompt = f'🎮 **{subject}**\n{prompt}'
             await message.reply(prompt + '\n只有發問人可以選擇。提示 10 分鐘後到期。',
                 view=PromptView(cog, author.id, message.guild.id, channel.id, request=request, clock=self.clock, prompt_id=message.id),
                 mention_author=False, allowed_mentions=NONE, silent=True)
@@ -151,8 +167,8 @@ class Prompts:
             log.warning('Squad chat prompt delivery unconfirmed; cooldown retained')
 
     @staticmethod
-    def resolve(content, channel_id):
-        return get_rules().resolve(content, channel_id, intent)
+    def resolve(content, channel_id, game=None):
+        return get_rules().resolve(content, channel_id, lambda text: intent(text, game))
 
 
 class PromptView(SafeView):
@@ -209,6 +225,10 @@ class PromptView(SafeView):
         except (AccessError, discord.HTTPException, OSError):
             await self.denied(i, deferred=True)
             return
+        if channel.id in GATHER_ROUTES:
+            from features.club_gather import preview
+            await preview(self.cog, i, self, selected=configured_game(self.cog, channel), mode=self.request.mode)
+            return
         from features.squad_interest_card import open_interest
         await open_interest(self.cog, i, channel, prompt_id=self.prompt_id, expires=self.expires)
 
@@ -223,6 +243,10 @@ class PromptView(SafeView):
         from cogs.squad_plans import PlanForm
         from features.wording import modal_copy
         seed = {'game': configured_game(self.cog, channel)}
+        if self.request.mode:
+            seed['mode'] = self.request.mode
+            if self.request.mode == DOUBLE_UP:
+                seed['missing'] = 1
         if self.request.missing is not None:
             seed['missing'] = self.request.missing
         await i.response.send_modal(modal_copy(i.user, PlanForm(self.cog, channel, seed=seed)))

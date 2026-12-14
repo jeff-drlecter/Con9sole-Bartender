@@ -253,11 +253,17 @@ class PreviewForm(SafeModal):
 
     async def on_submit(self, i):
         await i.response.defer(ephemeral=True, thinking=True)
-        if not (await check(self.ctx, i, self.scope))[0]:
+        ok, channel = await check(self.ctx, i, self.scope)
+        if not ok:
             return
+        from cogs.squad_plans import game_hint
         from features.squad_chat_prompt import intent
-        result = await asyncio.to_thread(lambda: get_rules().resolve(self.phrase.value, self.scope, intent, overlay=self.draft))
+        game = game_hint(channel) if channel else None
+        result = await asyncio.to_thread(lambda: get_rules().resolve(
+            self.phrase.value, self.scope, lambda text: intent(text, game), overlay=self.draft))
         text = '保持安靜' if result is None else LABELS[result.kind] + (f'｜尚欠 {result.missing} 人' if result.missing else '')
+        if result and result.mode:
+            text += ' · ' + result.mode
         prefix = draft_text(self.draft) + '\n\n' if self.draft else ''
         await i.edit_original_response(content=prefix + f'預覽判斷：{text}。\n沒有發文、報名或訂閱；實際提示仍須符合頻道、會員權限與冷卻條件。',
             view=DraftView(self.ctx, self.draft, state=self.state) if self.draft else AssistantView(self.ctx), allowed_mentions=NONE)
