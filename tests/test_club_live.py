@@ -588,6 +588,35 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.book.all())
         self.assertFalse(tonight_matching.STATS_DB.exists())
 
+    async def test_private_recheck_open_full_replaced_and_revoked(self):
+        self.enterContext(patch.object(config, 'FC_WELCOME_PILOT_CHANNEL_ID', 102))
+        self.enterContext(patch('features.welcome_fc_pilot.pilot_active', return_value=True))
+        voice = self.voice(game='EA SPORTS FC', mode='Clubs Rush', fc_drop_in=True, missing=2)
+        voice.category = N(name='EA SPORTS FC')
+        await self.open()
+        button = next(b for b in self.result()['view'].children if b.row == 2)
+        for case in ['open', 'full', 'replaced', 'revoked', 'closed']:
+            voice.user_limit = 1 if case == 'full' else 6
+            self.sessions['200']['id'] = 'different' if case == 'replaced' else 's200'
+            self.sessions['200']['fc_drop_in'] = case != 'closed'
+            voice.permissions_for.return_value.connect = case != 'revoked'
+            await button.callback(self.i)
+            sent = self.i.followup.send.await_args
+            self.assertEqual('/200)' in sent.args[0], case == 'open')
+            self.assertTrue(sent.kwargs['ephemeral'])
+            self.assertEqual(sent.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertEqual(self.i.edit_original_response.await_count, 1)
+        self.assertFalse(self.book.all())
+
+    async def test_ask_first_has_no_direct_join(self):
+        self.voice()
+        await self.open()
+        button = next(b for b in self.result()['view'].children if b.row == 2)
+        await button.callback(self.i)
+        text = self.i.followup.send.await_args.args[0]
+        self.assertIn('詢問房主',text)
+        self.assertNotIn('/200)',text)
+
     async def test_room_full_and_team_full_are_separate_and_private(self):
         room = self.voice(200, game='Apex Legends')
         room.members.append(N(bot=True))

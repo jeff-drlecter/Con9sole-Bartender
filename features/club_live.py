@@ -356,6 +356,7 @@ class LiveBoard(SafeView):
                 if rows is not None:
                     rows = current_plans(cog, i, rows, end, member, ranks)
                     tip = host_tip(cog, i, channel, member, own, rows)
+                snapshots = rooms or []
                 if rooms is not None:
                     rooms = current_rooms(cog, cards, rooms, beginner, member)
         except FAILURES:
@@ -366,9 +367,9 @@ class LiveBoard(SafeView):
                                  '請先撳「我是人類」完成驗證。已驗證就請稍後再開看板。')
             await i.edit_original_response(content=error, embed=None, view=None, attachments=[], allowed_mentions=NONE)
             return
-        view = self
-        if switch or toggle:
-            view = LiveBoard(cog, self.source, beginner, welcome=self.welcome, all_games=all_games)
+        from features.club_room_check import add_checks
+        view = LiveBoard(cog, self.source, beginner, welcome=self.welcome, all_games=all_games)
+        add_checks(view, i, rooms, snapshots)
         embed = board(i, beginner, rows, rooms, tip, welcome=self.welcome,
                       all_games=all_games, selected=bool(ranks.selected))
         art = banner_file(embed, 'harbour', i) if getattr(getattr(i, "app_permissions", None), "embed_links", True) else None
