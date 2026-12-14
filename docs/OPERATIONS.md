@@ -65,6 +65,23 @@ Admin `/reload` always syncs the guild. If Discord's command list was changed ex
 
 After syncing the Welcome verification message command, grant the configured Helper role access to that single command in Discord Integrations. [Setup and acceptance](WELCOME_VERIFICATION.md)
 
+### Restart with an untouched instant recruitment
+
+The normal readiness report still counts every active plan. A bare `--require-idle`
+still holds all of them. The reviewed deployment runs `--require-idle --record-plans`
+before the checked backup and `--require-idle --match-plans DIGEST` before replacement.
+The latter requires a byte-identical plan book at preflight, backup readback and cutover.
+Any difference, missing proof, active voice session or pending delivery holds deployment.
+Never create markers by hand. Check live Discord voice occupancy separately.
+
+Only published, unchanged instant cards for a single host with no participants, prior
+joins, edits, events, reminders, voice work or other activity qualify. Hold during
+the first and last five minutes. Scheduled and unknown plan variants never qualify.
+The bot restores persistent controls on the same messages. Do not cancel, archive,
+or replay a card for a restart. After startup check the original card and plan
+record. These checks are point-in-time observations, not a global lock.
+If reverting, restore the workflow and its scripts together.
+
 ### Retiring the legacy weekly activity reminder
 
 The admin-only `/activity_add`, `/activity_add_time`, `/activity_set`,

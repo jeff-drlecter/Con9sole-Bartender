@@ -200,7 +200,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                       for n in c.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'on_submit')
         scope = dict(squad_modes=squad_modes, interest_topic=lambda *args: None, sync_mode_name=Mock(), humans=namespace['humans'],
                      is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'),
-                     Details=lambda *args: object(), RecruitmentChoices=lambda *args: object())
+                     Details=lambda *args: object(), RecruitmentChoices=lambda *args, actor=None: object())
         scope.update(wording_text=__import__("features.wording", fromlist=["text"]).text, wording_view=__import__("features.wording", fromlist=["view_copy"]).view_copy)
         exec(compile(ast.Module(body=[edit, submit], type_ignores=[]), str(source), 'exec'), scope)
         for kind, in_call, active, allowed in [

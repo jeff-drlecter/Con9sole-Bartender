@@ -529,6 +529,21 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('Changed', self.body())
         self.assertNotIn('Apex Legends', self.body())
 
+    async def test_opt_in_preferences_follow_the_authorized_plan_and_linked_room(self):
+        scheduled = self.plan('EA SPORTS FC')
+        scheduled.update(team_context=dict(voice='mandarin', detail='CAM'))
+        linked = self.plan('Monster Hunter', dest=103)
+        linked.update(voice=201, status='live', session='s201', team_context=dict(tags=['mic'], detail='HR 40'))
+        room = self.voice(201, plan_id=linked['id'], destination=linked['channel'], message=linked['message'])
+        await self.open()
+        self.assertIn('國語（普通話） · 招募位置：CAM', self.body())
+        self.assertIn('可不開麥 · 任務進度：HR 40', self.body())
+        self.text(101).permissions_for.return_value.send_messages = False
+        room.permissions_for.return_value.connect = False
+        await self.click('重新整理')
+        self.assertNotIn('CAM', self.body())
+        self.assertNotIn('HR 40', self.body())
+
     async def test_linked_room_and_restricted_sessions(self):
         p = self.plan('Linked', beginner=True)
         p.update(voice=201, status='live', session='s201')
@@ -572,6 +587,35 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.text(102).send.assert_not_awaited()
         self.assertFalse(self.book.all())
         self.assertFalse(tonight_matching.STATS_DB.exists())
+
+    async def test_private_recheck_open_full_replaced_and_revoked(self):
+        self.enterContext(patch.object(config, 'FC_WELCOME_PILOT_CHANNEL_ID', 102))
+        self.enterContext(patch('features.welcome_fc_pilot.pilot_active', return_value=True))
+        voice = self.voice(game='EA SPORTS FC', mode='Clubs Rush', fc_drop_in=True, missing=2)
+        voice.category = N(name='EA SPORTS FC')
+        await self.open()
+        button = next(b for b in self.result()['view'].children if b.row == 2)
+        for case in ['open', 'full', 'replaced', 'revoked', 'closed']:
+            voice.user_limit = 1 if case == 'full' else 6
+            self.sessions['200']['id'] = 'different' if case == 'replaced' else 's200'
+            self.sessions['200']['fc_drop_in'] = case != 'closed'
+            voice.permissions_for.return_value.connect = case != 'revoked'
+            await button.callback(self.i)
+            sent = self.i.followup.send.await_args
+            self.assertEqual('/200)' in sent.args[0], case == 'open')
+            self.assertTrue(sent.kwargs['ephemeral'])
+            self.assertEqual(sent.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertEqual(self.i.edit_original_response.await_count, 1)
+        self.assertFalse(self.book.all())
+
+    async def test_ask_first_has_no_direct_join(self):
+        self.voice()
+        await self.open()
+        button = next(b for b in self.result()['view'].children if b.row == 2)
+        await button.callback(self.i)
+        text = self.i.followup.send.await_args.args[0]
+        self.assertIn('詢問房主',text)
+        self.assertNotIn('/200)',text)
 
     async def test_room_full_and_team_full_are_separate_and_private(self):
         room = self.voice(200, game='Apex Legends')

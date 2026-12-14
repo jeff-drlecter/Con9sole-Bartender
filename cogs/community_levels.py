@@ -739,6 +739,10 @@ class CommunityLevels(commands.Cog):
         style = await asyncio.to_thread(self.ledger.card_style, inter.guild_id, target.id)
         e, attachments = card_shell(target, style, inter,
             title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡'),description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,} XP\n距離 Lv.{level+1} 還差 **{required-earned:,} XP**')
+        from features.recruit_rank import member_lines
+        ranks = member_lines(getattr(self, 'bot', None), inter.guild_id, target.id)
+        if ranks:
+            e.add_field(name='🏅 招募排位（近 30 天自報）', value='\n'.join(ranks), inline=False)
         milestone = anniversary(getattr(target, 'joined_at', None), datetime.now(HONG_KONG).date())
         if milestone:
             e.add_field(name='🎂 本次入會周年', value=milestone, inline=False)

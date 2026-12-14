@@ -165,7 +165,7 @@ class CommunityRoomTests(_RoomFixture):
         self.assertEqual(self.channel.name, 'REC • 1')
 
 
-class RecruitmentCommunityTests(_RoomFixture):
+class _RecruitmentFixture(_RoomFixture):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.member = MagicMock(spec=discord.Member)
@@ -210,6 +210,8 @@ class RecruitmentCommunityTests(_RoomFixture):
             interaction.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
             return chooser.call_args.args[2]
 
+
+class RecruitmentCommunityTests(_RecruitmentFixture):
     async def test_normal_entry_select_replace_clear_and_mode_bridge(self):
         callback = await self.callback()
         await callback(self.interaction(), 'team')

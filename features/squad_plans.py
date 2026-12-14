@@ -41,6 +41,53 @@ def validate_play_style(value):
     return value
 
 
+COMMUNICATION = {'cantonese': '廣東話', 'mandarin': '國語（普通話）', 'either': '廣東話／國語皆可'}
+PREFERENCES = {'text': '文字亦可', 'welcome': '歡迎首次參加', 'ranked': '專注上分', 'mic': '可不開麥'}
+
+
+def game_detail(game):
+    if game in ('EA SPORTS FC', 'FC', 'FC27', 'EA SPORTS FC 27'):
+        return '招募位置'
+    if game in ('Monster Hunter', 'Monster Hunter Wilds', '魔物獵人'):
+        return '任務進度'
+    return None
+
+
+def validate_context(context, game, style):
+    """These optional public labels never grant access or change signup rules."""
+    if context is None:
+        return
+    if not isinstance(context, dict) or context.keys() - {'voice', 'tags', 'server', 'detail'}:
+        raise ValueError('組隊偏好無效。')
+    tags = context.get('tags', [])
+    if (not isinstance(tags, list) or any(not isinstance(t, str) or t not in PREFERENCES for t in tags)
+            or len(set(tags)) != len(tags)
+            or ('voice' in context and (not isinstance(context['voice'], str) or context['voice'] not in COMMUNICATION))):
+        raise ValueError('請重新選擇組隊偏好。')
+    if 'ranked' in tags and style in ('casual', 'beginner'):
+        raise ValueError('「專注上分」與目前風格不符，請先移除其中一項。')
+    if 'detail' in context and not game_detail(game):
+        raise ValueError('遊戲已變更，請重新填寫組隊偏好。')
+    for field in ('server', 'detail'):
+        if field in context:
+            value = context[field]
+            if not isinstance(value, str) or not re.fullmatch(r'[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff ／/＋+()-]{0,17}', value):
+                raise ValueError('請用中英文字、數字、空格或／、＋、-、()，以文字或數字開頭。')
+
+
+def context_line(plan):
+    context = plan.get('team_context')
+    if not context:
+        return ''
+    parts = [COMMUNICATION.get(context.get('voice'))]
+    parts.extend(label for key, label in PREFERENCES.items() if key in context.get('tags', []))
+    if 'server' in context:
+        parts.append(f"伺服器／跨平台：{context['server']}")
+    if 'detail' in context:
+        parts.append(f"{game_detail(plan['game'])}：{context['detail']}")
+    return ' · '.join(filter(None, parts))
+
+
 def confirmed(plan):
     return [uid for uid in plan['members'] if uid not in plan.get('unconfirmed', [])]
 
@@ -142,6 +189,12 @@ class PlanBook(InterestState):
                 from features.plan_delivery import validate_delivery
                 validate_delivery(p)
             validate_play_style(p.get('play_style'))
+            # A rolled-back writer can edit a plan while preserving unknown fields.
+            # Never reinterpret the old public snapshot or invalidate unrelated plans.
+            if ('team_context' in p or 'recruit_rank' in p) and p.get('recruit_scope') != [p['game'], p['mode']]:
+                for field in ('team_context', 'recruit_rank', 'recruit_scope'):
+                    p.pop(field, None)
+            validate_context(p.get('team_context'), p['game'], p.get('play_style'))
         validate_interests(state)
         self.state = state
         if state.get('schema', 1) < 2:
@@ -216,13 +269,13 @@ class PlanBook(InterestState):
 
     def create(self, *, guild, channel, owner, game, mode, start, party, capacity, instant=False,
                analytics_test=False, delivery_options=None, owner_label=None, assembly_host=None, community_key=None,
-               play_style=None):
+               play_style=None, team_context=None):
         with self.lock:
             plan = self._prepare_plan(
                 guild=guild, channel=channel, owner=owner, game=game, mode=mode, start=start,
                 party=party, capacity=capacity, instant=instant, analytics_test=analytics_test,
                 delivery_options=delivery_options, owner_label=owner_label, assembly_host=assembly_host,
-                community_key=community_key, play_style=play_style,
+                community_key=community_key, play_style=play_style, team_context=team_context,
             )
             state = copy.deepcopy(self.state)
             state['plans'][plan['id']] = plan
@@ -231,8 +284,9 @@ class PlanBook(InterestState):
 
     def _prepare_plan(self, *, guild, channel, owner, game, mode, start, party, capacity, instant=False,
                analytics_test=False, delivery_options=None, owner_label=None, assembly_host=None, community_key=None,
-               play_style=None):
+               play_style=None, team_context=None):
         validate_play_style(play_style)
+        validate_context(team_context, game, play_style)
         if instant:
             start = int(self.clock())
         self._validate(start, party, capacity, instant=instant)
@@ -256,6 +310,9 @@ class PlanBook(InterestState):
             plan['community_key'] = stable_key(community_key)
         if play_style is not None:
             plan['play_style'] = play_style
+        if team_context:
+            plan['team_context'] = copy.deepcopy(team_context)
+            plan['recruit_scope'] = [game, mode]
         plan.update(created_at=self.clock(), analytics_test=bool(analytics_test), origin='instant' if instant else 'scheduled')
         if delivery_options is not None:
             from features.plan_delivery import options, new_delivery
@@ -265,10 +322,18 @@ class PlanBook(InterestState):
             plan['delivery'] = new_delivery(validated)
         return plan
 
-    def publish(self, key, message):
+    def publish(self, key, message, *, recruit_rank=None):
         with self.lock:
             state = copy.deepcopy(self.state)
             p = state['plans'][key]
+            if recruit_rank is not None:
+                from features.recruit_rank import describe, ladder, remember
+                if (p['status'] != 'posting' or p.get('message') or type(message) is not int or message <= 0
+                        or not describe(recruit_rank, ladder(p['game'], p['mode']))):
+                    raise ValueError('排位或招募狀態已變更。')
+                p['recruit_rank'] = copy.deepcopy(recruit_rank)
+                p['recruit_scope'] = [p['game'], p['mode']]
+                remember(state, p['guild'], p['owner'], p['recruit_rank'])
             p.update(message=message, status='due' if p['start'] <= self.clock() else 'open')
             self._write(state)
 
@@ -306,6 +371,10 @@ class PlanBook(InterestState):
                     instant = p.get('instant', False) and changes['start'] == p['start']
                     self._validate(changes['start'], changes['party'], changes['capacity'], instant=changes['start'] == p['start'])
                     material = any(changes[k] != p[k] for k in ('game', 'mode', 'start'))
+                    if any(changes[k] != p[k] for k in ('game', 'mode')):
+                        p.pop('recruit_rank', None)
+                        p.pop('team_context', None)
+                        p.pop('recruit_scope', None)
                     if changes['capacity'] is not None and not material and changes['party'] + len(confirmed(p)) > changes['capacity']:
                         raise ValueError('目標人數不可少於現有參加人數。')
                     if material:

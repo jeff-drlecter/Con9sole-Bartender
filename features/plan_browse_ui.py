@@ -8,6 +8,7 @@ from features.plan_services import query, fresh_source, AccessError
 from features.plan_community import add_draft_picker, draft_line
 from features.language_preferences import language
 from features.squad_plans import PLAY_STYLES
+from features.team_context import add_context, preview_line
 
 
 def words(i,neutral,hk):return hk if language(i.user)=='hk' else neutral
@@ -280,13 +281,23 @@ class InstantDraft(SafeView):
         self.member=member
         self.host_notices=bool(seed.get('host_notices', True))
         add_draft_picker(self, self.seed, owner)
+        from features.recruit_rank_ui import add_rank
+        add_rank(self, self.seed, owner)
+        add_context(self, self.seed, owner)
     def summary(self):
+        from features.recruit_rank_ui import draft_rank_line
         s=self.seed
         safe=lambda value:discord.utils.escape_mentions(discord.utils.escape_markdown(str(value)))
         note='只係你嘅招募設定，唔會代其他人報名。' if language(self.member)=='hk' else '只代表你的招募設定，不會代他人報名。'
-        return f"🎮 {safe(s['game']) or '請先修改遊戲'}\n平台／模式：{safe(s['mode']) or '未填'} · 原有 {s['party']} 人 · 尚欠 {s['missing']} 人\n{note}\n有人報名時提醒我：{'開啟' if self.host_notices else '關閉'}（原頻道短訊息，其他有權限成員可見）。\n現在玩不建立活動；原有隊友不用重複報名。" + draft_line(self.cog, s)
+        return (f"🎮 {safe(s['game']) or '請先修改遊戲'}\n平台／模式：{safe(s['mode']) or '未填'} · 原有 {s['party']} 人 · 尚欠 {s['missing']} 人\n"
+                f"{note}\n有人報名時提醒我：{'開啟' if self.host_notices else '關閉'}（原頻道短訊息，其他有權限成員可見）。\n現在玩不建立活動；原有隊友不用重複報名。"
+                + draft_line(self.cog, s) + draft_rank_line(self) + preview_line(self, s, self.member)
+                + f"\n確認後發布至 <#{self.channel.id}>")
     async def interaction_check(self,i):
-        if i.user.id==self.owner and not self.used:return True
+        if getattr(self, 'rank_busy', False):
+            await i.response.send_message('正在更新草稿，請稍後再試。', ephemeral=True)
+            return False
+        if i.user.id==self.owner and not self.used and not self.is_finished():return True
         await i.response.send_message(words(i,'此草稿已關閉，請重新開啟。','呢份草稿已關閉，請重新開啟。'),ephemeral=True);return False
     @discord.ui.button(label='發起',style=discord.ButtonStyle.success)
     async def publish(self,i,b):
@@ -305,7 +316,7 @@ class InstantDraft(SafeView):
         from features.squad_plans import counts
         party,capacity=counts(self.seed['party'],self.seed['missing'])
         form=PlanForm(self.cog,ch,instant=True,seed=self.seed,confirmed=True,
-            community_key=self.seed.get('community_key'),
+            team_context=self.team_context, community_key=self.seed.get('community_key'), recruit_rank=getattr(self, 'recruit_rank', None),
             delivery_options=options(party,capacity,instant=True,notices=self.host_notices))
         await form.on_submit(i)
     @discord.ui.button(label='切換報名提醒',row=1)
@@ -319,7 +330,7 @@ class InstantDraft(SafeView):
         if not await self.interaction_check(i):return
         from cogs.squad_plans import PlanForm
         self.used=True
-        await i.response.send_modal(draft_form(self.cog,self.channel,self.owner,self.seed))
+        await i.response.send_modal(draft_form(self.cog,self.channel,self.owner,self.seed,self.team_context))
     @discord.ui.button(label='取消')
     async def cancel(self,i,b):
         if not await self.interaction_check(i):return
@@ -327,7 +338,7 @@ class InstantDraft(SafeView):
         await i.response.edit_message(content=words(i,'草稿已取消。','草稿已取消。'),embed=None,view=None)
 
 
-def draft_form(cog,channel,owner,seed):
+def draft_form(cog,channel,owner,seed,context=None):
     from cogs.squad_plans import PlanForm
     from features.squad_plans import counts
     class EditDraft(PlanForm):
@@ -345,5 +356,7 @@ def draft_form(cog,channel,owner,seed):
             if 'host_notices' in seed:
                 data['host_notices'] = seed['host_notices']
             view=InstantDraft(cog,channel,owner,data,i.user)
+            if context and game == seed['game'] and data['mode'] == seed['mode']:
+                view.team_context = context
             await i.response.send_message(view.summary(),view=view,ephemeral=True)
     return EditDraft(cog,channel,instant=True,seed=seed)

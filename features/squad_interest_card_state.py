@@ -135,7 +135,7 @@ class InterestState:
                 self._write(state)
             return copy.deepcopy(row)
 
-    def reserve_interest_plan(self, key, actor, revision, changes, *, owner_label=None):
+    def reserve_interest_plan(self, key, actor, revision, changes, *, owner_label=None, recruit_rank=None):
         with self.lock:
             state = copy.deepcopy(self.state)
             row = self._active_interest(state, key)
@@ -149,6 +149,12 @@ class InterestState:
                 game=row['game'], mode=changes['mode'], start=changes['start'], party=changes['party'],
                 capacity=changes['capacity'], owner_label=owner_label, analytics_test=row['analytics_test'])
             plan.update(id=key, message=row['message'], status='open')
+            if recruit_rank is not None:
+                from features.recruit_rank import describe, ladder
+                if not describe(recruit_rank, ladder(plan['game'], plan['mode'])):
+                    raise ValueError('請重新選擇排位。')
+                plan['recruit_rank'] = copy.deepcopy(recruit_rank)
+                plan['recruit_scope'] = [plan['game'], plan['mode']]
             row.update(status='converting', pending=plan, dirty=True)
             self._write(state)
             return copy.deepcopy(row)
@@ -164,6 +170,9 @@ class InterestState:
             if self.clock() >= row['pending']['start'] or self.clock() >= row['expires']:
                 raise ValueError('設定時間已過，未轉為正式約局；請查看原卡。')
             plan = row.pop('pending')
+            if plan.get('recruit_rank'):
+                from features.recruit_rank import remember
+                remember(state, plan['guild'], plan['owner'], plan['recruit_rank'])
             state['plans'][key] = plan
             row.update(status='converted', dirty=False, members=[])
             self._write(state)

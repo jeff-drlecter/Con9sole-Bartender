@@ -101,6 +101,8 @@ class ModePicker(discord.ui.Select):
                 topic = interest_topic(channel, session)
                 if topic:
                     session.setdefault("interest_topic", topic)
+            if session.get("mode") != value:
+                session.pop("recruit_rank", None)
             session["mode"] = "" if value == "__none__" else value
             if self.profile == "tft" and value == squad_modes.DOUBLE_UP:
                 session["missing"] = 1
@@ -136,6 +138,7 @@ class GamePicker(discord.ui.Select):
                 await interaction.followup.send("遊戲分類已確定，請重新開啟招募設定。", ephemeral=True)
                 return
             profile = self.values[0]
+            session.pop("recruit_rank", None)
             if profile == "other":
                 session["profile"] = "other"
                 session["mode"] = ""
@@ -190,6 +193,8 @@ class Details(discord.ui.Modal, title="組隊狀態"):
                 if topic:
                     session.setdefault("interest_topic", topic)
                 session["profile"] = game_profile(channel, session)
+            if game != session.get("game") or str(self.mode.value).strip() != session.get("mode"):
+                session.pop("recruit_rank", None)
             session.update(game=game, mode=str(self.mode.value).strip(),
                            missing=int(value) if value else None)
             sync_mode_name(self.cog, channel, session)
@@ -200,7 +205,7 @@ class Details(discord.ui.Modal, title="組隊狀態"):
 
 
 class RecruitmentChoices(discord.ui.View):
-    def __init__(self, cog, key, session):
+    def __init__(self, cog, key, session, *, actor=None):
         super().__init__(timeout=180)
         self.cog, self.key, self.session = cog, key, session
         self.community_source = (session.get('id'), session.get('destination'), session.get('message'),
@@ -223,6 +228,9 @@ class RecruitmentChoices(discord.ui.View):
         button = discord.ui.Button(label='公會（選填／清除）', row=3)
         button.callback = self.community
         self.add_item(button)
+        if actor is not None and session.get('rank_host'):
+            from features.voice_rank import add_button
+            add_button(self, actor)
         from features.squad_card_fc import enabled, open_intent
         if enabled(cog.bot.get_channel(int(key)), session):
             button = discord.ui.Button(label='球會招募偏好', row=3)
@@ -549,7 +557,7 @@ class CardView(FootprintView):
             return
         await interaction.response.send_message(
             wording_text(getattr(interaction, "user", None), "揀遊戲模式或快捷人數；全部選填，唔填都歡迎加入。"),
-            view=wording_view(interaction.user, RecruitmentChoices(self.cog, self.key, session)), ephemeral=True)
+            view=wording_view(interaction.user, RecruitmentChoices(self.cog, self.key, session, actor=interaction.user)), ephemeral=True)
 
 
 class SessionNoticeView(FootprintView):
@@ -582,7 +590,7 @@ class SquadCards(commands.Cog):
     def save(self):
         atomic_write_json(self.path, self.state)
 
-    async def community_room(self, interaction, key, expected, source):
+    async def community_room(self, interaction, key, expected, source, *, for_rank=False):
         """Recheck both the recruitment source and the current room-control actor."""
         from cogs.tempvc import user_can_admin_teardown
         from features import tempvc_storage
@@ -637,6 +645,12 @@ class SquadCards(commands.Cog):
         if (not permissions.view_channel or not permissions.connect
                 or not destination_permissions.view_channel or not destination_permissions.read_message_history):
             return None
+        if for_rank:
+            from types import SimpleNamespace
+            from cogs.squad_plans import allowed
+            if (member.id != owner or not voice or voice.id != channel.id
+                    or not allowed(SimpleNamespace(guild_id=guild.id, user=member), destination)):
+                return None
         return tempvc, channel, owner
 
     async def open_session_community(self, interaction, key, expected, *, source=None):
@@ -824,6 +838,8 @@ class SquadCards(commands.Cog):
                     participants={str(m.id): m.display_name for m in members},
                     destination=destination_id, first_member=min(members, key=lambda m:
                         self.arrivals.get((channel.id, m.id), now)).id)
+                from features.voice_rank import capture
+                capture(channel, session)
                 self.state['sessions'][str(voice_id)] = session
                 if str(voice_id) in getattr(self, 'startup_occupied', set()):
                     self.interest_baseline.add(session['id'])
@@ -1025,6 +1041,9 @@ class SquadCards(commands.Cog):
                 elif channel.user_limit and len(channel.members) >= channel.user_limit:
                     title = '🟡 組隊中 · 房間已滿'
         embed = discord.Embed(title=title, description="\n".join(lines), colour=colour)
+        if not ended and session.get('recruit_rank'):
+            from features.voice_rank import add_field
+            add_field(embed, channel, session)
         if not ended and session.get('community_key'):
             from features.squad_community import active_community, add_community_field
             add_community_field(embed, active_community(self.bot, session['community_key']))
@@ -1511,6 +1530,8 @@ class SquadCards(commands.Cog):
                                    participants={}, destination=routes[str(channel.category_id)],
                                    first_member=min(members, key=lambda m: getattr(self, "arrivals", {}).get(
                                        (channel.id, m.id), now)).id)
+                    from features.voice_rank import capture
+                    capture(channel, session)
                     self.state["sessions"][key] = session
                     if key in getattr(self, "startup_occupied", set()):
                         self.interest_baseline.add(session["id"])

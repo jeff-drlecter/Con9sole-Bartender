@@ -222,9 +222,15 @@ class InterestLifecycle(InterestFixture, unittest.IsolatedAsyncioTestCase):
         await modal.on_submit(submit)
         draft = submit.edit_original_response.await_args.kwargs['view']
         self.assertIn(squad_modes.DOUBLE_UP, draft.summary())
+        from features.recruit_rank import declaration
+        self.assertTrue(any(getattr(b, 'label', '') == '我的排位（選填）' for b in draft.children))
+        draft.recruit_rank = declaration('duo', '翡翠')
+        self.assertNotIn('recruit_ranks', self.book.state)
         self.assertEqual(self.book.all(), [])
         await draft.confirm.callback(self.interaction())
         plan = self.book.get(row['id'])
+        self.assertEqual(plan['recruit_rank'], draft.recruit_rank)
+        self.assertEqual(list(self.book.state['recruit_ranks'].values()), [draft.recruit_rank])
         self.assertEqual((plan['mode'], plan['capacity'], plan['message']),
                          (squad_modes.DOUBLE_UP, 2, self.message.id))
         self.assertEqual(plan['members'], [])

@@ -209,6 +209,25 @@ class ClubEventsTests(unittest.IsolatedAsyncioTestCase):
         i.response.defer.assert_awaited_once()
         self.assertEqual(self.cog.book.all(), [])
 
+    async def test_recheck_private_edits_during_slot_lookup(self):
+        from features.recruit_rank import declaration
+        for field, value in (('recruit_rank', declaration('duo', '翡翠')), ('rank_busy', True),
+                             ('team_context', {'voice': 'mandarin'})):
+            draft = (await self.select())['view']
+
+            async def update_during_lookup(*args):
+                setattr(draft, field, value)
+                return True
+
+            i = self.click()
+            with patch('features.club_events.lookup', side_effect=update_during_lookup), \
+                 patch('cogs.squad_plans.PlanForm.on_submit') as submit:
+                await draft.publish.callback(i)
+                self.assertIn('重新確認', i.edit_original_response.await_args.kwargs['content'])
+                submit.assert_not_called()
+            self.assertFalse(draft.used)
+        self.assertFalse(self.cog.book.all())
+
     async def test_ordinary_plan_created_during_last_check_blocks_duplicate(self):
         draft = (await self.select())['view']
         calls = 0

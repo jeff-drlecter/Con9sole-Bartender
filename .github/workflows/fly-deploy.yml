@@ -64,7 +64,8 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
           checks="$(python scripts/preflight_release.py)"
-          flyctl ssh console --app con9sole-bartender -C "$checks"
+          set -o pipefail
+          flyctl ssh console --app con9sole-bartender -C "$checks" | tee "$RUNNER_TEMP/plan-preflight.log"
 
       - name: Record current image and verify persistent backup before deployment
         env:
@@ -72,7 +73,8 @@ jobs:
         run: |
           flyctl status --app con9sole-bartender
           backup_command="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/backup_runtime.py").read_text()))')"
-          flyctl ssh console --app con9sole-bartender -C "$backup_command $GITHUB_SHA --prune-if-needed --maintain-reserve"
+          set -o pipefail
+          flyctl ssh console --app con9sole-bartender -C "$backup_command $GITHUB_SHA --prune-if-needed --maintain-reserve" | tee "$RUNNER_TEMP/plan-backup.log"
 
       - name: Deploy to Fly.io
         id: cutover
@@ -81,7 +83,9 @@ jobs:
         run: |
           # Recheck after backup; never retry an uncertain deployment as a build fallback.
           preflight_command="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/inspect_round_readiness.py").read_text()))')"
-          flyctl ssh console --app con9sole-bartender -C "$preflight_command --require-idle"
+          # Require one matching fingerprint from each successful step, then re-read live state.
+          snapshot="$(python scripts/preflight_release.py --compare "$RUNNER_TEMP/plan-preflight.log" "$RUNNER_TEMP/plan-backup.log")"
+          flyctl ssh console --app con9sole-bartender -C "$preflight_command --require-idle --match-plans $snapshot"
           # Listen across the cutover before the old process disappears from Fly's log buffer.
           result="$RUNNER_TEMP/deploy-gap-$GITHUB_RUN_ATTEMPT"
           python scripts/measure_deploy_gap.py "${{ steps.existing.outputs.machine }}" "$GITHUB_SHA" "$(date -u +%FT%T.%NZ)" "$result" >> "$GITHUB_STEP_SUMMARY" &

@@ -24,7 +24,7 @@ from features.plan_assembly_ui import (AssemblyView, add_assembly_buttons, add_p
 from features.plan_community import edit_plan_community, sync_community_rooms
 from features.plan_rescue import Rescue
 from features.squad_community import active_community, add_community_details, add_community_field
-from features.squad_plans import ACTIVE, HK, PLAY_STYLES, PlanBook, confirmed, counts, deadline, parse_start
+from features.squad_plans import ACTIVE, HK, PLAY_STYLES, PlanBook, confirmed, context_line, counts, deadline, parse_start
 
 log = logging.getLogger(__name__)
 TARGET = discord.Object(id=config.GUILD_ID)
@@ -129,8 +129,15 @@ def card(plan, guild=None, *, community=None):
     safe = discord.utils.escape_markdown
     embed = discord.Embed(title=f"📅 {safe(plan['game'])} · {state}", colour=0x5865F2)
     embed.description = f"🕙 <t:{plan['start']}:F> · <t:{plan['start']}:R>"
+    if plan.get('recruit_rank') and plan['status'] in {'open', 'due', 'gathering', 'live'}:
+        from features.recruit_rank import describe, ladder
+        rank = describe(plan['recruit_rank'], ladder(plan['game'], plan['mode']))
+        if rank:
+            embed.description += f"\n🏅 發起人排位（自報） · {rank}"
     if plan.get('play_style') in PLAY_STYLES:
         embed.add_field(name='約局風格', value=PLAY_STYLES[plan['play_style']], inline=False)
+    if preferences := context_line(plan):
+        embed.add_field(name='組隊偏好', value=preferences, inline=False)
     target = f"／{plan['capacity']}" if plan['capacity'] is not None else ''
     if plan['status'] in ACTIVE:
         remaining = max(0, plan['capacity'] - total) if plan['capacity'] is not None else None
@@ -166,7 +173,10 @@ def card(plan, guild=None, *, community=None):
 
 class PlanForm(SafeModal):
     def __init__(self, cog, channel, plan=None, *, instant=False, seed=None, confirmed=False,
-                 delivery_options=None, assembly_host=None, community_key=None, pre_create=None, rescue=None):
+                 delivery_options=None, assembly_host=None, community_key=None, pre_create=None, rescue=None, recruit_rank=None,
+                 team_context=None):
+        self.team_context = team_context if confirmed and not plan else None
+        self.recruit_rank = recruit_rank if confirmed and not plan else None
         self.pre_create = pre_create
         self.rescue = rescue
         super().__init__(title='約一局' if plan is None else '修改約局')
@@ -179,7 +189,7 @@ class PlanForm(SafeModal):
         self.game = discord.ui.TextInput(default=plan['game'] if plan else (seed or {}).get('game', game_hint(channel)), max_length=80)
         self.start = discord.ui.TextInput(placeholder='2130 或 21:30；其他日子例如「明天 21:30」',
             default=datetime.fromtimestamp(plan['start'], HK).strftime('%Y-%m-%d %H:%M') if plan else (seed or {}).get('start'), max_length=30)
-        self.mode = discord.ui.TextInput(placeholder=('可加上伺服器及牌階，例如 TW／金牌' if game_hint(channel) == squad_modes.TFT
+        self.mode = discord.ui.TextInput(placeholder=('例如 TW／積分對戰、TW／雙人搭檔，排位在預覽選填' if game_hint(channel) == squad_modes.TFT
             else '例如 PS5／Clubs、PC／征服、跨平台／REC'),
             default=plan['mode'] if plan else (seed or {}).get('mode', ''), required=False, max_length=80)
         self.party = discord.ui.TextInput(default=str(plan['party']) if plan else str((seed or {}).get('party', 1)), max_length=2)
@@ -272,18 +282,26 @@ class PlanForm(SafeModal):
                     if self.community_key and community is None:
                         raise ValueError('所選公會已無法查閱，請重新開啟草稿選擇公會。')
                     # Revalidate a proposal under the existing writer lock, with no await before creation.
+                    rank = self.recruit_rank
+                    if rank is not None:
+                        from features.recruit_rank import describe, ladder
+                        if (not describe(rank, ladder(game, changes['mode']))
+                                or (game_hint(channel) and game_hint(channel) != game)):
+                            raise ValueError('排位與遊戲或玩法不符，請重新開啟招募。')
                     if self.pre_create is not None:
                         self.pre_create(channel, start)
                     p = self.cog.book.create(guild=interaction.guild_id, channel=channel.id,
                         owner=interaction.user.id, owner_label=member_label(member), instant=self.instant,
                         analytics_test=test_channel(channel), delivery_options=self.delivery_options,
                         assembly_host=self.assembly_host, community_key=self.community_key,
-                        play_style=self.play_style, **changes)
+                        play_style=self.play_style, team_context=self.team_context, **changes)
                     # Persist the posting attempt first. An ambiguous send is never replayed.
                     posted = dict(p, status='due' if self.instant else 'open')
+                    if rank:
+                        posted['recruit_rank'] = rank
                     view = PlanView(self.cog, posted)
                     message = await channel.send(embed=card(posted, interaction.guild, community=community), view=view, allowed_mentions=NONE)
-                    self.cog.book.publish(p['id'], message.id)
+                    self.cog.book.publish(p['id'], message.id, **({'recruit_rank': rank} if rank else {}))
                     refreshed = True
             except ValueError as exc:
                 await interaction.followup.send(str(exc), ephemeral=True)
