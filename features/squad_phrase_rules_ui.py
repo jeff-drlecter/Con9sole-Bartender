@@ -257,10 +257,10 @@ class PreviewForm(SafeModal):
         if not ok:
             return
         from cogs.squad_plans import game_hint
-        from features.squad_chat_prompt import intent
+        from features.squad_chat_prompt import channel_intent
         game = game_hint(channel) if channel else None
         result = await asyncio.to_thread(lambda: get_rules().resolve(
-            self.phrase.value, self.scope, lambda text: intent(text, game), overlay=self.draft))
+            self.phrase.value, self.scope, lambda text: channel_intent(text, self.scope, game), overlay=self.draft))
         text = '保持安靜' if result is None else LABELS[result.kind] + (f'｜尚欠 {result.missing} 人' if result.missing else '')
         if result and result.mode:
             text += ' · ' + result.mode

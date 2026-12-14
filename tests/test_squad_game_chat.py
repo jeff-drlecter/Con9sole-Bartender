@@ -71,6 +71,17 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(intent('今晚雙人搭檔缺1位', TFT).missing, 1)
         self.assertEqual(intent('今晚征服欠2人', 'Battlefield 6').missing, 2)
 
+    async def test_same_title_in_legacy_route_cannot_trigger_new_mode_flow(self):
+        for _, _, _, game, hk, tw, _ in examples():
+            with self.subTest(game=game):
+                self.configure(30, 50, 'copy', game)
+                self.assertEqual(configured_game(self.cog, self.channel), game)
+                for phrase in (hk, tw):
+                    (await self.receive(phrase)).assert_not_awaited()
+                (await self.receive('今晚？')).assert_awaited_once()
+                self.channel.send.assert_not_awaited()
+                self.assertFalse(self.book.interests())
+
     async def test_existing_settings_and_category_checks(self):
         for cid, parent, slug, game, *_ in examples():
             self.configure(cid, parent, slug, game)

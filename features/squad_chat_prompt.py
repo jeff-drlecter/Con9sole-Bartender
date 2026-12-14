@@ -62,6 +62,13 @@ def intent(content, game=None):
     return None
 
 
+def channel_intent(text, channel_id, game):
+    # A legacy configured channel may have the same game label. Never offer a
+    # new mode there: legacy buttons have no private mode-confirmation step.
+    route = GATHER_ROUTES.get(channel_id)
+    return intent(text, game if route and route[2] == game else None)
+
+
 def configured_game(cog, channel):
     """Only the existing explicitly configured game destination, never name alone."""
     from cogs.squad_plans import game_hint
@@ -168,7 +175,7 @@ class Prompts:
 
     @staticmethod
     def resolve(content, channel_id, game=None):
-        return get_rules().resolve(content, channel_id, lambda text: intent(text, game))
+        return get_rules().resolve(content, channel_id, lambda text: channel_intent(text, channel_id, game))
 
 
 class PromptView(SafeView):
