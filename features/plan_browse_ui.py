@@ -289,7 +289,10 @@ class InstantDraft(SafeView):
         note='只係你嘅招募設定，唔會代其他人報名。' if language(self.member)=='hk' else '只代表你的招募設定，不會代他人報名。'
         return f"🎮 {safe(s['game']) or '請先修改遊戲'}\n平台／模式：{safe(s['mode']) or '未填'} · 原有 {s['party']} 人 · 尚欠 {s['missing']} 人\n{note}\n有人報名時提醒我：{'開啟' if self.host_notices else '關閉'}（原頻道短訊息，其他有權限成員可見）。\n現在玩不建立活動；原有隊友不用重複報名。" + draft_line(self.cog, s) + draft_rank_line(self)
     async def interaction_check(self,i):
-        if i.user.id==self.owner and not self.used:return True
+        if getattr(self, 'rank_busy', False):
+            await i.response.send_message('正在更新排位，請稍後再試。', ephemeral=True)
+            return False
+        if i.user.id==self.owner and not self.used and not self.is_finished():return True
         await i.response.send_message(words(i,'此草稿已關閉，請重新開啟。','呢份草稿已關閉，請重新開啟。'),ephemeral=True);return False
     @discord.ui.button(label='發起',style=discord.ButtonStyle.success)
     async def publish(self,i,b):

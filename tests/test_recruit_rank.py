@@ -71,6 +71,23 @@ class DraftTests(unittest.IsolatedAsyncioTestCase):
         select(modal)
         return modal
 
+    async def test_uncertain_preview_and_concurrent_skip_fail_closed(self):
+        for draft in (InstantDraft(self.cog,self.channel,42,dict(game=TFT,mode=DOUBLE_UP,party=1,missing=1),self.member),
+                      Draft(self.cog,self.channel,self.member,self.data)):
+            await (await self.form(draft)).on_submit(self.click())
+            modal = await self.form(draft)
+            select(modal, 'skip')
+            i = self.click()
+            async def racing():
+                await draft.publish.callback(self.click())
+            i.response.defer.side_effect = racing
+            i.edit_original_response.side_effect = TimeoutError
+            await modal.on_submit(i)
+            self.assertTrue(draft.used)
+            await draft.publish.callback(self.click())
+            self.channel.send.assert_not_awaited()
+            self.assertNotIn('recruit_ranks', self.book.state)
+
     async def test_two_drafts_post_snapshot_only_after_confirm(self):
         for draft in (InstantDraft(self.cog,self.channel,42,dict(game=TFT,mode=DOUBLE_UP,party=1,missing=1),self.member),
                       Draft(self.cog,self.channel,self.member,self.data)):
@@ -113,6 +130,8 @@ class VoiceTests(rooms._RecruitmentFixture):
     async def asyncSetUp(self):
         # Reuse the real original-owner and destination permission fixture.
         await super().asyncSetUp()
+        self.destination.permissions_for.return_value.send_messages = True
+        self.verified = self.enterContext(patch('cogs.squad_plans.is_verified_member', return_value=True))
         self.channel.category = N(name=TFT)
         self.session.update(game=TFT,mode=DOUBLE_UP)
         voice_rank.capture(self.channel, self.session)
@@ -129,6 +148,16 @@ class VoiceTests(rooms._RecruitmentFixture):
         form = i.response.send_modal.await_args.args[0]
         select(form)
         return form
+
+    async def test_revoked_role_or_sending(self):
+        form = await self.form()
+        self.verified.return_value = False
+        await form.on_submit(self.interaction())
+        self.verified.return_value = True
+        self.destination.permissions_for.return_value.send_messages = False
+        await form.on_submit(self.interaction())
+        self.msg.edit.assert_not_awaited()
+        self.assertNotIn('recruit_ranks', self.squad.state)
 
     async def test_original_only_no_dispatch(self):
         await (await self.form()).on_submit(self.interaction())

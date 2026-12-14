@@ -65,7 +65,7 @@ async def update(view, i, key, previous, rank):
     stale = '原卡、房主或玩法已改變，請在原招募卡重新開啟設定。'
     if view.is_finished() or rank is None or not describe(rank, key):
         return stale
-    context = await cog.community_room(i, room, session, view.community_source)
+    context = await cog.community_room(i, room, session, view.community_source, for_rank=True)
     if not context:
         return stale
     _, channel, host = context

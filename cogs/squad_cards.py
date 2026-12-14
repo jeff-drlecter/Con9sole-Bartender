@@ -590,7 +590,7 @@ class SquadCards(commands.Cog):
     def save(self):
         atomic_write_json(self.path, self.state)
 
-    async def community_room(self, interaction, key, expected, source):
+    async def community_room(self, interaction, key, expected, source, *, for_rank=False):
         """Recheck both the recruitment source and the current room-control actor."""
         from cogs.tempvc import user_can_admin_teardown
         from features import tempvc_storage
@@ -645,6 +645,12 @@ class SquadCards(commands.Cog):
         if (not permissions.view_channel or not permissions.connect
                 or not destination_permissions.view_channel or not destination_permissions.read_message_history):
             return None
+        if for_rank:
+            from types import SimpleNamespace
+            from cogs.squad_plans import allowed
+            if (member.id != owner or not voice or voice.id != channel.id
+                    or not allowed(SimpleNamespace(guild_id=guild.id, user=member), destination)):
+                return None
         return tempvc, channel, owner
 
     async def open_session_community(self, interaction, key, expected, *, source=None):

@@ -74,6 +74,9 @@ class Draft(SafeView):
     async def interaction_check(self, i):
         # Discord calls this before the callback. Do not perform REST reads here:
         # modal buttons need their initial response, and cancel only closes a draft.
+        if getattr(self, 'rank_busy', False):
+            await i.response.send_message('正在更新排位，請稍後再試。', ephemeral=True)
+            return False
         if (i.user.id != self.owner.id or self.used or self.is_finished()
                 or i.guild is None or i.guild.id != config.GUILD_ID):
             await i.response.send_message(text(i.user, '草稿已關閉或不屬於你。', '草稿已關閉或者唔屬於你。'), ephemeral=True)

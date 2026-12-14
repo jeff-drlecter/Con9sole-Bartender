@@ -68,9 +68,13 @@ class InterestDraft(SafeView):
         await i.response.defer(ephemeral=True, thinking=True)
         try:
             async with self.cog.lock:
+                if getattr(self, 'rank_busy', False):
+                    raise ValueError('正在更新排位，請稍後重新確認。')
                 if self.used or self.is_finished():
                     raise ValueError('此預覽已處理；請查看原卡。')
                 row, member, _, _ = await authorize(self.cog, i, self.row['id'], owner=True)
+                if getattr(self, 'rank_busy', False):
+                    raise ValueError('正在更新排位，請稍後重新確認。')
                 if self.used or self.is_finished():
                     raise ValueError('此預覽已處理；請查看原卡。')
                 row = self.cog.book.reserve_interest_plan(row['id'], i.user.id,

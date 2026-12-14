@@ -185,7 +185,7 @@ class PlanForm(SafeModal):
         self.game = discord.ui.TextInput(default=plan['game'] if plan else (seed or {}).get('game', game_hint(channel)), max_length=80)
         self.start = discord.ui.TextInput(placeholder='2130 或 21:30；其他日子例如「明天 21:30」',
             default=datetime.fromtimestamp(plan['start'], HK).strftime('%Y-%m-%d %H:%M') if plan else (seed or {}).get('start'), max_length=30)
-        self.mode = discord.ui.TextInput(placeholder=('可加上伺服器及牌階，例如 TW／金牌' if game_hint(channel) == squad_modes.TFT
+        self.mode = discord.ui.TextInput(placeholder=('例如 TW／積分對戰、TW／雙人搭檔，排位在預覽選填' if game_hint(channel) == squad_modes.TFT
             else '例如 PS5／Clubs、PC／征服、跨平台／REC'),
             default=plan['mode'] if plan else (seed or {}).get('mode', ''), required=False, max_length=80)
         self.party = discord.ui.TextInput(default=str(plan['party']) if plan else str((seed or {}).get('party', 1)), max_length=2)

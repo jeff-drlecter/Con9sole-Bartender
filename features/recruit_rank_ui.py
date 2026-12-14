@@ -71,16 +71,26 @@ def add_rank(view, data, owner, *, channel_id=None):
         async def selected(click, rank):
             from cogs.squad_plans import allowed
             from features.plan_services import fresh_source, AccessError
-            await click.response.defer()
+            if not current(click) or view.recruit_rank is not expected or getattr(view, 'rank_busy', False):
+                return await click.response.send_message('草稿已更新，請重新選擇。', ephemeral=True)
+            # Lock before acknowledging the modal. Never publish an unconfirmed or stale preview.
+            view.rank_busy = True
+            updated = False
             try:
+                await click.response.defer()
                 member, channel = await fresh_source(click.guild, owner, channel_id or view.channel.id)
-                if (not current(click) or view.recruit_rank is not expected
-                        or not allowed(SimpleNamespace(user=member, guild_id=click.guild_id), channel)):
+                if (not current(click) or not allowed(SimpleNamespace(user=member, guild_id=click.guild_id), channel)):
                     raise AccessError('expired')
-            except AccessError:
-                return await click.followup.send('草稿或權限已改變，請重新開啟。', ephemeral=True)
-            view.recruit_rank = rank
-            await click.edit_original_response(content=view.summary(), view=view, allowed_mentions=NONE)
+                view.recruit_rank = rank
+                await click.edit_original_response(content=view.summary(), view=view, allowed_mentions=NONE)
+                updated = True
+            except (AccessError, discord.HTTPException, OSError):
+                await click.followup.send('未能確認更新，草稿已關閉。請重新開啟。', ephemeral=True)
+            finally:
+                if not updated:
+                    view.used = True
+                    view.recruit_rank = None
+                view.rank_busy = False
 
         await i.response.send_modal(RankForm(i.user, key, selected))
     button.callback = open_form
