@@ -11,9 +11,9 @@ import time
 import discord
 
 import config
-from core.card_navigation import MainMenuView
 from core.permissions import is_verified_member
 from core.private_source import SourceUnavailable, fresh_access
+from features.club_keepsake_tickets import RecapView, send_private_card
 from features.community_outcomes import HK, test_channel, window
 from features.language_preferences import language
 
@@ -226,8 +226,7 @@ async def open_weekly_recap(inter):
         return
     cog = inter.client.get_cog('CommunityOutcomes')
     if cog is None:
-        await inter.followup.send('回顧的觀測資料暫時無法讀取；缺漏未當作零。',
-                                  ephemeral=True, allowed_mentions=mentions)
+        await send_private_card(inter, '回顧的觀測資料暫時無法讀取；缺漏未當作零。', RecapView(inter))
         return
     try:
         text = await _read_authorized(inter, cog)
@@ -235,7 +234,6 @@ async def open_weekly_recap(inter):
         await inter.followup.send('權限已改變，回顧未送出。', ephemeral=True, allowed_mentions=mentions)
         return
     except (OSError, sqlite3.Error, ValueError, TimeoutError):
-        await inter.followup.send('回顧的觀測資料暫時無法核實；缺漏未當作零。',
-                                  ephemeral=True, allowed_mentions=mentions)
+        await send_private_card(inter, '回顧的觀測資料暫時無法核實；缺漏未當作零。', RecapView(inter))
         return
-    await inter.followup.send(text, ephemeral=True, allowed_mentions=mentions, view=MainMenuView())
+    await send_private_card(inter, text, RecapView(inter), style='harbour')

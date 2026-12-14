@@ -327,6 +327,105 @@ class WeeklyEntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('**1 天 · 1 個不同語音場次**', self.body())
         self.assertNotIn('已核實公開開局', self.body())
 
+    def setup_keepsake_clicks(self, *, artwork=True):
+        self.member.joined_at = datetime(2025, 12, 10, tzinfo=HK)
+        self.inter.type = discord.InteractionType.component
+        self.inter.message = NS(flags=NS(ephemeral=True))
+        self.inter.app_permissions = discord.Permissions(embed_links=artwork, attach_files=artwork)
+        self.inter.response.send_message = AsyncMock()
+
+    async def click(self, label):
+        view = self.inter.followup.send.call_args.kwargs['view']
+        self.assertTrue(await view.interaction_check(self.inter))
+        button = next(item for item in view.children if item.label == label)
+        await button.callback(self.inter)
+        kwargs = self.inter.followup.send.call_args.kwargs
+        self.assertTrue(kwargs['ephemeral'])
+        self.assertEqual(kwargs['allowed_mentions'].to_dict(), {'parse': []})
+        return kwargs
+
+    async def test_recap_collection_preview_and_reopen_preserve_privacy_with_artwork(self):
+        self.setup_keepsake_clicks()
+        self.store.observe(config.GUILD_ID, 'second-private-session', None,
+                           [NS(id=10, bot=False), NS(id=11, bot=False)],
+                           source=dict(channel=100, voice=200, origin='natural'))
+        await recap.open_weekly_recap(self.inter)
+        kwargs = self.inter.followup.send.call_args.kwargs
+        self.assertEqual(kwargs['embed'].image.url, 'attachment://con9sole-harbour.jpg')
+        await self.click('我的紀念票')
+        for title in ('首次同行', '再次同隊', '入會週年'):
+            self.assertIn(f'**{title}** · 已收藏', self.body())
+        self.assertIn('語音同場', self.body())
+        for label, style in (('首次同行', 'harbour'), ('再次同隊', 'arena'), ('入會週年', 'jade')):
+            kwargs = await self.click(label)
+            self.assertEqual(kwargs['embed'].image.url, f'attachment://con9sole-{style}.jpg')
+            self.assertEqual(self.body().split('```')[1].strip(), f'在 Con9sole 留下一張{label}紀念票。')
+            for private in ('2025', '2026', 'session', '餘額', 'EXP', '<@', '<#'):
+                self.assertNotIn(private, self.body())
+            await self.click('返回紀念票')
+
+    async def test_art_permission_fallback_and_independent_anniversary(self):
+        self.setup_keepsake_clicks(artwork=False)
+        self.inter.client.get_cog = lambda name: None
+        await recap.open_weekly_recap(self.inter)
+        kwargs = await self.click('我的紀念票')
+        self.assertIn('語音觀測範圍暫未能核實', self.body())
+        self.assertIn('**入會週年** · 已收藏', self.body())
+        self.assertNotIn('embed', kwargs)
+        kwargs = await self.click('入會週年')
+        self.assertIn('分享預覽', self.body())
+        self.assertNotIn('file', kwargs)
+        self.assertNotIn('embed', kwargs)
+
+    async def test_forbidden_art_upload_can_fall_back_to_the_same_private_text(self):
+        self.setup_keepsake_clicks()
+        failure = discord.Forbidden(NS(status=403, reason='Forbidden'), {'code': 50013})
+        self.inter.followup.send.side_effect = [failure, None]
+        await recap.open_weekly_recap(self.inter)
+        with_art, without_art = self.inter.followup.send.await_args_list
+        self.assertIn('file', with_art.kwargs)
+        self.assertNotIn('file', without_art.kwargs)
+        self.assertEqual(with_art.args, without_art.args)
+        self.assertIs(with_art.kwargs['view'], without_art.kwargs['view'])
+        self.assertTrue(without_art.kwargs['ephemeral'])
+
+    async def test_preview_rechecks_source_and_never_runs_from_other_users_or_shared_messages(self):
+        self.setup_keepsake_clicks()
+        await recap.open_weekly_recap(self.inter)
+        await self.click('我的紀念票')
+        view = self.inter.followup.send.call_args.kwargs['view']
+        self.assertFalse(await view.interaction_check(NS(
+            **{**vars(self.inter), 'user': NS(id=11, bot=False)})))
+        self.inter.message.flags.ephemeral = False
+        self.assertFalse(await view.interaction_check(self.inter))
+        self.inter.message.flags.ephemeral = True
+        self.assertEqual(self.inter.followup.send.await_count, 2)
+
+        async def revoke_voice(guild, owner, cid):
+            if cid == 200:
+                raise SourceUnavailable()
+            return await self.allow(guild, owner, cid)
+
+        self.access.side_effect = revoke_voice
+        await self.click('首次同行')
+        self.assertIn('這張票目前無法核實', self.body())
+        self.assertNotIn('在 Con9sole 留下', self.body())
+        self.member.roles = []
+        await self.click('入會週年')
+        self.assertIn('會員或來源權限未能核實', self.body())
+        self.assertNotIn('分享預覽', self.body())
+
+    async def test_private_preview_uses_fresh_hong_kong_wording_but_neutral_share(self):
+        self.setup_keepsake_clicks(artwork=False)
+        self.member.roles.append(NS(id=7, name='語境偏好｜香港', managed=False,
+                                    permissions=NS(value=0)))
+        await recap.open_weekly_recap(self.inter)
+        await self.click('我的紀念票')
+        self.assertIn('撳已收藏嘅票', self.body())
+        await self.click('入會週年')
+        self.assertIn('助手唔會代你發送', self.body())
+        self.assertEqual(self.body().split('```')[1].strip(), '在 Con9sole 留下一張入會週年紀念票。')
+
 
 class PublicEvidenceTests(unittest.TestCase):
     setUp = WeeklyEvidenceTests.setUp
