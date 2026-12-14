@@ -69,29 +69,37 @@ def add_rank(view, data, owner, *, channel_id=None):
         expected = view.recruit_rank
 
         async def selected(click, rank):
-            from cogs.squad_plans import allowed
-            from features.plan_services import fresh_source, AccessError
-            if not current(click) or view.recruit_rank is not expected or getattr(view, 'rank_busy', False):
-                return await click.response.send_message('草稿已更新，請重新選擇。', ephemeral=True)
-            # Lock before acknowledging the modal. Never publish an unconfirmed or stale preview.
-            view.rank_busy = True
-            updated = False
-            try:
-                await click.response.defer()
-                member, channel = await fresh_source(click.guild, owner, channel_id or view.channel.id)
-                if (not current(click) or not allowed(SimpleNamespace(user=member, guild_id=click.guild_id), channel)):
-                    raise AccessError('expired')
-                view.recruit_rank = rank
-                await click.edit_original_response(content=view.summary(), view=view, allowed_mentions=NONE)
-                updated = True
-            except (AccessError, discord.HTTPException, OSError):
-                await click.followup.send('未能確認更新，草稿已關閉。請重新開啟。', ephemeral=True)
-            finally:
-                if not updated:
-                    view.used = True
-                    view.recruit_rank = None
-                view.rank_busy = False
+            await update_preview(view, click, owner, channel_id or view.channel.id,
+                                 lambda: current(click) and view.recruit_rank is expected,
+                                 'recruit_rank', rank)
 
         await i.response.send_modal(RankForm(i.user, key, selected))
     button.callback = open_form
     view.add_item(button)
+
+
+async def update_preview(view, i, owner, channel_id, current, field, value):
+    """One lock for both private editors, including pending interest conversions."""
+    from cogs.squad_plans import allowed
+    from features.plan_services import fresh_source, AccessError
+    hk = language(i.user) == 'hk'
+    if not current() or getattr(view, 'rank_busy', False):
+        return await i.response.send_message('草稿更新咗，請重新揀。' if hk else '草稿已更新，請重新選擇。', ephemeral=True)
+    # InterestDraft also checks this flag before and after its authorization await.
+    view.rank_busy = True
+    updated = False
+    try:
+        await i.response.defer()
+        member, channel = await fresh_source(i.guild, owner, channel_id)
+        if not current() or not allowed(SimpleNamespace(user=member, guild_id=i.guild_id), channel):
+            raise AccessError('expired')
+        setattr(view, field, value)
+        await i.edit_original_response(content=view.summary(), view=view, allowed_mentions=NONE)
+        updated = True
+    except (AccessError, discord.HTTPException, OSError):
+        await i.followup.send('未能確認更新，草稿已關閉。請重新開啟。', ephemeral=True)
+    finally:
+        if not updated:
+            view.used = True
+            setattr(view, field, None)
+        view.rank_busy = False

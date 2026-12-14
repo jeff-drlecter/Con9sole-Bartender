@@ -211,7 +211,8 @@ class ClubEventsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_recheck_private_edits_during_slot_lookup(self):
         from features.recruit_rank import declaration
-        for field, value in (('recruit_rank', declaration('duo', '翡翠')), ('rank_busy', True)):
+        for field, value in (('recruit_rank', declaration('duo', '翡翠')), ('rank_busy', True),
+                             ('team_context', {'voice': 'mandarin'})):
             draft = (await self.select())['view']
 
             async def update_during_lookup(*args):

@@ -5,7 +5,8 @@ from core.ui import SafeView, SafeModal
 from features.language_preferences import language
 from features.plan_delivery import options
 from features.plan_community import add_draft_picker, draft_line
-from features.squad_plans import PLAY_STYLES, validate_play_style
+from features.squad_plans import PLAY_STYLES, validate_context, validate_play_style
+from features.team_context import add_context, preview_line
 
 
 def text(member, neutral, hk):
@@ -48,6 +49,7 @@ class Draft(SafeView):
         add_draft_picker(self, self.data, owner.id)
         from features.recruit_rank_ui import add_rank
         add_rank(self, self.data, owner.id)
+        add_context(self, self.data, owner.id)
         if not data.get('instant'):
             self.add_item(PlayStyle(self.data.get('play_style')))
 
@@ -56,7 +58,7 @@ class Draft(SafeView):
         if not self.data.get('instant'):
             preview += '\n約局風格（選填）：'+PLAY_STYLES.get(self.data.get('play_style'), '未指定')
         from features.recruit_rank_ui import draft_rank_line
-        preview += draft_rank_line(self)
+        preview += draft_rank_line(self) + preview_line(self, self.data, self.owner)
         preview += f'\n確認後發布至 <#{self.channel.id}>'
         if self.assembly_host is None:
             return preview
@@ -75,7 +77,7 @@ class Draft(SafeView):
         # Discord calls this before the callback. Do not perform REST reads here:
         # modal buttons need their initial response, and cancel only closes a draft.
         if getattr(self, 'rank_busy', False):
-            await i.response.send_message('正在更新排位，請稍後再試。', ephemeral=True)
+            await i.response.send_message('正在更新草稿，請稍後再試。', ephemeral=True)
             return False
         if (i.user.id != self.owner.id or self.used or self.is_finished()
                 or i.guild is None or i.guild.id != config.GUILD_ID):
@@ -115,7 +117,7 @@ class Draft(SafeView):
         form = PlanForm(self.cog, self.channel, instant=self.data.get('instant', False), seed=seed,
                         confirmed=True, delivery_options=self.settings, assembly_host=self.assembly_host,
                         community_key=self.data.get('community_key'), pre_create=self.pre_create,
-                        recruit_rank=getattr(self, 'recruit_rank', None))
+                        recruit_rank=getattr(self, 'recruit_rank', None), team_context=self.team_context)
         await form.on_submit(i)
 
     @discord.ui.button(label='成局／最高人數')
@@ -162,6 +164,13 @@ class PlayStyle(discord.ui.Select):
         if not await view.authorize_update(i):
             return
         value = None if selected == 'none' else selected
+        if getattr(view, 'rank_busy', False):
+            return await i.followup.send('正在更新草稿，請稍後再試。', ephemeral=True)
+        try:
+            validate_context(view.team_context, view.data['game'], value)
+        except ValueError as exc:
+            return await i.edit_original_response(content=view.summary() + '\n' + str(exc), view=view,
+                                                  allowed_mentions=discord.AllowedMentions.none())
         view.data['play_style'] = value
         for option in self.options:
             option.default = option.value == selected

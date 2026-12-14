@@ -19,7 +19,7 @@ from features.language_preferences import language
 from features.menu_actions import is_private_component
 from features.plan_rescue import rescue_reason
 from features.plan_browse_ui import browse, clipped, order_tonight, tonight_pick, words
-from features.squad_plans import PLAY_STYLES, public_status, tonight_end
+from features.squad_plans import PLAY_STYLES, context_line, public_status, tonight_end
 from features.tonight_matching_ui import open_matching
 
 PLAN_CHECKS = 5
@@ -104,7 +104,7 @@ def current_plans(cog, i, checked, end, member, ranks):
                 and plans.tonight_candidate(p, i.user.id, now, end)
                 and all(row[k] == v for k, v in public_status(p).items())
                 and tonight_pick(cog, row, i.user.id, now, end)):
-            rows.append(row)
+            rows.append(dict(row, preferences=context_line(p)))
     if ranks != ALL_GAMES:
         # Frequent channels are computed only among already authorized results.
         order_tonight(cog.book, i, rows)
@@ -122,6 +122,7 @@ class RoomSnapshot(NamedTuple):
     mode: str
     style: str | None
     status: RoomStatus
+    preferences: str
 
 
 def room(cog, voice, session, beginner):
@@ -151,7 +152,7 @@ def room(cog, voice, session, beginner):
     if beginner and style != 'beginner':
         return None
     return RoomSnapshot(session['id'], session['destination'], session['message'], game, mode, style,
-                        room_status(voice, session, game, p))
+                        room_status(voice, session, game, p), context_line(p) if p else '')
 
 
 def accessible(voice, member):
@@ -214,8 +215,9 @@ def current_rooms(cog, cards, checked, beginner, member):
         session = cards.state['sessions'].get(key)
         if (room(cog, voice, session, beginner) == snapshot and accessible(voice, member)
                 and room(cog, fetched, session, beginner) == snapshot):
-            _, dest, message, game, mode, style, status = snapshot
-            rooms.append(dict(game=game, mode=mode, play_style=style, channel=dest, **status._asdict(),
+            _, dest, message, game, mode, style, status, preferences = snapshot
+            rooms.append(dict(game=game, mode=mode, play_style=style, channel=dest, preferences=preferences,
+                              **status._asdict(),
                               url=f'https://discord.com/channels/{config.GUILD_ID}/{dest}/{message}'))
     return rooms
 
@@ -263,6 +265,8 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False,
             for item in items[:3]:
                 if 'start' not in item:
                     name, value = room_field(i, item)
+                    if item.get('preferences'):
+                        value += '\n' + item['preferences']
                     embed.add_field(name=name, value=value, inline=False)
                     continue
                 mode = clipped(' '.join(item['mode'].split()), 80)
@@ -274,7 +278,7 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False,
                 info = ' · '.join(filter(None, (mode, style)))
                 link = f"[{action}]({item['url']})"
                 embed.add_field(name=f"📅 今晚約局 · {clipped(' '.join(item['game'].split()), 64)}",
-                                value='\n'.join(filter(None, (detail, info, link))), inline=False)
+                                value='\n'.join(filter(None, (detail, info, item.get('preferences'), link))), inline=False)
     embed.set_footer(text=words(i, '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽不會報名或通知',
                                   '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽唔會報名或通知'))
     return embed

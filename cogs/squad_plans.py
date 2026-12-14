@@ -24,7 +24,7 @@ from features.plan_assembly_ui import (AssemblyView, add_assembly_buttons, add_p
 from features.plan_community import edit_plan_community, sync_community_rooms
 from features.plan_rescue import Rescue
 from features.squad_community import active_community, add_community_details, add_community_field
-from features.squad_plans import ACTIVE, HK, PLAY_STYLES, PlanBook, confirmed, counts, deadline, parse_start
+from features.squad_plans import ACTIVE, HK, PLAY_STYLES, PlanBook, confirmed, context_line, counts, deadline, parse_start
 
 log = logging.getLogger(__name__)
 TARGET = discord.Object(id=config.GUILD_ID)
@@ -136,6 +136,8 @@ def card(plan, guild=None, *, community=None):
             embed.description += f"\n🏅 發起人排位（自報） · {rank}"
     if plan.get('play_style') in PLAY_STYLES:
         embed.add_field(name='約局風格', value=PLAY_STYLES[plan['play_style']], inline=False)
+    if preferences := context_line(plan):
+        embed.add_field(name='組隊偏好', value=preferences, inline=False)
     target = f"／{plan['capacity']}" if plan['capacity'] is not None else ''
     if plan['status'] in ACTIVE:
         remaining = max(0, plan['capacity'] - total) if plan['capacity'] is not None else None
@@ -171,7 +173,9 @@ def card(plan, guild=None, *, community=None):
 
 class PlanForm(SafeModal):
     def __init__(self, cog, channel, plan=None, *, instant=False, seed=None, confirmed=False,
-                 delivery_options=None, assembly_host=None, community_key=None, pre_create=None, rescue=None, recruit_rank=None):
+                 delivery_options=None, assembly_host=None, community_key=None, pre_create=None, rescue=None, recruit_rank=None,
+                 team_context=None):
+        self.team_context = team_context if confirmed and not plan else None
         self.recruit_rank = recruit_rank if confirmed and not plan else None
         self.pre_create = pre_create
         self.rescue = rescue
@@ -290,7 +294,7 @@ class PlanForm(SafeModal):
                         owner=interaction.user.id, owner_label=member_label(member), instant=self.instant,
                         analytics_test=test_channel(channel), delivery_options=self.delivery_options,
                         assembly_host=self.assembly_host, community_key=self.community_key,
-                        play_style=self.play_style, **changes)
+                        play_style=self.play_style, team_context=self.team_context, **changes)
                     # Persist the posting attempt first. An ambiguous send is never replayed.
                     posted = dict(p, status='due' if self.instant else 'open')
                     if rank:

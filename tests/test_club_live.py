@@ -529,6 +529,21 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('Changed', self.body())
         self.assertNotIn('Apex Legends', self.body())
 
+    async def test_opt_in_preferences_follow_the_authorized_plan_and_linked_room(self):
+        scheduled = self.plan('EA SPORTS FC')
+        scheduled.update(team_context=dict(voice='mandarin', detail='CAM'))
+        linked = self.plan('Monster Hunter', dest=103)
+        linked.update(voice=201, status='live', session='s201', team_context=dict(tags=['mic'], detail='HR 40'))
+        room = self.voice(201, plan_id=linked['id'], destination=linked['channel'], message=linked['message'])
+        await self.open()
+        self.assertIn('國語（普通話） · 招募位置：CAM', self.body())
+        self.assertIn('可不開麥 · 任務進度：HR 40', self.body())
+        self.text(101).permissions_for.return_value.send_messages = False
+        room.permissions_for.return_value.connect = False
+        await self.click('重新整理')
+        self.assertNotIn('CAM', self.body())
+        self.assertNotIn('HR 40', self.body())
+
     async def test_linked_room_and_restricted_sessions(self):
         p = self.plan('Linked', beginner=True)
         p.update(voice=201, status='live', session='s201')
