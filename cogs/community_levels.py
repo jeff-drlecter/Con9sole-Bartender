@@ -739,6 +739,8 @@ class CommunityLevels(commands.Cog):
         style = await asyncio.to_thread(self.ledger.card_style, inter.guild_id, target.id)
         e, attachments = card_shell(target, style, inter,
             title=wording_text(getattr(inter, "user", None), '🎖️ 我的會員卡'),description=f'{target.mention}\n**Lv.{level}** · {p["total"]:,} XP\n'+ '▰'*filled+'▱'*(10-filled)+f' {earned:,}/{required:,} XP\n距離 Lv.{level+1} 還差 **{required-earned:,} XP**')
+        from features.stream_center import card_stream
+        card_stream(e, getattr(self, 'bot', None), inter.guild_id, target.id)
         from features.recruit_rank import member_lines
         ranks = member_lines(getattr(self, 'bot', None), inter.guild_id, target.id)
         if ranks:

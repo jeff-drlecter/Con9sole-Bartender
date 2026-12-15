@@ -355,6 +355,8 @@ class SectionMenuView(RegistryMenuView):
     def __init__(self, cog: object, section: str) -> None:
         super().__init__(cog, section)
         if section == "social":
+            from features.stream_center import CenterButton
+            self.add_item(CenterButton())
             self.add_item(PublicExploreButton())
             if RULES_URL:
                 self.add_item(discord.ui.Button(label="伺服器規則", emoji="📜", url=RULES_URL, row=3))

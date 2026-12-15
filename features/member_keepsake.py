@@ -125,6 +125,11 @@ async def shareable_card(cog, guild_id, member, permissions, *, showcase=False):
     age = membership_years(getattr(member, "joined_at", None), datetime.now(HONG_KONG).date())
     await add_recognition(embed, guild_id, member.id)
     if showcase:
+        from features.stream_center import card_stream
+        # Only a same-guild interaction for a current member can show their opt-in link.
+        if (getattr(permissions, 'guild_id', None) == guild_id
+                and getattr(getattr(member, 'guild', None), 'id', None) == guild_id):
+            card_stream(embed, getattr(permissions, 'client', None), guild_id, member.id)
         if level is not None:
             embed.description += f"\n**Lv.{level}** · {rank or '剛加入俱樂部'}"
         if selected:
