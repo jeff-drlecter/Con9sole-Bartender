@@ -252,7 +252,7 @@ class UITests(unittest.IsolatedAsyncioTestCase):
     def private_click(self, uid=10):
         i = self.click(uid)
         i.type = discord.InteractionType.component
-        i.message = N(flags=discord.MessageFlags(ephemeral=True))
+        i.message = N(id=500, flags=discord.MessageFlags(ephemeral=True))
         return i
 
     async def visibility_prompt(self, view):
@@ -283,15 +283,33 @@ class UITests(unittest.IsolatedAsyncioTestCase):
         await publish.callback(self.private_click())
         self.assertFalse(db.visible_ids(1, 10, joined))
 
+    async def test_visibility_cancel_closes_confirmation_even_during_overlapping_clicks(self):
+        manage = await self.visibility_menu()
+        publish = await self.visibility_prompt(manage)
+        controls = publish.view
+        cancel = controls.children[1]
+        first = self.private_click()
+        repeated = self.private_click()
+        await asyncio.gather(cancel.callback(first), publish.callback(repeated))
+        self.assertTrue(controls.is_finished())
+        self.assertIn('已取消', first.edit_original_response.await_args.kwargs['content'])
+        self.assertTrue(repeated.response.send_message.await_args.kwargs['ephemeral'])
+        await publish.callback(self.private_click())
+        self.assertFalse(db.visible_ids(1, 10, db.membership_key(self.users[10])))
+
     async def test_visibility_requires_owner_private_source_access_and_current_account(self):
         manage = await self.visibility_menu()
         publish = await self.visibility_prompt(manage)
-        for click in [self.private_click(11), self.click()]:
+        wrong = self.private_click()
+        wrong.message.id = 999
+        for click in [self.private_click(11), self.click(), wrong]:
             await publish.callback(click)
-            self.assertNotIn('Synthetic', click.edit_original_response.await_args.kwargs['content'])
+            self.assertTrue(click.response.send_message.await_args.kwargs['ephemeral'])
+            click.edit_original_response.assert_not_awaited()
         with patch.object(self.guild, 'fetch_roles', side_effect=OSError):
             await publish.callback(self.private_click())
         self.assertEqual(db.visibility(1, 10, db.membership_key(self.users[10])), {})
+        publish = await self.visibility_prompt(manage)
         db.save(1, 10, 'ea', 'NewName')
         await publish.callback(self.private_click())
         self.assertFalse(db.visible_ids(1, 10, db.membership_key(self.users[10])))

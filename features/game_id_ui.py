@@ -295,35 +295,39 @@ class Manage(PrivateView):
                 button = discord.ui.Button(label='確認收起' if public else '確認公開',
                                            style=discord.ButtonStyle.primary)
 
-                async def confirm(inter):
-                    await inter.response.defer(ephemeral=True, thinking=True)
+                async def decide(inter, confirmed):
                     try:
+                        self.current(inter)
+                        if (controls.is_finished() or not is_private_component(inter)
+                                or inter.message.id != receipt.id):
+                            raise SourceUnavailable()
+                        # Claim this private confirmation before the first await.
+                        # Update it in place so a cancelled prompt has no live buttons.
+                        controls.stop()
+                        await inter.response.defer()
                         await authorize(inter)
-                        changed = await run_stats(game_ids.set_visibility, self.source.guild,
-                                                  self.source.owner, joined, provider, revision,
-                                                  version, not public)
-                        note = '已收起。' if public else '已公開，會員可用這個 ID 加你為好友。'
-                        await self.render(inter, note=note if changed else '設定已變更，請重新選擇。')
+                        note = '已取消，沒有變更。'
+                        if confirmed:
+                            changed = await run_stats(game_ids.set_visibility, self.source.guild,
+                                                      self.source.owner, joined, provider, revision,
+                                                      version, not public)
+                            note = '已收起。' if public else '已公開，會員可用這個 ID 加你為好友。'
+                            if not changed:
+                                note = '設定已變更，請重新選擇。'
+                        await self.render(inter, note=note)
                     except ERRORS:
                         await private(inter, DENIED, view=None)
 
-                async def cancel(inter):
-                    await inter.response.defer(ephemeral=True, thinking=True)
-                    try:
-                        await authorize(inter)
-                        await self.render(inter, note='已取消，沒有變更。')
-                    except ERRORS:
-                        await private(inter, DENIED, view=None)
-
-                button.callback = confirm
+                button.callback = lambda inter: decide(inter, True)
                 back = discord.ui.Button(label='取消')
-                back.callback = cancel
+                back.callback = lambda inter: decide(inter, False)
                 controls.add_item(button)
                 controls.add_item(back)
                 explanation = ('收起後，日後查閱不再顯示。已送出的卡片和截圖仍會保留。' if public else
                                '公開後，俱樂部會員查看你的會員卡就能看到這個 ID，無需同場或互相同意。')
-                await private(click, f'🎮 {game_ids.PROVIDERS[provider]}　`{value}`\n{explanation}不會發送通知。',
-                              view=controls)
+                receipt = await click.edit_original_response(
+                    content=f'🎮 {game_ids.PROVIDERS[provider]}　`{value}`\n{explanation}不會發送通知。',
+                    view=controls, allowed_mentions=discord.AllowedMentions.none())
             except ERRORS:
                 await private(click, DENIED, view=None)
         picker.callback = choose
