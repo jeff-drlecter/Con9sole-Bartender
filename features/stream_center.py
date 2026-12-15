@@ -109,11 +109,15 @@ async def member(guild, uid):
     return who
 
 
-async def write(i, cog, fn, *args, admin=False, target=None, **kwargs):
+async def write(i, cog, fn, *args, admin=False, target=None, identity=None, **kwargs):
     await i.response.defer(ephemeral=True, thinking=True)
     async with cog.lock:
         if current(i, admin=admin) is not cog:
             raise ValueError(STALE)
+        if identity:
+            login, tid = identity
+            if (await lookup(cog, login))[0] != tid:
+                raise ValueError("Twitch 帳號已變更，請重新核對後配對。")
         if target is not None:
             await member(i.guild, target)
         actor = await member(i.guild, i.user.id)
@@ -366,7 +370,16 @@ def pending(s):
     return [(int(uid), a) for uid, a in s.get("applications", {}).items() if a["status"] == "pending"]
 
 
+async def require_admin(i, cog):
+    actor = await member(i.guild, i.user.id)
+    if not is_server_admin(actor) or current(i, admin=True) is not cog:
+        raise ValueError("需要伺服器管理權限。")
+
+
 async def queue(i, cog, page=0):
+    if not i.response.is_done():
+        await i.response.defer(ephemeral=True, thinking=True)
+    await require_admin(i, cog)
     rows = pending(cog.store.state)
     if not rows:
         return await private(i, "目前沒有待審申請。")
@@ -408,13 +421,14 @@ async def queue(i, cog, page=0):
     since = f" · <t:{int(joined.timestamp())}:d> 加入" if joined else ""
     ledger = getattr(i.client.get_cog("CommunityLevels"), "ledger", None)
     if ledger is not None:
-        if not i.response.is_done():
-            await i.response.defer(ephemeral=True, thinking=True)
         try:
             level, _, _ = await asyncio.to_thread(ledger.public_card, i.guild_id, uid)
             since += f" · Lv.{level}"
         except (OSError, sqlite3.Error):
             pass
+    await require_admin(i, cog)
+    if cog.store.state.get("applications", {}).get(str(uid)) != a:
+        raise ValueError(STALE)
     note = "請由另一位管理員處理自己的申請。" if uid == i.user.id else "請先核實申請人擁有該 Twitch 頻道。"
     await private(i, f"**待審申請 · {page % len(rows)+1}/{len(rows)}**\n{name}（Discord ID {uid}）{since}\n"
                   + app_text(a) + "\n" + note, view=view)
@@ -433,6 +447,7 @@ class PairMember(discord.ui.UserSelect):
         uid = self.values[0].id
         who = await member(i.guild, uid)
         tid, display = await lookup(cog, self.login)
+        await require_admin(i, cog)
         view = Actions(self.owner, admin=True)
 
         async def pair(inter, active):
@@ -441,11 +456,11 @@ class PairMember(discord.ui.UserSelect):
                 if not e or e.get("revision") != self.revision:
                     raise ValueError(STALE)
                 apps.bind(s, self.login, uid, twitch_id=tid)
-            await write(inter, active, apply, admin=True, target=uid)
+            await write(inter, active, apply, admin=True, target=uid, identity=(self.login, tid))
             await private(inter, f"已配對 {self.login} 與 Discord ID {uid}。本人可從「我的宣傳」管理。")
 
         view.add("確認配對", pair, BRAND)
-        await private(i, f"{link(self.login)}（{clean(display)}）\n→ {clean(who.display_name)}（Discord ID {uid}）\n"
+        await private(i, f"{link(self.login)}（{clean(display)}，Twitch ID {tid}）\n→ {clean(who.display_name)}（Discord ID {uid}）\n"
                       "請先核實本人身分。配對後這位會員可取消宣傳、申請更換帳號，亦可自行公開連結。", view=view)
 
 

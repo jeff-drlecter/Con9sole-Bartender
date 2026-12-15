@@ -236,3 +236,34 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         self.guild.get_channel = lambda cid: None
         i = await self.press(ui.CenterPanel(), "合作友台")
         self.assertNotIn("apollo", result(i).kwargs["embed"].description)
+
+    async def test_revocation_while_reading_never_exposes_application(self):
+        view = await self.preview()
+        await self.press(view, "確認申請")
+        with patch.object(ui, "member", AsyncMock(side_effect=[self.user(7), self.user(5)])):
+            i = await self.press(StreamAdmin(self.cog), "審核申請", 7)
+        self.assertNotIn("apollo", result(i).args[0])
+        self.assertNotIn("view", result(i).kwargs)
+
+    async def test_cancel_preserves_unrelated_draft_with_same_login(self):
+        s = self.cog.store.state
+        app = ui.apps.submit(s, 4, "apollo", "Star", "", "中文", "保留內容", "32")
+        ui.apps.review(s, 4, app["id"], "changes")
+        await self.pair()
+        own = result(await self.press(ui.CenterPanel(), "我的宣傳")).kwargs["view"]
+        ask = result(await self.press(own, "取消宣傳")).kwargs["view"]
+        await self.press(ask, "確認取消宣傳")
+        self.assertNotIn("apollo", self.state()["entries"])
+        self.assertEqual(self.state()["applications"]["4"]["bio"], "保留內容")
+
+    async def test_reassigned_login_between_preview_and_pair(self):
+        self.cog.store.add("apollo", "partner")
+        i = await self.press(StreamAdmin(self.cog, "apollo"), "配對會員", 7)
+        select = result(i).kwargs["view"].children[0]
+        select._values = [self.user(1)]
+        choose = self.inter(7)
+        await select.callback(choose)
+        self.assertIn("Twitch ID 32", result(choose).args[0])
+        self.cog.api.get.return_value["data"][0]["id"] = "10099"
+        await self.press(result(choose).kwargs["view"], "確認配對", 7)
+        self.assertNotIn("owner_id", self.state()["entries"]["apollo"])

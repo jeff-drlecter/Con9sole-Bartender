@@ -138,7 +138,8 @@ def admin_remove(s, login) -> dict:
     if login not in s['entries']:
         raise ValueError(_STALE)
     for app in s.get('applications', {}).values():
-        if app['login'] == login or (app['status'] in ('pending', 'changes') and app['old'] == login):
+        if ((app['status'] != 'changes' and app['login'] == login)
+                or (app['status'] in ('pending', 'changes') and app['old'] == login)):
             _close(app, 'cancelled')
     return s['entries'].pop(login)
 
@@ -154,7 +155,9 @@ def cancel(s, uid, login, app_id, *, binding_id=''):
             raise ValueError(_STALE)
         if (not app_id and app.get('status') == 'pending') or (app_id and app['old'] != login):
             raise ValueError(_STALE)
-        admin_remove(s, login)
+        if app.get('status') in ('approved', 'pending', 'changes'):
+            _close(app, 'cancelled')
+        del s['entries'][login]
     elif app_id:
         _close(app, 'cancelled')
     else:
