@@ -65,6 +65,17 @@ class MigrationTests(unittest.TestCase):
         s=copy.deepcopy(self.snapshot);s['source_frozen_at']='2026-11-06T15:00:01Z'
         with self.assertRaises(ValueError):self.validate(s)
 
+    def test_screen_bonus_replays_as_voice_without_resetting_normal_cooldown(self):
+        cutoff = self.validate()['cutover']
+        self.ledger.configure(1, mode='preview')
+        self.ledger.award(1, 10, 'voice', 'v:30:10:1', cutoff+300)
+        self.ledger.share_bonus(1, 10, 30, 'session', 1, cutoff+420)
+        self.ledger.configure(1, mode='off')
+        apply_snapshot(self.ledger, self.snapshot, **self.args, commit=True)
+        self.assertEqual(self.ledger.profile(1, 10)['voice'], 26)
+        self.ledger.configure(1, mode='preview')
+        self.assertIsNotNone(self.ledger.award(1, 10, 'voice', 'v:30:10:2', cutoff+600))
+
     def test_preview_replaced_post_cutover_only_replayed_exactly_and_seed_notices(self):
         cutoff=self.validate()['cutover']
         self.ledger.configure(1,mode='preview')

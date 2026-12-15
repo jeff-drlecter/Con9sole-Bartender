@@ -165,6 +165,8 @@ def apply_snapshot(ledger, snapshot, *, guild, roster_ids, expected_count, backu
         # Rebuild accepted post-cutover cooldowns/caps; migration cannot reopen a farm window.
         clocks={};activities={}
         for event,uid,source,amount,stamp in post:
+            if source == 'voice' and event.startswith('vs:'):
+                continue  # Screen sharing does not restart normal voice cooldown.
             bucket='voice' if source=='voice' else 'engagement'
             clocks[(uid,bucket)]=max(stamp,clocks.get((uid,bucket),stamp))
             if source=='activity':

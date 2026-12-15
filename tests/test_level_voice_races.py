@@ -4,7 +4,9 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from core.sqlite_storage import connect_sqlite
 
 import cogs.community_levels as levels
 from features.community_levels import Ledger
@@ -132,3 +134,202 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.voice_clock.get((20, 13)), 1000)
         self.assertEqual(self.voice_xp(12), 0)
         self.assertEqual(self.voice_xp(13), 0)
+
+    def clock(self, seconds):
+        return patch.object(levels, 'time', types.SimpleNamespace(
+            monotonic=lambda: seconds, time=lambda: 2_000_000_000 + seconds))
+
+    async def voice_change(self, seconds, member, **changes):
+        before = types.SimpleNamespace(**vars(member.voice))
+        vars(member.voice).update(changes)
+        with self.clock(seconds):
+            await self.cog.on_voice_state_update(member, before, member.voice)
+
+    async def tick(self, seconds):
+        with self.clock(seconds):
+            await levels.CommunityLevels.voice_tick.coro(self.cog)
+
+    async def test_mid_interval_streaming_independent_of_voice_and_tasks(self):
+        await self.voice_change(120, self.a, self_stream=True)
+        await self.voice_change(140, self.b, self_video=True)
+        await self.tick(300)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (25, 25))
+        await self.tick(419.99)
+        self.assertEqual(self.voice_xp(10), 25)
+        await self.tick(420)
+        await self.tick(420)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (26, 25))
+        await self.tick(600)
+        self.assertEqual(self.voice_xp(10), 51)
+        await self.tick(720)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (52, 50))
+        self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'voice', 2_000_000_720), 2)
+
+    async def test_stop_between_ticks_pays_full_segments_and_discards_remainder(self):
+        await self.voice_change(0, self.a, self_stream=True)
+        await self.voice_change(299, self.a, self_stream=False)
+        await self.voice_change(300, self.a, self_stream=True)
+        await self.voice_change(302, self.a, self_mute=True)
+        await self.voice_change(599, self.a, self_stream=True)
+        self.assertEqual(self.voice_xp(10), 0)
+        await self.voice_change(601, self.a, self_stream=False)
+        await self.voice_change(602, self.a, self_stream=False)
+        self.assertEqual(self.voice_xp(10), 1)
+        self.assertEqual(self.cog.voice_clock[(30, 10)], 0)
+        self.assertFalse(self.cog.share_windows)
+
+    async def test_both_share_late_tick_no_drift_or_multiplier(self):
+        self.cog.cfg = self.cog.ledger.configure(1, voice_interval=3600, voice_xp=40)
+        self.a.premium_since = True
+        for m in (self.a, self.b):
+            await self.voice_change(0, m, self_stream=True)
+        await self.tick(329)
+        await self.tick(600)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (2, 2))
+
+    async def test_loss_of_peer_disconnect_and_afk_clear_only_unfinished_time(self):
+        await self.voice_change(0, self.a, self_stream=True)
+        await self.voice_change(290, self.b, self_deaf=True)
+        self.assertFalse(self.cog.share_windows)
+        await self.voice_change(310, self.b, self_deaf=False)
+        await self.tick(600)
+        await self.cog.on_disconnect()
+        self.assertFalse(self.cog.share_windows)
+        self.cog.gateway_confirmed = True
+        await self.tick(610)
+        self.guild.afk_channel = self.channel
+        await self.tick(920)
+        self.assertEqual(self.voice_xp(10), 0)
+        self.assertFalse(self.cog.share_windows)
+
+    async def test_move_and_ineligible_states_cannot_carry_partial_sharing(self):
+        await self.voice_change(0, self.a, self_stream=True)
+        new = self.make_channel(31)
+        self.guild.voice_channels.append(new)
+        self.channel.members.remove(self.a)
+        new.members = [self.a, self.make_member(12, new)]
+        await self.voice_change(299, self.a, channel=new)
+        await self.tick(301)
+        self.assertNotIn((30, 10), self.cog.share_windows)
+        self.assertEqual(self.cog.share_windows[(31, 10)].start, 299)
+        await self.voice_change(590, self.a, suppress=True)
+        await self.tick(700)
+        self.assertEqual(self.voice_xp(10), 0)
+
+    async def test_active_bonus_persists_once_and_enqueues_role_without_task(self):
+        self.cog.cfg = self.cog.ledger.configure(1, mode='active', voice_interval=600)
+        self.cog.apply_rewards = AsyncMock()
+        self.cog.task_credit = AsyncMock()
+        await self.voice_change(0, self.a, self_stream=True)
+        session = self.cog.share_windows[(30, 10)].session
+        await self.tick(300)
+        self.cog.apply_rewards.assert_awaited_once_with(self.a, (0, 1))
+        self.cog.task_credit.assert_not_awaited()
+        ledger = Ledger(self.cog.ledger.path)
+        self.assertIsNone(ledger.share_bonus(1, 10, 30, session, 1, 2_000_000_300))
+        self.assertEqual(ledger.profile(1, 10)['total'], 1)
+        with connect_sqlite(ledger.path) as db:
+            self.assertEqual(db.execute('SELECT total FROM role_jobs').fetchall(), [(1,)])
+            self.assertEqual(db.execute('SELECT points FROM periods').fetchall(), [(1,)])
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM cooldowns').fetchone(), (0,))
+        ledger.configure(1, mode='off')
+        self.assertIsNone(ledger.share_bonus(1, 10, 30, session, 2, 2_000_000_600))
+
+    async def test_disconnect_while_stream_award_waits_for_lock(self):
+        await self.voice_change(0, self.a, self_stream=True)
+        await self.cog.lock.acquire()
+        pending = asyncio.create_task(self.voice_change(301, self.a, self_stream=False))
+        await asyncio.sleep(0)
+        self.assertTrue(self.cog.share_due)
+        await self.cog.on_disconnect()
+        self.cog.lock.release()
+        await pending
+        self.assertEqual(self.voice_xp(10), 0)
+
+    async def test_rapid_stop_even_when_cache_already_shows_restart(self):
+        await self.voice_change(0, self.a, self_stream=True)
+        stopped = types.SimpleNamespace(**vars(self.a.voice))
+        stopped.self_stream = False
+        with self.clock(299):
+            await self.cog.on_voice_state_update(self.a, self.a.voice, stopped)
+        await self.tick(300)
+        self.assertEqual(self.voice_xp(10), 25)
+        await self.tick(599)
+        self.assertEqual(self.voice_xp(10), 26)
+
+    async def test_excluded_peer_role_interrupts_stream_without_voice_event(self):
+        self.cog.cfg = self.cog.ledger.configure(1, mode='preview', excluded_roles=[99])
+        await self.voice_change(0, self.a, self_stream=True)
+        before = types.SimpleNamespace(**vars(self.b))
+        self.b.roles = [types.SimpleNamespace(id=99)]
+        with self.clock(299):
+            await self.cog.on_member_update(before, self.b)
+        self.assertFalse(self.cog.share_windows)
+        await self.tick(301)
+        self.assertEqual(self.voice_xp(10), 0)
+
+    async def rapid_toggle(self, member, initial, interrupted):
+        # Replay discord.py updating the same cached VoiceState twice before
+        # dispatching either callback. Only the before states are snapshots.
+        guild = types.SimpleNamespace(_voice_states={}, get_channel=lambda _: self.channel,
+                                      get_member=lambda _: member)
+
+        def update(data):
+            payload = dict(user_id=str(member.id), session_id='test', **data)
+            return levels.discord.Guild._update_voice_state(guild, payload, 30)
+
+        _, _, member.voice = update(initial)
+        if member is self.b:
+            await self.voice_change(0, self.a, self_stream=True)
+        else:
+            await self.tick(0)
+        stop = update(interrupted)
+        restart = update(initial)
+        self.assertIs(stop[2], restart[2])
+        with self.clock(299):
+            await self.cog.on_voice_state_update(*stop)
+            await self.cog.on_voice_state_update(*restart)
+        await self.tick(300)
+        self.assertEqual(self.voice_xp(10), 25)
+        await self.tick(599)
+        self.assertEqual(self.voice_xp(10), 26)
+
+    async def test_shared_after_stream_restart(self):
+        await self.rapid_toggle(self.a, dict(self_stream=True), dict(self_stream=False))
+
+    async def test_shared_after_only_peer_deafens_briefly(self):
+        await self.rapid_toggle(self.b, dict(self_deaf=False), dict(self_deaf=True))
+
+    async def test_peer_exclusion_between_ticks_preserves_completed_segment(self):
+        self.cog.cfg = self.cog.ledger.configure(1, mode='preview', excluded_roles=[99])
+        await self.voice_change(0, self.a, self_stream=True)
+        before = types.SimpleNamespace(**vars(self.b))
+        self.b.roles = [types.SimpleNamespace(id=99)]
+        with self.clock(301):
+            await self.cog.on_member_update(before, self.b)
+        self.assertEqual(self.voice_xp(10), 1)
+        self.assertFalse(self.cog.share_windows)
+        await self.tick(330)
+        self.assertEqual(self.voice_xp(10), 1)
+
+    async def test_peer_role_restored_before_dispatch_interrupts_sharing(self):
+        self.cog.cfg = self.cog.ledger.configure(1, mode='preview', excluded_roles=[99])
+        await self.voice_change(0, self.a, self_stream=True)
+        before = types.SimpleNamespace(**vars(self.b))
+        before.roles = [types.SimpleNamespace(id=99)]
+        with self.clock(299):
+            await self.cog.on_member_update(before, self.b)
+        await self.tick(300)
+        self.assertEqual(self.voice_xp(10), 25)
+
+    async def test_two_simultaneous_settlements_and_hong_kong_week_boundary(self):
+        from datetime import datetime, timedelta, timezone
+        monday = datetime(2026, 12, 14, tzinfo=timezone(timedelta(hours=8))).timestamp()
+        await self.voice_change(0, self.a, self_stream=True)
+        with patch.object(levels, 'time', types.SimpleNamespace(
+                monotonic=lambda: 310, time=lambda: monday+9)):
+            self.cog.reconcile_voice_members(self.channel, 310)
+            await asyncio.gather(self.cog.settle_shares(), self.cog.settle_shares())
+        with connect_sqlite(self.cog.ledger.path) as db:
+            self.assertEqual(db.execute('SELECT week,points FROM periods').fetchall(),
+                             [(levels.calendar(monday-1)[1], 1)])

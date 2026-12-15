@@ -11,6 +11,7 @@ import re
 import sqlite3
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import discord
@@ -105,6 +106,17 @@ def voice_members(channel,cfg):
             not (m.voice.self_deaf or m.voice.deaf or m.voice.afk or m.voice.suppress)]
 
 
+SHARE_SECONDS = 300
+
+
+@dataclass
+class ShareWindow:
+    start: float
+    session: str
+    member: discord.Member
+    segments: int = 0
+
+
 class LevelsPanel(discord.ui.View):
     def __init__(self,cog,owner):
         super().__init__(timeout=180)
@@ -120,14 +132,14 @@ class LevelsPanel(discord.ui.View):
     async def preview(self,inter,button):
         await inter.response.defer(ephemeral=True)
         await self.cog.configure(mode='preview')
-        self.cog.voice_clock.clear()
+        self.cog.reset_voice_clocks()
         await inter.edit_original_response(embed=await self.cog.settings_embed(wording_member=inter.user),view=wording_view(inter.user, self))
 
     @discord.ui.button(label='暫停計分',style=discord.ButtonStyle.secondary)
     async def pause(self,inter,button):
         await inter.response.defer(ephemeral=True)
         await self.cog.configure(mode='off')
-        self.cog.voice_clock.clear()
+        self.cog.reset_voice_clocks()
         await inter.edit_original_response(embed=await self.cog.settings_embed(wording_member=inter.user),view=wording_view(inter.user, self))
 
     @discord.ui.button(label='重新整理',style=discord.ButtonStyle.secondary)
@@ -160,6 +172,8 @@ class CommunityLevels(commands.Cog):
         self.role_lock=asyncio.Lock()
         self.gateway_confirmed=False
         self.voice_clock={}
+        self.share_windows = {}
+        self.share_due = {}
         self.cfg={}
         self.history_audit=None
         self.history_tasks={}
@@ -204,7 +218,7 @@ class CommunityLevels(commands.Cog):
                        description=f"狀態：**{cfg['mode']}**\n"+({'active':'已正式計分及維護等級角色；公告按設定發送。','preview':'試行計分中，暫不派角色或發升級公告。','off':'計分已暫停，現有 XP 會保留。'}[cfg['mode']]))
         cap_note=f"Bot 活動每日最多 {cfg['activity_daily_cap']} 次" if cfg['activity_daily_cap'] else wording_text(wording_member, 'Bot 活動冇額外每日上限')
         e.add_field(name='文字／Bot 活動',value=f"共用 {max(cfg['text_cooldown'],cfg['activity_cooldown'])} 秒冷卻；每次 1 XP\n{cap_note}\n新增、取消或切換通知偏好不計 EXP",inline=False)
-        e.add_field(name='語音',value=f"最少 2 位有效真人；每 {cfg['voice_interval']//60} 分鐘 {cfg['voice_xp']} XP\n排除 AFK、耳聾及舞台聽眾",inline=False)
+        e.add_field(name='語音',value=f"最少 2 位有效真人；每 {cfg['voice_interval']//60} 分鐘 {cfg['voice_xp']} XP\n分享畫面每連續滿 5 分鐘另加 1 XP，僅限分享者。\n排除 AFK、耳聾及舞台聽眾",inline=False)
         e.add_field(name='其他',value=f"Booster 文字／活動 ×{cfg['booster_multiplier']}\n來源 {len(cfg['sources'])} 個｜角色獎勵 {len(effective_rewards(cfg['rewards']))} 個\n離開清分 {cfg['clear_on_leave']}；每週一香港時間自動開始新榜",inline=False)
         if cfg['mode']=='active':
             pending=await asyncio.to_thread(activation_pending,self.ledger,config.GUILD_ID)
@@ -505,7 +519,59 @@ class CommunityLevels(commands.Cog):
             return  # Notification preferences never earn XP.
         await self.credit(member,channel,'activity',f'i:{event}')
 
-    def reconcile_voice_members(self,channel,now):
+    def reset_voice_clocks(self):
+        self.voice_clock.clear()
+        self.share_windows.clear()
+        self.share_due.clear()
+
+    def observe_shares(self, channel, members, now, *, ended=frozenset()):
+        """Freeze earned segments before any awaits, including a stop between ticks."""
+        if not self.gateway_confirmed or not self.bot.is_ready() or self.cfg['mode'] == 'off':
+            self.share_windows.clear()
+            self.share_due.clear()
+            return
+        live = {(channel.id, m.id): m for m in members
+                if getattr(m.voice, 'self_stream', False) is True}
+        for key, window in list(self.share_windows.items()):
+            if key[0] != channel.id:
+                continue
+            if key in live or key in ended:
+                # Use absolute boundaries so a late 30-second tick never shifts the next one.
+                while now - window.start >= (window.segments + 1) * SHARE_SECONDS:
+                    window.segments += 1
+                    boundary = window.start + window.segments * SHARE_SECONDS
+                    receipt = (*key, window.session, window.segments)
+                    self.share_due[receipt] = (window.member, channel, time.time() - (now - boundary))
+            if key not in live or key in ended:
+                self.share_windows.pop(key)
+        for key, member in live.items():
+            if key not in self.share_windows:
+                self.share_windows[key] = ShareWindow(now, uuid.uuid4().hex, member)
+
+    async def settle_shares(self):
+        # Only completed windows are queued. A new stream cannot inherit a partial one.
+        for receipt in list(self.share_due):
+            async with self.lock:
+                item = self.share_due.get(receipt)
+                if not item:
+                    continue
+                member, channel, completed = item
+                cid, uid, session, segment = receipt
+                if not await self.ensure_current_membership(member, time.time()):
+                    self.share_due.pop(receipt, None)
+                    continue
+                if (receipt not in self.share_due or not self.gateway_confirmed or
+                        not self.bot.is_ready() or self.cfg['mode'] == 'off' or
+                        not eligible(member, channel, self.cfg)):
+                    self.share_due.pop(receipt, None)
+                    continue
+                result = await asyncio.to_thread(self.ledger.share_bonus, config.GUILD_ID,
+                                                 uid, cid, session, segment, completed)
+                self.share_due.pop(receipt, None)
+            if result and self.cfg['mode'] == 'active':
+                await self.apply_rewards(member, result)
+
+    def reconcile_voice_members(self,channel,now, *, ended=frozenset()):
         members=[] if channel.id == afk_id(channel.guild) else voice_members(channel,self.cfg)
         valid={(channel.id,m.id) for m in members} if len(members)>=2 else set()
         for key in list(self.voice_clock):
@@ -513,7 +579,9 @@ class CommunityLevels(commands.Cog):
                 self.voice_clock.pop(key,None)
         for key in valid:
             self.voice_clock.setdefault(key,now)
-        return members if len(members)>=2 else []
+        cohort = members if len(members) >= 2 else []
+        self.observe_shares(channel, cohort, now, ended=ended)
+        return cohort
 
     @commands.Cog.listener()
     async def on_member_remove(self,member):
@@ -545,15 +613,49 @@ class CommunityLevels(commands.Cog):
             for member in getattr(guild,'members',[]):
                 if not member.bot:await self.ensure_current_membership(member,time.time())
 
+    def interrupted_shares(self, cid, uid):
+        """Losing a member also interrupts their last eligible teammate."""
+        key = (cid, uid)
+        ended = {key}
+        if key in self.voice_clock:
+            peers = {k for k in self.voice_clock if k[0] == cid and k != key}
+            if len(peers) < 2:
+                ended.update(peers)
+        return ended
+
     @commands.Cog.listener()
     async def on_voice_state_update(self,member,before,after):
-        if member.guild.id!=config.GUILD_ID or not self.gateway_confirmed:
+        if (member.guild.id != config.GUILD_ID or not self.gateway_confirmed or
+                self.cfg.get('mode') == 'off'):
             return
-        # Discord updates channel membership/state before dispatching this event.
-        # Keeping the same eligible set preserves time through mute/video/stream changes.
-        channels={c.id:c for c in (before.channel,after.channel) if c}
-        for channel in channels.values():
-            self.reconcile_voice_members(channel,time.monotonic())
+        channels = {c.id: c for c in (before.channel, after.channel) if c}
+        now = time.monotonic()
+        # discord.py mutates the cached after object in place. A quick off/on
+        # can leave the interruption visible only in the second before snapshot.
+        states = (before, after)
+        blocked = any(getattr(state, flag, False) for state in states
+                      for flag in ('self_deaf', 'deaf', 'afk', 'suppress'))
+        for cid, channel in channels.items():
+            if blocked or any(getattr(state.channel, 'id', None) != cid for state in states):
+                ended = self.interrupted_shares(cid, member.id)
+            elif not all(getattr(state, 'self_stream', False) for state in states):
+                ended = {(cid, member.id)}
+            else:
+                ended = set()
+            self.reconcile_voice_members(channel, now, ended=ended)
+        await self.settle_shares()
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before, after):
+        # An excluded role can change without a voice-state event.
+        if (after.guild.id != config.GUILD_ID or not self.gateway_confirmed or
+                self.cfg.get('mode') == 'off' or not self.cfg.get('excluded_roles')):
+            return
+        channel = after.voice.channel if after.voice else None
+        if channel and eligible(before, channel, self.cfg) != eligible(after, channel, self.cfg):
+            ended = self.interrupted_shares(channel.id, after.id)
+            self.reconcile_voice_members(channel, time.monotonic(), ended=ended)
+            await self.settle_shares()
 
     @commands.Cog.listener()
     async def on_thread_update(self,before,after):
@@ -566,19 +668,19 @@ class CommunityLevels(commands.Cog):
     @commands.Cog.listener()
     async def on_disconnect(self):
         self.gateway_confirmed=False
-        self.voice_clock.clear()
+        self.reset_voice_clocks()
 
     @commands.Cog.listener()
     async def on_ready(self):
         self.gateway_confirmed=True
-        self.voice_clock.clear()
+        self.reset_voice_clocks()
         await self.reconcile_memberships()
         await self.reconcile_sources()
 
     @commands.Cog.listener()
     async def on_resumed(self):
         self.gateway_confirmed=True
-        self.voice_clock.clear()
+        self.reset_voice_clocks()
         await self.reconcile_memberships()
         await self.reconcile_sources()
 
@@ -615,22 +717,22 @@ class CommunityLevels(commands.Cog):
     async def voice_tick(self):
         guild=self.bot.get_guild(config.GUILD_ID)
         if not guild or not self.bot.is_ready() or not self.gateway_confirmed:
-            self.voice_clock.clear()
+            self.reset_voice_clocks()
             return
         await self.retry_role_drill(guild)
         if self.cfg.get('mode')=='off':
-            self.voice_clock.clear()
+            self.reset_voice_clocks()
             return
         try:
             async with asyncio.timeout(5):await self.repair_pending()
         except TimeoutError:
             log.warning('Role repair timed out; queued jobs retained and voice timer continues')
-        now=time.monotonic()
         for channel in guild.voice_channels+guild.stage_channels:
+            now = time.monotonic()
             members=self.reconcile_voice_members(channel,now)
             for member in members:
                 if not self.gateway_confirmed or not self.bot.is_ready() or self.cfg.get('mode')=='off':
-                    self.voice_clock.clear()
+                    self.reset_voice_clocks()
                     return
                 key=(channel.id,member.id)
                 start=self.voice_clock.get(key)
@@ -641,7 +743,7 @@ class CommunityLevels(commands.Cog):
                     await self.credit(member,channel,'voice',f'v:{channel.id}:{member.id}:{int(time.time())}')
                     # A listener may have removed/replaced clocks while the DB write awaited.
                     if not self.gateway_confirmed or not self.bot.is_ready() or self.cfg.get('mode')=='off':
-                        self.voice_clock.clear()
+                        self.reset_voice_clocks()
                         return
                     if self.voice_clock.get(key)==start:
                         current=voice_members(channel,self.cfg) if channel.id!=afk_id(channel.guild) else []
@@ -651,7 +753,10 @@ class CommunityLevels(commands.Cog):
             self.reconcile_voice_members(channel,time.monotonic())
         channel_ids={c.id for c in guild.voice_channels+guild.stage_channels}
         for key in list(self.voice_clock):
-            if key[0] not in channel_ids:self.voice_clock.pop(key,None)
+            if key[0] not in channel_ids:
+                self.voice_clock.pop(key,None)
+                self.share_windows.pop(key,None)
+        await self.settle_shares()
 
     @voice_tick.before_loop
     async def before_voice(self):
@@ -684,7 +789,7 @@ class CommunityLevels(commands.Cog):
             failure=task.exception()
             if failure:error=f'{type(failure).__name__}: {str(failure)[:180]}'
         lines=[f'模式 {self.cfg["mode"]}｜Gateway {self.gateway_confirmed}｜Ready {self.bot.is_ready()}｜計時工作 {self.voice_tick.is_running()}｜Failed {self.voice_tick.failed()}',
-            f'語音 {self.cfg["voice_xp"]} XP/{self.cfg["voice_interval"]} 秒；只讀，不重設計時。']
+            f'語音 {self.cfg["voice_xp"]} XP/{self.cfg["voice_interval"]} 秒；分享畫面每連續 300 秒 +1 XP；只讀，不重設計時。']
         if error:lines.append('工作錯誤：'+error)
         now=time.monotonic()
         for channel in inter.guild.voice_channels+inter.guild.stage_channels:
@@ -704,6 +809,9 @@ class CommunityLevels(commands.Cog):
                 else:reasons.append('未有VoiceState')
                 clock=self.voice_clock.get((channel.id,member.id))
                 elapsed='未開始' if clock is None else f'{max(0,int(now-clock))}秒'
+                share = self.share_windows.get((channel.id, member.id))
+                if share:
+                    elapsed += f'；分享畫面 {max(0, int(now - share.start))}秒'
                 profile=await asyncio.to_thread(self.ledger.profile,inter.guild_id,member.id)
                 lines.append(f'<@{member.id}>：{",".join(reasons) or "有效"}；計時 {elapsed}；語音XP {profile["voice"]}')
         await inter.followup.send('\n'.join(lines)[:1900],allowed_mentions=discord.AllowedMentions.none(),ephemeral=True)
@@ -837,7 +945,7 @@ class CommunityLevels(commands.Cog):
                 values=set(self.cfg[key])
                 values.discard(target) if remove else values.add(target)
                 self.cfg=await asyncio.to_thread(self.ledger.configure,inter.guild_id,**{key:sorted(values)})
-        self.voice_clock.clear()
+        self.reset_voice_clocks()
         await inter.followup.send('已更新計分排除設定。')
 
     @levels.command(name='rates',description='設定冷卻、每日互動上限及語音 XP')
@@ -845,7 +953,7 @@ class CommunityLevels(commands.Cog):
     async def rates(self,inter:discord.Interaction,cooldown:app_commands.Range[int,30,3600]=60,activity_cap:app_commands.Range[int,0,500]=0,voice_minutes:app_commands.Range[int,1,60]=5,voice_xp:app_commands.Range[int,1,100]=25):
         if not await self.guard(inter): return
         await self.configure(text_cooldown=cooldown,activity_cooldown=cooldown,activity_daily_cap=activity_cap,voice_interval=voice_minutes*60,voice_xp=voice_xp)
-        self.voice_clock.clear()
+        self.reset_voice_clocks()
         await inter.followup.send(embed=await self.settings_embed(wording_member=inter.user))
 
     @levels.command(name='reward',description='明確指定等級獎勵角色，避免自動猜測')
@@ -1186,7 +1294,7 @@ class CommunityLevels(commands.Cog):
                     self.cfg=await asyncio.to_thread(activation_commit,self.ledger,inter.guild_id,changes,members,evidence,now,preview_digest)
         except (ValueError,sqlite3.Error) as exc:
             await inter.followup.send(str(exc));return
-        self.voice_clock.clear()
+        self.reset_voice_clocks()
         await inter.followup.send('已正式接管；保留試行 XP。原有 Amari 資料不會被修改。')
 
     @levels.command(name='adjust',description='有原因紀錄嘅管理員 XP 調整，不影響每週榜')
@@ -1534,7 +1642,7 @@ class CommunityLevels(commands.Cog):
                     self.cfg=await asyncio.to_thread(self.ledger.configure,inter.guild_id,mode='off')
                     result=await asyncio.to_thread(apply_bonus,self.ledger,manifest,backup,time.time(),actor=inter.user.id,current_users=current,accept_base_only=True)
                     self.cfg=await asyncio.to_thread(self.ledger.settings,inter.guild_id)
-            self.voice_clock.clear()
+            self.reset_voice_clocks()
             await inter.followup.send('歷史補償已完成（同批次不重複）：{0}{1}'.format(result['count'], wording_text(getattr(inter, 'user', None), ' 人；已備份。現時OFF，冇改週榜／冷卻／角色；可用管理面板恢復試行。')))
         except (ValueError,discord.HTTPException,sqlite3.Error) as exc:await inter.followup.send(str(exc)[:1500])
 
@@ -1564,7 +1672,7 @@ class CommunityLevels(commands.Cog):
                         result=await asyncio.to_thread(apply_plan,self.ledger,guild=inter.guild_id,actor=inter.user.id,
                             plan=plan,members=self.baseline_roster(guild),roles=[dict(id=r.id,name=r.name) for r in guild.roles],backup_path=backup,now=time.time())
                         self.cfg=await asyncio.to_thread(self.ledger.settings,inter.guild_id)
-                self.voice_clock.clear()
+                self.reset_voice_clocks()
                 await inter.followup.send('基線已搬入（或同批次已完成）：{0}{1}'.format(result['count'], wording_text(getattr(inter, 'user', None), ' 人。已備份；原有試行重疊記錄已封存。現時 OFF，冇派角色／發公告；舊 Amari 週榜未搬遷，歷史補分未套用。')))
                 return
             if data is None:raise ValueError('請提供完整公開榜分頁資料，或用 plan＋commit 提交已核對預覽。')

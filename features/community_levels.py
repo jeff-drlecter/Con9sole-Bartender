@@ -311,16 +311,34 @@ class Ledger:
                 db.execute('INSERT OR REPLACE INTO cooldowns VALUES(?,?,?,?,?,?)',
                            (guild,user,'activity_cap',now,day,count+1))
             db.execute('INSERT OR REPLACE INTO cooldowns VALUES(?,?,?,?,?,?)',(guild,user,bucket,now,day,0))
-            db.execute('INSERT OR IGNORE INTO xp(guild,user) VALUES(?,?)',(guild,user))
-            old = db.execute('SELECT total FROM xp WHERE guild=? AND user=?',(guild,user)).fetchone()[0]
-            if db.execute('INSERT OR IGNORE INTO xp_events VALUES(?,?,?,?,?,?)',(guild,event,user,source,amount,now)).rowcount==0:
+            return self._record_award(db,guild,user,source,event,now,amount,week,cfg)
+
+    def share_bonus(self, guild, user, channel, session, segment, completed):
+        """One receipt per completed Go Live segment, separate from normal voice cooldown."""
+        event = f'vs:{channel}:{user}:{session}:{segment}'
+        with connect_sqlite(self.path) as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT value FROM settings WHERE guild=?', (guild,)).fetchone()
+            if not row:
                 return None
-            if cfg['mode']=='active':
-                db.execute('INSERT INTO role_jobs VALUES(?,?,?,?) ON CONFLICT(guild,user) DO UPDATE SET total=excluded.total',(guild,user,old+amount,old))
-            db.execute(f'UPDATE xp SET total=total+?,{source}={source}+? WHERE guild=? AND user=?',
-                       (amount,amount,guild,user))
-            db.execute('INSERT INTO periods VALUES(?,?,?,?) ON CONFLICT(guild,user,week) DO UPDATE SET points=points+excluded.points',
-                       (guild,user,week,amount))
+            cfg = json.loads(row[0])
+            if cfg['mode'] not in ('active', 'preview') or completed < cfg.get('cutover_at', 0):
+                return None
+            return self._record_award(db, guild, user, 'voice', event, completed, 1,
+                                      calendar(completed)[1], cfg)
+
+    @staticmethod
+    def _record_award(db,guild,user,source,event,now,amount,week,cfg):
+        db.execute('INSERT OR IGNORE INTO xp(guild,user) VALUES(?,?)',(guild,user))
+        old = db.execute('SELECT total FROM xp WHERE guild=? AND user=?',(guild,user)).fetchone()[0]
+        if db.execute('INSERT OR IGNORE INTO xp_events VALUES(?,?,?,?,?,?)',(guild,event,user,source,amount,now)).rowcount==0:
+            return None
+        if cfg['mode']=='active':
+            db.execute('INSERT INTO role_jobs VALUES(?,?,?,?) ON CONFLICT(guild,user) DO UPDATE SET total=excluded.total',(guild,user,old+amount,old))
+        db.execute(f'UPDATE xp SET total=total+?,{source}={source}+? WHERE guild=? AND user=?',
+                   (amount,amount,guild,user))
+        db.execute('INSERT INTO periods VALUES(?,?,?,?) ON CONFLICT(guild,user,week) DO UPDATE SET points=points+excluded.points',
+                   (guild,user,week,amount))
         return old, old+amount
 
     def daily_task_count(self, guild, user, source, now, *, joined=0):
@@ -331,7 +349,7 @@ class Ledger:
         start = current.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         with connect_sqlite(self.path) as db:
             return db.execute(
-                "SELECT COUNT(*) FROM xp_events WHERE guild=? AND user=? AND source=? AND event NOT LIKE 'guide:%' AND stamp>=? AND stamp<=?",
+                "SELECT COUNT(*) FROM xp_events WHERE guild=? AND user=? AND source=? AND event NOT LIKE 'guide:%' AND event NOT LIKE 'vs:%' AND stamp>=? AND stamp<=?",
                 (guild, user, source, max(start, joined), now)).fetchone()[0]
 
     def daily_bonus(self,guild,user,day,now):

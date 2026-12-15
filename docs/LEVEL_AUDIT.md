@@ -202,3 +202,11 @@ The actual four-person voice award and test-account Lv30 removal/restoration wer
 Activation now requires the linked baseline/compensation, exact ten safe mappings, completed observed role drill, recent multi-member voice awards, current ready/cache state and announcement permissions. A complete private role-change preview and matching digest are mandatory. Held conflicts, missing-profile role holders and protected downgrades block activation; members without a profile or level role stay untouched, never receive invented zero profiles or removal jobs.
 
 Before active mode, the complete current managed-role snapshot is persisted and included in a verified backup. Roles/members are checked again after the backup, then active settings, notice watermarks and jobs for verified profiles commit atomically. No historical level notices are bulk-published. Role repair processes20 at a time, and the admin panel reports remaining jobs. Old Amari settings must be verified disabled before the authorized cutover; if cutover fails, restore the recorded old settings. No old XP deletion or manual public announcement is part of this operation.
+
+## 分享畫面加分
+
+符合語音計分條件時，分享者每連續分享畫面滿 5 分鐘，額外獲得 1 EXP。一般語音計時照常進行。觀看直播、只開鏡頭或開關分享按鈕不會額外得分。停止分享、轉房或失去語音資格會結束這段計時。斷線、重新啟動或暫停計分後，由重新確認資格起計，不補發未觀測時段。
+
+沿用語音狀態事件和現有計時工作，不接收影音。每段獨立的 vs: 收據列入語音、總分和完成當刻的香港週榜，不增加每日任務次數或延後普通語音派分。管理員可用 /levels voice_check 私下查看計時。
+
+回退時保留已派發的 EXP 和 vs: 收據，並保留每日任務和冷卻重建對 vs: 的排除條件，避免重複計算。
