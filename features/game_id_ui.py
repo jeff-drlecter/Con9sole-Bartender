@@ -15,6 +15,7 @@ from features import game_ids, game_tag, steam_profiles as steam
 from features import game_id_options as options, session_friend_codes, steam_search
 from features.member_names import account_label, plain_name
 from features.menu_stats import run_stats
+from features.menu_actions import is_private_component
 
 DENIED = '目前無法使用。請回到自己的會員卡、原招募卡或本局紀念票重新開啟。'
 ERRORS = (SourceUnavailable, discord.HTTPException, OSError, ValueError, sqlite3.Error)
@@ -53,6 +54,7 @@ async def own_access(i, source):
                 (getattr(child, 'custom_id', None) or '').startswith('squad-own-ids:')
                 for row in message.components for child in row.children)):
         raise SourceUnavailable()
+    return game_ids.membership_key(member)
 
 
 class ManageButton(discord.ui.Button):
@@ -208,8 +210,9 @@ class Manage(PrivateView):
 
     async def resolve(self, i):
         self.current(i)
-        await own_access(i, self.source)
+        joined = await own_access(i, self.source)
         self.current(i)
+        return joined
 
     def extra_controls(self, extras, rows):
         for item in list(self.children)[1:]:
@@ -259,26 +262,106 @@ class Manage(PrivateView):
         picker.callback = choose
         self.add_item(picker)
 
+    def visibility_controls(self, rows, states, joined):
+        # Each rendered menu captures immutable account and publication versions.
+        choices = {}
+        for provider, (value, revision) in rows.items():
+            if provider not in game_ids.PROVIDERS:
+                continue
+            rev, version, public = states.get(provider, (None, None, False))
+            if rev != revision:
+                version, public = None, False
+            choices[provider] = (value, revision, version, public)
+        if not choices or not joined:
+            return
+        picker = discord.ui.Select(row=2, placeholder='設定會員卡公開 ID（逐個平台）', options=[
+            discord.SelectOption(label=game_ids.PROVIDERS[key], value=key,
+                                 description='已公開 · 選擇以收起' if item[3] else '私人 · 選擇以公開')
+            for key, item in choices.items()])
+
+        async def authorize(click):
+            if not is_private_component(click) or await self.resolve(click) != joined:
+                raise SourceUnavailable()
+
+        async def choose(click):
+            provider = picker.values[0]
+            await click.response.defer(ephemeral=True, thinking=True)
+            try:
+                await authorize(click)
+                if provider not in choices:
+                    raise SourceUnavailable()
+                value, revision, version, public = choices[provider]
+                controls = PrivateView(timeout=120)
+                button = discord.ui.Button(label='確認收起' if public else '確認公開',
+                                           style=discord.ButtonStyle.primary)
+
+                async def confirm(inter):
+                    await inter.response.defer(ephemeral=True, thinking=True)
+                    try:
+                        await authorize(inter)
+                        changed = await run_stats(game_ids.set_visibility, self.source.guild,
+                                                  self.source.owner, joined, provider, revision,
+                                                  version, not public)
+                        note = '已收起。' if public else '已公開，會員可用這個 ID 加你為好友。'
+                        await self.render(inter, note=note if changed else '設定已變更，請重新選擇。')
+                    except ERRORS:
+                        await private(inter, DENIED, view=None)
+
+                async def cancel(inter):
+                    await inter.response.defer(ephemeral=True, thinking=True)
+                    try:
+                        await authorize(inter)
+                        await self.render(inter, note='已取消，沒有變更。')
+                    except ERRORS:
+                        await private(inter, DENIED, view=None)
+
+                button.callback = confirm
+                back = discord.ui.Button(label='取消')
+                back.callback = cancel
+                controls.add_item(button)
+                controls.add_item(back)
+                explanation = ('收起後，日後查閱不再顯示。已送出的卡片和截圖仍會保留。' if public else
+                               '公開後，俱樂部會員查看你的會員卡就能看到這個 ID，無需同場或互相同意。')
+                await private(click, f'🎮 {game_ids.PROVIDERS[provider]}　`{value}`\n{explanation}不會發送通知。',
+                              view=controls)
+            except ERRORS:
+                await private(click, DENIED, view=None)
+        picker.callback = choose
+        self.add_item(picker)
+
     async def render(self, i, note=''):
         try:
-            await self.resolve(i)
+            joined = await self.resolve(i)
             rows = await run_stats(game_ids.own, self.source.guild, self.source.owner)
             link = None
             if 'steam' in rows:
                 link = await run_stats(game_ids.own_steam_link, self.source.guild, self.source.owner, rows['steam'][1])
             extras = await run_stats(game_ids.alternates, self.source.guild, self.source.owner)
-            await self.resolve(i)
+            states = await run_stats(game_ids.visibility, self.source.guild, self.source.owner, joined) if joined else {}
+            if await self.resolve(i) != joined:
+                raise SourceUnavailable()
             self.extra_controls(extras, rows)
-            note = (note + '\n' if note else '') + (
-                '此處只編輯主帳號，其他帳號可從下方選單切換或移除。\n'
-                '在留 game-tag 頻道登記的 ID 會公開，刪除私人資料不會移除已發出的卡片。')
-            body = '🎮 我的遊戲 ID（私人）\n' + '\n'.join(
-                f'{label}：{escaped(rows[key][0])}'
-                + (f' · [Steam 個人檔案](<{link}>)' if link and key == 'steam' else '')
-                for key, label in game_ids.PROVIDERS.items() if key in rows)
+            self.visibility_controls(rows, states, joined)
+            note = (note + '\n\n' if note else '') + (
+                '只展示你選擇公開的主帳號。其他帳號可從下方選單切換或移除。\n'
+                '留 game-tag 頻道的登記卡會公開該次 ID，收起或刪除不會移除舊卡。')
+            lines = []
+            for key, label in game_ids.PROVIDERS.items():
+                if key not in rows:
+                    continue
+                value, revision = rows[key]
+                rev, _, public = states.get(key, (None, None, False))
+                status = '公開' if public and rev == revision else '私人'
+                suffix = f' · [Steam 個人檔案](<{link}>)' if link and key == 'steam' else ''
+                lines.append(f'{status} · {label}：{escaped(value)}{suffix}')
+            body = '🎮 我的遊戲 ID（私人）\n' + '\n'.join(lines)
+            if rows and not joined:
+                body += '\n暫時無法核對入會時間，請稍後重新開啟以設定公開 ID。'
             if not rows:
                 body += '尚未登記。請從下方選單選擇遊戲或平台。'
-            body += '\n\n請填自己的 ID。儲存 Steam 時會查詢官方公開檔案，僅相符時附上連結，不代表已驗證本人。其他平台只檢查格式。留空儲存即可刪除。\n儲存時不會放在分享卡或傳送通知。只有同場雙方同意後，才在私人頁面互相顯示。\n儲存或刪除會撤銷該平台的互加同意；已被對方看到的資料無法收回。'
+            body += ('\n\n請填自己的 ID。儲存 Steam 時會查詢官方公開檔案，僅相符時附上連結，不代表已驗證本人。其他平台只檢查格式。留空儲存即可刪除。'
+                     '\n預設私人。選擇「設定會員卡公開 ID」後，逐個平台確認。私人 ID 只供同場雙方同意互加後查看。'
+                     '\n重新儲存、刪除或切換主帳號會取消該平台的公開設定及互加同意。不會傳送通知。')
             await private(i, (note + '\n\n' if note else '') + body, view=self)
         except ERRORS:
             await private(i, DENIED, view=None)

@@ -3,6 +3,7 @@
 No public roster, telemetry, API lookup or notification is produced here. Handles
 are stored once; consent contains only revisions, never copies of either handle.
 """
+from datetime import datetime, timezone
 import time
 import uuid
 import unicodedata
@@ -66,6 +67,11 @@ def initialize():
             guild INTEGER NOT NULL, member INTEGER NOT NULL, provider TEXT NOT NULL,
             value TEXT NOT NULL, revision TEXT NOT NULL,
             PRIMARY KEY(guild,member,provider))''')
+        # Explicit card visibility is independent of temporary teammate consent.
+        db.execute('''CREATE TABLE IF NOT EXISTS game_id_showcase (
+            guild INTEGER NOT NULL, member INTEGER NOT NULL, provider TEXT NOT NULL,
+            revision TEXT NOT NULL, joined TEXT NOT NULL, visible INTEGER NOT NULL,
+            version TEXT NOT NULL, PRIMARY KEY(guild,member,provider))''')
         db.execute('''CREATE TABLE IF NOT EXISTS game_id_consents (
             guild INTEGER NOT NULL, scope TEXT NOT NULL, a INTEGER NOT NULL,
             b INTEGER NOT NULL, provider TEXT NOT NULL, ar TEXT NOT NULL, br TEXT NOT NULL,
@@ -119,6 +125,67 @@ def own(guild, member):
         _cleanup(db, time.time())
         return {p: (_display(p, value), rev) for p, value, rev in db.execute(
             'SELECT provider,value,revision FROM member_game_ids WHERE guild=? AND member=?', (guild, member))}
+
+
+def membership_key(member):
+    joined = getattr(member, 'joined_at', None)
+    if isinstance(joined, datetime) and joined.utcoffset() is not None:
+        return joined.astimezone(timezone.utc).isoformat()
+    return None
+
+
+def visibility(guild, member, joined):
+    """Private manager state only. A hidden row prevents replay of an old publish button."""
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        return {provider: (rev, version, bool(visible)) for provider, rev, version, visible in
+                db.execute("""SELECT provider,revision,version,visible FROM game_id_showcase
+                    WHERE guild=? AND member=? AND joined=?""", (guild, member, joined))}
+
+
+def set_visibility(guild, member, joined, provider, revision, version, visible):
+    if not joined or provider not in PROVIDERS or type(visible) is not bool:
+        return False
+    initialize()
+    key = (guild, member, provider)
+    with connect_sqlite(STATS_DB) as db:
+        db.execute('BEGIN IMMEDIATE')
+        current = _primary(db, *key)
+        if not current or current[1] != revision:
+            return False
+        row = db.execute("""SELECT version,visible FROM game_id_showcase
+            WHERE guild=? AND member=? AND provider=? AND revision=? AND joined=?""",
+                         (*key, revision, joined)).fetchone()
+        if (row[0] if row else None) != version or bool(row and row[1]) == visible:
+            return False
+        if visible:
+            validate(provider, _display(provider, current[0]))
+        db.execute('INSERT OR REPLACE INTO game_id_showcase VALUES (?,?,?,?,?,?,?)',
+                   (*key, revision, joined, visible, uuid.uuid4().hex))
+        return True
+
+
+def visible_ids(guild, member, joined):
+    """Query only expressly published, current primary handles, never the private inventory."""
+    if not joined:
+        return []
+    initialize()
+    result = []
+    with connect_sqlite(STATS_DB) as db:
+        for provider, value, checked in db.execute("""
+                SELECT m.provider,m.value,c.token IS NOT NULL FROM member_game_ids m
+                JOIN game_id_showcase s USING(guild,member,provider,revision)
+                LEFT JOIN game_id_steam_checks c ON c.token=m.revision
+                WHERE m.guild=? AND m.member=? AND s.joined=? AND s.visible=1
+                ORDER BY m.provider""", (guild, member, joined)):
+            try:
+                value = validate(provider, _display(provider, value))
+            except ValueError:
+                continue
+            if value:
+                link = steam.profile_url(value) if checked and provider == 'steam' else None
+                result.append((PROVIDERS[provider], value, link))
+    return result
 
 
 def _accounts(db, guild, member):
@@ -217,6 +284,7 @@ def _replace(db, guild, member, provider, value, changed):
     # accidentally recover a grant for an older handle revision.
     db.execute('DELETE FROM game_id_consents WHERE guild=? AND (a=? OR b=?) AND provider=?',
                (guild, member, member, provider))
+    db.execute('DELETE FROM game_id_showcase WHERE guild=? AND member=? AND provider=?', (guild, member, provider))
     db.execute('DELETE FROM member_game_ids WHERE guild=? AND member=? AND provider=?', (guild, member, provider))
     if value:
         db.execute('INSERT INTO member_game_ids VALUES (?,?,?,?,?)', (guild, member, provider, value, uuid.uuid4().hex))
