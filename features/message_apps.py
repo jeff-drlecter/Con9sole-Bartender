@@ -148,6 +148,29 @@ class PlayerActions(CardActions):
         await show_card(i, self.source, viewer, member)
 
 
+async def add_friend_ids(embed, i, member):
+    # Only explicit in-server lookups. Public receipts and screenshot cards stay compact.
+    from features import game_ids
+    if not member_here(i) or getattr(getattr(member, 'guild', None), 'id', None) != i.guild_id or member.bot:
+        return
+    try:
+        rows = await asyncio.to_thread(game_ids.visible_ids, i.guild_id, member.id,
+                                       game_ids.membership_key(member))
+    except (OSError, sqlite3.Error):
+        return
+    lines = []
+    for label, value, link in rows:
+        line = f"{label}　`{value}`"
+        if link:
+            line += f" · [Steam 個人檔案]({link})"
+        if sum(len(x) + 1 for x in lines) + len(line) > 950:
+            embed.add_field(name="🎮 加好友", value="\n".join(lines), inline=False)
+            lines = []
+        lines.append(line)
+    if lines:
+        embed.add_field(name="🎮 加好友", value="\n".join(lines), inline=False)
+
+
 async def show_card(i, source, viewer, member):
     view = content = None
     if can_like(viewer, member):
@@ -162,6 +185,7 @@ async def show_card(i, source, viewer, member):
             content = f"只顯示{action}總數，不會通知對方。按鈕失效時，請從 Apps 重新查看會員卡。"
     levels = i.client.get_cog("CommunityLevels")
     embed, attachments = await shareable_card(levels, i.guild_id, member, i, showcase=True)
+    await add_friend_ids(embed, i, member)
     receipt = await i.edit_original_response(content=content, embed=embed, attachments=attachments,
                                              view=view or CardActions.receipt(), allowed_mentions=NONE)
     if isinstance(view, PlayerActions):

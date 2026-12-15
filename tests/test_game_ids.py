@@ -29,6 +29,33 @@ class StoreTests(unittest.TestCase):
         state = self.call(actor, 11 if actor == 10 else 10, **kwargs)
         return self.call(actor, 11 if actor == 10 else 10, consent=True, expected=state['revisions'], **kwargs)
 
+    def test_visibility_is_per_revision_per_join_and_not_teammate_consent(self):
+        self.agree(10)
+        self.agree(11)
+        self.assertFalse(db.visible_ids(1, 10, 'join'))
+        revision = db.own(1, 10)['ea'][1]
+        self.assertTrue(db.set_visibility(1, 10, 'join', 'ea', revision, None, True))
+        self.assertEqual(db.visible_ids(1, 10, 'join'), [('EA ID', 'Synthetic_10', None)])
+        for key in [(2, 10, 'join'), (1, 11, 'join'), (1, 10, 'new'), (1, 10, None)]:
+            self.assertEqual(db.visible_ids(*key), [])
+        self.assertEqual(self.call()['state'], 'shared')
+        db.save(1, 10, 'ea', 'Synthetic_10')
+        self.assertFalse(db.set_visibility(1, 10, 'join', 'ea', revision, None, True))
+        self.assertFalse(db.visible_ids(1, 10, 'join'))
+
+    def test_visibility_primary_promotion_and_delete_reset_only_one_platform(self):
+        db.save(1, 10, 'steam', '7', checked=True)
+        for key in ['psn', 'steam']:
+            self.assertTrue(db.set_visibility(1, 10, 'join', key, db.own(1, 10)[key][1], None, True))
+        db.confirm_steam(1, 10, '99', db.steam_version(1, 10), 'add')
+        self.assertEqual([value for _, value, _ in db.visible_ids(1, 10, 'join')], ['Synthetic_10', '7'])
+        token = db.alternates(1, 10)[0][0]
+        self.assertTrue(db.manage_alternate(1, 10, token, True, db.own(1, 10)['steam'][1]))
+        self.assertEqual(db.visible_ids(1, 10, 'join'), [('PSN Online ID', 'Synthetic_10', None)])
+        db.save(1, 10, 'psn', '')
+        db.save(1, 10, 'psn', 'Synthetic_10')
+        self.assertFalse(db.visible_ids(1, 10, 'join'))
+
     def test_private_steam_confirmation_can_promote_but_add_still_deduplicates(self):
         db.save(1, 10, 'steam', '7')
         version = db.steam_version(1, 10)
@@ -210,6 +237,82 @@ class UITests(unittest.IsolatedAsyncioTestCase):
         click = self.click(uid)
         await next(b for b in view.children if getattr(b, 'label', None) == label).callback(click)
         return click
+
+    async def visibility_menu(self):
+        from datetime import datetime, timezone
+        from features.game_id_ui import open_ids
+        self.users[10].joined_at = datetime(2021, 1, 1, tzinfo=timezone.utc)
+        i = self.click()
+        await open_ids(i)
+        view = i.edit_original_response.await_args.kwargs['view']
+        self.addCleanup(view.stop)
+        self.assert_private(i)
+        return view
+
+    def private_click(self, uid=10):
+        i = self.click(uid)
+        i.type = discord.InteractionType.component
+        i.message = N(id=500, flags=discord.MessageFlags(ephemeral=True))
+        return i
+
+    async def visibility_prompt(self, view):
+        picker = next(c for c in view.children if c.row == 2)
+        picker._values = ['ea']
+        i = self.private_click()
+        await picker.callback(i)
+        self.assert_private(i)
+        payload = i.edit_original_response.await_args.kwargs
+        self.assertIn('Synthetic_10', payload['content'])
+        self.addCleanup(payload['view'].stop)
+        return payload['view'].children[0]
+
+    async def test_private_visibility_confirm_revoke_and_stale_replay(self):
+        manage = await self.visibility_menu()
+        joined = db.membership_key(self.users[10])
+        publish = await self.visibility_prompt(manage)
+        self.assertEqual(publish.label, '確認公開')
+        self.assertFalse(db.visible_ids(1, 10, joined))
+        i = self.private_click()
+        await publish.callback(i)
+        self.assert_private(i)
+        self.assertIn('公開 · EA ID', i.edit_original_response.await_args.kwargs['content'])
+        self.assertTrue(db.visible_ids(1, 10, joined))
+        hide = await self.visibility_prompt(manage)
+        self.assertEqual(hide.label, '確認收起')
+        await hide.callback(self.private_click())
+        await publish.callback(self.private_click())
+        self.assertFalse(db.visible_ids(1, 10, joined))
+
+    async def test_visibility_cancel_closes_confirmation_even_during_overlapping_clicks(self):
+        manage = await self.visibility_menu()
+        publish = await self.visibility_prompt(manage)
+        controls = publish.view
+        cancel = controls.children[1]
+        first = self.private_click()
+        repeated = self.private_click()
+        await asyncio.gather(cancel.callback(first), publish.callback(repeated))
+        self.assertTrue(controls.is_finished())
+        self.assertIn('已取消', first.edit_original_response.await_args.kwargs['content'])
+        self.assertTrue(repeated.response.send_message.await_args.kwargs['ephemeral'])
+        await publish.callback(self.private_click())
+        self.assertFalse(db.visible_ids(1, 10, db.membership_key(self.users[10])))
+
+    async def test_visibility_requires_owner_private_source_access_and_current_account(self):
+        manage = await self.visibility_menu()
+        publish = await self.visibility_prompt(manage)
+        wrong = self.private_click()
+        wrong.message.id = 999
+        for click in [self.private_click(11), self.click(), wrong]:
+            await publish.callback(click)
+            self.assertTrue(click.response.send_message.await_args.kwargs['ephemeral'])
+            click.edit_original_response.assert_not_awaited()
+        with patch.object(self.guild, 'fetch_roles', side_effect=OSError):
+            await publish.callback(self.private_click())
+        self.assertEqual(db.visibility(1, 10, db.membership_key(self.users[10])), {})
+        publish = await self.visibility_prompt(manage)
+        db.save(1, 10, 'ea', 'NewName')
+        await publish.callback(self.private_click())
+        self.assertFalse(db.visible_ids(1, 10, db.membership_key(self.users[10])))
 
     async def test_recruitment_entry_reciprocal_private_exchange_and_first_party_reopen(self):
         i, first = await self.open()

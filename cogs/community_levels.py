@@ -833,8 +833,9 @@ class CommunityLevels(commands.Cog):
         from features.member_keepsake import HONG_KONG, add_recognition, anniversary, card_shell, shareable_card
         from features.community_levels import next_rank
         if member is not None and member.id != inter.user.id:
-            from features.message_apps import CardActions
+            from features.message_apps import CardActions, add_friend_ids
             embed, files = await shareable_card(self, inter.guild_id, member, inter, showcase=True)
+            await add_friend_ids(embed, inter, member)
             return dict(embed=embed, attachments=files, view=CardActions.receipt())
 
         target = inter.user

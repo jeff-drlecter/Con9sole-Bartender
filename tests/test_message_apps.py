@@ -26,6 +26,7 @@ class MessageApps(unittest.IsolatedAsyncioTestCase):
         temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(drink_storage, 'STATS_DB', temp / 'titles.db'))
         self.enterContext(patch.object(drink_storage, 'DATA_DIR', temp))
+        self.enterContext(patch('features.game_ids.STATS_DB', temp / 'ids.db'))
         self.viewer = interaction()
         self.guild, self.channel = self.viewer.guild, self.viewer.channel
         self.target = member(502, guild=self.guild)
@@ -126,6 +127,48 @@ class MessageApps(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Lv.400', text)
         for label in ('下一個稱號', '收藏', 'XP', '俱樂部幣', '排名', '1234', 'attachment://'):
             self.assertNotIn(label, text)
+
+    async def test_lookups_show_only_explicit_public_ids_with_proven_links(self):
+        from features import game_ids as db
+        from cogs.community_levels import CommunityLevels
+        joined = db.membership_key(self.target)
+        for key, value in [('riot', 'A_B#TW'), ('steam', '321'), ('psn', 'NotPublic')]:
+            db.save(1, 502, key, value, checked=key == 'steam')
+            if key != 'psn':
+                db.set_visibility(1, 502, joined, key, db.own(1, 502)[key][1], None, True)
+        with patch.object(db, 'own', side_effect=AssertionError('private inventory')):
+            await apps.inspect_card(self.viewer, self.msg)
+            lookup = await CommunityLevels.member_card(self.cog, self.viewer, self.target)
+        for payload in (lookup, self.viewer.edit_original_response.await_args.kwargs):
+            data = str(payload['embed'].to_dict())
+            self.assertIn('`A_B#TW`', data)
+            self.assertIn('https://steamcommunity.com/profiles/', data)
+            for secret in ('NotPublic', 'XP', '餘額', '<@'):
+                self.assertNotIn(secret, data)
+        share = self.click(self.target)
+        await share_preview(self.cog, share)
+        self.assertNotIn('A_B#TW', str(share.edit_original_response.await_args.kwargs['embed'].to_dict()))
+        self.channel.send.assert_not_awaited()
+        with patch.object(db, 'visible_ids', side_effect=OSError):
+            await apps.inspect_card(self.viewer, self.msg)
+            self.assertNotIn('加好友', str(self.viewer.edit_original_response.await_args.kwargs['embed'].to_dict()))
+
+    async def test_card_all_platforms_and_unchecked_steam_do_not_guess_urls(self):
+        from features import game_ids as db
+        values = dict(psn='Player_1', ea='Example', steam='456', riot='Test#TW', xbox='Player',
+                      nba='Player', rockstar='Player', hunter='Test', delta='123', tfd='Example', wwm='1')
+        self.assertEqual(set(values), set(db.PROVIDERS))
+        for key, value in values.items():
+            db.save(1, 502, key, value)
+            db.set_visibility(1, 502, db.membership_key(self.target), key, db.own(1, 502)[key][1], None, True)
+        await apps.inspect_card(self.viewer, self.msg)
+        embed = self.viewer.edit_original_response.await_args.kwargs['embed']
+        ids = '\n'.join(f.value for f in embed.fields if '加好友' in f.name)
+        for label in db.PROVIDERS.values():
+            self.assertIn(label, ids)
+        self.assertNotIn('https:', ids)
+        self.assertTrue(all(len(f.value) <= 1024 for f in embed.fields))
+        self.assertLess(len(embed), 6000)
 
     async def test_public_buttons_open_clicker_only(self):
         controls = apps.CardActions()
