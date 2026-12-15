@@ -25,6 +25,10 @@ from features.tonight_matching_ui import open_matching
 PLAN_CHECKS = 5
 ROOM_CHECKS = 3
 BOARD_TIMEOUT = 20
+# Keep callbacks available beyond the snapshot lifetime so a late click can
+# refresh the private message. Never edit it in the background after navigation.
+PRIVATE_VIEW_TIMEOUT = 15 * 60
+SNAPSHOT_LIFETIME = 3 * 60
 NONE = discord.AllowedMentions.none()
 FAILURES = (plans.AccessError, discord.HTTPException, discord.RateLimited, OSError, ValueError)
 
@@ -279,8 +283,12 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False,
                 link = f"[{action}]({item['url']})"
                 embed.add_field(name=f"📅 今晚約局 · {clipped(' '.join(item['game'].split()), 64)}",
                                 value='\n'.join(filter(None, (detail, info, item.get('preferences'), link))), inline=False)
-    embed.set_footer(text=words(i, '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽不會報名或通知',
-                                  '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽唔會報名或通知'))
+    summary = words(i, '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽不會報名或通知',
+                       '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽唔會報名或通知')
+    entry = '歡迎卡「今晚玩什麼？」' if welcome else '「我的俱樂部 → 即時看板」'
+    hint = words(i, f'3 分鐘後首次操作只會更新看板。按鈕失效時，請從{entry}重開。',
+                    f'3 分鐘後再撳只會更新看板。撳唔到就由{entry}再開。')
+    embed.set_footer(text=f'{summary}\n{hint}')
     return embed
 
 
@@ -291,7 +299,8 @@ async def open_live(cog, i, *, beginner=False, welcome=False):
 
 class LiveBoard(SafeView):
     def __init__(self, cog, source, beginner, *, welcome=False, all_games=False):
-        super().__init__(timeout=180)
+        super().__init__(timeout=PRIVATE_VIEW_TIMEOUT)
+        self.refresh_at = None
         self.cog, self.source, self.beginner = cog, source, beginner
         self.welcome, self.all_games = welcome, all_games
         if not config.GAME_DISCOVERY_ENABLED:
@@ -309,6 +318,9 @@ class LiveBoard(SafeView):
         if (not self.is_finished() and is_private_component(i) and not i.user.bot
                 and i.guild is not None and i.guild.id == i.guild_id == self.source.guild == config.GUILD_ID
                 and i.user.id == self.source.owner and i.channel_id == self.source.channel):
+            if self.refresh_at is not None and self.cog.book.clock() >= self.refresh_at:
+                await self._render(i, expired=True)
+                return False
             return True
         await i.response.send_message(words(i, '請重新開啟自己的私人選單。', '請重新開啟自己嘅私人選單。'),
                                       ephemeral=True, allowed_mentions=NONE)
@@ -333,6 +345,9 @@ class LiveBoard(SafeView):
                 return
         elif not await self.interaction_check(i):
             return
+        await self._render(i, first=first, switch=switch, toggle=toggle)
+
+    async def _render(self, i, *, first=False, switch=False, toggle=False, expired=False):
         await i.response.defer(ephemeral=True, thinking=first)
         cog, beginner, all_games = self.cog, self.beginner != switch, self.all_games != toggle
         try:
@@ -369,18 +384,21 @@ class LiveBoard(SafeView):
             return
         from features.club_room_check import add_checks
         view = LiveBoard(cog, self.source, beginner, welcome=self.welcome, all_games=all_games)
+        view.refresh_at = min(end, cog.book.clock() + SNAPSHOT_LIFETIME)
         add_checks(view, i, rooms, snapshots)
         embed = board(i, beginner, rows, rooms, tip, welcome=self.welcome,
                       all_games=all_games, selected=bool(ranks.selected))
         art = banner_file(embed, 'harbour', i) if getattr(getattr(i, "app_permissions", None), "embed_links", True) else None
+        notice = words(i, '看板已過期，已更新資料。請重新選擇操作。',
+                          '看板過咗期，已更新資料。請再揀一次。') if expired else None
         try:
-            await i.edit_original_response(content=None, embed=embed, attachments=[art] if art else [],
+            await i.edit_original_response(content=notice, embed=embed, attachments=[art] if art else [],
                                            view=view, allowed_mentions=NONE)
         except discord.HTTPException as error:
             if not art or (error.status != 413 and error.code not in (40005, 50013)):
                 raise
             embed.set_image(url=None)
-            await i.edit_original_response(content=None, embed=embed, attachments=[], view=view,
+            await i.edit_original_response(content=notice, embed=embed, attachments=[], view=view,
                                            allowed_mentions=NONE)
 
     @discord.ui.button(label='全部遊戲')

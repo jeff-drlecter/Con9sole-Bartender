@@ -117,6 +117,111 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.i.message.flags = discord.MessageFlags(ephemeral=True)
         return button
 
+    async def test_expired_private_board_refreshes_only_and_keeps_filters(self):
+        self.i.user.roles.append(N(id=55, managed=False, permissions=discord.Permissions.none(), name='語境偏好｜香港'))
+        old = self.plan('Old', beginner=True)
+        await self.open(beginner=True)
+        await self.click('全部遊戲')
+        view = self.result()['view']
+        self.assertGreater(view.timeout, 180)
+        self.assertIn('Old', self.body())
+        self.assertIn('我的俱樂部 → 即時看板', self.body())
+        old['status'] = 'ended'
+        self.now += 180
+        self.plan('New', beginner=True)
+        self.plan('Other')
+        before = self.book.path.read_bytes()
+        with patch.object(club_live, 'open_matching', new_callable=AsyncMock) as matching:
+            await self.click('今晚有空')
+            matching.assert_not_awaited()
+        self.i.response.defer.assert_awaited_with(ephemeral=True, thinking=False)
+        self.assertIn('再揀一次', self.result()['content'])
+        self.assertIn('New', self.body())
+        self.assertNotIn('Old', self.body())
+        self.assertNotIn('Other', self.body())
+        current = self.result()['view']
+        self.assertIsNot(current, view)
+        self.assertTrue(current.beginner and current.all_games)
+        await self.click('全部風格')
+        self.assertIsNone(self.result()['content'])
+        self.assertIn('Other', self.body())
+        self.assertEqual(before, self.book.path.read_bytes())
+        self.assertFalse(tonight_matching.STATS_DB.exists())
+
+    async def test_expired_welcome_board_checks_source_before_refresh_and_revocation(self):
+        self.plan('Private')
+        await self.welcome_click()
+        self.assertIn('今晚玩什麼？', self.body())
+        view = self.result()['view']
+        self.now += 181
+        self.guild.fetch_member.reset_mock()
+        for attr, replacement in [('user', self.people[11]), ('channel_id', 101), ('guild_id', 1),
+                                  ('message', N(flags=discord.MessageFlags(ephemeral=False)))]:
+            with patch.object(self.i, attr, replacement):
+                self.assertFalse(await view.interaction_check(self.i))
+                self.assertTrue(self.i.response.send_message.await_args.kwargs['ephemeral'])
+        self.guild.fetch_member.assert_not_awaited()
+        self.i.edit_original_response.assert_awaited_once()
+        self.i.user.pending = True
+        self.assertFalse(await view.interaction_check(self.i))
+        self.assertIsNone(self.result()['embed'])
+        self.assertIsNone(self.result()['view'])
+        self.assertEqual(self.result()['attachments'], [])
+        self.assertIn('我是人類', self.result()['content'])
+        self.i.message.edit.assert_not_awaited()
+        self.i.response.edit_message.assert_not_awaited()
+
+    async def test_expired_picker_rechecks_choices_and_never_replays_selection(self):
+        self.game_route()
+        self.i.user.roles.append(N(id=55, managed=False, permissions=discord.Permissions.none(), name='語境偏好｜台灣'))
+        await self.welcome_click()
+        await self.click('先揪人，時間再夾')
+        picker = self.result()['view']
+        self.assertGreater(picker.timeout, 180)
+        self.assertIn('3 分鐘', self.result()['content'])
+        self.assertIn('今晚玩什麼？', self.result()['content'])
+        picker.pick._values = ['112']
+        self.now += 180
+        with patch('features.club_gather.preview', new_callable=AsyncMock) as preview:
+            with patch.object(self.i, 'user', self.people[11]):
+                await picker.pick.callback(self.i)
+            self.assertEqual(self.i.edit_original_response.await_count, 2)
+            await picker.pick.callback(self.i)
+            self.i.response.defer.assert_awaited_with(ephemeral=True, thinking=False)
+            self.assertIn('重新選擇', self.result()['content'])
+            self.assertIn('揪團', self.result()['content'])
+            fresh = self.result()['view']
+            self.assertIsNot(fresh, picker)
+            self.assertEqual(fresh.choices, {112: 'Apex Legends'})
+            fresh.pick._values = ['112']
+            self.text(112).permissions_for.return_value.send_messages = False
+            self.now += 181
+            await fresh.pick.callback(self.i)
+            preview.assert_not_awaited()
+        self.assertIsNone(self.result()['view'])
+        self.assertIn('<id:customize>', self.result()['content'])
+        self.text(112).send.assert_not_awaited()
+        self.i.message.edit.assert_not_awaited()
+        self.assertFalse(self.book.interests())
+        self.assertFalse(self.book.all())
+
+    async def test_four_am_forces_refresh_before_first_action_even_before_three_minutes(self):
+        self.game_route()
+        self.now = tonight_end(self.now) - 10
+        await self.welcome_click()
+        board = self.result()['view']
+        await self.click('先揪人，時間再夾')
+        picker = self.result()['view']
+        self.now += 10
+        picker.pick._values = ['112']
+        await picker.pick.callback(self.i)
+        self.assertIn('重新選擇', self.result()['content'])
+        self.assertFalse(await board.interaction_check(self.i))
+        self.assertIn('已過期', self.result()['content'])
+        self.assertTrue(self.result()['view'].welcome)
+        self.i.message.edit.assert_not_awaited()
+        self.assertFalse(self.book.interests())
+
     async def test_welcome_to_game_comparison_is_a_separate_private_response(self):
         self.enterContext(patch.object(config, 'GAME_DISCOVERY_ENABLED', True))
         before = self.book.all()
