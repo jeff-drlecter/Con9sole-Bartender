@@ -87,8 +87,8 @@ def main():
         parser.error("--jobs 2 requires all")
     if args.artifacts_dir and args.suite != "draft-replay":
         parser.error("--artifacts-dir is only used with draft-replay")
-    if sys.version_info[:2] != (3, 11):
-        parser.exit(1, "Use the Python 3.11 interpreter with requirements.txt installed.\n")
+    if sys.version_info[:2] not in ((3, 11), (3, 13)):
+        parser.exit(1, "Use Python 3.11 or 3.13 with requirements.txt installed.\n")
 
     with tempfile.TemporaryDirectory(prefix="con9sole-check-") as data_dir:
         # Start clean: children must not inherit bot tokens, database paths or feature overrides.
