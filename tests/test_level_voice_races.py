@@ -268,6 +268,60 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.tick(301)
         self.assertEqual(self.voice_xp(10), 0)
 
+    async def rapid_toggle(self, member, initial, interrupted):
+        # Replay discord.py updating the same cached VoiceState twice before
+        # dispatching either callback. Only the before states are snapshots.
+        guild = types.SimpleNamespace(_voice_states={}, get_channel=lambda _: self.channel,
+                                      get_member=lambda _: member)
+
+        def update(data):
+            payload = dict(user_id=str(member.id), session_id='test', **data)
+            return levels.discord.Guild._update_voice_state(guild, payload, 30)
+
+        _, _, member.voice = update(initial)
+        if member is self.b:
+            await self.voice_change(0, self.a, self_stream=True)
+        else:
+            await self.tick(0)
+        stop = update(interrupted)
+        restart = update(initial)
+        self.assertIs(stop[2], restart[2])
+        with self.clock(299):
+            await self.cog.on_voice_state_update(*stop)
+            await self.cog.on_voice_state_update(*restart)
+        await self.tick(300)
+        self.assertEqual(self.voice_xp(10), 25)
+        await self.tick(599)
+        self.assertEqual(self.voice_xp(10), 26)
+
+    async def test_shared_after_stream_restart(self):
+        await self.rapid_toggle(self.a, dict(self_stream=True), dict(self_stream=False))
+
+    async def test_shared_after_only_peer_deafens_briefly(self):
+        await self.rapid_toggle(self.b, dict(self_deaf=False), dict(self_deaf=True))
+
+    async def test_peer_exclusion_between_ticks_preserves_completed_segment(self):
+        self.cog.cfg = self.cog.ledger.configure(1, mode='preview', excluded_roles=[99])
+        await self.voice_change(0, self.a, self_stream=True)
+        before = types.SimpleNamespace(**vars(self.b))
+        self.b.roles = [types.SimpleNamespace(id=99)]
+        with self.clock(301):
+            await self.cog.on_member_update(before, self.b)
+        self.assertEqual(self.voice_xp(10), 1)
+        self.assertFalse(self.cog.share_windows)
+        await self.tick(330)
+        self.assertEqual(self.voice_xp(10), 1)
+
+    async def test_peer_role_restored_before_dispatch_interrupts_sharing(self):
+        self.cog.cfg = self.cog.ledger.configure(1, mode='preview', excluded_roles=[99])
+        await self.voice_change(0, self.a, self_stream=True)
+        before = types.SimpleNamespace(**vars(self.b))
+        before.roles = [types.SimpleNamespace(id=99)]
+        with self.clock(299):
+            await self.cog.on_member_update(before, self.b)
+        await self.tick(300)
+        self.assertEqual(self.voice_xp(10), 25)
+
     async def test_two_simultaneous_settlements_and_hong_kong_week_boundary(self):
         from datetime import datetime, timedelta, timezone
         monday = datetime(2026, 12, 14, tzinfo=timezone(timedelta(hours=8))).timestamp()

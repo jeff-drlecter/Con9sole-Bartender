@@ -613,29 +613,35 @@ class CommunityLevels(commands.Cog):
             for member in getattr(guild,'members',[]):
                 if not member.bot:await self.ensure_current_membership(member,time.time())
 
+    def interrupted_shares(self, cid, uid):
+        """Losing a member also interrupts their last eligible teammate."""
+        key = (cid, uid)
+        ended = {key}
+        if key in self.voice_clock:
+            peers = {k for k in self.voice_clock if k[0] == cid and k != key}
+            if len(peers) < 2:
+                ended.update(peers)
+        return ended
+
     @commands.Cog.listener()
     async def on_voice_state_update(self,member,before,after):
         if (member.guild.id != config.GUILD_ID or not self.gateway_confirmed or
                 self.cfg.get('mode') == 'off'):
             return
-        # Discord updates channel membership/state before dispatching this event.
-        # Keeping the same eligible set preserves time through mute/video/stream changes.
-        channels={c.id:c for c in (before.channel,after.channel) if c}
+        channels = {c.id: c for c in (before.channel, after.channel) if c}
         now = time.monotonic()
-        # The cache can already reflect a rapid restart. An explicit stop still
-        # closes the old window, even if this member is sharing again by now.
-        ended = set()
-        if before.channel:
-            cid = before.channel.id
-            left = (not after.channel or after.channel.id != cid or
-                    any(getattr(after, flag, False) for flag in ('self_deaf', 'deaf', 'afk', 'suppress')))
-            if left or (getattr(before, 'self_stream', False) and not getattr(after, 'self_stream', False)):
-                ended.add((cid, member.id))
-            if left and (cid, member.id) in self.voice_clock:
-                peers = {key for key in self.voice_clock if key[0] == cid and key[1] != member.id}
-                if len(peers) < 2:
-                    ended.update(peers)
-        for channel in channels.values():
+        # discord.py mutates the cached after object in place. A quick off/on
+        # can leave the interruption visible only in the second before snapshot.
+        states = (before, after)
+        blocked = any(getattr(state, flag, False) for state in states
+                      for flag in ('self_deaf', 'deaf', 'afk', 'suppress'))
+        for cid, channel in channels.items():
+            if blocked or any(getattr(state.channel, 'id', None) != cid for state in states):
+                ended = self.interrupted_shares(cid, member.id)
+            elif not all(getattr(state, 'self_stream', False) for state in states):
+                ended = {(cid, member.id)}
+            else:
+                ended = set()
             self.reconcile_voice_members(channel, now, ended=ended)
         await self.settle_shares()
 
@@ -647,7 +653,9 @@ class CommunityLevels(commands.Cog):
             return
         channel = after.voice.channel if after.voice else None
         if channel and eligible(before, channel, self.cfg) != eligible(after, channel, self.cfg):
-            self.reconcile_voice_members(channel, time.monotonic())
+            ended = self.interrupted_shares(channel.id, after.id)
+            self.reconcile_voice_members(channel, time.monotonic(), ended=ended)
+            await self.settle_shares()
 
     @commands.Cog.listener()
     async def on_thread_update(self,before,after):
