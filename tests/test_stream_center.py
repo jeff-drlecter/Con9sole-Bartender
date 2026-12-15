@@ -1,0 +1,238 @@
+import copy
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as N
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+import config
+from core.twitch_alerts import AlertStore
+from features import stream_center as ui
+from features.menu_views import SectionMenuView
+from cogs.stream_alerts import StreamAdmin, StreamAlerts
+
+
+def button(view, label):
+    return next(x for x in view.children if getattr(x, "label", None) == label)
+
+
+def result(i):
+    return (i.followup.send if i.followup.send.called else i.response.send_message).call_args
+
+
+class StreamCenter(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "test.db"
+        self.guild = N(id=config.GUILD_ID, get_member=lambda uid: self.user(uid), default_role=object(),
+                       get_channel=lambda cid: N(permissions_for=lambda u: N(view_channel=True)))
+        self.staff = N(guild=self.guild, send=AsyncMock(), permissions_for=lambda r: N(view_channel=False))
+        self.bot = N(get_cog=lambda name: self.cog, get_channel=lambda cid: self.staff)
+        self.cog = StreamAlerts(self.bot)
+        self.cog.store = AlertStore(self.path)
+        self.cog.store.state["enabled"] = True
+        self.cog.api = N(get=AsyncMock(return_value={"data": [{"login":"apollo","display_name":"星","id":"32"}]}),
+                         streams=AsyncMock(return_value={}), requests=0)
+        self.cog.channel = lambda group: None
+        self.fresh = patch.object(ui, "fresh_member", AsyncMock(side_effect=lambda g, uid: self.user(uid)))
+        self.fresh.start()
+        self.addCleanup(self.fresh.stop)
+
+    def user(self, uid):
+        user = MagicMock(spec=discord.Member)
+        user.id, user.bot, user.guild = uid, False, self.guild
+        user.display_name, user.joined_at = "Player", None
+        user.guild_permissions = discord.Permissions(administrator=uid == 7)
+        return user
+
+    def inter(self, uid=1):
+        response = N(send_message=AsyncMock(), defer=AsyncMock(), send_modal=AsyncMock())
+        response.is_done = lambda: response.defer.called or response.send_message.called
+        return N(guild=self.guild, guild_id=config.GUILD_ID, user=self.user(uid), client=self.bot,
+                 response=response, followup=N(send=AsyncMock()), app_permissions=discord.Permissions.none())
+
+    async def press(self, view, label, uid=1):
+        i = self.inter(uid)
+        await button(view, label).callback(i)
+        if i.response.send_message.called or i.followup.send.called:
+            self.assertTrue(result(i).kwargs["ephemeral"])
+            self.assertEqual(result(i).kwargs["allowed_mentions"], ui.NONE)
+        return i
+
+    def state(self):
+        return AlertStore(self.path).state
+
+    async def preview(self):
+        i = await self.press(SectionMenuView(None, "social"), "直播中心")
+        panel = result(i).kwargs["view"]
+        self.assertTrue(panel.is_persistent())
+        i = await self.press(panel, "申請加入")
+        form = i.response.send_modal.call_args.args[0]
+        form.login._value = "https://www.twitch.tv/Apollo/"
+        form.language._value = "廣東話"
+        form.bio._value = "@everyone"
+        preview = self.inter()
+        await form.on_submit(preview)
+        self.assertNotIn("@everyone", result(preview).args[0])
+        self.assertNotIn("applications", self.state())
+        return result(preview).kwargs["view"]
+
+    async def apply(self):
+        v = await self.preview()
+        await self.press(v, "確認申請", 4)
+        self.assertNotIn("applications", self.state())
+        await self.press(v, "確認申請")
+        await self.press(v, "確認申請")
+        self.staff.send.assert_awaited_once()
+        self.assertTrue(self.staff.send.call_args.kwargs["silent"])
+        self.assertNotIn("apollo", self.staff.send.call_args.args[0])
+        self.assertEqual(self.state()["applications"]["1"]["status"], "pending")
+        return result(await self.press(StreamAdmin(self.cog), "審核申請", 7)).kwargs["view"]
+
+    async def test_apply_review_and_initial_baseline(self):
+        review = await self.apply()
+        self.assertFalse(self.state()["entries"])
+        await self.press(review, "批准友台", 8)
+        self.assertFalse(self.state()["entries"])
+        await self.press(review, "批准友台", 7)
+        await self.press(review, "批准成員直播", 7)
+        self.assertEqual(self.state()["entries"]["apollo"]["group"], "partner")
+        self.cog.api.streams.return_value = {"apollo": {"id":"z","user_id":"32","started_at":"now"}}
+        self.cog.send_live = AsyncMock()
+        await self.cog.poll.coro(self.cog)
+        self.cog.send_live.assert_not_awaited()
+        self.assertEqual(self.state()["entries"]["apollo"]["stream_id"], "z")
+        await self.cog.on_member_remove(self.user(1))
+        self.assertFalse(self.state()["entries"]["apollo"]["enabled"])
+
+    async def test_revoked_admin_and_twitch_reassignment_fail_closed(self):
+        review = await self.apply()
+        with patch.object(ui, "member", AsyncMock(return_value=self.user(6))):
+            await self.press(review, "批准友台", 7)
+        self.assertFalse(self.state()["entries"])
+        self.cog.api.get.return_value["data"][0]["id"] = "33"
+        await self.press(review, "批准友台", 7)
+        self.assertFalse(self.state()["entries"])
+        await self.press(review, "請補充資料", 7)
+        self.assertEqual(self.state()["applications"]["1"]["status"], "changes")
+        i = await self.press(ui.CenterPanel(), "我的宣傳")
+        form = await self.press(result(i).kwargs["view"], "補充資料")
+        self.assertEqual(form.response.send_modal.call_args.args[0].login.default, "apollo")
+
+    async def pair(self):
+        self.cog.store.add("apollo", "partner")
+        admin = StreamAdmin(self.cog, "apollo")
+        await self.press(admin, "配對會員", 2)
+        i = await self.press(admin, "配對會員", 7)
+        select = result(i).kwargs["view"].children[0]
+        select._values = [self.user(1)]
+        choose = self.inter(7)
+        await select.callback(choose)
+        view = result(choose).kwargs["view"]
+        self.assertNotIn("owner_id", self.state()["entries"]["apollo"])
+        await self.press(view, "確認配對", 7)
+        self.assertEqual(self.state()["entries"]["apollo"]["owner_id"], 1)
+        self.staff.send.assert_not_called()
+
+    async def test_pair_and_cancel_is_private_and_owner_only(self):
+        await self.pair()
+        panel = ui.CenterPanel()
+        other = await self.press(panel, "我的宣傳", 2)
+        self.assertNotIn("apollo", result(other).args[0])
+        own = result(await self.press(panel, "我的宣傳")).kwargs["view"]
+        card = discord.Embed()
+        ui.card_stream(card, self.bot, config.GUILD_ID, 1)
+        self.assertFalse(card.fields)
+        await self.press(own, "在會員卡公開 Twitch")
+        ui.card_stream(card, self.bot, config.GUILD_ID, 1)
+        self.assertIn("apollo", card.fields[0].value)
+        ask = result(await self.press(own, "取消宣傳")).kwargs["view"]
+        await self.press(ask, "確認取消宣傳", 2)
+        self.assertIn("apollo", self.state()["entries"])
+        await self.press(ask, "確認取消宣傳")
+        self.assertFalse(self.state()["entries"])
+        self.cog.store.add("apollo", "member")
+        await self.press(ask, "確認取消宣傳")
+        self.assertIn("apollo", self.state()["entries"])
+        self.staff.send.assert_not_called()
+
+    async def test_change_stays_partner_even_if_previously_paused(self):
+        await self.pair()
+        self.cog.store.state["entries"]["apollo"]["enabled"] = False
+        own = result(await self.press(ui.CenterPanel(), "我的宣傳")).kwargs["view"]
+        form = (await self.press(own, "更改 Twitch ID")).response.send_modal.call_args.args[0]
+        form.login._value, form.language._value = "newstream", "國語"
+        self.cog.api.get.return_value = {"data":[{"login":"newstream","id":"99"}]}
+        preview = self.inter()
+        await form.on_submit(preview)
+        await self.press(result(preview).kwargs["view"], "確認申請")
+        self.assertEqual(list(self.state()["entries"]), ["apollo"])
+        i = await self.press(StreamAdmin(self.cog), "審核申請", 7)
+        await self.press(result(i).kwargs["view"], "批准更換，保留原類別", 7)
+        self.assertEqual(list(self.state()["entries"]), ["newstream"])
+        e = self.state()["entries"]["newstream"]
+        self.assertEqual(e["group"], "partner")
+        self.assertFalse(e["enabled"] or e["initialized"] or e["show_on_card"])
+
+    async def test_invalid_identity_and_api_failure(self):
+        await self.pair()
+        self.cog.api.get.side_effect = RuntimeError("offline")
+        await self.cog.poll.coro(self.cog)
+        self.assertTrue(self.state()["entries"]["apollo"]["enabled"])
+        self.cog.api.get.side_effect = None
+        self.cog.api.get.return_value = {"data":[]}
+        e = self.cog.store.state["entries"]["apollo"]
+        e.update(last_check=0, identity_check=0, observed_since=time.time()-61*86400)
+        self.assertTrue(ui.inactive(e))
+        await self.cog.poll.coro(self.cog)
+        self.assertFalse(self.state()["entries"]["apollo"]["enabled"])
+        self.staff.send.assert_awaited_once()
+
+    async def test_wrong_guild_and_failed_save(self):
+        i = self.inter()
+        i.guild_id = 2
+        await ui.CenterPanel().apply.callback(i)
+        i.response.send_modal.assert_not_called()
+        before = copy.deepcopy(self.cog.store.state)
+        with patch.object(self.cog.store, "commit", side_effect=OSError):
+            with self.assertRaises(OSError):
+                ui.change(self.cog, lambda s: s.update(enabled=False))
+        self.assertEqual(self.cog.store.state, before)
+
+    async def test_manual_partner_departure_unlinks_and_preserves_channel(self):
+        await self.pair()
+        self.guild.get_member = lambda uid: None
+        self.guild.fetch_member = AsyncMock(side_effect=discord.NotFound(
+            N(status=404, reason="not found"), {"code":10007, "message":"unknown member"}))
+        self.assertEqual(await ui.check_departures(self.cog, self.guild, ["apollo"]), ["apollo"])
+        e = self.state()["entries"]["apollo"]
+        self.assertTrue(e["enabled"])
+        self.assertNotIn("owner_id", e)
+
+    async def test_public_panel_requires_staff_confirmation_and_is_once_only(self):
+        i = self.inter(7)
+        channel = MagicMock(spec=discord.TextChannel)
+        channel.name, channel.guild, channel.send = "直播相關💬", self.guild, AsyncMock(return_value=N(id=44,jump_url="ok"))
+        i.channel, i.channel_id, i.permissions = channel, 50, discord.Permissions(send_messages=True)
+        await StreamAdmin(self.cog).create_center.callback(i)
+        view = result(i).kwargs["view"]
+        channel.send.assert_not_called()
+        for _ in range(2):
+            j = self.inter(7)
+            j.channel, j.channel_id, j.permissions = channel, 50, i.permissions
+            await button(view, "確認靜音發佈").callback(j)
+        channel.send.assert_awaited_once()
+        self.assertTrue(channel.send.call_args.kwargs["silent"])
+        self.assertTrue(channel.send.call_args.kwargs["view"].is_persistent())
+        self.assertEqual(self.state()["center_message"], 44)
+
+    async def test_public_card_rechecks_channel_visibility(self):
+        await self.pair()
+        i = await self.press(ui.CenterPanel(), "合作友台")
+        self.assertIn("apollo", result(i).kwargs["embed"].description)
+        self.guild.get_channel = lambda cid: None
+        i = await self.press(ui.CenterPanel(), "合作友台")
+        self.assertNotIn("apollo", result(i).kwargs["embed"].description)

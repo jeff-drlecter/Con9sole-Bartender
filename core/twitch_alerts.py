@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from secrets import token_hex
 from pathlib import Path
 
 MEMBER_CHANNEL = 1299646760582381680
@@ -45,10 +46,15 @@ class AlertStore:
                 db.execute('INSERT INTO twitch_alert_state VALUES(1,?)', (json.dumps(self.state),))
 
     def save(self):
-        with sqlite3.connect(self.path) as db:
-            db.execute('UPDATE twitch_alert_state SET body=? WHERE id=1', (json.dumps(self.state),))
+        self.commit(self.state)
 
-    def add(self, login: str, group: str, *, save: bool = True):
+    def commit(self, state):
+        with sqlite3.connect(self.path) as db:
+            if db.execute('UPDATE twitch_alert_state SET body=? WHERE id=1', (json.dumps(state),)).rowcount != 1:
+                raise sqlite3.DatabaseError('Missing Twitch roster')
+        self.state = state
+
+    def add(self, login: str, group: str, *, save: bool = True, twitch_id: str = ''):
         login = normalize_login(login)
         if group not in ('member', 'partner'):
             raise ValueError('類別請填 成員 或 友台。')
@@ -57,7 +63,13 @@ class AlertStore:
             raise ValueError('名單已有呢個帳號。')
         if len(entries) >= MAX_STREAMERS:
             raise ValueError('名單上限為 100 個帳號。')
-        entries[login] = {'group': group, 'enabled': True, 'initialized': False,
+        if any(a['status'] == 'pending' and (a['login'] == login or twitch_id and a['twitch_id'] == twitch_id)
+               for a in self.state.get('applications', {}).values()):
+            raise ValueError('這個帳號已有待審申請。')
+        if twitch_id and any(twitch_id == (e.get('twitch_id') or (e.get('stream') or {}).get('user_id'))
+                             for e in entries.values()):
+            raise ValueError('這個 Twitch 帳號已在名單。')
+        entries[login] = {'group': group, 'revision': token_hex(12), 'twitch_id': twitch_id, 'enabled': True, 'initialized': False,
                           'last_check': 0, 'stream_id': None, 'started_at': None,
                           'message_id': None, 'message_channel': None, 'pending': None}
         if save:

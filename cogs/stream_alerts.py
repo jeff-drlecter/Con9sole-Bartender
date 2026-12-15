@@ -15,6 +15,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
+from features import stream_center as center
 from core.permissions import is_server_admin
 from core.storage_paths import DATA_DIR
 from core.twitch_alerts import AlertStore, AUDIENCE_ROLE, default_state, normalize_login, transition
@@ -164,10 +165,8 @@ class AddStream(SafeModal, title='新增 Twitch 直播主'):
             if not self.cog.api:
                 raise ValueError('Twitch 憑證未準備好。')
             async with self.cog.lock:
-                result = await self.cog.api.get('users', [('login', login)])
-                if not any(u.get('login', '').lower() == login for u in result['data']):
-                    raise ValueError('Twitch 未搵到呢個帳號。')
-                self.cog.store.add(login, group)
+                tid, _ = await center.lookup(self.cog, login)
+                self.cog.store.add(login, group, twitch_id=tid)
         except (ValueError, RuntimeError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
             text = str(exc) if isinstance(exc, ValueError) else '暫時無法核對 Twitch，未新增帳號。'
             await inter.followup.send(text, ephemeral=True, allowed_mentions=NONE)
@@ -180,13 +179,15 @@ class RemoveStream(AdminView):
     def __init__(self, cog, login):
         super().__init__(timeout=120)
         self.cog, self.login = cog, login
+        self.version = center.version(cog.store.state['entries'].get(login))
 
     @discord.ui.button(label='確認移除直播主', style=discord.ButtonStyle.danger)
     async def confirm(self, inter, button):
         await inter.response.defer()
         async with self.cog.lock:
-            self.cog.store.state['entries'].pop(self.login, None)
-            self.cog.store.save()
+            if not center.fresh_admin(inter, self.cog, self.login, self.version):
+                return await inter.edit_original_response(content=center.STALE, view=None)
+            center.change(self.cog, center.apps.admin_remove, self.login)
         await inter.edit_original_response(content=f'已移除 {self.login}；現有通知卡保留。', view=None)
 
 
@@ -208,6 +209,7 @@ class StreamAdmin(AdminView):
     def __init__(self, cog, selected=None, page=0):
         super().__init__(timeout=300)
         self.cog, self.selected = cog, selected
+        self.version = center.version(cog.store.state['entries'].get(selected))
         self.page = min(max(0, page), max(0, (len(cog.store.state['entries']) - 1) // 25))
         if cog.store.state['entries']:
             self.add_item(StreamSelect(self))
@@ -225,7 +227,15 @@ class StreamAdmin(AdminView):
         await inter.response.defer()
         async with self.cog.lock:
             e = self.cog.store.state['entries'].get(self.selected)
-            if e:
+            if e and center.fresh_admin(inter, self.cog, self.selected, self.version):
+                if e.get('identity_issue') and not e['enabled']:
+                    try:
+                        tid, _ = await center.lookup(self.cog, self.selected)
+                        if tid != e.get('twitch_id'):
+                            raise ValueError(center.STALE)
+                    except (RuntimeError, ValueError, aiohttp.ClientError, asyncio.TimeoutError):
+                        return await center.private(inter, "頻道身分仍未能核實，維持暫停。")
+                    e.pop('identity_issue', None)
                 e['enabled'] = not e['enabled']
                 e['initialized'], e['last_check'] = False, 0  # Resume silently, never backfill.
                 e['pending'] = None
@@ -237,7 +247,7 @@ class StreamAdmin(AdminView):
         await inter.response.defer()
         async with self.cog.lock:
             e = self.cog.store.state['entries'].get(self.selected)
-            if e:
+            if e and center.fresh_admin(inter, self.cog, self.selected, self.version):
                 e['group'] = 'partner' if e['group'] == 'member' else 'member'
                 # Existing session card stays in its original channel until offline.
                 self.cog.store.save()
@@ -245,7 +255,7 @@ class StreamAdmin(AdminView):
 
     @discord.ui.button(label='移除帳號', style=discord.ButtonStyle.danger, custom_id='stream:remove', row=2)
     async def remove(self, inter, button):
-        if self.selected not in self.cog.store.state['entries']:
+        if not center.fresh_admin(inter, self.cog, self.selected, self.version):
             return await self.cog.show(inter)
         await inter.response.send_message(f'移除 **{self.selected}**？之後可重新新增。',
             view=RemoveStream(self.cog, self.selected), ephemeral=True)
@@ -272,6 +282,20 @@ class StreamAdmin(AdminView):
             s['member_ping'] = not s['member_ping']
             self.cog.store.save()
         await self.cog.show(inter, self.selected, self.page)
+
+    @discord.ui.button(label='配對會員', row=3)
+    async def pair(self, inter, button):
+        if not center.fresh_admin(inter, self.cog, self.selected, self.version):
+            return await center.private(inter, '請重新選擇要配對的直播主。')
+        await center.guarded(inter, lambda i, c: center.pairing(i, c, self.selected), admin=True)
+
+    @discord.ui.button(label='審核申請', row=3)
+    async def requests(self, inter, button):
+        await center.guarded(inter, center.queue, admin=True)
+
+    @discord.ui.button(label='建立自薦入口', row=4)
+    async def create_center(self, inter, button):
+        await center.guarded(inter, center.publish, admin=True)
 
     @discord.ui.button(label='上一頁', row=4)
     async def previous(self, inter, button):
@@ -302,6 +326,7 @@ class StreamAlerts(commands.Cog):
         self.store, self.session, self.api = None, None, None
         self.last_error = ''
         self.last_success = 0
+        self.preview_times = {}
 
     async def cog_load(self):
         self.store = AlertStore(DATA_DIR / 'twitch_alerts.sqlite3', os.getenv('TWITCH_ALERT_BOOTSTRAP', ''))
@@ -311,9 +336,18 @@ class StreamAlerts(commands.Cog):
             self.api = TwitchAPI(self.session, client, secret)
         self.panel_view = StreamPanel()
         self.bot.add_view(self.panel_view)
+        self.center_view = center.CenterPanel()
+        self.bot.add_view(self.center_view)
         self.poll.start()
 
+    @commands.Cog.listener()
+    async def on_member_remove(self, member):
+        if member.guild.id == config.GUILD_ID and not member.bot:
+            async with self.lock:
+                center.departure(self, member.id)
+
     async def cog_unload(self):
+        self.center_view.stop()
         self.panel_view.stop()
         task = self.poll.get_task()
         self.poll.cancel()
@@ -453,11 +487,25 @@ class StreamAlerts(commands.Cog):
                 self.channel('member')
                 self.channel('partner')
                 self.observe('api', 'attempting')
+                guild = self.bot.get_guild(config.GUILD_ID) if hasattr(self.bot, "get_guild") else None
+                if guild:
+                    due = await center.check_departures(self, guild, due)
+                due = await center.check_accounts(self, due, now)
+                if not due:
+                    return
                 streams = await self.api.streams(due)
                 self.observe('api', 'obtained', obtained=True)
                 failed = False
                 for login in due:
                     e, stream = self.store.state['entries'][login], streams.get(login)
+                    if stream and e.get('twitch_id') and stream.get('user_id') != e['twitch_id']:
+                        if not stream.get('user_id'):
+                            raise RuntimeError('Missing Twitch identity')
+                        await center.suspend(self, [login])
+                        continue
+                    e.setdefault('observed_since', now)
+                    if stream:
+                        e['last_live'] = now
                     action = transition(e, stream)
                     try:
                         if action == 'baseline':
@@ -514,9 +562,17 @@ class StreamAlerts(commands.Cog):
                  f"成員：<#{s['member_channel']}>｜友台：<#{s['partner_channel']}>",
                  '每場一張卡；收台更新原卡，刪除咗嘅卡唔補發。',
                  '新增／恢復／切換首次檢查只建立基準，唔補發已開台直播。']
+        inactive = sum(center.inactive(e) for e in rows.values())
+        invalid = sum(bool(e.get('identity_issue')) for e in rows.values())
+        lines.append(f'待審 {len(center.pending(s))} 份 · 60 天未觀察到直播 {inactive} 個 · 帳號異常 {invalid} 個')
         if selected in rows:
             e = rows[selected]
             lines.append(f"\n已選：**{selected}**｜{'成員' if e['group'] == 'member' else '友台'}｜{'啟用' if e['enabled'] else '停用'}")
+            lines.append('配對 Discord ID · ' + str(e.get('owner_id') or '未配對'))
+            if center.inactive(e):
+                lines.append('最近 60 天未觀察到直播，請核對是否仍在使用。')
+            if e.get('identity_issue'):
+                lines.append('頻道無法核實，已暫停。請核對 Twitch 帳號歸屬。')
         rows, bad = safe_snapshot(self.store)
         api_success = rows.get('api', {}).get('obtained')
         lines.append('最後成功 API 查詢：' + (f'<t:{int(api_success)}:R>' if api_success else '未知'))
