@@ -445,3 +445,50 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('名單／房控', click.followup.send.call_args.args[0])
         self.assertEqual(self.book.get(before['id']), bound)
         self.cog.refresh.assert_not_awaited()
+
+    async def test_waiting_for_lock_rechecks_original_message_after_revocation(self):
+        p = await self.open_live_panel()
+        form = await self.live_form('修改玩法／尚欠人數')
+        form.mode._value = 'Rush'
+        click = self.staff_click(self.host)
+        async with self.cog.lock:
+            self.channel.fetch_message.reset_mock()
+            task = asyncio.create_task(form.on_submit(click))
+            await asyncio.sleep(0)
+            click.response.defer.assert_awaited_once()
+            self.channel.fetch_message.assert_not_awaited()
+            self.channel.fetch_message.return_value = N(author=N(id=999))
+        await task
+        self.channel.fetch_message.assert_awaited_once_with(222)
+        self.assertEqual(self.book.get(p['id']), p)
+        self.message.edit.assert_not_awaited()
+
+    async def test_custom_threshold_and_early_event_cannot_be_triggered_by_full(self):
+        from features.plan_delivery import options
+        self.data.update(delivery_options=options(1, 3))
+        p = self.create()
+        bound = self.book.link_voice(p['id'], 42, 300)
+        with self.assertRaisesRegex(ValueError, '成局門檻'):
+            self.book.edit_live(bound, 42, mode='Rush', missing=0)
+        self.assertEqual(self.book.get(p['id']), bound)
+        bound = self.book.delivery_settings(p['id'], 42, options(1, 3, minimum=2),
+                                            expected_revision=bound['revision'])
+        self.now += 3600
+        with self.assertRaisesRegex(ValueError, '成局門檻'):
+            self.book.edit_live(bound, 42, mode='Rush', missing=0)
+        self.assertEqual(self.book.get(p['id']), bound)
+
+    async def test_legacy_mode_does_not_block_name_or_overflow_after_leave(self):
+        self.data.update(mode='家庭 👨‍👩‍👧‍👦')
+        p = await self.open_live_panel()
+        name = await self.live_form('修改房名')
+        name.name._value = '親子場'
+        await name.on_submit(self.staff_click(self.host))
+        saved = self.book.get(p['id'])
+        self.assertEqual((saved['mode'], saved['room_alias']), (p['mode'], '親子場'))
+        with self.assertRaisesRegex(ValueError, '最多再招募 98'):
+            self.book.edit_live(saved, 42, mode=p['mode'], missing=99)
+        self.book.edit_live(saved, 42, mode=p['mode'], missing=98)
+        self.book.act(p['id'], 43, 'leave')
+        form = await self.live_form('修改玩法／尚欠人數')
+        self.assertEqual(form.missing.default, '99')

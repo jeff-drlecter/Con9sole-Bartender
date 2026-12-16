@@ -239,7 +239,7 @@ class PlanBook(InterestState):
         # on disk and scope a zero-extra-slots override to this exact revision.
         plans = state['plans'].copy()
         for key, plan in plans.items():
-            if plan.get('capacity') == plan['party']:
+            if plan.get('live_edits') and plan.get('capacity') == plan['party']:
                 fallback = next((edit.get('capacity') for edit in reversed(plan['live_edits'])
                                  if edit.get('capacity') != plan['party']), None)
                 plans[key] = dict(plan, capacity=fallback, closed_at_party=[plan['party'], plan['revision']])
@@ -570,24 +570,34 @@ class PlanBook(InterestState):
     def for_voice(self, voice):
         return next((p for p in self.all() if p.get('voice') == voice and p['status'] in {'gathering', 'live'}), None)
 
-    def edit_live(self, expected, actor, *, mode, missing, alias):
+    def edit_live(self, expected, actor, *, mode=None, missing=None, alias=None):
         """Change this occurrence in place. Never re-arm delivery or assembly."""
         with self.lock:
             p = self.get(expected['id'])
             require_live(p, expected, actor, self.clock())
-            mode = public_text(mode, '玩法', 80) if mode.strip() else ''
-            alias = public_text(alias, '房名', 50) if alias.strip() else None
-            if missing is not None and (type(missing) is not int or not 0 <= missing <= 99):
-                raise ValueError('尚欠人數請填 0 至 99，留空代表不限。')
-            capacity = None if missing is None else p['party'] + len(confirmed(p)) + missing
-            if capacity is not None and capacity > 198:
-                raise ValueError('預計總人數最多為 198 人。')
+            capacity = p['capacity']
+            if mode is None:
+                mode = p['mode']
+            else:
+                if mode != p['mode']:
+                    mode = public_text(mode, '玩法', 80) if mode.strip() else ''
+                available = 99 - len(confirmed(p))
+                if missing is not None and (type(missing) is not int or not 0 <= missing <= available):
+                    raise ValueError(f'最多再招募 {max(0, available)} 人，或留空表示不限。')
+                capacity = None if missing is None else p['party'] + len(confirmed(p)) + missing
+            if alias is None:
+                alias = p.get('room_alias')
+            else:
+                alias = public_text(alias, '房名', 50) if alias.strip() else None
             before = dict(mode=p['mode'], capacity=p['capacity'], room_alias=p.get('room_alias'))
             if before == dict(mode=mode, capacity=capacity, room_alias=alias):
                 return p
             if p.get('delivery') and capacity is not None:
                 settings = p['delivery']['settings']
                 if settings['minimum'] is not None and settings['minimum'] > capacity:
+                    if (settings['minimum'] != p['capacity']
+                            or settings['auto_event'] and p['status'] == 'gathering' and self.clock() < p['start']):
+                        raise ValueError('新目標低於成局門檻，請先到「活動／報名提醒」修改成局人數。')
                     before['minimum'] = settings['minimum']
                     settings['minimum'] = capacity
             if mode != p['mode']:

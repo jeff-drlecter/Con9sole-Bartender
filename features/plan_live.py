@@ -68,8 +68,8 @@ class LiveForm(SafeModal):
         await interaction.response.defer(ephemeral=True, thinking=True)
         p, cog = self.plan, self.cog
         try:
-            member = await self.authorize(interaction)
             if self.kind == 'limit':
+                member = await self.authorize(interaction)
                 from cogs.tempvc import user_can_change_vc_limit
                 self.check_current(interaction, member)
                 temp = cog.bot.get_cog('TempVC')
@@ -78,16 +78,16 @@ class LiveForm(SafeModal):
                 await temp.apply_vc_limit_from_modal(interaction, p['voice'], parse_manual_limit(self.limit.value))
                 return
             async with cog.lock:
+                member = await self.authorize(interaction)
                 self.check_current(interaction, member)
                 if self.kind == 'details':
                     raw = self.missing.value.strip()
                     if raw and not raw.isdecimal():
                         raise ValueError('尚欠人數請填 0 至 99，留空代表不限。')
-                    mode, missing, alias = self.mode.value, int(raw) if raw else None, p.get('room_alias', '')
+                    updated = cog.book.edit_live(p, member.id, mode=self.mode.value,
+                                                 missing=int(raw) if raw else None)
                 else:
-                    mode, alias = p['mode'], self.name.value
-                    missing = None if p['capacity'] is None else p['capacity'] - p['party'] - len(confirmed(p))
-                updated = cog.book.edit_live(p, member.id, mode=mode, missing=missing, alias=alias)
+                    updated = cog.book.edit_live(p, member.id, alias=self.name.value)
                 synced = await sync_community_rooms(cog, updated)
                 refreshed = await cog.refresh_card(cog.book.get(p['id']))
             result = '已儲存，原有報名及提醒不變。'
