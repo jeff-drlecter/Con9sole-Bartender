@@ -15,10 +15,18 @@ from features import stream_center as center
 
 log = logging.getLogger(__name__)
 
+LIVE_HINT = '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入'
+
+
+def card_footer(login, stream_id, *, ended):
+    marker = f'Twitch • {login} • stream:{stream_id}'
+    return marker if ended else f'{LIVE_HINT}\n{marker}'
+
 
 def matches(message, author, login, stream_id):
-    marker = f'Twitch • {login} • stream:{stream_id}'
-    return message.author.id == author and any(e.footer.text == marker for e in message.embeds)
+    # Older live cards and ended cards both use the marker alone.
+    footers = (card_footer(login, stream_id, ended=True), card_footer(login, stream_id, ended=False))
+    return message.author.id == author and any(e.footer.text in footers for e in message.embeds)
 
 
 def active(state, login, tid):

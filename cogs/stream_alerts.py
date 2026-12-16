@@ -400,7 +400,7 @@ class StreamAlerts(commands.Cog):
             embed.add_field(name='收台狀態', value='於今次檢查確認收台；非精確結束時間。', inline=False)
         else:
             embed.set_image(url=f'https://static-cdn.jtvnw.net/previews-ttv/live_user_{login}-640x360.jpg')
-        embed.set_footer(text=f"Twitch • {login} • stream:{stream['id']}")
+        embed.set_footer(text=stream_follows.card_footer(login, stream['id'], ended=ended))
         # Register the stable IDs once in cog_load, not one permanent view per post.
         interactive = getattr(self.store, 'follows', None) and identity(stream)
         view = stream_follows.StreamButtons(timeout=180) if interactive else discord.ui.View()
@@ -409,12 +409,11 @@ class StreamAlerts(commands.Cog):
         return embed, view
 
     async def recover_pending(self, channel, login, pending):
-        marker = f"Twitch • {login} • stream:{pending['stream']['id']}"
         after = datetime.fromtimestamp(pending['reserved_at'], timezone.utc) - timedelta(seconds=10)
         scanned = 0
         async for message in channel.history(limit=100, after=after, oldest_first=True):
             scanned += 1
-            if message.author.id == self.bot.user.id and any(e.footer.text == marker for e in message.embeds):
+            if stream_follows.matches(message, self.bot.user.id, login, pending['stream']['id']):
                 return message
         if scanned >= 100:
             raise RuntimeError('Pending stream recovery history limit reached')
