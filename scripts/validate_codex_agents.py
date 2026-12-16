@@ -13,6 +13,9 @@ EXPECTED = {
     "growth": ("gpt-6.2-sol", "high"),
     "content": ("gpt-6.2-sol", "low"),
     "verification": ("gpt-6.3-astra", "xhigh"),
+    "community_intelligence": ("gpt-6.3-astra", "high"),
+    "external_integrations": ("gpt-6.2-sol", "high"),
+    "systems_engineering": ("gpt-6.3-astra", "high"),
 }
 AGENT_KEYS = {
     "name", "description", "model", "model_reasoning_effort", "developer_instructions"
@@ -34,7 +37,7 @@ def validate(root, catalog_path=None):
         errors.append("Project config must preserve parent model/permissions/provider defaults")
     paths = sorted((root / ".codex/agents").glob("*.toml"))
     if {p.stem for p in paths} != set(EXPECTED):
-        errors.append("Expected exactly the five named project agent files")
+        errors.append(f"Expected exactly {len(EXPECTED)} named project agent files")
     seen = set()
     for path in paths:
         agent = tomllib.loads(path.read_text())
