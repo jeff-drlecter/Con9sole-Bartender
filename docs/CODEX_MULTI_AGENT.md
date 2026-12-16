@@ -11,7 +11,7 @@
 ## 配置及執行邊界
 
 - `.codex/agents/*.toml` 是官方 standalone custom-agent 格式，`name` 是選擇名稱。01 是主對話，不另設 agent 檔。
-- 各檔同時設定 `model`、`model_reasoning_effort`；06 的 Extra High 對應 `xhigh`。
+- 各檔的 `model`、`model_reasoning_effort` 是角色預設。01 按 [派工表](../AGENTS.md#01-主控按需求自動派工) 判斷本次任務是否需要調整。只在派工時指定，不改 TOML。例如 04 整理現有統計沿用 `gpt-6.2-sol` / `high`，改動 EXP 去重規則則指定 `gpt-6.3-astra` / `high`。
 - `.codex/config.toml` 只開啟 agents 並把 spawned threads 上限設為 3（不含主控），不改主控模型、權限、provider 或使用者設定。
 - 主控按需求決定是否派工；不是啟動時自動運行全部 agent。細小工作可以零 subagents。
 - 寫入任務在獨立 branch + worktree，整合由 01 負責。06 只接收已完成並固定 SHA 的成果；修正後必須重驗。
@@ -22,7 +22,7 @@
 
 分開記錄三種證據：
 
-1. **靜態配置**：`python3 scripts/validate_codex_agents.py` 檢查 TOML、必要欄位、模型／effort 及併發上限；GitHub 既有 `validate` job 同樣執行它。
+1. **靜態配置**：`python3 scripts/validate_codex_agents.py` 檢查 TOML、必要欄位、預設模型／effort 及併發上限。GitHub 既有 `validate` job 同樣執行它。此檢查不涵蓋按任務指定的組合。
 2. **客戶端支援**：`codex --version`；支援此命令的客戶端可將 `codex debug models --bundled` 輸出至臨時 JSON，再執行 `python3 scripts/validate_codex_agents.py --model-catalog <JSON>`。bundled catalog 只證明客戶端認得該組合，不保證帳戶 entitlement 或服務端實際路由。
 3. **實際執行**：在受信任 checkout 開新對話，檢查 custom-agent 名稱可選、effective agents cap 為 3；對每個角色作一次最小只讀 smoke check（分批，最多三個）。記錄平台回傳的 agent/thread ID、model、effort 及成功完成狀態。可用平台的 thread metadata／session `turn_context` 或受支援的診斷介面核對；不要把 assistant 自述、檔案內容或成功建立 thread 當模型證據。
 
@@ -30,11 +30,11 @@
 
 ### 相容模式
 
-本輪主對話的 `collaboration.spawn_agent` 有 `model`、`reasoning_effort`、`fork_turns`，沒有 custom-agent name 選擇器。因此可由 01 讀取所選 TOML，使用明確 model/effort + `fork_turns="none"`，再傳角色指令與最小任務合約；這由工具參數設定模型，不靠 prompt 切換。
+派工前確認平台支援本次指定的模型及推理級別。若沒有 custom-agent 選擇器，或選擇器無法指定所需組合，可用支援明確參數的 `collaboration.spawn_agent`。01 讀取所選 TOML，傳入本次的 `model`、`reasoning_effort` 和 `fork_turns="none"`，保留角色指令與最小任務合約。
 
 這個介面不代表 `.codex/agents` 自動載入，也不能證明 project 的 cap 在目前已開啟對話生效。此時由 01 額外維持最多三個子代理、禁止子代理再派工。若不能取得 metadata，仍保留 runtime 未驗證標記。
 
-若客戶端既不支援 custom agents，也沒有明確 model/effort 的 spawn 參數，最接近替代是使用支援的 Codex 客戶端，或暫由 01 串行處理；不得靜默把 Astra 換成 Sol、忽略 effort 或宣稱已啟用相同配置。更換模型須另獲使用者同意。
+把本次指定的組合與同一 agent/thread 的平台 metadata 逐項比對。只有實際解析的 model 和 effort 都相符才可確認路由。請求參數、prompt 和代理自述均不足以證明結果。若不支援、無法核實或結果不符，列明原因，不得靜默改用預設或其他組合。01 可串行處理其職責範圍內的工作，其他替代方案須經使用者明確批准。需要 06 獨立驗收的工作仍須按固定 SHA 交接。
 
 ## 本輪基線與證據
 
