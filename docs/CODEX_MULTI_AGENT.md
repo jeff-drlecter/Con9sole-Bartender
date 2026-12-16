@@ -6,7 +6,13 @@
 
 > 改善約局候補通知，保留退出設定，完成測試後開 Draft PR。
 
-01 會按 `AGENTS.md` 選擇 02／03 等所需角色，最多同時三個；實作完成後才交 06 驗收。只需一個主對話。配置尚在 Draft PR 時，要開啟 PR 分支才有新設定；main 不會提前取得它。
+01 按 `AGENTS.md` 從 02–09 選擇所需角色。包括驗收及診斷在內，最多同時啟動三個子代理。每個檔案只有一名寫入者，子代理不得再派工。實作完成並固定 SHA 後才交 06 獨立驗收。配置尚在 Draft PR 時，要開啟 PR 分支才有新設定。
+
+### 跨角色分工
+
+- **07 Community Intelligence** 分析玩家如何找到隊友、首次參與及再次參與。推薦排序交 07，報名及房間生命週期只交 03。07 沿用 04 的共用指標定義，指標、EXP 及經濟規則的變更交 04。
+- **08 External Integrations** 負責官方來源介接、擷取、來源標註和來源事件去重，處理 API 或 Twitch 故障。翻譯文案交 05，通知接收對象、同意及可見範圍交 02。
+- **09 Systems Engineering** 負責 CI、Fly 可靠性、依賴、效能、成本、備份及監控，可提出修正和回退方法。09 不執行發布或變更正式環境。Release（Local）依既有流程取得明確授權後才可發布。
 
 ## 配置及執行邊界
 
@@ -26,7 +32,7 @@
 2. **客戶端支援**：`codex --version`；支援此命令的客戶端可將 `codex debug models --bundled` 輸出至臨時 JSON，再執行 `python3 scripts/validate_codex_agents.py --model-catalog <JSON>`。bundled catalog 只證明客戶端認得該組合，不保證帳戶 entitlement 或服務端實際路由。
 3. **實際執行**：在受信任 checkout 開新對話，檢查 custom-agent 名稱可選、effective agents cap 為 3；對每個角色作一次最小只讀 smoke check（分批，最多三個）。記錄平台回傳的 agent/thread ID、model、effort 及成功完成狀態。可用平台的 thread metadata／session `turn_context` 或受支援的診斷介面核對；不要把 assistant 自述、檔案內容或成功建立 thread 當模型證據。
 
-初次配置／升級時才需要測齊五個角色；一般工作只核對本輪真正啟動的角色。驗收時記錄實際證據，若介面不公開 model/effort，清楚標記「runtime 未獨立驗證」，不可聲稱五個模型已確認生效。
+初次配置或升級時才需要分批測齊八個角色。一般工作只核對本輪真正啟動的角色。驗收時逐一記錄實際證據，若介面不公開 model/effort，清楚標記「runtime 未獨立驗證」。
 
 ### 相容模式
 
