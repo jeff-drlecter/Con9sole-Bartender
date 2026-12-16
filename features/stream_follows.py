@@ -36,8 +36,9 @@ async def change(i, cog, *, subscribe):
             raise ValueError('無法核對直播卡，請從直播中心查看訂閱。')
         tid, login, stream_id = binding
         if subscribe:
-            member, _, message = await Source(uid, gid, i.channel_id, i.message.id).resolve(i)
-            if (not member.joined_at or not matches(message, i.client.user.id, login, stream_id)
+            member, channel, message = await Source(uid, gid, i.channel_id, i.message.id).resolve(i)
+            if (member.id != uid or channel.id != i.channel_id or message.id != i.message.id
+                    or not member.joined_at or not matches(message, i.client.user.id, login, stream_id)
                     or not active(cog.store.state, login, tid)):
                 raise ValueError('此頻道已變更或暫停宣傳，請從最新的直播卡訂閱。')
             added = cog.store.follows.follow(gid, tid, uid, login, joined_at=member.joined_at.timestamp())
@@ -64,13 +65,16 @@ class StreamButtons(SafeView):
 async def preferences(i, cog, page=0):
     """Only show the viewer's own saved labels, even if the source has disappeared."""
     uid = i.user.id
-    rows = cog.store.follows.mine(i.guild_id, uid)
+    if not i.user.joined_at:
+        raise SourceUnavailable()
+    rows = cog.store.follows.mine(i.guild_id, uid, joined_at=i.user.joined_at.timestamp())
     if not rows:
         await center.private(i, '你未有訂閱。按直播卡上的「訂閱開台私訊」，下次開台就會收到提醒。')
         return
     view = center.Actions(uid)
     page = min(page, (len(rows) - 1) // 25)
-    options = [discord.SelectOption(label=login, value=tid) for tid, login in rows[page*25:page*25+25]]
+    options = [discord.SelectOption(label=login, description=f'Twitch ID · {tid}', value=tid)
+               for tid, login in rows[page*25:page*25+25]]
     select = discord.ui.Select(placeholder='選擇要取消訂閱的頻道', options=options, row=0)
 
     async def cancel(event, service):
@@ -95,16 +99,17 @@ async def preferences(i, cog, page=0):
 async def deliver(cog, batch):
     """The event has been claimed. Recheck each viewer immediately before private delivery."""
     guild = cog.bot.get_guild(batch.guild)
-    if not guild or batch.guild != config.GUILD_ID or not cog.store.follows.claim(batch):
+    if not guild or guild.id != batch.guild or batch.guild != config.GUILD_ID or not cog.store.follows.claim(batch):
         return
 
     async def one(uid, since):
         try:
             member, channel = await fresh_access(guild, uid, batch.channel)
-            if not member.joined_at or member.joined_at.timestamp() > since:
+            if (member.id != uid or channel.id != batch.channel
+                    or not member.joined_at or member.joined_at.timestamp() > since):
                 return
             message = await channel.fetch_message(batch.message)
-            if not matches(message, cog.bot.user.id, batch.login, batch.stream):
+            if message.id != batch.message or not matches(message, cog.bot.user.id, batch.login, batch.stream):
                 return
             e = active(cog.store.state, batch.login, batch.twitch)
             if (not e or e.get('stream_id') != batch.stream or e.get('message_id') != batch.message

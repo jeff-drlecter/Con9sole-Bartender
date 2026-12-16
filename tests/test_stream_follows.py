@@ -148,6 +148,37 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await select.callback(self.click())
         self.assertFalse(self.db.mine(GUILD, 1))
 
+    async def test_wrong_member_channel_or_message_never_subscribes_or_receives(self):
+        await self.tick(live())
+        self.guild.fetch_member.side_effect = lambda _: self.people[2]
+        await self.toggle()
+        self.assertFalse(self.db.mine(GUILD, 1))
+        self.follow()
+        await self.tick(live(sid='102'))
+        self.guild.fetch_member.side_effect = self.people.get
+        wrong = MagicMock(spec=discord.TextChannel, id=999, guild=self.guild)
+        wrong.permissions_for = self.channel.permissions_for
+        wrong.fetch_message = self.channel.fetch_message
+        self.guild.fetch_channel.return_value = wrong
+        await self.tick(live(sid='103'))
+        self.guild.fetch_channel.return_value = self.channel
+        self.channel.fetch_message.side_effect = lambda mid: N(**{**vars(self.messages[mid]), 'id': 999})
+        await self.tick(live(sid='104'))
+        self.people[1].send.assert_not_awaited()
+        self.people[2].send.assert_not_awaited()
+
+    async def test_reused_login_options_disambiguate_and_cancel_by_id(self):
+        await self.tick(live())
+        self.follow()
+        self.follow(tid='44')
+        i = self.click()
+        await CenterPanel().subscriptions.callback(i)
+        select = i.response.send_message.call_args.kwargs['view'].children[0]
+        self.assertEqual([o.description for o in select.options], ['Twitch ID · 42', 'Twitch ID · 44'])
+        select._values = ['42']
+        await select.callback(self.click())
+        self.assertEqual(self.db.mine(GUILD, 1), [('44', 'alice')])
+
     async def test_replacement_account_forged_source_and_member_departure(self):
         await self.tick(live())
         self.messages[1000].author = N(id=911)
@@ -221,6 +252,10 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         self.people[1].joined_at = datetime(2024, 1, 1, tzinfo=timezone.utc)
         await self.tick(live())
         self.people[1].send.assert_not_awaited()
+        i = self.click()
+        await CenterPanel().subscriptions.callback(i)
+        self.assertIn('未有訂閱', i.response.send_message.call_args.args[0])
+        self.assertFalse(self.db.mine(GUILD, 1))
         with patch('core.stream_subscriptions.time.time', return_value=1750000000):
             self.assertIn('已訂閱', await self.toggle())
             self.assertIn('你已訂閱', await self.toggle())

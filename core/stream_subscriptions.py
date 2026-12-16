@@ -51,8 +51,11 @@ class Subscriptions:
             return db.execute('DELETE FROM stream_follows WHERE guild=? AND viewer=? AND twitch=?',
                               (guild, viewer, twitch)).rowcount
 
-    def mine(self, guild, viewer):
+    def mine(self, guild, viewer, *, joined_at=0):
         with connect_sqlite(self.path) as db:
+            if joined_at:
+                db.execute('DELETE FROM stream_follows WHERE guild=? AND viewer=? AND since<?',
+                           (guild, viewer, joined_at))
             return db.execute('SELECT twitch,login FROM stream_follows WHERE guild=? AND viewer=? ORDER BY login,twitch',
                               (guild, viewer)).fetchall()
 
