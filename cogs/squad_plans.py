@@ -24,7 +24,7 @@ from features.plan_assembly_ui import (AssemblyView, add_assembly_buttons, add_p
 from features.plan_community import edit_plan_community, sync_community_rooms
 from features.plan_rescue import Rescue
 from features.squad_community import active_community, add_community_details, add_community_field
-from features.squad_plans import ACTIVE, HK, PLAY_STYLES, PlanBook, confirmed, context_line, counts, deadline, parse_start
+from features.squad_plans import ACTIVE, HK, PLAY_STYLES, PlanBook, confirmed, context_line, counts, deadline, linked, parse_start
 
 log = logging.getLogger(__name__)
 TARGET = discord.Object(id=config.GUILD_ID)
@@ -265,6 +265,8 @@ class PlanForm(SafeModal):
                         raise ValueError(private_copy(interaction.user, RESCUE_STALE))
                     if not p or p['channel'] != channel.id:
                         raise ValueError('找不到此約局。')
+                    if linked(p):
+                        raise ValueError('已連接語音，請從原卡「名單／房控」修改。')
                     p = self.cog.book.act(self.plan_id, interaction.user.id, 'edit', changes=changes)
                     refreshed = await self.cog.refresh(p)
                 else:
@@ -331,6 +333,8 @@ class PlanView(SafeView):
                                      ('manage', '名單／管理', discord.ButtonStyle.secondary)]:
             if action == 'manage' and plan['status'] not in ACTIVE:
                 label = '查看名單'
+            elif action == 'manage' and linked(plan):
+                label = '名單／房控'
             version = generation if action != 'manage' else None
             suffix = f':{version}' if version is not None else ''
             button = discord.ui.Button(label=label, style=style, custom_id=f"plan:{self.key}:{action}{suffix}",
@@ -410,11 +414,13 @@ class PlanView(SafeView):
             if active and owner and allowed(interaction):
                 rescue = Rescue.offer(p, interaction.user.id, self.cog.book.clock())
             view = ManageView(self.cog, self.key, owner, is_server_admin(interaction.user),
-                              community_staff=community_staff, rescue=rescue) if active else MainMenuView()
+                              community_staff=community_staff, rescue=rescue, plan=p) if active else MainMenuView()
             controls = {'view': view}
             if not last:
                 controls['embeds'] = embeds
             summary = f"原有 {p['party']} 人（包括發起人）；按卡加入 {len(p['members'])} 人。"
+            if owner and linked(p):
+                summary += '\n尚欠人數只計招募名額。請加入本局語音房後再改房名或上限。'
             if rescue:
                 summary += '\n' + rescue.prompt(interaction.user)
             await reply(summary, **controls, ephemeral=True, allowed_mentions=NONE)
@@ -607,7 +613,7 @@ class CommunityManageView(SafeView):
 
 
 class ManageView(SafeView):
-    def __init__(self, cog, key, owner, admin, *, community_staff=False, rescue=None):
+    def __init__(self, cog, key, owner, admin, *, community_staff=False, rescue=None, plan=None):
         super().__init__(timeout=120)
         self.cog, self.key = cog, key
         self.community_staff = community_staff
@@ -617,6 +623,19 @@ class ManageView(SafeView):
         self.delivery.disabled = not owner
         self.community.disabled = not (owner or community_staff)
         self.rescue = rescue
+        self.bound = plan if linked(plan) else None
+        if self.bound:
+            self.remove_item(self.start)
+            if plan['status'] == 'live':
+                self.remove_item(self.cancel)
+            if owner:
+                self.edit.label = '修改玩法／尚欠人數'
+                for kind, label in (('name', '修改房名'), ('limit', '修改語音上限')):
+                    item = discord.ui.Button(label=label, row=2)
+                    async def open_room(interaction, kind=kind):
+                        await self.open_live(interaction, kind)
+                    item.callback = open_room
+                    self.add_item(item)
         if rescue and rescue.until:
             match = discord.ui.Button(label='同遊戲配對', row=1)
             match.callback = self.match
@@ -643,6 +662,16 @@ class ManageView(SafeView):
         return bool(allowed(interaction) and p and p['channel'] == interaction.channel_id
                     and (p['owner'] == interaction.user.id or is_server_admin(interaction.user)))
 
+    async def open_live(self, interaction, kind):
+        from features.plan_live import LiveForm
+        p = self.cog.book.get(self.key)
+        if (not self.bound or not linked(p) or p['owner'] != interaction.user.id
+                or p['channel'] != interaction.channel_id or p['guild'] != interaction.guild_id
+                or any(p.get(k) != self.bound.get(k) for k in ('owner', 'message', 'voice', 'session'))):
+            await interaction.response.send_message('本局已變更，請從原卡重新開啟房控。', ephemeral=True)
+            return
+        await interaction.response.send_modal(wording_modal(interaction.user, LiveForm(self.cog, p, kind)))
+
     @discord.ui.button(label='修改時間／模式／人數')
     async def edit(self, interaction, button):
         p = self.cog.book.get(self.key)
@@ -650,6 +679,9 @@ class ManageView(SafeView):
             return
         if not p or p['owner'] != interaction.user.id:
             await interaction.response.send_message('只有發起人可以修改。', ephemeral=True)
+            return
+        if self.bound or linked(p):
+            await self.open_live(interaction, 'details')
             return
         await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(
             self.cog, interaction.channel, p, rescue=self.rescue)))

@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from core.json_storage import atomic_write_json
 from features import plan_assembly_state as assembly_state
-from features.community_directory import stable_key
+from features.community_directory import public_text, stable_key
 from features.squad_interest_card_state import InterestState, validate_interests
 
 HK = ZoneInfo('Asia/Hong_Kong')
@@ -96,9 +96,21 @@ def deadline(plan):
     return plan['start'] + (6 * 3600 if plan.get('instant') else 2 * 3600)
 
 
+def linked(plan):
+    return bool(plan and plan.get('voice') and plan['status'] in {'gathering', 'live'})
+
+
+def require_live(plan, expected, actor, now):
+    fields = ('id', 'guild', 'channel', 'message', 'owner', 'status', 'voice', 'session', 'revision')
+    if (not linked(plan) or actor != plan['owner'] or not plan.get('message')
+            or plan['status'] == 'gathering' and now > deadline(plan)
+            or any(plan.get(k) != expected.get(k) for k in fields)):
+        raise ValueError('本局或名單已變更，請從原卡重新開啟房控。')
+
+
 def queue_community_room(plan):
     room = plan.get('voice')
-    if room and plan.get('community_key'):
+    if room and (plan.get('community_key') or plan.get('room_alias')):
         pending = plan.setdefault('community_rooms_pending', [])
         if room not in pending:
             pending.append(room)
@@ -171,6 +183,11 @@ class PlanBook(InterestState):
                     or p.get('message') is not None and (type(p['message']) is not int or p['message'] <= 0)
                     or p.get('capacity') is not None and (type(p['capacity']) is not int or p['capacity'] <= p['party'])):
                 raise ValueError('Invalid squad plan content; original file preserved')
+            if 'live_edits' in p and (not isinstance(p['live_edits'], list)
+                    or any(not isinstance(edit, dict) for edit in p['live_edits'])):
+                raise ValueError('Invalid live edit history; original file preserved')
+            if 'room_alias' in p:
+                public_text(p['room_alias'], '房名', 50)
             withdrawn = p.get('withdrawn', [])
             if not isinstance(withdrawn, list) or any(type(uid) is not int or uid <= 0 for uid in withdrawn):
                 raise ValueError('Invalid squad reminder withdrawals; original file preserved')
@@ -178,6 +195,9 @@ class PlanBook(InterestState):
                 values = p.get(field, [])
                 if not isinstance(values, list) or any(type(uid) is not int or uid not in p['members'] for uid in values):
                     raise ValueError('Invalid squad plan RSVP state; original file preserved')
+            closed = p.pop('closed_at_party', None)
+            if closed == [p['party'], p.get('revision')] and p.get('live_edits') and not confirmed(p):
+                p['capacity'] = p['party']
             if 'assembly' in p:
                 assembly_state.validate_assembly(p)
             if 'community_key' in p:
@@ -215,7 +235,15 @@ class PlanBook(InterestState):
             self._write(state)
 
     def _write(self, state):
-        atomic_write_json(self.path, state)
+        # Schema 2 readers require capacity > party. Keep the last valid target
+        # on disk and scope a zero-extra-slots override to this exact revision.
+        plans = state['plans'].copy()
+        for key, plan in plans.items():
+            if plan.get('capacity') == plan['party']:
+                fallback = next((edit.get('capacity') for edit in reversed(plan['live_edits'])
+                                 if edit.get('capacity') != plan['party']), None)
+                plans[key] = dict(plan, capacity=fallback, closed_at_party=[plan['party'], plan['revision']])
+        atomic_write_json(self.path, dict(state, plans=plans))
         self.state = state
 
     def get(self, key):
@@ -542,6 +570,45 @@ class PlanBook(InterestState):
     def for_voice(self, voice):
         return next((p for p in self.all() if p.get('voice') == voice and p['status'] in {'gathering', 'live'}), None)
 
+    def edit_live(self, expected, actor, *, mode, missing, alias):
+        """Change this occurrence in place. Never re-arm delivery or assembly."""
+        with self.lock:
+            p = self.get(expected['id'])
+            require_live(p, expected, actor, self.clock())
+            mode = public_text(mode, '玩法', 80) if mode.strip() else ''
+            alias = public_text(alias, '房名', 50) if alias.strip() else None
+            if missing is not None and (type(missing) is not int or not 0 <= missing <= 99):
+                raise ValueError('尚欠人數請填 0 至 99，留空代表不限。')
+            capacity = None if missing is None else p['party'] + len(confirmed(p)) + missing
+            if capacity is not None and capacity > 198:
+                raise ValueError('預計總人數最多為 198 人。')
+            before = dict(mode=p['mode'], capacity=p['capacity'], room_alias=p.get('room_alias'))
+            if before == dict(mode=mode, capacity=capacity, room_alias=alias):
+                return p
+            if p.get('delivery') and capacity is not None:
+                settings = p['delivery']['settings']
+                if settings['minimum'] is not None and settings['minimum'] > capacity:
+                    before['minimum'] = settings['minimum']
+                    settings['minimum'] = capacity
+            if mode != p['mode']:
+                # A rank / team preference was published for the previous mode only.
+                for field in ('recruit_rank', 'team_context', 'recruit_scope'):
+                    if field in p:
+                        before[field] = p.pop(field)
+            if alias != p.get('room_alias') or mode != p['mode'] and not alias:
+                queue_community_room(p)
+                if alias:
+                    p['room_alias'] = alias
+                else:
+                    p.pop('room_alias', None)
+                queue_community_room(p)
+            p.setdefault('live_edits', []).append(dict(before, at=self.clock()))
+            p.update(mode=mode, capacity=capacity, dirty=True, revision=p.get('revision', 0) + 1)
+            state = copy.deepcopy(self.state)
+            state['plans'][p['id']] = p
+            self._write(state)
+            return copy.deepcopy(p)
+
     def set_community(self, key, user, community_key, *, expected, community_staff=False):
         with self.lock:
             p = self.get(key)
@@ -569,7 +636,7 @@ class PlanBook(InterestState):
         with self.lock:
             p = self.get(key)
             if (not p or room not in p.get('community_rooms_pending', [])
-                    or any(p.get(k) != expected.get(k) for k in ('voice', 'status', 'community_key'))):
+                    or any(p.get(k) != expected.get(k) for k in ('voice', 'status', 'community_key', 'room_alias', 'mode'))):
                 return
             p['community_rooms_pending'].remove(room)
             if not p['community_rooms_pending']:
@@ -642,6 +709,7 @@ class PlanBook(InterestState):
                 return
             queue_community_room(p)
             p.pop('voice', None)
+            p.pop('room_alias', None)
             p.update(status='due' if p['start'] <= self.clock() else 'open', dirty=True,
                      revision=p.get('revision', 0) + 1)
             self._write(state)

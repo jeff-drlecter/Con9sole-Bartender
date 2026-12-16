@@ -39,7 +39,8 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
                         'CommunityDirectory': N(directory=self.directory)}
         bot = N(user=N(id=9), get_cog=self.modules.get, get_channel=lambda ident: {300: self.room, 200: self.channel}.get(ident))
         self.channel.fetch_message = AsyncMock(return_value=N(id=222, author=bot.user))
-        self.cog = N(book=self.book, bot=bot, lock=asyncio.Lock(), refresh=AsyncMock(return_value=True))
+        self.cog = N(book=self.book, bot=bot, lock=asyncio.Lock(), refresh=AsyncMock(return_value=True),
+                     refresh_card=AsyncMock(return_value=True))
         self.data = dict(game='FC', mode='Clubs 球會', party=1, start=self.now + 3600, capacity=3)
         self.enterContext(patch('cogs.squad_plans.allowed', return_value=True))
         self.enterContext(patch('features.plan_services.fresh_source', new=AsyncMock(return_value=(self.member, self.channel))))
@@ -287,3 +288,160 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         await PlanView(self.cog, self.book.get(p['id'])).handle(click, 'manage')
         self.guild.fetch_member.assert_not_awaited()
         self.assertTrue(click.response.send_message.call_args.kwargs['view'].community.disabled)
+
+    async def open_live_panel(self, *, with_member=True):
+        from cogs.squad_plans import SquadPlans
+        from features.plan_delivery import options
+        self.data.update(assembly_host=True, delivery_options=options(1, 3))
+        key = self.create()['id']
+        if with_member:
+            self.book.act(key, 43, 'join_due')
+            self.book.act(key, 43, 'remind_on')
+            self.book.act(key, 43, 'late')
+        self.now += 3600
+        self.book.link_voice(key, 42, 300)
+        plan = self.book.sync_session(key, 300, 'room-session')
+        host = self.staff(admin=True)
+        host.id, host.voice = 42, N(channel=self.room)
+        self.room.category_id = self.channel.category_id
+        self.staff_transport(host)
+        self.enterContext(patch('features.plan_live.is_temp_vc_id', return_value=True))
+        self.message = self.channel.fetch_message.return_value
+        self.message.edit = AsyncMock()
+        self.cog.refresh_card = lambda p: SquadPlans.refresh_card(self.cog, p)
+        click = self.staff_click(host)
+        control = next(b for b in PlanView(self.cog, plan).children if b.custom_id == f'plan:{key}:manage')
+        self.assertEqual(control.label, '名單／房控')
+        await control.callback(click)
+        self.assertTrue(click.response.send_message.call_args.kwargs['ephemeral'])
+        self.panel = click.response.send_message.call_args.kwargs['view']
+        self.host = host
+        return plan
+
+    async def live_form(self, label):
+        action = self.staff_click(self.host)
+        action.response.send_modal = AsyncMock()
+        button = next(b for b in self.panel.children if b.label == label)
+        action.data = dict(custom_id=button.custom_id)
+        self.assertTrue(await self.panel.interaction_check(action))
+        await button.callback(action)
+        return action.response.send_modal.call_args.args[0]
+
+    async def test_live_original_message_only_and_same_occurrence_after_restart(self):
+        before = await self.open_live_panel()
+        form = await self.live_form('修改玩法／尚欠人數')
+        self.assertEqual(form.missing.default, '1')
+        form.mode._value, form.missing._value = 'Rush', '2'
+        click = self.staff_click(self.host)
+        await form.on_submit(click)
+        click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        self.message.edit.assert_awaited_once()
+        args = self.message.edit.call_args.kwargs
+        self.assertIn('尚欠 2 人', args['embed'].description)
+        self.assertIn('Rush', args['embed'].description)
+        self.assertEqual(args['allowed_mentions'].to_dict()['parse'], [])
+        self.assertNotIn('content', args)
+        self.temp.set_community_name.assert_awaited_once_with(self.room, 'Entry Level', owner_id=42,
+            source=f"plan:{before['id']}", mode='Rush')
+        await form.on_submit(self.staff_click(self.host))
+        self.message.edit.assert_awaited_once()
+        self.channel.send.assert_not_awaited()
+        self.cog.refresh.assert_not_awaited()
+        saved = PlanBook(self.book.path, clock=lambda: self.now).get(before['id'])
+        self.assertEqual((saved['mode'], saved['capacity']), ('Rush', 4))
+        for field in ('id', 'message', 'start', 'voice', 'session', 'status', 'members', 'party', 'late',
+                      'reminders', 'withdrawn', 'assembly', 'delivery', 'unconfirmed', 'community_key'):
+            self.assertEqual(saved[field], before[field], field)
+        self.assertEqual(saved['live_edits'][0]['mode'], before['mode'])
+
+    async def test_custom_name_survives_community_and_mode_until_cleared(self):
+        p = await self.open_live_panel()
+        name = await self.live_form('修改房名')
+        name.name._value = '週末球局'
+        await name.on_submit(self.staff_click(self.host))
+        self.assertEqual(self.temp.set_community_name.call_args.args[1], '週末球局')
+        current = self.book.get(p['id'])
+        self.assertEqual(current['community_key'], 'team-a')
+        current = self.book.edit_live(current, 42, mode='Rush', missing=None, alias='週末球局')
+        current = self.book.set_community(p['id'], 42, None, expected=current)
+        await sync_community_rooms(self.cog, current)
+        self.assertEqual(self.temp.set_community_name.call_args.args[1], '週末球局')
+        name = await self.live_form('修改房名')
+        name.name._value = ''
+        await name.on_submit(self.staff_click(self.host))
+        self.assertIsNone(self.temp.set_community_name.call_args.args[1])
+        self.assertNotIn('room_alias', self.book.get(p['id']))
+
+    async def test_limit_uses_bound_temp_room_and_existing_permissions(self):
+        from cogs.tempvc import TempVC
+        p = await self.open_live_panel()
+        temp = self.modules['TempVC'] = object.__new__(TempVC)
+        self.enterContext(patch('cogs.tempvc.is_temp_vc_id', return_value=True))
+        self.room.members, self.room.user_limit = [self.host, N(id=43)], 4
+        self.room.edit = AsyncMock()
+        for value in ('1', '8'):
+            form = await self.live_form('修改語音上限')
+            form.limit._value = value
+            click = self.staff_click(self.host)
+            await form.on_submit(click)
+            self.assertTrue(click.followup.send.call_args.kwargs['ephemeral'])
+        self.room.edit.assert_awaited_once()
+        self.assertEqual(self.room.edit.call_args.kwargs['user_limit'], 8)
+        self.assertEqual(self.book.get(p['id']), p)
+        self.host.guild_permissions = discord.Permissions.none()
+        self.host.roles = []
+        with patch.object(temp, 'apply_vc_limit_from_modal', AsyncMock()) as edit:
+            await form.on_submit(self.staff_click(self.host))
+            edit.assert_not_awaited()
+
+    async def test_stale_form_revoked_access_wrong_room_and_ended_fail_closed(self):
+        p = await self.open_live_panel()
+        form = await self.live_form('修改房名')
+        form.name._value = '不應生效'
+        self.host.voice = N(channel=N(id=999))
+        await form.on_submit(self.staff_click(self.host))
+        self.host.voice = N(channel=self.room)
+        with patch('features.tempvc_storage.creator_id', return_value=999):
+            await form.on_submit(self.staff_click(self.host))
+        with patch('cogs.squad_plans.allowed', return_value=False):
+            await form.on_submit(self.staff_click(self.host))
+        await form.on_submit(self.click(43))
+        self.assertEqual(self.book.get(p['id']), p)
+        before = self.book.act(p['id'], 45, 'join')
+        await form.on_submit(self.staff_click(self.host))
+        self.assertEqual(self.book.get(p['id']), before)
+        details = await self.live_form('修改玩法／尚欠人數')
+        ended = self.book.sync_session(p['id'], 300, p['session'], ended=True, footprint=323)
+        await details.on_submit(self.staff_click(self.host))
+        self.assertEqual(self.book.get(p['id']), ended)
+        self.temp.set_community_name.assert_not_awaited()
+        self.message.edit.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+
+    async def test_gathering_zero_slots_no_rsvp_and_reopen(self):
+        p = self.create()
+        key = p['id']
+        self.now += 3600
+        bound = self.book.link_voice(key, 42, 300)
+        for uid, count in ((42, -1), (42, 100), (44, 1)):
+            with self.assertRaises(ValueError):
+                self.book.edit_live(bound, uid, mode='Rush', missing=count, alias='')
+        updated = self.book.edit_live(bound, 42, mode='Rush', missing=0, alias='')
+        self.assertEqual((updated['voice'], updated['status']), (300, 'gathering'))
+        restored = PlanBook(self.book.path, clock=lambda: self.now)
+        with self.assertRaisesRegex(ValueError, '滿人'):
+            restored.act(key, 43, 'join')
+        restored.edit_live(updated, 42, mode='Rush', missing=None, alias='')
+        self.assertEqual(restored.act(key, 43, 'join')['members'], [43])
+
+    async def test_scheduled_edit_opened_before_voice_cannot_detach_gathering(self):
+        from cogs.squad_plans import PlanForm
+        before = self.create()
+        form = PlanForm(self.cog, self.channel, before)
+        form.mode._value = 'Rush'
+        bound = self.book.link_voice(before['id'], 42, 300)
+        click = self.click()
+        await form.on_submit(click)
+        self.assertIn('名單／房控', click.followup.send.call_args.args[0])
+        self.assertEqual(self.book.get(before['id']), bound)
+        self.cog.refresh.assert_not_awaited()
