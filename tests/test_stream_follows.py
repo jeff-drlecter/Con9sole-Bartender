@@ -93,6 +93,8 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.tick(*streams)
         self.assertEqual(self.channel.send.await_count, 2)
         for call in self.channel.send.await_args_list:
+            self.assertEqual(call.kwargs['embed'].footer.text.splitlines()[0],
+                             '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入')
             self.assertTrue(call.kwargs['silent'])
             self.assertEqual(call.kwargs['content'], '')
             self.assertEqual(call.kwargs['allowed_mentions'].to_dict()['parse'], [])
@@ -103,6 +105,7 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.tick(*streams)
         await self.tick()
         for msg in self.messages.values():
+            self.assertNotIn('自薦', msg.edit.await_args.kwargs['embed'].footer.text)
             self.assertEqual(len(msg.edit.await_args.kwargs['view'].children), 3)
         await self.tick(*streams)
         self.assertEqual(self.channel.send.await_count, 2)
@@ -115,6 +118,22 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.tick(live(sid='103'))
         self.assertEqual(self.people[1].send.await_count, 2)
         self.people[2].send.assert_awaited_once()
+
+    async def test_live_hint_preserves_strict_source_and_pending_recovery_for_old_and_new_cards(self):
+        await self.tick(live())
+        message = self.messages[1000]
+        pending = dict(stream=live(), reserved_at=1700000000)
+        marker = 'Twitch • alice • stream:101'
+        async def history(**kwargs):
+            yield message
+        self.channel.history = history
+        for footer, valid in [(message.embeds[0].footer.text, True), (marker, True),
+                              (marker + '1', False), ('unrelated\n' + marker, False), (None, False)]:
+            with self.subTest(footer=footer):
+                message.embeds[0].set_footer(text=footer)
+                self.assertEqual(ui.matches(message, self.bot.user.id, 'alice', '101'), valid)
+                recovered = await self.cog.recover_pending(self.channel, 'alice', pending)
+                self.assertIs(recovered, message if valid else None)
 
     async def test_card_consent_idempotent_private_and_not_retroactive(self):
         await self.tick(live())
