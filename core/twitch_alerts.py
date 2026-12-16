@@ -7,9 +7,10 @@ import sqlite3
 from secrets import token_hex
 from pathlib import Path
 
+from core.stream_subscriptions import Subscriptions
+
 MEMBER_CHANNEL = 1299646760582381680
 PARTNER_CHANNEL = 1401379808440745984
-AUDIENCE_ROLE = 1401328542112944148
 MAX_STREAMERS = 100
 
 
@@ -24,7 +25,7 @@ def normalize_login(value: str) -> str:
 def default_state() -> dict:
     return {'version': 1, 'enabled': False, 'partner_minutes': 30,
             'member_channel': MEMBER_CHANNEL, 'partner_channel': PARTNER_CHANNEL,
-            'member_ping': True, 'entries': {}, 'metrics': {}}
+            'member_ping': False, 'entries': {}, 'metrics': {}}
 
 
 class AlertStore:
@@ -39,11 +40,17 @@ class AlertStore:
                 self.state = json.loads(row[0])  # Fail closed on corruption; never resend from empty defaults.
                 if self.state.get('version') != 1:
                     raise ValueError('Unsupported Twitch alert state version')
+                # Old roster snapshots never imply viewer consent, even after rollback.
+                if self.state.get('member_ping') is not False:
+                    self.state['member_ping'] = False
+                    db.execute('UPDATE twitch_alert_state SET body=? WHERE id=1', (json.dumps(self.state),))
             else:
                 self.state = default_state()
                 for item in json.loads(bootstrap or '[]'):
                     self.add(item['login'], item['group'], save=False)
                 db.execute('INSERT INTO twitch_alert_state VALUES(1,?)', (json.dumps(self.state),))
+
+        self.follows = Subscriptions(path)
 
     def save(self):
         self.commit(self.state)

@@ -1,0 +1,237 @@
+"""Synthetic Twitch broadcasts and Discord interactions. No network or member data."""
+import asyncio
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace as N
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+
+import config
+from cogs.stream_alerts import StreamAlerts, TwitchAPI
+from core.twitch_alerts import AlertStore
+from features import stream_follows as ui
+from features.stream_center import CenterPanel
+
+GUILD = config.GUILD_ID
+
+
+def live(login='alice', tid='42', sid='101', when='2025-06-01T10:00:00Z'):
+    return dict(user_login=login, user_id=tid, id=sid, started_at=when, title='Test @everyone')
+
+
+class Follows(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.path = Path(folder) / 'test.sqlite3'
+        self.guild = N(id=GUILD, fetch_roles=AsyncMock(return_value=[]))
+        self.people = {uid: N(id=uid, guild=self.guild, bot=False, send=AsyncMock(),
+                              joined_at=datetime(2023, 1, 1, tzinfo=timezone.utc)) for uid in (1, 2, 3)}
+        self.guild.fetch_member = AsyncMock(side_effect=self.people.get)
+        self.bot = N(user=N(id=900), get_guild=lambda _: self.guild,
+                     get_channel=lambda _: self.channel, get_cog=lambda _: self.cog)
+        self.channel = MagicMock(spec=discord.TextChannel)
+        self.channel.guild, self.channel.id = self.guild, 112
+        self.channel.permissions_for.return_value = N(view_channel=True, read_message_history=True)
+        self.guild.fetch_channel = AsyncMock(return_value=self.channel)
+        self.messages = {}
+        self.channel.send = AsyncMock(side_effect=self.post)
+        self.channel.fetch_message = AsyncMock(side_effect=self.messages.__getitem__)
+        self.restart()
+        self.cog.store.add('alice', 'member')
+        self.cog.store.add('bob', 'partner')
+        self.cog.store.state.update(enabled=True, member_ping=True)
+        for entry in self.entries.values():
+            entry['initialized'] = True
+        self.cog.store.save()
+
+    def restart(self):
+        self.cog = StreamAlerts(self.bot)
+        self.cog.store = AlertStore(self.path)
+        self.entries = self.cog.store.state['entries']
+        self.cog.api = N(streams=AsyncMock(), requests=1, get=AsyncMock(return_value={'data': []}))
+        self.cog.channel = lambda group: self.channel
+        self.db = self.cog.store.follows
+
+    async def post(self, **kwargs):
+        message = N(id=1000 + len(self.messages), embeds=[kwargs['embed']], author=self.bot.user, edit=AsyncMock())
+        self.messages[message.id] = message
+        return message
+
+    async def tick(self, *streams):
+        for e in self.entries.values():
+            e['last_check'] = 0
+        self.cog.api.streams.return_value = {s['user_login']: s for s in streams}
+        await self.cog.poll.coro(self.cog)
+
+    def click(self, uid=1, mid=1000):
+        response = N(send_message=AsyncMock(), defer=AsyncMock())
+        response.is_done = lambda: response.defer.called
+        return N(guild=self.guild, guild_id=GUILD, channel_id=self.channel.id, user=self.people[uid],
+                 message=self.messages[mid], client=self.bot, response=response, followup=N(send=AsyncMock()))
+
+    async def toggle(self, uid=1, mid=1000, *, on=True):
+        i = self.click(uid, mid)
+        controls = ui.StreamButtons()
+        self.assertTrue(controls.is_persistent())
+        await (controls.subscribe if on else controls.cancel).callback(i)
+        sent = i.followup.send.call_args
+        self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertEqual(sent.kwargs['allowed_mentions'].to_dict()['parse'], [])
+        return sent.args[0]
+
+    def follow(self, uid=1, tid='42', login='alice'):
+        with patch('core.stream_subscriptions.time.time', return_value=1700000000):
+            self.db.follow(GUILD, tid, uid, login)
+
+    async def test_silent_cards_old_flag_never_pings_and_only_right_subscribers_get_one_dm(self):
+        self.follow()
+        self.follow(2, '43', 'bob')
+        streams = [live(), live('bob', '43', '102')]
+        await self.tick(*streams)
+        self.assertEqual(self.channel.send.await_count, 2)
+        for call in self.channel.send.await_args_list:
+            self.assertTrue(call.kwargs['silent'])
+            self.assertEqual(call.kwargs['content'], '')
+            self.assertEqual(call.kwargs['allowed_mentions'].to_dict()['parse'], [])
+            self.assertEqual([x.label for x in call.kwargs['view'].children], ['訂閱開台私訊', '取消訂閱', '觀看直播'])
+        await self.tick(*streams)
+        self.restart()
+        self.assertFalse(self.cog.store.state['member_ping'])
+        await self.tick(*streams)
+        await self.tick()
+        for msg in self.messages.values():
+            self.assertEqual(len(msg.edit.await_args.kwargs['view'].children), 3)
+        await self.tick(*streams)
+        self.assertEqual(self.channel.send.await_count, 2)
+        for uid, login in ((1, 'alice'), (2, 'bob')):
+            self.people[uid].send.assert_awaited_once()
+            sent = self.people[uid].send.call_args
+            self.assertIn(login, sent.args[0])
+            self.assertEqual(sent.kwargs['allowed_mentions'].to_dict()['parse'], [])
+        self.people[3].send.assert_not_awaited()
+        await self.tick(live(sid='103'))
+        self.assertEqual(self.people[1].send.await_count, 2)
+        self.people[2].send.assert_awaited_once()
+
+    async def test_card_consent_idempotent_private_and_not_retroactive(self):
+        await self.tick(live())
+        self.assertIn('已訂閱', await self.toggle())
+        self.restart()
+        self.assertIn('你已訂閱', await self.toggle())
+        self.assertEqual(self.db.mine(GUILD, 1), [('42', 'alice')])
+        self.assertEqual(self.db.mine(GUILD, 2), [])
+        await self.tick(live(sid='102'))  # Already started when the viewer subscribed.
+        self.people[1].send.assert_not_awaited()
+        self.assertIn('已取消', await self.toggle(on=False))
+        self.assertIn('沒有訂閱', await self.toggle(on=False))
+        self.assertFalse(self.db.mine(GUILD, 1))
+
+    async def test_missing_card_or_lost_access_member_can_still_cancel_in_center(self):
+        await self.tick(live())
+        self.channel.permissions_for.return_value = N(view_channel=False, read_message_history=True)
+        await self.toggle()
+        self.assertFalse(self.db.mine(GUILD, 1))
+        self.follow()
+        await self.tick(live(sid='102'))
+        self.people[1].send.assert_not_awaited()
+        i = self.click()
+        await CenterPanel().subscriptions.callback(i)
+        sent = i.response.send_message.call_args
+        self.assertTrue(sent.kwargs['ephemeral'])
+        select = sent.kwargs['view'].children[0]
+        select._values = ['42']
+        await select.callback(self.click(2))
+        self.assertTrue(self.db.mine(GUILD, 1))
+        await select.callback(self.click())
+        self.assertFalse(self.db.mine(GUILD, 1))
+
+    async def test_replacement_account_forged_source_and_member_departure(self):
+        await self.tick(live())
+        self.messages[1000].author = N(id=911)
+        await self.toggle()
+        self.assertFalse(self.db.mine(GUILD, 1))
+        self.messages[1000].author = self.bot.user
+        self.follow()
+        await self.tick(live(tid='44', sid='202'))
+        await self.toggle(2)
+        self.assertFalse(self.db.mine(GUILD, 2))
+        self.people[1].send.assert_not_awaited()
+        await self.cog.on_member_remove(self.people[1])
+        self.restart()
+        self.assertFalse(self.db.mine(GUILD, 1))
+
+    async def test_cancellation_between_reservation_and_dm_and_replayed_worker(self):
+        self.follow()
+        self.follow(2)
+        batch = await self.cog.send_live('alice', self.entries['alice'], live())
+        async def during_check(mid):
+            self.db.remove(GUILD, 1, '42')
+            return self.messages[mid]
+        self.channel.fetch_message.side_effect = during_check
+        self.people[2].send.side_effect = TimeoutError()
+        await asyncio.gather(ui.deliver(self.cog, batch), ui.deliver(self.cog, batch))
+        self.restart()
+        await ui.deliver(self.cog, batch)
+        self.people[1].send.assert_not_awaited()
+        self.people[2].send.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
+
+    async def test_baseline_recovery_and_no_rejoin_inheritance(self):
+        self.follow()
+        self.entries['alice']['initialized'] = False
+        await self.tick(live())
+        await self.tick()
+        await self.tick(live())
+        self.channel.send.assert_not_awaited()
+        stream = live(sid='102')
+        self.entries['alice']['pending'] = dict(channel=112, stream=stream, reserved_at=1)
+        self.cog.recover_pending = AsyncMock(return_value=None)
+        await self.tick(stream)
+        self.channel.send.assert_awaited_once()
+        self.people[1].joined_at = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        await self.tick(live(sid='103'))
+        self.people[1].send.assert_not_awaited()
+
+    async def test_inconsistent_twitch_results_fail_closed(self):
+        api = TwitchAPI(None, 'client', 'secret')
+        for data in ([live(tid='')], [live(), live(tid='45')], [live(), live(sid='222')]):
+            api.get = AsyncMock(return_value={'data': data})
+            with self.assertRaises(RuntimeError):
+                await api.streams(['alice'])
+
+    async def test_crash_after_card_claim_does_not_resend_or_replay_direct_messages(self):
+        self.follow()
+        await self.tick(live())
+        e = self.entries['alice']
+        e.update(stream_id=None, message_id=None, message_channel=None,
+                 pending=dict(channel=112, stream=live(), reserved_at=1))
+        self.cog.store.save()
+        self.restart()
+        await self.tick(live())
+        self.channel.send.assert_awaited_once()
+        self.people[1].send.assert_awaited_once()
+        self.assertEqual(self.entries['alice']['message_id'], 1000)
+        self.assertIsNone(self.entries['alice']['pending'])
+
+    async def test_rejoin_requires_new_consent_and_repeated_click_does_not_duplicate(self):
+        self.follow()
+        self.people[1].joined_at = datetime(2024, 1, 1, tzinfo=timezone.utc)
+        await self.tick(live())
+        self.people[1].send.assert_not_awaited()
+        with patch('core.stream_subscriptions.time.time', return_value=1750000000):
+            self.assertIn('已訂閱', await self.toggle())
+            self.assertIn('你已訂閱', await self.toggle())
+        await self.tick(live(sid='104', when='2025-12-01T10:00:00Z'))
+        self.people[1].send.assert_awaited_once()
+
+    async def test_deleted_card_on_disconnect_is_not_reposted(self):
+        self.follow()
+        await self.tick(live())
+        await self.tick()
+        self.channel.fetch_message.side_effect = discord.NotFound(N(status=404, reason='gone'), 'gone')
+        await self.tick(live())
+        self.channel.send.assert_awaited_once()
+        self.people[1].send.assert_awaited_once()

@@ -15,10 +15,11 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 import config
-from features import stream_center as center
+from features import stream_center as center, stream_follows
+from core.stream_subscriptions import identity
 from core.permissions import is_server_admin
 from core.storage_paths import DATA_DIR
-from core.twitch_alerts import AlertStore, AUDIENCE_ROLE, default_state, normalize_login, transition
+from core.twitch_alerts import AlertStore, default_state, normalize_login, transition
 from core.ui import SafeView, SafeModal
 
 log = logging.getLogger(__name__)
@@ -108,6 +109,9 @@ class TwitchAPI:
                 if name not in logins:
                     raise RuntimeError('Unexpected Twitch stream')
                 datetime.fromisoformat(stream['started_at'].replace('Z', '+00:00'))
+                if not identity(stream) or (name in streams and
+                        (stream['id'], stream['user_id']) != (streams[name]['id'], streams[name]['user_id'])):
+                    raise RuntimeError('Inconsistent Twitch stream identity')
                 streams[name] = stream  # Live rankings can repeat a stream between pages.
             cursor = result.get('pagination', {}).get('cursor')
             if not result['data'] or not cursor:
@@ -274,15 +278,6 @@ class StreamAdmin(AdminView):
             self.cog.store.save()
         await self.cog.show(inter, self.selected, self.page)
 
-    @discord.ui.button(label='成員開台 tag：開／關', row=3)
-    async def ping(self, inter, button):
-        await inter.response.defer()
-        async with self.cog.lock:
-            s = self.cog.store.state
-            s['member_ping'] = not s['member_ping']
-            self.cog.store.save()
-        await self.cog.show(inter, self.selected, self.page)
-
     @discord.ui.button(label='配對會員', row=3)
     async def pair(self, inter, button):
         if not center.fresh_admin(inter, self.cog, self.selected, self.version):
@@ -338,15 +333,21 @@ class StreamAlerts(commands.Cog):
         self.bot.add_view(self.panel_view)
         self.center_view = center.CenterPanel()
         self.bot.add_view(self.center_view)
+        self.follow_view = stream_follows.StreamButtons()
+        self.bot.add_view(self.follow_view)
         self.poll.start()
 
     @commands.Cog.listener()
     async def on_member_remove(self, member):
         if member.guild.id == config.GUILD_ID and not member.bot:
+            from core.action_guard import shared_async_lock
+            async with shared_async_lock('stream-follow', member.guild.id, member.id):
+                self.store.follows.remove(member.guild.id, member.id)
             async with self.lock:
                 center.departure(self, member.id)
 
     async def cog_unload(self):
+        self.follow_view.stop()
         self.center_view.stop()
         self.panel_view.stop()
         task = self.poll.get_task()
@@ -400,7 +401,9 @@ class StreamAlerts(commands.Cog):
         else:
             embed.set_image(url=f'https://static-cdn.jtvnw.net/previews-ttv/live_user_{login}-640x360.jpg')
         embed.set_footer(text=f"Twitch • {login} • stream:{stream['id']}")
-        view = discord.ui.View()
+        # Register the stable IDs once in cog_load, not one permanent view per post.
+        interactive = getattr(self.store, 'follows', None) and identity(stream)
+        view = stream_follows.StreamButtons(timeout=180) if interactive else discord.ui.View()
         view.add_item(discord.ui.Button(label='重溫 VOD' if ended and vod else '前往頻道' if ended else '觀看直播',
                                         url=vod if ended and vod else url))
         return embed, view
@@ -419,12 +422,45 @@ class StreamAlerts(commands.Cog):
 
     async def send_live(self, login, e, stream):
         pending = e.get('pending')
+        subscriptions = getattr(self.store, 'follows', None)
+        recovering = bool(pending)
+        if subscriptions:
+            # A process can exit after recording the card but before clearing pending.
+            reserved = pending['stream'] if pending else stream
+            previous = subscriptions.previous(config.GUILD_ID, reserved)
+            if previous:
+                # A transient offline response or restart must not create another card.
+                channel_id, message_id, original_login = previous
+                if pending:
+                    e.update(stream_id=reserved['id'], started_at=reserved['started_at'], stream=reserved,
+                             message_id=message_id, message_channel=channel_id, pending=None)
+                    self.store.save()
+                    return
+                if message_id and original_login == login:
+                    channel = self.bot.get_channel(channel_id)
+                    if not isinstance(channel, discord.TextChannel) or channel.guild.id != config.GUILD_ID:
+                        raise RuntimeError('Previous stream channel unavailable')
+                    try:
+                        message = await channel.fetch_message(message_id)
+                        if not stream_follows.matches(message, self.bot.user.id, login, stream['id']):
+                            raise RuntimeError('Previous stream card mismatch')
+                        embed, view = self.card(login, stream)
+                        await message.edit(content='', embed=embed, view=view, allowed_mentions=NONE)
+                    except discord.NotFound:
+                        message_id = channel_id = None
+                else:
+                    message_id = channel_id = None
+                e.update(stream_id=stream['id'], started_at=stream['started_at'], stream=stream,
+                         message_id=message_id, message_channel=channel_id, pending=None)
+                self.store.save()
+                return
         if pending:
             channel = self.bot.get_channel(pending['channel'])
             if not isinstance(channel, discord.TextChannel) or channel.guild.id != config.GUILD_ID:
                 raise RuntimeError('Pending stream channel unavailable')
             message = await self.recover_pending(channel, login, pending)
-            if message is None and (not stream or stream['id'] != pending['stream']['id']):
+            if message is None and (not stream or stream['id'] != pending['stream']['id']
+                                    or identity(stream) != identity(pending['stream'])):
                 # A failed/ambiguous old send must never backfill a session that's already over.
                 e['pending'] = None
                 self.store.save()
@@ -438,15 +474,16 @@ class StreamAlerts(commands.Cog):
             message = None
         if message is None:
             embed, view = self.card(login, stream)
-            role = channel.guild.get_role(AUDIENCE_ROLE)
-            ping = e['group'] == 'member' and self.store.state['member_ping'] and role is not None
-            message = await channel.send(content=role.mention if ping else '', embed=embed, view=view,
-                allowed_mentions=discord.AllowedMentions(roles=[role], users=False, everyone=False, replied_user=False) if ping else NONE,
-                silent=not ping)
+            message = await channel.send(content='', embed=embed, view=view, allowed_mentions=NONE, silent=True)
+        batch = None
+        if subscriptions:
+            batch = subscriptions.record(config.GUILD_ID, login, stream, channel.id, message.id,
+                                         notify=not recovering)
         e.update(stream_id=stream['id'], started_at=stream['started_at'], stream=stream,
                  message_id=message.id, message_channel=channel.id, pending=None)
         self.store.save()
         self.observe('account:'+login, 'sent', delivered=True)
+        return batch
 
     async def end_card(self, login, e):
         if e.get('message_id'):
@@ -468,6 +505,8 @@ class StreamAlerts(commands.Cog):
             try:
                 message = await channel.fetch_message(e['message_id'])
                 await message.edit(content='', embed=embed, view=view, allowed_mentions=NONE)
+                if getattr(self.store, 'follows', None):
+                    self.store.follows.record(config.GUILD_ID, login, e['stream'], e['message_channel'], e['message_id'])
                 self.observe('account:'+login, 'updated', delivered=True)
             except discord.NotFound:
                 pass  # Deleted cards are never reposted.
@@ -476,6 +515,7 @@ class StreamAlerts(commands.Cog):
 
     @tasks.loop(seconds=30)
     async def poll(self):
+        batches = []
         try:
             async with self.lock:
                 if not self.store.state['enabled'] or not self.api:
@@ -516,12 +556,16 @@ class StreamAlerts(commands.Cog):
                                      started_at=stream['started_at'] if stream else None)
                             if stream:
                                 e['stream'] = stream
+                                self.store.follows.record(config.GUILD_ID, login, stream,
+                                                          e.get('message_channel'), e.get('message_id'))
                         elif action == 'pending':
                             await self.send_live(login, e, stream)
                         elif action == 'live':
                             if e.get('stream_id'):
                                 await self.end_card(login, e)
-                            await self.send_live(login, e, stream)
+                            batch = await self.send_live(login, e, stream)
+                            if batch:
+                                batches.append(batch)
                         elif action == 'offline':
                             await self.end_card(login, e)
                         e['last_check'] = now
@@ -541,6 +585,9 @@ class StreamAlerts(commands.Cog):
                 self.store.state['metrics'] = {'last_success': now, 'requests_session': self.api.requests,
                                                'roster': len(self.store.state['entries'])}
                 self.store.save()
+            # Never keep the roster lock during subscriber permission checks or DMs.
+            for batch in batches:
+                await stream_follows.deliver(self, batch)
         except Exception as exc:
             self.observe('api', 'check_failed', failed=True)
             self.last_error = f'直播檢查失敗：{type(exc).__name__}（未改為收台）'
@@ -558,7 +605,7 @@ class StreamAlerts(commands.Cog):
         lines = [f"狀態：{'運行中' if s['enabled'] else '已暫停'}｜Twitch：{'已設定' if self.api else '未設定'}",
                  f"名單：{member} 位成員／{len(rows) - member} 位友台",
                  f"成員每 5 分鐘｜友台每 {s['partner_minutes']} 分鐘",
-                 f"成員 tag：{'開' if s['member_ping'] else '關'}｜友台唔 tag",
+                 "兩類直播卡均靜音，只有訂閱該台的會員會收到開台私訊。",
                  f"成員：<#{s['member_channel']}>｜友台：<#{s['partner_channel']}>",
                  '每場一張卡；收台更新原卡，刪除咗嘅卡唔補發。',
                  '新增／恢復／切換首次檢查只建立基準，唔補發已開台直播。']
