@@ -87,9 +87,10 @@ class DeliveryPathTests(unittest.IsolatedAsyncioTestCase):
             health=cog.health_snapshot()['observations']
             self.assertEqual(health['api']['obtained'],1000)
             self.assertEqual(health['delivery']['result'],'partial_failure')
-            cog.send_live=AsyncMock()
+            cog.send_live=AsyncMock(return_value=None)  # Card posted, no opted-in viewers.
             with patch('cogs.stream_alerts.time.time',return_value=1400):
                 await cog.poll.coro(cog)
+            cog.send_live.assert_awaited_once()
             self.assertEqual(cog.health_snapshot()['observations']['delivery']['result'],'checked_current_batch')
             self.assertEqual(cog.last_error,'')
             self.assertEqual(snapshot(AlertStore(cog.store.path))['account:tester']['last_failure'],1000)
