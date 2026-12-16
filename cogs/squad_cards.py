@@ -1082,6 +1082,13 @@ class SquadCards(commands.Cog):
                 if session.get('voice_invite'):
                     content = voice_invites.content(content, session, ended=ended)
                 await checked(message.edit(content=content, **kwargs))
+                if plan and not ended:
+                    # A roster or room edit may have finished during the Discord requests.
+                    latest = plans.book.get(plan['id'])
+                    if latest and latest.get('revision') != plan.get('revision'):
+                        async with plans.lock:
+                            await checked(plans.refresh_card(plans.book.get(plan['id'])))
+                        return True
                 if session.get('voice_invite', {}).get('scope_stopped'):
                     invite_trial.render_succeeded(self, session)
                 session["dirty"] = False
