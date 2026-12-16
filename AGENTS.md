@@ -14,20 +14,22 @@
 
 主對話就是 01；不另外啟動 01。此檔明確要求主控在適合的需求上使用下列專屬 subagents，使用者毋須逐個 chat 指示。
 
-| Agent name | 選用情況 | 模型／推理 |
-| --- | --- | --- |
-| `member_experience`（02） | 會員入口、身份組、權限、通知 | `gpt-6.3-astra` / `high` |
-| `matchmaking`（03） | 約局、預約、招募卡、語音房 | `gpt-6.3-astra` / `high` |
-| `growth`（04） | Ranking、EXP、獎勵、統計 | `gpt-6.2-sol` / `high` |
-| `content`（05） | 文案、公告草稿、新聞及營運內容 | `gpt-6.2-sol` / `low` |
-| `verification`（06） | 實作完成後的 PR／整合／安全／部署風險驗收 | `gpt-6.3-astra` / `xhigh` |
+01 按實際工作選擇角色。一般沿用 TOML 預設，只有符合最後一欄的條件才在該次派工調整模型或推理級別。
+
+| Agent name | 選用情況 | TOML 預設模型／推理 | 特定任務的派工規則 |
+| --- | --- | --- | --- |
+| `member_experience`（02） | 會員入口、身份組、權限、通知 | `gpt-6.3-astra` / `high` | 實質改動 Game ID 私隱、身份組或通知接收對象時，用 `gpt-6.3-astra` / `xhigh`。 |
+| `matchmaking`（03） | 約局、預約、招募卡、語音房 | `gpt-6.3-astra` / `high` | 報名、房間或重啟恢復的狀態變更跨越多個系統時，用 `gpt-6.3-astra` / `xhigh`。 |
+| `growth`（04） | Ranking、EXP、獎勵、統計 | `gpt-6.2-sol` / `high` | 改動 EXP 寫入、事件去重或經濟規則時，用 `gpt-6.3-astra` / `high`。 |
+| `content`（05） | 文案、公告草稿、新聞及營運內容 | `gpt-6.2-sol` / `low` | 長篇內容需要逐項核對數字或來源時，用 `gpt-6.2-sol` / `medium`。 |
+| `verification`（06） | 實作完成後的 PR／整合／安全／部署風險驗收 | `gpt-6.3-astra` / `xhigh` | 涉及私隱、EXP、通知或部署風險的變更須按下方驗收閘門交 06，維持 `xhigh`。單純修辭由 01 處理，不派工。 |
 
 1. 先核對遠端最新 `main` SHA、工作樹狀態及適用規則；不覆蓋使用者未提交改動。先用檔名／符號搜尋定位，不把全庫或歷史聊天灌入上下文。
 2. 判斷工作範圍、依賴、驗收條件及每個檔案唯一負責人。只啟動真正需要的角色；簡單問答／單字修正可由 01 完成。不為湊數啟動所有角色。配置變更由 01 實作、06 驗收。
 3. 任一時間最多 **3 個 subagents**，包括驗收及診斷代理。剩餘工作排隊；釋放完成的代理後才啟動下一個。所有子代理不得再派工；控制權留在 01。
-4. 優先按 TOML 的 `name` 使用客戶端的 custom-agent 選擇器。必須檢查工具回傳／執行 metadata 的實際 model 及 effort；不可把 prompt 或 agent 自述當證據。
-5. 若客戶端只提供 `model`、`reasoning_effort` 的 spawn 介面（沒有 custom-agent 選擇器），讀取所需 TOML，以 **`fork_turns="none"`** 明確傳入相同 model/effort，並將該檔 `developer_instructions` 與最小派工合約交給 child。不得用 `fork_turns="all"` 代替，因為它可能繼承主控模型／歷史。這是有明確參數的相容模式，不可聲稱是 TOML 自動載入。
-6. 若無法選指定模型／effort、無法取得可核實的 metadata、或本地配置未被載入，明確標記「未驗證／不支援」。不得靜默換模型。最接近替代方案：支援 explicit spawn 的客戶端；否則 01 串行處理並明示限制。更換指定模型須先取得使用者同意。
+4. 先確認平台支援本次指定的完整 model/effort 組合。優先按 TOML 的 `name` 使用能指定該組合的 custom-agent 選擇器。按條件調整時不可只選角色名稱而沿用預設。
+5. 若選擇器不可用或無法指定該組合，可用支援明確參數的 spawn 介面。讀取所需 TOML，以 **`fork_turns="none"`** 傳入上表為本次任務指定的 `model`、`reasoning_effort`，並將該檔 `developer_instructions` 與最小派工合約交給 child。不得用 `fork_turns="all"` 代替，因為它可能繼承主控模型／歷史。這是有明確參數的相容模式，不可聲稱是 TOML 自動載入。
+6. 逐次核對平台執行 metadata 中實際解析的 model 和 effort，不以 prompt 或代理自述為證。若平台不支援、配置未載入、缺乏證據或結果不符，按實情標記「不支援」「未驗證」或「不符」，不得靜默退回預設、換模型或改推理級別。由 01 串行處理可自行完成的工作，或採用使用者明確批准的替代方案。未完成的獨立驗收仍須列為待驗。
 
 ## 最小派工合約及檔案隔離
 
