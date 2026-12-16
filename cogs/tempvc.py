@@ -970,12 +970,11 @@ class TempVC(commands.Cog):
     ) -> None:
         member, channel, error = self._get_control_channel(interaction, channel_id)
         if error or member is None or channel is None:
-            await interaction.response.send_message('❌ {0}'.format(error or wording_text(interaction.user, '搵唔到你目前嘅小隊 call。')), ephemeral=True)
+            await send_or_followup(interaction, content='❌ {0}'.format(error or wording_text(interaction.user, '搵唔到你目前嘅小隊 call。')), ephemeral=True)
             return
 
         if not user_can_change_vc_limit(member):
-            await interaction.response.send_message(
-                wording_text(interaction.user, "❌ 呢個功能只限 **Lv 15 或以上會員** 使用。\n\n"
+            await send_or_followup(interaction, content=wording_text(interaction.user, "❌ 呢個功能只限 **Lv 15 或以上會員** 使用。\n\n"
                 "你目前未擁有 Lv 15+ 會員身份。\n"
                 "可以參與聊天、語音及 Bot 活動提升會員等級；用「我的會員卡」查看進度，升到 Lv 15 後再使用呢個功能。"),
                 ephemeral=True,
@@ -985,24 +984,21 @@ class TempVC(commands.Cog):
         min_limit = get_vc_limit_min()
         max_limit = get_vc_limit_max()
         if new_limit is None or new_limit < min_limit or new_limit > max_limit:
-            await interaction.response.send_message(
-                '❌ 請輸入 `{0}` 至 `{1}{2}'.format(min_limit, max_limit, wording_text(interaction.user, '` 之間嘅人數上限。')),
+            await send_or_followup(interaction, content='❌ 請輸入 `{0}` 至 `{1}{2}'.format(min_limit, max_limit, wording_text(interaction.user, '` 之間嘅人數上限。')),
                 ephemeral=True,
             )
             return
 
         current_members = len(channel.members)
         if new_limit < current_members:
-            await interaction.response.send_message(
-                f"❌ 目前房內已有 `{current_members}` 人，不能把上限改成 `{new_limit}`。",
+            await send_or_followup(interaction, content=f"❌ 目前房內已有 `{current_members}` 人，不能把上限改成 `{new_limit}`。",
                 ephemeral=True,
             )
             return
 
         old_limit = channel.user_limit or 0
         if old_limit == new_limit:
-            await interaction.response.send_message(
-                '{0}{1}` 人上限。'.format(wording_text(interaction.user, 'ℹ️ 呢間小隊 call 目前已經係 `'), new_limit),
+            await send_or_followup(interaction, content='{0}{1}` 人上限。'.format(wording_text(interaction.user, 'ℹ️ 呢間小隊 call 目前已經係 `'), new_limit),
                 ephemeral=True,
             )
             return
@@ -1017,8 +1013,7 @@ class TempVC(commands.Cog):
             retry = max(user_retry, channel_retry)
 
             if retry > 0:
-                await interaction.response.send_message(
-                    '{0}{1}` 後再試。'.format(wording_text(interaction.user, '⏳ 呢個功能剛剛使用過，請等 `'), format_seconds(retry)),
+                await send_or_followup(interaction, content='{0}{1}` 後再試。'.format(wording_text(interaction.user, '⏳ 呢個功能剛剛使用過，請等 `'), format_seconds(retry)),
                     ephemeral=True,
                 )
                 return
@@ -1027,7 +1022,8 @@ class TempVC(commands.Cog):
             if not claimed:
                 await send_or_followup(interaction, content="房間設定正在更新，請稍候。", ephemeral=True)
                 return
-            await interaction.response.defer(ephemeral=True, thinking=True)
+            if not interaction.response.is_done():
+                await interaction.response.defer(ephemeral=True, thinking=True)
             try:
                 await channel.edit(user_limit=new_limit, reason=f"Temp VC limit changed by {member} ({member.id})")
             except discord.Forbidden:

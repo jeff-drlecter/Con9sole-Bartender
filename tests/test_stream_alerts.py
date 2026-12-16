@@ -163,7 +163,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         embed, view = self.cog.card('alice', STREAM, ended=True)
         self.assertFalse(embed.image.url)
         self.assertIn('非精確結束時間', str(embed.to_dict()))
-        self.assertEqual(len(view.children), 1)
+        self.assertEqual([item.label for item in view.children], ['訂閱開台私訊', '取消訂閱', '前往頻道'])
 
     async def test_restart_recovers_existing_card_without_second_send(self):
         import discord

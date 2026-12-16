@@ -116,7 +116,8 @@ async def edit_plan_community(cog, interaction, plan_id):
                     raise ValueError('公會已無法選擇，請重新開啟。')
                 updated = cog.book.set_community(plan_id, member.id, key, expected=initial, community_staff=staff)
                 synced = await sync_community_rooms(cog, updated)
-                refreshed = await cog.refresh(cog.book.get(plan_id))
+                refresh = cog.refresh_card if updated.get('voice') else cog.refresh
+                refreshed = await refresh(cog.book.get(plan_id))
             except AccessError:
                 await click.edit_original_response(content='無法核對原卡或你的權限。')
                 return
@@ -126,6 +127,8 @@ async def edit_plan_community(cog, interaction, plan_id):
         message = '已儲存本局公會設定。'
         if not synced or not refreshed:
             message += '卡片或房名仍待同步。'
+        elif updated.get('room_alias'):
+            message += '已保留自訂房名。'
         elif updated.get('voice'):
             message += '語音房名稱會按 Discord 改名限制更新。'
         await click.edit_original_response(content=message)
@@ -151,12 +154,15 @@ async def sync_community_rooms(cog, plan):
             tempvc = cog.bot.get_cog('TempVC')
             if tempvc is None:
                 return False
-            name = None
+            name, mode = None, ''
             if plan.get('voice') == room_id and plan['status'] in {'gathering', 'live'}:
-                community = active_community(cog.bot, plan.get('community_key'), strict=True)
-                name = community['name'] if community else None
+                name = plan.get('room_alias')
+                if not name:
+                    community = active_community(cog.bot, plan.get('community_key'), strict=True)
+                    if community:
+                        name, mode = community['name'], plan['mode']
             if not await tempvc.set_community_name(room, name, owner_id=plan['owner'],
-                                                   source=f"plan:{plan['id']}", mode=plan['mode'] if name else ''):
+                                                   source=f"plan:{plan['id']}", mode=mode):
                 complete = False
                 continue
         except discord.NotFound:
