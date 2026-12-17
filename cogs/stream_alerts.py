@@ -481,7 +481,7 @@ class StreamAlerts(commands.Cog):
         batch = None
         if subscriptions:
             batch = subscriptions.record(config.GUILD_ID, login, stream, channel.id, message.id,
-                                         notify=not recovering)
+                                         notify=stream_follows.OPENING_DMS_ENABLED and not recovering)
         e.update(stream_id=stream['id'], started_at=stream['started_at'], stream=stream,
                  message_id=message.id, message_channel=channel.id, pending=None)
         self.store.save()
