@@ -319,6 +319,34 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         self.channel.send.assert_awaited_once()
         self.assertFalse(self.db.mine(GUILD, 1))
 
+    async def test_live_button_to_private_tft_card_no_signup_or_dm(self):
+        from features import stream_plans
+        from copy import deepcopy
+        await self.tick(dict(live(), game_name='Teamfight Tactics'))
+        cid, game = stream_plans.DESTINATIONS['teamfight tactics']
+        plan = dict(guild=GUILD, channel=cid, message=6969, id='tft', game=game,
+                    party=1, capacity=2, mode='雙人搭檔', start=3000, status='open', members=[])
+        original = deepcopy(plan)
+        book = N(clock=lambda: 1000, all=lambda: [deepcopy(plan)], get=lambda key: deepcopy(plan))
+        cog = N(bot=self.bot, book=book)
+        self.bot.get_cog = {'SquadPlans': cog, 'StreamAlerts': self.cog}.get
+        self.bot.is_ready = lambda: True
+        i = self.click()
+        dest = N(id=cid, permissions_for=lambda member: N(send_messages=True))
+        with (patch.object(stream_plans.plans, 'source', new_callable=AsyncMock),
+                patch.object(stream_plans.plans, 'fresh_source', AsyncMock(return_value=(N(id=1, pending=False), dest))),
+                patch.object(stream_plans, 'configured_game', return_value=game)):
+            await ui.StreamButtons().plans.callback(i)
+        i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        i.followup.send.assert_awaited_once()
+        self.assertIn(f'/{cid}/6969', i.followup.send.await_args.args[0])
+        self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+        self.assertEqual(plan, original)
+        self.messages[1000].edit.assert_not_awaited()
+        self.channel.send.assert_awaited_once()
+        self.people[1].send.assert_not_awaited()
+        self.assertFalse(self.db.mine(GUILD, 1))
+
     async def test_plans_uses_latest_game_without_mutating_original_card_or_following(self):
         await self.tick(dict(live(), game_name='Original'))
         await self.tick(dict(live(), game_name='Latest'))
