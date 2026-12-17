@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 import config
 from cogs.squad_cards import SquadCards
-from cogs.squad_plans import PlanView, StartView, SquadPlans
+from cogs.squad_plans import ManageView, PlanView, StartView, SquadPlans
 from cogs.tempvc import TempVC
 from features.squad_plans import PlanBook
 
@@ -26,7 +26,10 @@ async def main():
         key=p['id'];book.publish(key,99)
         for uid in range(4,8):book.act(key,uid,'join')
         book.link_voice(key,3,50)
-        plans=N(book=book,refresh=AsyncMock(),lock=asyncio.Lock(),bot=None)
+        plans=N(book=book,refresh=AsyncMock(),lock=asyncio.Lock(),bot=None,room_panels=set())
+        private=N(guild=N(id=config.GUILD_ID), edit=AsyncMock())
+        panel=ManageView(plans,key,True,False,plan=book.get(key))
+        panel.watch(private)
         plans.refresh_card=lambda p:SquadPlans.refresh_card(plans,p)
         original=N(id=99,author=N(id=9),content='',edit=AsyncMock())
         old=N(id=88,author=N(id=9),content='',edit=AsyncMock())
@@ -40,7 +43,13 @@ async def main():
         async def close(destination,original,session,*args,game_label=""):session['footprint']=900
         cog.finish_footprint=AsyncMock(side_effect=close)
         with patch('cogs.squad_cards.run_stats',new=AsyncMock(return_value=None)), patch('cogs.squad_cards.interest_topic',return_value=None):
-            await SquadCards.render(cog,voice,session)
+            with patch('features.plan_services.source',AsyncMock(return_value=(N(id=3),destination))), \
+                    patch('cogs.squad_plans.allowed',return_value=True):
+                await SquadCards.render(cog,voice,session)
+                await panel.refresh_task
+            private.edit.assert_awaited_once()
+            assert '語音已開局' in private.edit.await_args.kwargs['content']
+            assert panel.cancel not in panel.children
             destination.send.assert_not_awaited()
             assert session['message']==99 and session['plan_id']==key
             assert book.get(key)['status']=='live'

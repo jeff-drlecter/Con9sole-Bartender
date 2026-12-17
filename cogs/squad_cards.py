@@ -960,11 +960,15 @@ class SquadCards(commands.Cog):
             session.update(plan_id=plan['id'], message=plan['message'], destination=plan['channel'],
                            game=plan['game'], mode=plan['mode'])
             if not ended:
+                starting = plan['status'] == 'gathering'
                 plan = plans.book.sync_session(plan['id'], plan['voice'], session['id'])
                 if plan is None:
                     session['missing_card'] = True
                     self.save()
                     return
+                if starting:
+                    from cogs.squad_plans import update_room_panels
+                    update_room_panels(plans, plan)
             self.save()
         elif bound_plan:
             # A cancelled or detached plan cannot keep sending its session notifications.
