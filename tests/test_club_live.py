@@ -117,6 +117,111 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.i.message.flags = discord.MessageFlags(ephemeral=True)
         return button
 
+    async def test_expired_private_board_refreshes_only_and_keeps_filters(self):
+        self.i.user.roles.append(N(id=55, managed=False, permissions=discord.Permissions.none(), name='語境偏好｜香港'))
+        old = self.plan('Old', beginner=True)
+        await self.open(beginner=True)
+        await self.click('全部遊戲')
+        view = self.result()['view']
+        self.assertGreater(view.timeout, 180)
+        self.assertIn('Old', self.body())
+        self.assertIn('我的俱樂部 → 即時看板', self.body())
+        old['status'] = 'ended'
+        self.now += 180
+        self.plan('New', beginner=True)
+        self.plan('Other')
+        before = self.book.path.read_bytes()
+        with patch.object(club_live, 'open_matching', new_callable=AsyncMock) as matching:
+            await self.click('今晚有空')
+            matching.assert_not_awaited()
+        self.i.response.defer.assert_awaited_with(ephemeral=True, thinking=False)
+        self.assertIn('再揀一次', self.result()['content'])
+        self.assertIn('New', self.body())
+        self.assertNotIn('Old', self.body())
+        self.assertNotIn('Other', self.body())
+        current = self.result()['view']
+        self.assertIsNot(current, view)
+        self.assertTrue(current.beginner and current.all_games)
+        await self.click('全部風格')
+        self.assertIsNone(self.result()['content'])
+        self.assertIn('Other', self.body())
+        self.assertEqual(before, self.book.path.read_bytes())
+        self.assertFalse(tonight_matching.STATS_DB.exists())
+
+    async def test_expired_welcome_board_checks_source_before_refresh_and_revocation(self):
+        self.plan('Private')
+        await self.welcome_click()
+        self.assertIn('今晚玩什麼？', self.body())
+        view = self.result()['view']
+        self.now += 181
+        self.guild.fetch_member.reset_mock()
+        for attr, replacement in [('user', self.people[11]), ('channel_id', 101), ('guild_id', 1),
+                                  ('message', N(flags=discord.MessageFlags(ephemeral=False)))]:
+            with patch.object(self.i, attr, replacement):
+                self.assertFalse(await view.interaction_check(self.i))
+                self.assertTrue(self.i.response.send_message.await_args.kwargs['ephemeral'])
+        self.guild.fetch_member.assert_not_awaited()
+        self.i.edit_original_response.assert_awaited_once()
+        self.i.user.pending = True
+        self.assertFalse(await view.interaction_check(self.i))
+        self.assertIsNone(self.result()['embed'])
+        self.assertIsNone(self.result()['view'])
+        self.assertEqual(self.result()['attachments'], [])
+        self.assertIn('我是人類', self.result()['content'])
+        self.i.message.edit.assert_not_awaited()
+        self.i.response.edit_message.assert_not_awaited()
+
+    async def test_expired_picker_rechecks_choices_and_never_replays_selection(self):
+        self.game_route()
+        self.i.user.roles.append(N(id=55, managed=False, permissions=discord.Permissions.none(), name='語境偏好｜台灣'))
+        await self.welcome_click()
+        await self.click('先揪人，時間再夾')
+        picker = self.result()['view']
+        self.assertGreater(picker.timeout, 180)
+        self.assertIn('3 分鐘', self.result()['content'])
+        self.assertIn('今晚玩什麼？', self.result()['content'])
+        picker.pick._values = ['112']
+        self.now += 180
+        with patch('features.club_gather.preview', new_callable=AsyncMock) as preview:
+            with patch.object(self.i, 'user', self.people[11]):
+                await picker.pick.callback(self.i)
+            self.assertEqual(self.i.edit_original_response.await_count, 2)
+            await picker.pick.callback(self.i)
+            self.i.response.defer.assert_awaited_with(ephemeral=True, thinking=False)
+            self.assertIn('重新選擇', self.result()['content'])
+            self.assertIn('揪團', self.result()['content'])
+            fresh = self.result()['view']
+            self.assertIsNot(fresh, picker)
+            self.assertEqual(fresh.choices, {112: 'Apex Legends'})
+            fresh.pick._values = ['112']
+            self.text(112).permissions_for.return_value.send_messages = False
+            self.now += 181
+            await fresh.pick.callback(self.i)
+            preview.assert_not_awaited()
+        self.assertIsNone(self.result()['view'])
+        self.assertIn('<id:customize>', self.result()['content'])
+        self.text(112).send.assert_not_awaited()
+        self.i.message.edit.assert_not_awaited()
+        self.assertFalse(self.book.interests())
+        self.assertFalse(self.book.all())
+
+    async def test_four_am_forces_refresh_before_first_action_even_before_three_minutes(self):
+        self.game_route()
+        self.now = tonight_end(self.now) - 10
+        await self.welcome_click()
+        board = self.result()['view']
+        await self.click('先揪人，時間再夾')
+        picker = self.result()['view']
+        self.now += 10
+        picker.pick._values = ['112']
+        await picker.pick.callback(self.i)
+        self.assertIn('重新選擇', self.result()['content'])
+        self.assertFalse(await board.interaction_check(self.i))
+        self.assertIn('已過期', self.result()['content'])
+        self.assertTrue(self.result()['view'].welcome)
+        self.i.message.edit.assert_not_awaited()
+        self.assertFalse(self.book.interests())
+
     async def test_welcome_to_game_comparison_is_a_separate_private_response(self):
         self.enterContext(patch.object(config, 'GAME_DISCOVERY_ENABLED', True))
         before = self.book.all()
@@ -831,3 +936,198 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.assertIn('<id:customize>', self.result()['content'])
         self.assertIsNone(self.result()['view'])
         self.assertEqual(self.book.interests(), [])
+
+    def history(self):
+        from features.community_outcomes import Outcomes
+        self.stamp = self.now - 28 * 86400
+        store = Outcomes(self.book.path.with_name('history.db'), clock=lambda: self.stamp)
+        self.outcomes = N(store=store, excluded=set())
+        self.bot.get_cog = {'SquadCards': self.cards, 'CommunityOutcomes': self.outcomes}.get
+        self.text(145).name = '組隊'
+        voice = self.voice(245)
+        self.sessions.clear()
+        return voice
+
+    def observe(self, day, *, hour=23, game='GTA', people=(10,), key=None, test=False, guild=None):
+        self.stamp = self.now - day * 86400 + (hour - 22) * 3600
+        self.outcomes.store.observe(guild or self.guild.id, key or f'private-{day}', None,
+            [self.people[uid] for uid in people], source=dict(origin='linked', channel=145,
+            voice=245, game=game), test=test)
+
+    async def test_private_game_and_hour_order_with_opt_out_and_expiry(self):
+        self.history()
+        self.game_route()
+        self.plan('GTA', offset=420)
+        self.plan('GTA', offset=3700)
+        self.plan('Apex Legends', 112, offset=3900)
+        self.plan('Monster Hunter', offset=360)
+        for day in (1, 2):
+            self.observe(day)
+        before = self.book.path.read_bytes(), self.outcomes.store.path.read_bytes()
+        await self.open()
+        body = self.body()
+        self.assertLess(body.index('Apex Legends'), body.index('GTA'))
+        self.assertLess(body.index('/101/902'), body.index('/101/901'))
+        self.assertNotIn('Monster Hunter', body)
+        self.assertNotIn('private-', body)
+        with patch.object(club_live.club_live_affinity, 'prepare', new_callable=AsyncMock) as prepare:
+            await self.click('全部遊戲')
+            prepare.assert_not_awaited()
+        body = self.body()
+        self.assertLess(body.index('Monster Hunter'), body.index('GTA'))
+        self.assertLess(body.index('/101/901'), body.index('/101/902'))
+        await self.click('返回推薦')
+        self.assertNotIn('Monster Hunter', self.body())
+        self.now += 180
+        self.text(145).permissions_for.return_value.view_channel = False
+        await self.click('更多今晚約局')
+        self.assertIn('過期', self.result()['content'])
+        self.assertIn('Monster Hunter', self.body())
+        self.assertEqual(before, (self.book.path.read_bytes(), self.outcomes.store.path.read_bytes()))
+        self.assertFalse(tonight_matching.STATS_DB.exists())
+
+    async def test_sparse_duplicate_unknown_or_unavailable_history_uses_normal_order(self):
+        self.history()
+        self.plan('Monster Hunter', offset=60)
+        self.plan('GTA', offset=3700)
+        await self.open()
+        self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
+        for key in ('a', 'b', 'a'):
+            self.observe(1, key=key)
+        self.observe(2, test=True)
+        self.observe(3, people=(11,))
+        self.observe(4, guild=1)
+        self.observe(0, hour=21)
+        self.observe(29)
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
+        self.observe(28, game=None)
+        await self.click('重新整理')
+        self.assertLess(self.body().index('GTA'), self.body().index('Monster Hunter'))
+        self.outcomes.excluded.add(245)
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
+        self.outcomes.excluded.clear()
+        self.outcomes.store.path = self.book.path.with_name('missing.db')
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
+        self.assertFalse(self.outcomes.store.path.exists())
+
+    async def test_closed_room_requires_own_sent_readable_ticket_and_matched_sample(self):
+        import sqlite3
+        self.history()
+        self.plan('Early', offset=60)
+        self.plan('Later', owner=11, offset=3600)
+        self.observe(1, people=(10, 11))
+        del self.channels[245]
+        stats = self.book.path.with_name('closed.db')
+        self.enterContext(patch('core.storage_paths.STATS_DB', stats))
+        db = sqlite3.connect(stats)
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE squad_card_posts(session_id, destination, message_id, state, stamp);
+            CREATE TABLE squad_participant_snapshots(message_id, channel_id, guild_id, names);
+            INSERT INTO squad_card_posts VALUES ('private-1:footprint',145,87,'sent',30);
+        """)
+        db.execute('INSERT INTO squad_participant_snapshots VALUES(87,145,?,?)',
+                   (self.guild.id, '{"10":"Private Name 10","11":"Hidden Owner"}'))
+        db.commit()
+        msg = N(id=87, author=self.bot.user, embeds=[N(title='🎟️ 本局紀念票 · 已結束')])
+        self.text(145).fetch_message.return_value = msg
+        await self.open()
+        self.assertLess(self.body().index('Later'), self.body().index('Early'))
+        msg.author = N(id=999)
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Early'), self.body().index('Later'))
+        msg.author = self.bot.user
+        db.execute("UPDATE squad_participant_snapshots SET names='{}'")
+        db.commit()
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Early'), self.body().index('Later'))
+        db.execute('UPDATE squad_participant_snapshots SET names=?', ('{"10":"Private Name 10"}',))
+        db.commit()
+        self.text(145).permissions_for.return_value.read_message_history = False
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Early'), self.body().index('Later'))
+
+    async def test_history_requires_current_source_and_connect_permissions(self):
+        voice = self.history()
+        self.plan('Monster Hunter', offset=60)
+        self.plan('GTA', offset=3700)
+        for day in (1, 2):
+            self.observe(day)
+        await self.open()
+        self.assertLess(self.body().index('GTA'), self.body().index('Monster Hunter'))
+        async def revoke(cid):
+            if cid == 245:
+                self.text(145).permissions_for.return_value.read_message_history = False
+            return self.channels[cid]
+        self.guild.fetch_channel.side_effect = revoke
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
+        self.guild.fetch_channel.side_effect = self.channels.__getitem__
+        self.text(145).permissions_for.return_value.read_message_history = True
+        voice.permissions_for.return_value.connect = False
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
+
+    async def test_shared_sample_prioritizes_host_privately_without_contact(self):
+        self.history()
+        self.plan('Early', offset=60)
+        self.plan('Later', owner=11, offset=3600)
+        self.observe(1, people=(10, 11))
+        before = self.book.path.read_bytes(), self.outcomes.store.path.read_bytes()
+        await self.open()
+        body = self.body()
+        self.assertLess(body.index('Later'), body.index('Early'))
+        self.assertNotIn('private-', body)
+        self.assertNotIn('GTA', body)
+        self.assertNotIn('245', body)
+        self.assertNotIn('145', body)
+        self.assertFalse(hasattr(self.result()['view'], 'evidence'))
+        self.text(101).send.assert_not_called()
+        self.i.followup.send.assert_not_awaited()
+        await self.click('全部遊戲')
+        self.assertLess(self.body().index('Early'), self.body().index('Later'))
+        self.text(145).permissions_for.return_value.view_channel = False
+        await self.click('返回推薦')
+        self.assertLess(self.body().index('Early'), self.body().index('Later'))
+        self.assertEqual(before, (self.book.path.read_bytes(), self.outcomes.store.path.read_bytes()))
+        self.assertFalse(tonight_matching.STATS_DB.exists())
+
+    async def test_same_session_different_times_and_same_time_other_sessions_are_unknown(self):
+        self.history()
+        self.plan('Early', offset=60)
+        self.plan('Later', owner=11, offset=3600)
+        self.observe(1, hour=14)
+        self.observe(1, people=(11,), hour=17)
+        self.observe(1, key='separate', people=(11,), hour=14)
+        self.observe(2, people=(10, 11), test=True)
+        self.observe(3, people=(10, 11), guild=2)
+        self.observe(29, people=(10, 11))
+        await self.open()
+        self.assertLess(self.body().index('Early'), self.body().index('Later'))
+        # Daily visits can provide a shared sample after different first days.
+        self.observe(4, people=(11,), key='return', hour=18)
+        self.observe(3, people=(10, 11), key='return', hour=18)
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Later'), self.body().index('Early'))
+
+    async def test_gateway_revocation_during_optional_history_lookup_hides_candidate(self):
+        self.history()
+        self.plan('Original', offset=60)
+        self.plan('Revoked', dest=103, owner=11, offset=3600)
+        self.observe(1, people=(10, 11))
+
+        async def fetch(cid):
+            if cid == 245:
+                previous = self.channels.pop(103)
+                self.text(103).permissions_for.return_value.send_messages = False
+                previous.fetch_message.assert_awaited_once()
+            return self.channels[cid]
+
+        self.guild.fetch_channel.side_effect = fetch
+        await self.open()
+        self.assertIn('Original', self.body())
+        self.assertNotIn('Revoked', self.body())
+        self.assertNotIn('/103/', self.body())

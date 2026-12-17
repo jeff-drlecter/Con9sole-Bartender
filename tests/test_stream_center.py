@@ -212,6 +212,35 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(e["enabled"])
         self.assertNotIn("owner_id", e)
 
+        self.assertTrue(e["owner_departed"])
+        self.cog.store.add("unlinked", "partner")
+        self.cog.store.add("ordinary", "member")
+        snapshot = self.state()
+        admin = StreamAdmin(self.cog)
+        denied = await self.press(admin, "友台待核對", 2)
+        self.assertNotIn("apollo", result(denied).args[0])
+        review = await self.press(admin, "友台待核對", 7)
+        description = result(review).args[0]
+        self.assertIn("apollo` · 啟用 · 配對會員已離群", description)
+        self.assertIn("unlinked` · 啟用 · 未配對", description)
+        self.assertNotIn("ordinary", description)
+        with patch.object(ui, "member", AsyncMock(return_value=self.user(6))):
+            retry = await self.press(result(review).kwargs["view"], "重新整理", 7)
+            self.assertNotIn("apollo", result(retry).args[0])
+        self.assertEqual(self.state(), snapshot)
+        self.staff.send.assert_not_called()
+
+    async def test_partner_review_is_bounded_and_lists_identity_failures(self):
+        for n in range(13):
+            self.cog.store.add("p" + str(n), "partner")
+        self.cog.store.state["entries"]["p12"].update(identity_issue=True, enabled=False)
+        review = await self.press(StreamAdmin(self.cog), "友台待核對", 7)
+        self.assertNotIn("p12", result(review).args[0])
+        second = await self.press(result(review).kwargs["view"], "下一頁", 7)
+        self.assertIn("Twitch 帳號異常", result(second).args[0])
+        self.assertIn("p12", result(second).args[0])
+        self.staff.send.assert_not_called()
+
     async def test_public_panel_requires_staff_confirmation_and_is_once_only(self):
         i = self.inter(7)
         channel = MagicMock(spec=discord.TextChannel)

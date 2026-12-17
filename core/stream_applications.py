@@ -127,6 +127,7 @@ def bind(s, login, uid, *, twitch_id='') -> dict:
         raise ValueError(_STALE)
     twitch_id = twitch_id or known
     _available(s, uid, login, twitch_id, login)
+    row.pop("owner_departed", None)
     row.update(owner_id=uid, binding_id=token_hex(12), self_applied=False, show_on_card=False)
     if twitch_id:
         row['twitch_id'] = twitch_id
@@ -174,6 +175,8 @@ def leave(s, uid) -> bool:
     if login:
         row = s['entries'][login]
         row['show_on_card'] = False
+        if row['group'] == 'partner':
+            row['owner_departed'] = True
         if row.get('self_applied'):
             row.update(enabled=False, initialized=False, last_check=0, pending=None, binding_id=token_hex(12))
         else:

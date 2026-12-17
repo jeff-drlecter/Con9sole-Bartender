@@ -42,13 +42,13 @@ async def reject(i):
                                   ephemeral=True, allowed_mentions=NONE)
 
 
-async def gather(cog, i, source):
+async def gather(cog, i, source, *, refresh=False):
     # Some guilds contain channel kinds unknown to discord.py. Never deserialize
     # the entire guild for this picker. Re-fetch only configured text destinations.
     if not valid(i, source):
         await reject(i)
         return
-    await i.response.defer(ephemeral=True, thinking=True)
+    await i.response.defer(ephemeral=True, thinking=not refresh)
     try:
         async with asyncio.timeout(15):
             if not cog.bot.is_ready() or not cog.bot.get_cog('SquadCards'):
@@ -81,25 +81,31 @@ async def gather(cog, i, source):
                     choices[ch.id] = game
     except FAILURES + (discord.InvalidData,):
         await i.edit_original_response(content=words(i, '暫時無法核對組隊頻道，請稍後重試。',
-            '暫時核對唔到組隊頻道，請遲啲再試。'), allowed_mentions=NONE)
+            '暫時核對唔到組隊頻道，請遲啲再試。'), view=None, allowed_mentions=NONE)
         return
     if not choices:
         await i.edit_original_response(content=words(i, '請先在 <id:customize> 選擇遊戲，再開啟看板。',
-            '請先喺 <id:customize> 揀遊戲，再開看板。'), allowed_mentions=NONE)
+            '請先喺 <id:customize> 揀遊戲，再開看板。'), view=None, allowed_mentions=NONE)
         return
     prompt = words(i, '選擇遊戲，先查看已有的約局和意向卡。確認前不會發布。',
                    '揀款遊戲，先睇有冇人開咗局或者揪緊人。確認前唔會出卡。')
     if language(i.user) == 'tw':
         prompt = '選擇遊戲，先看看有沒有人在揪團。確認前不會發文。'
+    if refresh:
+        prompt = words(i, '遊戲清單已更新，請重新選擇。', '遊戲清單更新咗，請再揀一次。') + '\n' + prompt
+    prompt += '\n' + words(i, '3 分鐘後首次操作只會更新清單。選單失效時，請從歡迎卡「今晚玩什麼？」重開。',
+                             '3 分鐘後再撳只會更新清單。揀唔到就由歡迎卡「今晚玩什麼？」再開。')
     await i.edit_original_response(content=prompt, allowed_mentions=NONE,
                                    view=GamePicker(cog, source, choices, i, ranks))
 
 
 class GamePicker(SafeView):
     def __init__(self, cog, source, choices, i, ranks):
-        super().__init__(timeout=180)
+        from features.club_live import PRIVATE_VIEW_TIMEOUT, SNAPSHOT_LIFETIME
+        super().__init__(timeout=PRIVATE_VIEW_TIMEOUT)
         self.cog, self.source = cog, source
-        self.until = tonight_end(cog.book.clock())
+        now = cog.book.clock()
+        self.refresh_at = min(tonight_end(now), now + SNAPSHOT_LIFETIME)
         self.choices = dict(sorted(choices.items(), key=lambda item: (ranks.rank(item[0]), item[1]))[:25])
         self.pick.placeholder = words(i, '選擇遊戲', '揀遊戲')
         self.pick.options = [discord.SelectOption(label=name[:100], value=str(cid))
@@ -109,8 +115,10 @@ class GamePicker(SafeView):
     async def pick(self, i, select):
         from features.club_gather import preview
         cid = next((key for key in self.choices if select.values == [str(key)]), None)
-        if (not cid or self.is_finished() or not valid(i, self.source)
-                or self.until != tonight_end(self.cog.book.clock())):
+        if not cid or self.is_finished() or not valid(i, self.source):
             await reject(i)
+            return
+        if self.cog.book.clock() >= self.refresh_at:
+            await gather(self.cog, i, self.source, refresh=True)
             return
         await preview(self.cog, i, self.source, target=cid, selected=self.choices[cid])

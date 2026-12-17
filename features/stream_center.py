@@ -530,6 +530,46 @@ def inactive(e):
     return bool(e["enabled"] and since and time.time() - since >= 60 * 86400)
 
 
+def partner_issues(state):
+    """Classify existing checks without publishing or changing a listing."""
+    issues = []
+    for login, entry in state["entries"].items():
+        if entry["group"] != "partner":
+            continue
+        reasons = []
+        if entry.get("owner_departed"):
+            reasons.append("配對會員已離群")
+        elif not entry.get("owner_id"):
+            reasons.append("未配對 Discord")
+        if entry.get("identity_issue"):
+            reasons.append("Twitch 帳號異常")
+        elif not entry.get("twitch_id"):
+            reasons.append("缺少 Twitch ID")
+        if inactive(entry):
+            reasons.append("60 天未觀察到直播")
+        if reasons:
+            status = "啟用" if entry["enabled"] else "停用"
+            issues.append(f"`{login}` · {status} · {'、'.join(reasons)}")
+    return issues
+
+
+async def partner_review(i, cog, page=0):
+    await i.response.defer(ephemeral=True, thinking=True)
+    await require_admin(i, cog)
+    rows = partner_issues(cog.store.state)
+    page = min(page, max(0, (len(rows) - 1) // 12))
+    view = Actions(i.user.id, admin=True)
+    if page:
+        view.add("上一頁", lambda event, service: partner_review(event, service, page - 1))
+    if (page + 1) * 12 < len(rows):
+        view.add("下一頁", lambda event, service: partner_review(event, service, page + 1))
+    view.add("重新整理", lambda event, service: partner_review(event, service, page))
+    lines = [f"**友台待核對 · {len(rows)} 個** · 第 {page + 1} 頁",
+             "依現有巡查結果列出，未配對不代表已離群。請回直播名單選擇帳號處理。"]
+    lines.extend(rows[page * 12:(page + 1) * 12] or ["目前沒有待核對的友台。"])
+    await private(i, "\n".join(lines), view=view)
+
+
 async def suspend(cog, logins):
     def pause(s):
         for login in logins:

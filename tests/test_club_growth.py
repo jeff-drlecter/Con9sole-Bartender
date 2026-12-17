@@ -181,6 +181,8 @@ class GrowthReportTests(unittest.TestCase):
                                                                interrupted=8, unknown_source=1))
         self.assertEqual(result['coverage_gaps']['first_72h']['interrupted'], 0)
         self.assertEqual(result['last_sample'], d.start+20*DAY)
+        self.assertEqual(result['no_arrival']['first_72h'], dict(covered=15, unknown=8))
+        self.assertEqual(result['no_arrival']['first'], dict(covered=0, unknown=23))
         output = render(result)
         self.assertIn('7 日首次 1／24（比率未知｜全 0', output)
         self.assertIn('加入早於觀測 8｜窗末未覆蓋 8｜中途取樣中斷 8', output)
@@ -271,6 +273,8 @@ class PrivateGrowthReportTests(unittest.IsolatedAsyncioTestCase):
             for gaps in result['coverage_gaps'].values():
                 for reason in gaps:
                     gaps[reason] = maximum
+            for groups in result['no_arrival'].values():
+                groups.update(covered=maximum, unknown=maximum)
             cog = object.__new__(CommunityOutcomes)
             cog.bot = NS(get_cog=lambda _: NS(store=d.invites))
             cog.store = d.outcomes
@@ -286,6 +290,7 @@ class PrivateGrowthReportTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('100.0%', output)
             self.assertEqual(output.count('72 小時首次'), 4)
             self.assertIn('中途取樣中斷', output)
+            self.assertIn('全覆蓋仍未見到場', output)
             self.assertIn('完成遊戲或共同參與仍未知', output)
             self.assertTrue(sent.kwargs['ephemeral'])
             self.assertEqual(sent.kwargs['allowed_mentions'].to_dict(), {'parse': []})

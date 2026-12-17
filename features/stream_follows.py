@@ -2,6 +2,8 @@
 import asyncio
 import logging
 import sqlite3
+import time
+from collections import Counter
 
 import aiohttp
 import discord
@@ -57,9 +59,82 @@ async def change(i, cog, *, subscribe):
     await center.private(i, text)
 
 
+def status_source(state, login, tid):
+    """Return (channel, message, stream) only for a recent, reconciled poll."""
+    entry = active(state, login, tid)
+    if not entry or not entry['initialized'] or entry.get('pending') or 'verified_stream' not in entry:
+        return
+    minutes = 5 if entry['group'] == 'member' else state['partner_minutes']
+    if not 0 <= time.time() - entry['last_check'] < minutes * 60 + 60:
+        return
+    latest = entry['verified_stream']
+    if latest is None and not entry.get('stream_id') and not entry.get('message_id'):
+        return state[entry['group'] + '_channel'], None, None
+    stream = entry.get('stream') or {}
+    if (isinstance(latest, dict) and latest.get('id') and latest['id'] == entry.get('stream_id') == stream.get('id')
+            and identity(latest) == tid == identity(stream) and stream.get('user_login', '').lower() == login
+            and entry.get('message_channel') and entry.get('message_id')):
+        return entry['message_channel'], entry['message_id'], latest['id']
+
+
+def live_card(i, cog, message, binding, channel_id, mid):
+    tid, login, sid = binding
+    return (message and message.id == mid and message.author.id == i.client.user.id
+            and any(e.footer.text == card_footer(login, sid, ended=False) for e in message.embeds)
+            and cog.store.follows.card(i.guild_id, channel_id, mid) == binding
+            and status_source(cog.store.state, login, tid) == (channel_id, mid, sid))
+
+
+async def viewer_channel(i, channel_id, joined):
+    member, channel = await fresh_access(i.guild, i.user.id, channel_id)
+    if (member.id != i.user.id or channel.id != channel_id
+            or not joined or member.joined_at != joined):
+        raise SourceUnavailable()
+    return channel
+
+
+async def current_card(i, cog):
+    uid, channel_id, mid = i.user.id, i.channel_id, i.message.id
+    binding = cog.store.follows.card(i.guild_id, channel_id, mid)
+    if not binding or not matches(i.message, i.client.user.id, binding[1], binding[2]):
+        raise ValueError('直播卡已失效或未能核實，請查看最新直播卡。')
+    joined = i.user.joined_at
+    member, channel, message = await Source(uid, i.guild_id, channel_id, mid).resolve(i)
+    if member.id != uid or member.joined_at != joined or channel.id != channel_id:
+        raise SourceUnavailable()
+    await viewer_channel(i, channel_id, joined)
+    if (center.current(i, uid) is not cog
+            or not live_card(i, cog, message, binding, channel_id, mid)):
+        raise SourceUnavailable()
+    return cog.store.state['entries'][binding[1]]['verified_stream']
+
+
+async def apply_from_card(i, cog):
+    # A modal has to be the first response. Leave time to explain a slow lookup privately.
+    try:
+        async with asyncio.timeout(2):
+            await current_card(i, cog)
+    except TimeoutError:
+        raise ValueError('暫時無法核對直播卡，請到直播中心按「申請加入」。') from None
+    await center.start(i, cog)
+
+
+async def plans_from_card(i, cog):
+    await i.response.defer(ephemeral=True, thinking=True)
+    latest = await current_card(i, cog)
+    game_name = latest.get('game_name')
+    if not isinstance(game_name, str) or not game_name.strip():
+        raise ValueError('未能識別這場直播的遊戲，請到約局看板查看。')
+    from features.stream_plans import show_game_plans
+    await show_game_plans(i, game_name)
+
+
 class StreamButtons(SafeView):
-    def __init__(self, *, timeout=None):
+    def __init__(self, *, timeout=None, ended=False):
         super().__init__(timeout=timeout)
+        if ended:
+            self.remove_item(self.apply)
+            self.remove_item(self.plans)
 
     @discord.ui.button(label='訂閱開台私訊', emoji='🔔', custom_id='stream:follow:on', style=discord.ButtonStyle.primary)
     async def subscribe(self, i, button):
@@ -68,6 +143,64 @@ class StreamButtons(SafeView):
     @discord.ui.button(label='取消訂閱', custom_id='stream:follow:off')
     async def cancel(self, i, button):
         await center.guarded(i, lambda event, cog: change(event, cog, subscribe=False))
+
+    @discord.ui.button(label='我也想開台', custom_id='stream:live:apply')
+    async def apply(self, i, button):
+        await center.guarded(i, apply_from_card)
+
+    @discord.ui.button(label='同遊戲約局', custom_id='stream:live:plans')
+    async def plans(self, i, button):
+        await center.guarded(i, plans_from_card)
+
+
+async def visible_statuses(i, cog, rows):
+    """Share a fresh permission check per channel on this page only."""
+    sources = {}
+    for tid, login in rows:
+        source = status_source(cog.store.state, login, tid)
+        if source:
+            sources.setdefault(source[0], []).append((tid, login, source))
+    joined = i.user.joined_at
+    candidates = {}
+    verified = set()
+    unavailable = (SourceUnavailable, discord.HTTPException, discord.RateLimited, aiohttp.ClientError, OSError)
+
+    async def check(channel_id, items):
+        try:
+            channel = await viewer_channel(i, channel_id, joined)
+            for tid, login, source in items:
+                _, mid, sid = source
+                if mid:
+                    try:
+                        message = await channel.fetch_message(mid)
+                    except unavailable:
+                        continue
+                    if not live_card(i, cog, message, (tid, login, sid), channel_id, mid):
+                        continue
+                candidates[tid] = source
+        except unavailable:
+            return
+
+    async def recheck(channel_id):
+        try:
+            await viewer_channel(i, channel_id, joined)
+            return channel_id
+        except unavailable:
+            return None
+
+    try:
+        async with asyncio.timeout(5):
+            await asyncio.gather(*(check(cid, items) for cid, items in sources.items()))
+            # Fetching other cards can take seconds. Never publish first-pass evidence alone.
+            channels = {source[0] for source in candidates.values()}
+            verified = set(await asyncio.gather(*(recheck(cid) for cid in channels)))
+    except TimeoutError:
+        pass  # Missing source evidence must not prevent opting out.
+    if center.current(i, i.user.id) is not cog:
+        raise ValueError(center.STALE)
+    return {tid: ('🔴 直播中' if candidates[tid][2] else '未開台') for tid, login in rows
+            if tid in candidates and candidates[tid][0] in verified
+            and candidates[tid] == status_source(cog.store.state, login, tid)}
 
 
 async def preferences(i, cog, page=0):
@@ -79,10 +212,13 @@ async def preferences(i, cog, page=0):
     if not rows:
         await center.private(i, '你未有訂閱。按直播卡上的「訂閱開台私訊」，下次開台就會收到提醒。')
         return
+    await i.response.defer(ephemeral=True, thinking=True)
     view = center.Actions(uid)
     page = min(page, (len(rows) - 1) // 25)
+    items = rows[page*25:page*25+25]
+    statuses = await visible_statuses(i, cog, items)
     options = [discord.SelectOption(label=login, description=f'Twitch ID · {tid}', value=tid)
-               for tid, login in rows[page*25:page*25+25]]
+               for tid, login in items]
     select = discord.ui.Select(placeholder='選擇要取消訂閱的頻道', options=options, row=0)
 
     async def cancel(event, service):
@@ -101,7 +237,15 @@ async def preferences(i, cog, page=0):
             async def move(event, service, dest=page+delta):
                 await preferences(event, service, dest)
             view.add(label, move, row=1)
-    await center.private(i, f'已訂閱 {len(rows)} 個頻道。下方顯示訂閱時的帳號，選擇後即取消。', view=view)
+    lines = [f'**我的追蹤** · 已訂閱 {len(rows)} 個頻道 · 第 {page + 1} 頁',
+             '以下為訂閱時的帳號及最近一次檢查結果。從選單選擇頻道即取消訂閱。']
+    counts = Counter(login for _, login in rows)
+    for tid, login in items:
+        label = f'`{login}`'
+        if counts[login] > 1:
+            label += f' (ID {tid})'
+        lines.append(f"{label} · {statuses.get(tid, '狀態未能核實')}")
+    await center.private(i, '\n'.join(lines), view=view)
 
 
 async def deliver(cog, batch):

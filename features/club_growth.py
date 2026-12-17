@@ -49,11 +49,11 @@ def session_game(plan, session):
     return None
 
 
-def _game_family(game):
+def game_family(game):
     # Only exact recognized labels count. NBA editions are the same series.
     if game in ('NBA 2K', 'NBA 2K27'):
         return 'NBA 2K'
-    return game if game in PLAN_MODES else None
+    return game if isinstance(game, str) and game in PLAN_MODES else None
 
 
 def report(outcomes_path, referrals_path, guild, as_of, *, excluded_channels=(), excluded_users=()):
@@ -73,7 +73,7 @@ def report(outcomes_path, referrals_path, guild, as_of, *, excluded_channels=(),
         if user not in arrivals or test == 1 or source in test_channels or voice in test_channels:
             continue
         if known_arrival_source(test, origin, source, voice):
-            arrivals[user].append((stamp, sid, _game_family(game)))
+            arrivals[user].append((stamp, sid, game_family(game)))
         else:
             uncertain[user].append(stamp)
 
@@ -81,6 +81,7 @@ def report(outcomes_path, referrals_path, guild, as_of, *, excluded_channels=(),
                         unknown_arrivals=0, different_game=0, unknown_game=0) for key in SOURCES}
     coverage_gaps = {key: dict(no_samples=0, before_start=0, after_last=0,
                                interrupted=0, unknown_source=0) for key in FIRST_WINDOWS}
+    no_arrival = {key: dict(covered=0, unknown=0) for key in FIRST_WINDOWS}
     for user, joined, code in joins:
         metrics = groups['all'], groups[invite_bucket(code, personal_codes)]
         events = [event for event in arrivals[user] if joined <= event[0] < joined + 14 * DAY]
@@ -95,11 +96,14 @@ def report(outcomes_path, referrals_path, guild, as_of, *, excluded_channels=(),
             seen = first is not None and first[0] < end
             sampled = mature and covered(intervals, joined, end)
             source_unknown = any(stamp < end for stamp in unknown)
+            complete = sampled and not source_unknown
             for group in metrics:
-                _count(group[key], mature, seen, sampled and not source_unknown)
+                _count(group[key], mature, seen, complete)
             if mature:
                 _record_coverage_gap(coverage_gaps[key], joined, end, attendance_since,
                                      last_sample, sampled, source_unknown)
+                if not seen:
+                    no_arrival[key]['covered' if complete else 'unknown'] += 1
         if first is None or first[0] >= joined + FIRST_WINDOWS['first']:
             continue
         anchor, sid, initial_game = first
@@ -119,7 +123,7 @@ def report(outcomes_path, referrals_path, guild, as_of, *, excluded_channels=(),
                 group['unknown_game'] += initial_game is None or None in returns
 
     return dict(start=start, as_of=as_of, referral_since=referral_since, attendance_since=attendance_since,
-                last_sample=last_sample, groups=groups, coverage_gaps=coverage_gaps)
+                last_sample=last_sample, groups=groups, coverage_gaps=coverage_gaps, no_arrival=no_arrival)
 
 
 def _display_count(value):
@@ -127,7 +131,7 @@ def _display_count(value):
     return str(value) if value < 1_000_000 else f'約{value:.2e}'
 
 
-def _render_metric(metric):
+def render_metric(metric):
     n, d = metric['numerator'], metric['denominator']
     rate = f"{n / d:.1%}" if d and metric['covered'] == d else '比率未知'
     c, pending, seen = map(_display_count, (metric['covered'], metric['pending'], metric['pending_success']))
@@ -139,17 +143,17 @@ def render(result):
         return datetime.fromtimestamp(value, HK).strftime('%Y-%m-%d %H:%M:%S') if value is not None else '無記錄'
 
     lines = [
-        '**新人跨遊戲到場與邀請來源（管理員私人統計）**',
+        '**新人入群至首場／邀請來源（管理員私人統計）**',
         f"香港時間加入批次 [{stamp(result['start'])}, {stamp(result['as_of'])})",
         f"最早加入記錄 {stamp(result['referral_since'])}｜語音覆蓋起點 {stamp(result['attendance_since'])}｜批次覆蓋截至 {stamp(result['last_sample'])}",
-        '已觀測／到期樣本｜全＝完整覆蓋｜待＝未到期（見＝其中已觀測）。覆蓋不足只列已觀測下限。',
+        '已觀測／到期｜全＝完整覆蓋｜待＝未到期（見＝其中已觀測）。',
     ]
     for key, label in SOURCES.items():
         group = result['groups'][key]
         lines += [
             f"**{label}** · 新加入 {_display_count(group['joins'])}",
-            f"72 小時首次 {_render_metric(group['first_72h'])}",
-            f"7 日首次 {_render_metric(group['first'])}｜再次 {_render_metric(group['repeat'])}",
+            f"72 小時首次 {render_metric(group['first_72h'])}",
+            f"7 日首次 {render_metric(group['first'])}｜再次 {render_metric(group['repeat'])}",
             f"到場來源不明 {_display_count(group['unknown_arrivals'])} 筆｜首次未能核實 {_display_count(group['unknown_anchor'])} 人"
             f"｜到期再次跨遊戲 {_display_count(group['different_game'])}／{_display_count(group['repeat']['numerator'])}"
             f"（遊戲不明 {_display_count(group['unknown_game'])} 人）",
@@ -158,14 +162,16 @@ def render(result):
     for key, label in [('first_72h', '72 小時'), ('first', '7 日')]:
         gap = result['coverage_gaps'][key]
         counts = {reason: _display_count(value) for reason, value in gap.items()}
-        lines.append(f"{label} · 批次無語音取樣 {counts['no_samples']}｜加入早於觀測 {counts['before_start']}"
+        none = result['no_arrival'][key]
+        lines.append(f"{label} · 全覆蓋仍未見到場 {_display_count(none['covered'])} 人"
+                     f"｜無到場證據且有缺口 {_display_count(none['unknown'])} 人")
+        lines.append(f"無取樣 {counts['no_samples']}｜加入早於觀測 {counts['before_start']}"
                      f"｜窗末未覆蓋 {counts['after_last']}｜中途取樣中斷 {counts['interrupted']}"
                      f"｜到場來源不明 {counts['unknown_source']}（可重疊）")
     lines += [
-        f'全覆蓋須由加入連續取樣至窗末（相鄰取樣相隔最多 {MAX_GAP} 秒），且無來源不明的到場。全覆蓋為 0 仍可能有人到場。',
-        '如有取樣缺口，可在「約局成效」查看最近成功抽樣及錯誤，再看觀測恢復後到期的新批次。',
-        '只計首次記錄的新加入非 Bot 帳戶。窗口含起點、不含終點；再次只計首次能核實後 7×24 小時內到另一場。',
-        'Threads 依已核實投放連結分組，轉貼仍可能用同一連結。點擊平台、轉換率和因果皆無法確認。',
-        '只觀測已追蹤約局及自然語音的到場，完成遊戲或共同參與仍未知。漏接及未辨識的測試帳戶無法補算。',
+        f'全覆蓋須連續取樣（間距最多 {MAX_GAP} 秒）且來源已知。全覆蓋為 0 仍可能有人到場。',
+        '未知是否離群或卡在哪一步。只計首次新加入非 Bot 帳戶。窗口含起點、不含終點。',
+        '再次計首場核實後 7×24 小時內到另一場。Threads 分組按投放連結，點擊平台及因果未知。',
+        '只涵蓋已追蹤語音到場，完成遊戲或共同參與仍未知。漏接及未辨識的測試帳戶無法補算。',
     ]
     return '\n'.join(lines)
