@@ -6,10 +6,11 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace as N
 from unittest.mock import AsyncMock, MagicMock, patch
+from weakref import WeakSet
 
 import discord
 import config
-from cogs.squad_plans import CommunityManageView, ManageView, PlanView, prepare_plan_voice
+from cogs.squad_plans import CommunityManageView, ManageView, PlanView, prepare_plan_voice, update_room_panels
 from features.community_directory import Directory
 from features.plan_browse_ui import InstantDraft
 from features.plan_community import sync_community_rooms
@@ -289,7 +290,7 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         self.guild.fetch_member.assert_not_awaited()
         self.assertTrue(click.response.send_message.call_args.kwargs['view'].community.disabled)
 
-    async def open_live_panel(self, *, with_member=True, gathering=False):
+    async def open_live_panel(self, *, with_member=True, gathering=False, ephemeral=True):
         from cogs.squad_plans import SquadPlans
         from features.plan_delivery import options
         self.data.update(assembly_host=True, delivery_options=options(1, 3))
@@ -311,6 +312,11 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         self.message.edit = AsyncMock()
         self.cog.refresh_card = lambda p: SquadPlans.refresh_card(self.cog, p)
         click = self.staff_click(host)
+        self.cog.room_panels = WeakSet()
+        self.private = MagicMock(spec=discord.InteractionMessage)
+        self.private.id, self.private.guild = 333, self.guild
+        self.private.flags = discord.MessageFlags(ephemeral=ephemeral)
+        click.response.send_message.return_value = N(resource=self.private)
         control = next(b for b in PlanView(self.cog, plan).children if b.custom_id == f'plan:{key}:manage')
         self.assertEqual(control.label, '名單／房控')
         click.type = discord.InteractionType.component
@@ -372,6 +378,106 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual((form.mode.default, form.missing.default), ('Rush', '2'))
                 self.assert_room_unchanged(live)
+
+    async def test_auto_refresh_only_private_reply_once_with_stable_controls(self):
+        p = await self.open_live_panel(gathering=True)
+        controls = {b.label: b.custom_id for b in self.panel.children}
+        self.assertIn('取消約局', controls)
+        live = self.book.sync_session(p['id'], 300, 'room-session')
+        update_room_panels(self.cog, live)
+        update_room_panels(self.cog, live)
+        await self.panel.refresh_task
+        self.assertFalse(self.cog.room_panels)
+        self.private.edit.assert_awaited_once()
+        args = self.private.edit.await_args.kwargs
+        self.assertIs(args['view'], self.panel)
+        self.assertIn('語音已開局', args['content'])
+        self.assertIn('按卡加入 1 人', args['content'])
+        self.assertEqual(args['allowed_mentions'].to_dict(), {'parse': []})
+        del controls['取消約局']
+        self.assertEqual({b.label: b.custom_id for b in self.panel.children}, controls)
+        self.assertEqual((await self.live_form('修改語音上限')).plan, live)
+        self.assert_room_unchanged(live)
+
+    async def test_public_message_cannot_be_targeted_for_refresh(self):
+        p = await self.open_live_panel(gathering=True, ephemeral=False)
+        self.assertFalse(self.cog.room_panels)
+        live = self.book.sync_session(p['id'], 300, 'room-session')
+        update_room_panels(self.cog, live)
+        self.private.edit.assert_not_awaited()
+        self.assert_room_unchanged(live)
+
+    async def test_host_panel_used_to_start_voice_gains_room_buttons(self):
+        p = self.create()
+        self.cog.room_panels = WeakSet()
+        private = N(guild=self.guild, edit=AsyncMock())
+        panel = ManageView(self.cog, p['id'], True, False, plan=p)
+        panel.watch(private, p)
+        await prepare_plan_voice(self.cog, self.click(), p)
+        self.assertEqual(panel.bound['voice'], self.room.id)
+        private.edit.assert_not_awaited()
+        live = self.book.sync_session(p['id'], self.room.id, 'room-session')
+        update_room_panels(self.cog, live)
+        await panel.refresh_task
+        private.edit.assert_awaited_once()
+        labels = {b.label for b in panel.children}
+        self.assertTrue({'修改房名', '修改語音上限', '修改玩法／尚欠人數', '選擇／移除公會'} <= labels)
+        self.assertFalse({'開局／連接語音', '取消約局'} & labels)
+        self.channel.send.assert_not_awaited()
+
+    async def test_revoked_access_suppresses_private_update(self):
+        p = await self.open_live_panel(gathering=True)
+        self.channel.permissions_for.return_value.view_channel = False
+        live = self.book.sync_session(p['id'], 300, 'room-session')
+        update_room_panels(self.cog, live)
+        await self.panel.refresh_task
+        self.private.edit.assert_not_awaited()
+        self.assert_room_unchanged(live)
+
+    async def test_end_during_refresh_does_not_revive_controls(self):
+        p = await self.open_live_panel(gathering=True)
+        live = self.book.sync_session(p['id'], 300, 'room-session')
+        async def finish(*args):
+            self.book.sync_session(p['id'], 300, 'room-session', ended=True)
+            return self.host, self.channel
+        with patch('features.plan_services.source', side_effect=finish):
+            update_room_panels(self.cog, live)
+            await self.panel.refresh_task
+        self.private.edit.assert_not_awaited()
+        self.assertEqual(self.book.get(p['id'])['status'], 'ended')
+        self.channel.send.assert_not_awaited()
+
+    async def test_dismissed_private_panel_never_reposts_or_sends_alerts(self):
+        p = await self.open_live_panel(gathering=True)
+        self.private.edit.side_effect = OSError()
+        live = self.book.sync_session(p['id'], 300, 'room-session')
+        update_room_panels(self.cog, live)
+        await self.panel.refresh_task
+        self.private.edit.assert_awaited_once()
+        self.assertEqual((await self.live_form('修改房名')).plan, live)
+        self.assert_room_unchanged(live)
+
+    async def test_open_form_accepts_only_the_single_start_revision(self):
+        p = await self.open_live_panel(gathering=True)
+        form = await self.live_form('修改玩法／尚欠人數')
+        form.mode._value, form.missing._value = 'Rush', '2'
+        live = self.book.sync_session(p['id'], 300, 'room-session')
+        await form.on_submit(self.staff_click(self.host))
+        saved = self.book.get(p['id'])
+        self.assertEqual(saved['mode'], 'Rush')
+        for field in ('message', 'members', 'session', 'reminders', 'delivery', 'assembly'):
+            self.assertEqual(saved[field], live[field])
+        self.message.edit.assert_awaited_once()
+        self.channel.send.assert_not_awaited()
+
+    async def test_open_form_rejects_signup_and_start_together(self):
+        p = await self.open_live_panel(gathering=True)
+        form = await self.live_form('修改房名')
+        form.name._value = '不可覆蓋'
+        self.book.act(p['id'], 45, 'join')
+        live = self.book.sync_session(p['id'], 300, 'room-session')
+        await form.on_submit(self.staff_click(self.host))
+        self.assert_room_unchanged(live)
 
     async def assert_room_rejected(self, current):
         with patch.object(self.book, 'get', return_value=current):

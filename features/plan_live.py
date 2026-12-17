@@ -8,9 +8,23 @@ from core.ui import SafeModal
 from features import tempvc_storage
 from features.plan_community import sync_community_rooms
 from features.plan_services import AccessError, source
-from features.squad_plans import confirmed, require_live
+from features.squad_plans import confirmed, linked, require_live
 from features.tempvc_settings import parse_manual_limit
 from utils import is_temp_vc_id
+
+
+def same_room(before, current):
+    """A gathering may acquire its first session, never a different room or session."""
+    if not linked(before) or not linked(current):
+        return False
+    if any(before.get(k) != current.get(k) for k in ('id', 'guild', 'channel', 'message', 'owner', 'voice')):
+        return False
+    if before.get('assembly', {}).get('generation') != current.get('assembly', {}).get('generation'):
+        return False
+    if before['status'] == current['status']:
+        return before.get('session') == current.get('session')
+    return (before['status'] == 'gathering' and before.get('session') is None
+            and current['status'] == 'live' and bool(current.get('session')))
 
 
 class LiveForm(SafeModal):
@@ -56,13 +70,20 @@ class LiveForm(SafeModal):
 
     def check_current(self, interaction, member):
         p = self.plan
-        require_live(self.cog.book.get(p['id']), p, member.id, self.cog.book.clock())
+        current = self.cog.book.get(p['id'])
+        # A form may already be open when voice starts. Only sync_session's
+        # single revision is safe to absorb, never another edit or a signup.
+        if (same_room(p, current) and p['status'] != current['status']
+                and current['revision'] == p['revision'] + 1):
+            p = current
+        require_live(current, p, member.id, self.cog.book.clock())
         if not is_temp_vc_id(p['voice']) or tempvc_storage.creator_id(p['voice']) != member.id:
             raise AccessError('room_unavailable')
         if self.kind != 'details':
             connected = getattr(getattr(interaction.user, 'voice', None), 'channel', None)
             if not connected or connected.id != p['voice']:
-                raise ValueError('請先加入本局語音房，再從原卡修改房間。')
+                raise ValueError('請先加入本局語音房，再從房控修改房間。')
+        return p
 
     async def on_submit(self, interaction):
         await interaction.response.defer(ephemeral=True, thinking=True)
@@ -71,7 +92,7 @@ class LiveForm(SafeModal):
             if self.kind == 'limit':
                 member = await self.authorize(interaction)
                 from cogs.tempvc import user_can_change_vc_limit
-                self.check_current(interaction, member)
+                p = self.check_current(interaction, member)
                 temp = cog.bot.get_cog('TempVC')
                 if not temp or not user_can_change_vc_limit(member):
                     raise ValueError('修改語音上限需要 Lv 15 或房控管理權限。')
@@ -79,7 +100,7 @@ class LiveForm(SafeModal):
                 return
             async with cog.lock:
                 member = await self.authorize(interaction)
-                self.check_current(interaction, member)
+                p = self.check_current(interaction, member)
                 if self.kind == 'details':
                     raw = self.missing.value.strip()
                     if raw and not raw.isdecimal():
