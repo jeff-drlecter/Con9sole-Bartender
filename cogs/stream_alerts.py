@@ -288,6 +288,10 @@ class StreamAdmin(AdminView):
     async def requests(self, inter, button):
         await center.guarded(inter, center.queue, admin=True)
 
+    @discord.ui.button(label='友台待核對', row=3)
+    async def health(self, inter, button):
+        await center.guarded(inter, center.partner_review, admin=True)
+
     @discord.ui.button(label='建立自薦入口', row=4)
     async def create_center(self, inter, button):
         await center.guarded(inter, center.publish, admin=True)
@@ -619,6 +623,7 @@ class StreamAlerts(commands.Cog):
         inactive = sum(center.inactive(e) for e in rows.values())
         invalid = sum(bool(e.get('identity_issue')) for e in rows.values())
         lines.append(f'待審 {len(center.pending(s))} 份 · 60 天未觀察到直播 {inactive} 個 · 帳號異常 {invalid} 個')
+        lines.append(f'友台待核對 {len(center.partner_issues(s))} 個')
         if selected in rows:
             e = rows[selected]
             lines.append(f"\n已選：**{selected}**｜{'成員' if e['group'] == 'member' else '友台'}｜{'啟用' if e['enabled'] else '停用'}")

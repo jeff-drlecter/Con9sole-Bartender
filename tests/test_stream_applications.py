@@ -210,9 +210,11 @@ class Applications(unittest.TestCase):
         expected = {k: v for k, v in row.items() if k not in ('binding_id', 'owner_id')}
         row['show_on_card'] = True
         self.assertTrue(leave(self.s, 11))
-        self.assertEqual(row, expected)
+        self.assertEqual(row, dict(expected, owner_departed=True))
         self.assertFalse(owned(self.s, 11))
         self.assertFalse(leave(self.s, 11))
+        bind(self.s, 'two', 22)
+        self.assertNotIn('owner_departed', row)
 
     def test_leave_before_review_scrubs_application_and_frees_login(self):
         app = self.apply()
