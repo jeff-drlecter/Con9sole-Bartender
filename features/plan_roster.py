@@ -45,7 +45,7 @@ class RosterPages(SafeView):
         self.previous.disabled = page == 0
         self.forward.disabled = page == last
 
-    async def turn(self, i, offset):
+    async def turn(self, i, offset, *, new_reply=False):
         def current():
             p = self.cog.book.get(self.key)
             if (not p or p['guild'] != i.guild_id or p['channel'] != self.channel
@@ -56,7 +56,11 @@ class RosterPages(SafeView):
         if i.user.id != self.viewer:
             await i.response.send_message('請從原卡開啟自己的名單。', ephemeral=True)
             return
-        await i.response.defer()
+        if new_reply:
+            # A roster opened from room controls must not replace those controls.
+            await i.response.defer(ephemeral=True, thinking=True)
+        else:
+            await i.response.defer()
         try:
             await source(self.cog, i.guild, self.viewer, current())
             plan = current()

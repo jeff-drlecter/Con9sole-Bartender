@@ -29,7 +29,7 @@ async def main():
         plans=N(book=book,refresh=AsyncMock(),lock=asyncio.Lock(),bot=None,room_panels=set())
         private=N(guild=N(id=config.GUILD_ID), edit=AsyncMock())
         panel=ManageView(plans,key,True,False,plan=book.get(key))
-        panel.watch(private,book.get(key))
+        panel.watch(private)
         plans.refresh_card=lambda p:SquadPlans.refresh_card(plans,p)
         original=N(id=99,author=N(id=9),content='',edit=AsyncMock())
         old=N(id=88,author=N(id=9),content='',edit=AsyncMock())

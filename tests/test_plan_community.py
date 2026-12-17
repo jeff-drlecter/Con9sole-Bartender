@@ -328,7 +328,7 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         self.host = host
         return plan
 
-    async def press_room_button(self, label):
+    async def press_room_button(self, label, *, allowed=True):
         action = self.staff_click(self.host)
         action.type = discord.InteractionType.component
         action.message = N(id=333, flags=discord.MessageFlags(ephemeral=True))
@@ -336,8 +336,9 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         button = next(b for b in self.panel.children if b.label == label)
         self.assertFalse(button.disabled)
         action.data = dict(custom_id=button.custom_id, component_type=discord.ComponentType.button.value)
-        self.assertTrue(await self.panel.interaction_check(action))
-        await button.callback(action)
+        self.assertEqual(await self.panel.interaction_check(action), allowed)
+        if allowed:
+            await button.callback(action)
         return action
 
     async def live_form(self, label):
@@ -407,12 +408,64 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         self.private.edit.assert_not_awaited()
         self.assert_room_unchanged(live)
 
+    async def test_refresh_uses_current_names_for_join_and_leave(self):
+        p = await self.open_live_panel(gathering=True)
+        self.book.act(p['id'], 43, 'leave')
+        self.book.act(p['id'], 44, 'join')
+        self.book.act(p['id'], 45, 'join')
+        live = self.book.sync_session(p['id'], 300, 'room-session')
+        update_room_panels(self.cog, live)
+        await self.panel.refresh_task
+        result = self.private.edit.await_args.kwargs
+        self.assertIn('按卡加入 2 人', result['content'])
+        rows = [e.description for e in result['embeds']]
+        self.assertEqual(len(rows), 3)
+        self.assertIn('<@44>', rows[1])
+        self.assertIn('<@45>', rows[2])
+        self.assert_room_unchanged(live)
+
+    async def test_refresh_crossing_page_boundary_keeps_controls_and_opens_private_roster(self):
+        self.data['capacity'] = 8
+        p = await self.open_live_panel(gathering=True)
+        for uid in range(44, 49):
+            self.book.act(p['id'], uid, 'join')
+        live = self.book.sync_session(p['id'], 300, 'room-session')
+        update_room_panels(self.cog, live)
+        await self.panel.refresh_task
+        result = self.private.edit.await_args.kwargs
+        self.assertEqual(result['embeds'], [])
+        self.assertIn('按卡加入 6 人', result['content'])
+        action = await self.press_room_button('查看完整名單')
+        action.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        page = action.edit_original_response.await_args.kwargs
+        self.assertEqual(len(page['embeds']), 6)
+        self.assertIn('1/2', page['content'])
+        self.assertFalse(page['view'].forward.disabled)
+        self.assertEqual((await self.live_form('修改房名')).plan, live)
+        self.assert_room_unchanged(live)
+
+    async def test_cancel_rechecks_bound_voice_inside_lock(self):
+        p = await self.open_live_panel(gathering=True)
+        action = self.staff_click(self.host)
+        action.data = dict(custom_id=self.panel.cancel.custom_id)
+        async with self.cog.lock:
+            self.assertTrue(await self.panel.interaction_check(action))
+            cancel = asyncio.create_task(self.panel.cancel.callback(action))
+            await asyncio.sleep(0)
+            action.response.defer.assert_awaited_once()
+            self.book.release_voice(p['id'])
+            other = self.book.link_voice(p['id'], 42, 301)
+        await cancel
+        self.assertIn('未取消', action.followup.send.await_args.args[0])
+        await self.press_room_button('活動／報名提醒', allowed=False)
+        self.assert_room_unchanged(other)
+
     async def test_host_panel_used_to_start_voice_gains_room_buttons(self):
         p = self.create()
         self.cog.room_panels = WeakSet()
         private = N(guild=self.guild, edit=AsyncMock())
         panel = ManageView(self.cog, p['id'], True, False, plan=p)
-        panel.watch(private, p)
+        panel.watch(private)
         await prepare_plan_voice(self.cog, self.click(), p)
         self.assertEqual(panel.bound['voice'], self.room.id)
         private.edit.assert_not_awaited()
@@ -481,7 +534,7 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
 
     async def assert_room_rejected(self, current):
         with patch.object(self.book, 'get', return_value=current):
-            action = await self.press_room_button('修改房名')
+            action = await self.press_room_button('修改房名', allowed=False)
         action.response.send_modal.assert_not_awaited()
         action.response.send_message.assert_awaited_once()
         self.assertTrue(action.response.send_message.call_args.kwargs['ephemeral'])

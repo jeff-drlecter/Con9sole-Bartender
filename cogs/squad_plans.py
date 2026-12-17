@@ -431,7 +431,7 @@ class PlanView(SafeView):
                 private = getattr(response, 'resource', None)
                 if (isinstance(private, discord.InteractionMessage) and private.flags.ephemeral
                         and private.id != p['message']):
-                    view.watch(private, p)
+                    view.watch(private)
             if active and interaction.user.id in p['members']:
                 await interaction.followup.send(private_copy(interaction.user, '本局開局時提醒我：由你主動開啟，可隨時取消。'),
                     view=ReminderView(self.cog, self.key, interaction.user), ephemeral=True)
@@ -646,6 +646,7 @@ class ManageView(SafeView):
         self.delivery.disabled = not owner
         self.community.disabled = not (owner or community_staff)
         self.rescue = rescue
+        self.initial = plan
         self.bound = plan if linked(plan) else None
         if self.bound:
             self.room_buttons(plan)
@@ -669,15 +670,24 @@ class ManageView(SafeView):
                 item.callback = open_room
                 self.add_item(item)
 
-    def watch(self, private, plan):
+    def watch(self, private):
         self.private_reply = private
-        self.initial = plan
         self.cog.room_panels.add(self)
         # Voice may have started while Discord accepted the original reply.
         self.advance(self.cog.book.get(self.key))
 
+    def current_panel(self, plan):
+        if self.bound:
+            return same_room(self.bound, plan)
+        if not self.initial:
+            return False
+        fields = ('id', 'guild', 'channel', 'message', 'owner', 'game', 'start', 'mode')
+        return (plan and plan['status'] in ACTIVE
+                and all(self.initial.get(k) == plan.get(k) for k in fields)
+                and self.initial.get('assembly', {}).get('generation') == plan.get('assembly', {}).get('generation'))
+
     def advance(self, plan):
-        if self.is_finished() or not plan:
+        if self.is_finished() or not self.current_panel(plan):
             self.cog.room_panels.discard(self)
             return
         if not linked(plan):
@@ -685,18 +695,9 @@ class ManageView(SafeView):
         if self.bound is None:
             # A host can start voice from this very panel. Bind once, to the
             # same occurrence, before the first person joins.
-            fields = ('id', 'guild', 'channel', 'message', 'owner', 'game', 'start', 'mode')
-            generation = self.initial.get('assembly', {}).get('generation')
-            if (any(self.initial.get(k) != plan.get(k) for k in fields)
-                    or generation != plan.get('assembly', {}).get('generation')):
-                self.cog.room_panels.discard(self)
-                return
             self.bound = plan
             self.rescue = None
             self.timeout = 600
-        if not same_room(self.bound, plan):
-            self.cog.room_panels.discard(self)
-            return
         if plan['status'] == 'live':
             self.bound = plan
             self.cog.room_panels.discard(self)
@@ -704,6 +705,7 @@ class ManageView(SafeView):
             self.private_reply = None
 
     async def refresh_private(self, private):
+        from features.plan_roster import RosterPages, roster_page
         from features.plan_services import AccessError, source
         plan = self.cog.book.get(self.key)
         if self.is_finished() or not same_room(self.bound, plan):
@@ -718,7 +720,13 @@ class ManageView(SafeView):
                 self.remove_item(self.match_button)
             self.room_buttons(current)
             content = '🎧 **語音已開局**\n' + roster_summary(current, True)
-            await private.edit(content=content, view=self, allowed_mentions=NONE)
+            embeds, page, last = roster_page(private.guild, current)
+            if last:
+                pages = RosterPages(self.cog, current, current['owner'], page, last)
+                roster = discord.ui.Button(label='查看完整名單', row=1)
+                roster.callback = lambda i: pages.turn(i, 0, new_reply=True)
+                self.add_item(roster)
+            await private.edit(content=content, embeds=[] if last else embeds, view=self, allowed_mentions=NONE)
         except (AccessError, discord.HTTPException, discord.RateLimited, OSError):
             # A dismissed private reply must never fall back to a channel post.
             log.info('Private room controls unavailable for plan %s', self.key)
@@ -735,12 +743,18 @@ class ManageView(SafeView):
     async def match(self, interaction):
         from features.tonight_matching_ui import open_matching
         if await self.check_rescue(interaction, self.cog.book.get(self.key)):
+            if hasattr(self, 'private_reply'):
+                self.cog.room_panels.discard(self)
+                self.private_reply = None
             await open_matching(self.cog, interaction)
 
     async def interaction_check(self, interaction):
+        p = self.cog.book.get(self.key)
+        if self.initial and not self.current_panel(p):
+            await interaction.response.send_message('本局已變更，請重新確認房控。', ephemeral=True)
+            return False
         if self.community_staff and (interaction.data or {}).get('custom_id') == self.community.custom_id:
             return True  # The callback fetches current roles, original card and room again.
-        p = self.cog.book.get(self.key)
         return bool(allowed(interaction) and p and p['channel'] == interaction.channel_id
                     and (p['owner'] == interaction.user.id or is_server_admin(interaction.user)))
 
@@ -771,9 +785,6 @@ class ManageView(SafeView):
 
     @discord.ui.button(label='選擇／移除公會', row=1)
     async def community(self, interaction, button):
-        if self.bound and not same_room(self.bound, self.cog.book.get(self.key)):
-            await interaction.response.send_message('本局已變更，請重新確認房控。', ephemeral=True)
-            return
         await edit_plan_community(self.cog, interaction, self.key)
 
     @discord.ui.button(label='開局／連接語音', style=discord.ButtonStyle.primary)
@@ -790,6 +801,8 @@ class ManageView(SafeView):
         await interaction.response.defer(ephemeral=True, thinking=True)
         async with self.cog.lock:
             try:
+                if not self.current_panel(self.cog.book.get(self.key)):
+                    raise ValueError('本局已變更，未取消約局。')
                 p = self.cog.book.act(self.key, interaction.user.id, 'cancel', admin=is_server_admin(interaction.user))
             except ValueError as exc:
                 await interaction.followup.send(str(exc), ephemeral=True)
