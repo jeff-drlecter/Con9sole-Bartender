@@ -85,13 +85,25 @@ def live_card(i, cog, message, binding, channel_id, mid):
             and status_source(cog.store.state, login, tid) == (channel_id, mid, sid))
 
 
+async def viewer_channel(i, channel_id, joined):
+    member, channel = await fresh_access(i.guild, i.user.id, channel_id)
+    if (member.id != i.user.id or channel.id != channel_id
+            or not joined or member.joined_at != joined):
+        raise SourceUnavailable()
+    return channel
+
+
 async def current_card(i, cog):
     uid, channel_id, mid = i.user.id, i.channel_id, i.message.id
     binding = cog.store.follows.card(i.guild_id, channel_id, mid)
     if not binding or not matches(i.message, i.client.user.id, binding[1], binding[2]):
         raise ValueError('直播卡已失效或未能核實，請查看最新直播卡。')
+    joined = i.user.joined_at
     member, channel, message = await Source(uid, i.guild_id, channel_id, mid).resolve(i)
-    if (member.id != uid or channel.id != channel_id or center.current(i, uid) is not cog
+    if member.id != uid or member.joined_at != joined or channel.id != channel_id:
+        raise SourceUnavailable()
+    await viewer_channel(i, channel_id, joined)
+    if (center.current(i, uid) is not cog
             or not live_card(i, cog, message, binding, channel_id, mid)):
         raise SourceUnavailable()
     return cog.store.state['entries'][binding[1]]['verified_stream']
@@ -148,15 +160,14 @@ async def visible_statuses(i, cog, rows):
         source = status_source(cog.store.state, login, tid)
         if source:
             sources.setdefault(source[0], []).append((tid, login, source))
-    visible = {}
+    joined = i.user.joined_at
+    candidates = {}
+    verified = set()
     unavailable = (SourceUnavailable, discord.HTTPException, discord.RateLimited, aiohttp.ClientError, OSError)
 
     async def check(channel_id, items):
         try:
-            member, channel = await fresh_access(i.guild, i.user.id, channel_id)
-            if (member.id != i.user.id or channel.id != channel_id
-                    or member.joined_at != i.user.joined_at):
-                return
+            channel = await viewer_channel(i, channel_id, joined)
             for tid, login, source in items:
                 _, mid, sid = source
                 if mid:
@@ -166,19 +177,30 @@ async def visible_statuses(i, cog, rows):
                         continue
                     if not live_card(i, cog, message, (tid, login, sid), channel_id, mid):
                         continue
-                visible[tid] = source
+                candidates[tid] = source
         except unavailable:
             return
+
+    async def recheck(channel_id):
+        try:
+            await viewer_channel(i, channel_id, joined)
+            return channel_id
+        except unavailable:
+            return None
 
     try:
         async with asyncio.timeout(5):
             await asyncio.gather(*(check(cid, items) for cid, items in sources.items()))
+            # Fetching other cards can take seconds. Never publish first-pass evidence alone.
+            channels = {source[0] for source in candidates.values()}
+            verified = set(await asyncio.gather(*(recheck(cid) for cid in channels)))
     except TimeoutError:
         pass  # Missing source evidence must not prevent opting out.
     if center.current(i, i.user.id) is not cog:
         raise ValueError(center.STALE)
-    return {tid: ('🔴 直播中' if visible[tid][2] else '未開台') for tid, login in rows
-            if tid in visible and visible[tid] == status_source(cog.store.state, login, tid)}
+    return {tid: ('🔴 直播中' if candidates[tid][2] else '未開台') for tid, login in rows
+            if tid in candidates and candidates[tid][0] in verified
+            and candidates[tid] == status_source(cog.store.state, login, tid)}
 
 
 async def preferences(i, cog, page=0):

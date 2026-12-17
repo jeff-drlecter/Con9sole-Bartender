@@ -428,6 +428,51 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         self.assertIn('狀態未能核實', await status())
         self.assertEqual(self.db.mine(GUILD, 1), [('42', 'alice')])
 
+    async def test_private_page_hides_status_if_access_changes_while_fetching(self):
+        await self.tick(live())
+        self.follow()
+        for reason in ('history', 'rejoined', 'timeout'):
+            with self.subTest(reason=reason):
+                self.channel.permissions_for.return_value.read_message_history = True
+                self.guild.fetch_member.side_effect = self.people.get
+
+                async def revoke(mid):
+                    if reason == 'history':
+                        self.channel.permissions_for.return_value.read_message_history = False
+                    elif reason == 'rejoined':
+                        other = N(**{**vars(self.people[1]), 'joined_at': datetime.now(timezone.utc)})
+                        self.guild.fetch_member.side_effect = lambda _: other
+                    else:
+                        self.guild.fetch_member.side_effect = TimeoutError()
+                    return self.messages[mid]
+
+                self.channel.fetch_message.side_effect = revoke
+                i = self.click()
+                await CenterPanel().subscriptions.callback(i)
+                sent = i.followup.send.await_args
+                self.assertTrue(sent.kwargs['ephemeral'])
+                self.assertIn('狀態未能核實', sent.args[0])
+                self.assertNotIn('直播中', sent.args[0])
+                self.assertEqual(sent.kwargs['view'].children[0].options[0].value, '42')
+                self.assertEqual(self.db.mine(GUILD, 1), [('42', 'alice')])
+
+    async def test_card_actions_reject_revoked_access_during_fetch(self):
+        await self.tick(dict(live(), game_name='Game'))
+
+        async def revoke(mid):
+            self.channel.permissions_for.return_value.read_message_history = False
+            return self.messages[mid]
+
+        self.channel.fetch_message.side_effect = revoke
+        for button in (ui.StreamButtons().apply, ui.StreamButtons().plans):
+            self.channel.permissions_for.return_value.read_message_history = True
+            i = self.click()
+            await button.callback(i)
+            i.response.send_modal.assert_not_awaited()
+            sent = i.followup.send if i.response.is_done() else i.response.send_message
+            self.assertTrue(sent.await_args.kwargs['ephemeral'])
+            self.assertIn('暫時無法完成核對', sent.await_args.args[0])
+
     async def test_failed_offline_edit_cannot_refresh_old_card_as_live(self):
         await self.tick(dict(live(), game_name='Game'))
         self.messages[1000].edit.side_effect = TimeoutError()
