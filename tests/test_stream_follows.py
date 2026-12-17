@@ -24,6 +24,9 @@ def live(login='alice', tid='42', sid='101', when='2025-06-01T10:00:00Z'):
 
 class Follows(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.dm_policy = patch.object(ui, 'OPENING_DMS_ENABLED', True)
+        self.dm_policy.start()
+        self.addCleanup(self.dm_policy.stop)
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.path = Path(folder) / 'test.sqlite3'
         self.guild = N(id=GUILD, fetch_roles=AsyncMock(return_value=[]))
@@ -119,6 +122,28 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.tick(live(sid='103'))
         self.assertEqual(self.people[1].send.await_count, 2)
         self.people[2].send.assert_awaited_once()
+
+    async def test_default_policy_keeps_cards_without_delivering_or_creating_dm_subscriptions(self):
+        self.follow()
+        batch = await self.cog.send_live('alice', self.entries['alice'], live())
+        self.assertIsNotNone(batch)
+        self.dm_policy.stop()
+        await ui.deliver(self.cog, batch)
+
+        streams = [live(sid='103'), live('bob', '43', '102')]
+        await self.tick(*streams)
+        await self.tick(*streams)
+        self.assertEqual(self.channel.send.await_count, 3)
+        for call in self.channel.send.await_args_list[1:]:
+            self.assertTrue(call.kwargs['silent'])
+            self.assertEqual([button.label for button in call.kwargs['view'].children],
+                             ['我也想開台', '同遊戲約局', '觀看直播'])
+        for member in self.people.values():
+            member.send.assert_not_awaited()
+        self.assertEqual(self.db.card(GUILD, self.channel.id, 1001), ('42', 'alice', '103'))
+        self.assertIn('Twitch', await self.toggle(uid=2, mid=1000))
+        self.assertFalse(self.db.mine(GUILD, 2))
+        self.assertIn('已取消訂閱', await self.toggle(mid=1000, on=False))
 
     async def test_live_hint_preserves_strict_source_and_pending_recovery_for_old_and_new_cards(self):
         await self.tick(live())

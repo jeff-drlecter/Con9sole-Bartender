@@ -25,7 +25,7 @@ BRAND = discord.ButtonStyle.primary
 RED = discord.ButtonStyle.danger
 STALE = "資料已變更，請重新開啟直播中心。"
 RULES = ("請只申請自己管理的 Twitch 頻道，並遵守社群規則。管理員會核對頻道歸屬。\n"
-         "成員與友台的直播卡都會靜音發布。按卡訂閱後，下次開台只會私訊一次。首次檢查不補發。\n"
+         "成員與友台的直播卡都會靜音發布。開台提醒請在 Twitch 開啟。首次檢查不補發。\n"
          "「我的宣傳」可撤回申請、取消宣傳或申請更換帳號。取消不會刪除過往通知。")
 STATUS = {"pending": "等待管理員審核", "changes": "請補充資料後重新提交", "rejected": "未獲批准",
           "approved": "已批准", "cancelled": "已取消"}

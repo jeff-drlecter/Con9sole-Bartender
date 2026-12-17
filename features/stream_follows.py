@@ -17,6 +17,9 @@ from features import stream_center as center
 
 log = logging.getLogger(__name__)
 
+OPENING_DMS_ENABLED = False
+OPENING_DM_NOTICE = '開台提醒請在 Twitch 開啟。Discord 直播區會照常顯示直播卡。'
+
 LIVE_HINT = '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入'
 
 
@@ -39,6 +42,9 @@ def active(state, login, tid):
 
 async def change(i, cog, *, subscribe):
     await i.response.defer(ephemeral=True, thinking=True)
+    if subscribe and not OPENING_DMS_ENABLED:
+        await center.private(i, OPENING_DM_NOTICE)
+        return
     uid, gid = i.user.id, i.guild_id
     async with shared_async_lock('stream-follow', gid, uid):
         binding = cog.store.follows.card(gid, i.channel_id, i.message.id)
@@ -132,6 +138,10 @@ async def plans_from_card(i, cog):
 class StreamButtons(SafeView):
     def __init__(self, *, timeout=None, ended=False):
         super().__init__(timeout=timeout)
+        # Keep the persistent callbacks registered for buttons on existing cards.
+        if timeout is not None and not OPENING_DMS_ENABLED:
+            self.remove_item(self.subscribe)
+            self.remove_item(self.cancel)
         if ended:
             self.remove_item(self.apply)
             self.remove_item(self.plans)
@@ -210,7 +220,9 @@ async def preferences(i, cog, page=0):
         raise SourceUnavailable()
     rows = cog.store.follows.mine(i.guild_id, uid, joined_at=i.user.joined_at.timestamp())
     if not rows:
-        await center.private(i, '你未有訂閱。按直播卡上的「訂閱開台私訊」，下次開台就會收到提醒。')
+        text = ('你未有訂閱。按直播卡上的「訂閱開台私訊」，下次開台就會收到提醒。'
+                if OPENING_DMS_ENABLED else OPENING_DM_NOTICE)
+        await center.private(i, text)
         return
     await i.response.defer(ephemeral=True, thinking=True)
     view = center.Actions(uid)
@@ -239,6 +251,8 @@ async def preferences(i, cog, page=0):
             view.add(label, move, row=1)
     lines = [f'**我的追蹤** · 已訂閱 {len(rows)} 個頻道 · 第 {page + 1} 頁',
              '以下為訂閱時的帳號及最近一次檢查結果。從選單選擇頻道即取消訂閱。']
+    if not OPENING_DMS_ENABLED:
+        lines.insert(1, OPENING_DM_NOTICE)
     counts = Counter(login for _, login in rows)
     for tid, login in items:
         label = f'`{login}`'
@@ -250,6 +264,8 @@ async def preferences(i, cog, page=0):
 
 async def deliver(cog, batch):
     """The event has been claimed. Recheck each viewer immediately before private delivery."""
+    if not OPENING_DMS_ENABLED:
+        return
     guild = cog.bot.get_guild(batch.guild)
     if not guild or guild.id != batch.guild or batch.guild != config.GUILD_ID or not cog.store.follows.claim(batch):
         return
