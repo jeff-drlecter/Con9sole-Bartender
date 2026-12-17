@@ -616,7 +616,7 @@ class StreamAlerts(commands.Cog):
         lines = [f"狀態：{'運行中' if s['enabled'] else '已暫停'}｜Twitch：{'已設定' if self.api else '未設定'}",
                  f"名單：{member} 位成員／{len(rows) - member} 位友台",
                  f"成員每 5 分鐘｜友台每 {s['partner_minutes']} 分鐘",
-                 "兩類直播卡均靜音，只有訂閱該台的會員會收到開台私訊。",
+                 "兩類直播卡均靜音。開台提醒請在 Twitch 開啟。",
                  f"成員：<#{s['member_channel']}>｜友台：<#{s['partner_channel']}>",
                  '每場一張卡；收台更新原卡，刪除咗嘅卡唔補發。',
                  '新增／恢復／切換首次檢查只建立基準，唔補發已開台直播。']

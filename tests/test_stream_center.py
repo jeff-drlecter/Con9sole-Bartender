@@ -92,6 +92,12 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state()["applications"]["1"]["status"], "pending")
         return result(await self.press(StreamAdmin(self.cog), "審核申請", 7)).kwargs["view"]
 
+    async def test_stream_rules_and_admin_panel_direct_viewers_to_twitch_for_reminders(self):
+        i = await self.press(ui.CenterPanel(), "宣傳規則")
+        for notice in (result(i).args[0], self.cog.embed().description):
+            self.assertIn("開台提醒請在 Twitch 開啟", notice)
+            self.assertIn("靜音", notice)
+
     async def test_apply_review_and_initial_baseline(self):
         review = await self.apply()
         self.assertFalse(self.state()["entries"])
