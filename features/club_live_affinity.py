@@ -41,7 +41,7 @@ def _arrivals(path, guild, actor, now, hosts):
                 SELECT guild,session,first_seen FROM outcome_visits
                 WHERE guild=? AND user=? AND first_seen>=? AND first_seen<?
             )
-            SELECT s.source_channel,s.voice_channel,s.recorded_game,a.first_seen,h.user
+            SELECT s.source_channel,s.voice_channel,s.recorded_game,a.first_seen,h.user,a.session
             FROM own a JOIN outcome_sessions s USING(guild,session)
             LEFT JOIN hosts h ON EXISTS (
                 SELECT 1 FROM outcome_attendance b
@@ -55,6 +55,41 @@ def _arrivals(path, guild, actor, now, hosts):
               AND s.first_seen<=a.first_seen LIMIT ?
         ''', (*hosts, *window, *window, MAX_EVENTS + 1)).fetchall()
     return rows if len(rows) <= MAX_EVENTS else []
+
+
+def _tickets(sessions, guild, actor):
+    """Only a final, sent footprint can serve as an alternate historical source."""
+    from core.storage_paths import STATS_DB
+    with closing(sqlite3.connect(Path(STATS_DB).resolve().as_uri() + '?mode=ro',
+                                 uri=True, timeout=0.25)) as db:
+        db.execute('PRAGMA query_only=ON')
+        result = {}
+        for session in sessions:
+            row = db.execute("""
+                SELECT p.destination, p.message_id, p.state,
+                       json_type(s.names, ?) FROM squad_card_posts p
+                LEFT JOIN squad_participant_snapshots s ON s.guild_id=? AND
+                    s.channel_id=p.destination AND s.message_id=p.message_id
+                WHERE p.session_id=? ORDER BY p.stamp DESC,p.rowid DESC LIMIT 1
+                """, (f'$."{actor}"', guild, session + ':footprint')).fetchone()
+            if row and row[2:] == ('sent', 'text'):
+                result[session] = row[:2]
+        return result
+
+
+async def _closed_sources(cog, i, events, excluded):
+    # A transient voice room disappears after the squad ends. The participant
+    # snapshot authorizes no data by itself. Recheck the actual bot ticket too.
+    missing = {sid: stamp for source, voice, _, stamp, _, sid in events
+               if source not in excluded and voice not in excluded
+               and cog.bot.get_channel(voice) is None}
+    if not missing:
+        return {}
+    try:
+        return await asyncio.to_thread(_tickets, sorted(missing, key=missing.get, reverse=True)[:4],
+                                       i.guild_id, i.user.id)
+    except (OSError, sqlite3.Error):
+        return {}
 
 
 def _readable(channel, cid, member):
@@ -86,7 +121,9 @@ async def prepare(cog, i, member, checked):
             events = await asyncio.to_thread(_arrivals, outcomes.store.path, i.guild_id,
                                              i.user.id, cog.book.clock(), hosts)
             excluded = {*outcomes.excluded, config.SQUAD_TEST_CHANNEL_ID}
+            tickets = await _closed_sources(cog, i, events, excluded)
             channels = {cid for row in events for cid in row[:2]}
+            channels.update(cid for cid, _ in tickets.values())
             candidates = [cid for cid in channels if cid not in excluded
                           and _readable(cog.bot.get_channel(cid), cid, member)]
             if not candidates or len(candidates) > MAX_CHANNELS:
@@ -97,7 +134,19 @@ async def prepare(cog, i, member, checked):
                     fetched[cid] = await i.guild.fetch_channel(cid)
                 except (discord.NotFound, discord.Forbidden):
                     continue
-            return events, fetched
+            closed = {}
+            for session, (cid, mid) in tickets.items():
+                channel = fetched.get(cid)
+                if not isinstance(channel, discord.TextChannel) or not _readable(channel, cid, member):
+                    continue
+                try:
+                    message = await channel.fetch_message(mid)
+                except (discord.NotFound, discord.Forbidden):
+                    continue
+                if (message.id == mid and message.author.id == cog.bot.user.id and message.embeds
+                        and message.embeds[0].title == '🎟️ 本局紀念票 · 已結束'):
+                    closed[session] = cid
+            return events, fetched, closed
     except (sqlite3.Error, OSError, ValueError, discord.HTTPException, discord.InvalidData, discord.RateLimited):
         return None
 
@@ -106,14 +155,18 @@ def personalize(cog, member, rows, evidence):
     """Stable sort only authorized cards. No evidence or scores enter UI rows."""
     if not evidence or len(rows) < 2 or not is_verified_member(member) or not cog.bot.is_ready():
         return
-    events, fetched = evidence
+    events, fetched, closed = evidence
     visible = {cid for cid, channel in fetched.items()
                if _readable(channel, cid, member) and _readable(cog.bot.get_channel(cid), cid, member)}
     games, hours = defaultdict(set), defaultdict(set)
     familiar = set()
-    for source, voice, game, stamp, host in events:
-        if (source not in visible or voice not in visible
-                or not isinstance(fetched[voice], discord.VoiceChannel)):
+    for source, voice, game, stamp, host, session in events:
+        if session in closed:
+            if (closed[session] not in visible or cog.bot.get_channel(voice) is not None
+                    or source not in (voice, closed[session])):
+                continue
+        elif (source not in visible or voice not in visible
+              or not isinstance(fetched[voice], discord.VoiceChannel)):
             continue
         local = datetime.fromtimestamp(stamp, HK)
         if game in PLAN_MODES:

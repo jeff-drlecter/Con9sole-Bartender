@@ -1013,6 +1013,43 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
         self.assertFalse(self.outcomes.store.path.exists())
 
+    async def test_closed_room_requires_own_sent_readable_ticket_and_matched_sample(self):
+        import sqlite3
+        self.history()
+        self.plan('Early', offset=60)
+        self.plan('Later', owner=11, offset=3600)
+        self.observe(1, people=(10, 11))
+        del self.channels[245]
+        stats = self.book.path.with_name('closed.db')
+        self.enterContext(patch('core.storage_paths.STATS_DB', stats))
+        db = sqlite3.connect(stats)
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE squad_card_posts(session_id, destination, message_id, state, stamp);
+            CREATE TABLE squad_participant_snapshots(message_id, channel_id, guild_id, names);
+            INSERT INTO squad_card_posts VALUES ('private-1:footprint',145,87,'sent',30);
+        """)
+        db.execute('INSERT INTO squad_participant_snapshots VALUES(87,145,?,?)',
+                   (self.guild.id, '{"10":"Private Name 10","11":"Hidden Owner"}'))
+        db.commit()
+        msg = N(id=87, author=self.bot.user, embeds=[N(title='🎟️ 本局紀念票 · 已結束')])
+        self.text(145).fetch_message.return_value = msg
+        await self.open()
+        self.assertLess(self.body().index('Later'), self.body().index('Early'))
+        msg.author = N(id=999)
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Early'), self.body().index('Later'))
+        msg.author = self.bot.user
+        db.execute("UPDATE squad_participant_snapshots SET names='{}'")
+        db.commit()
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Early'), self.body().index('Later'))
+        db.execute('UPDATE squad_participant_snapshots SET names=?', ('{"10":"Private Name 10"}',))
+        db.commit()
+        self.text(145).permissions_for.return_value.read_message_history = False
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Early'), self.body().index('Later'))
+
     async def test_history_requires_current_source_and_connect_permissions(self):
         voice = self.history()
         self.plan('Monster Hunter', offset=60)
