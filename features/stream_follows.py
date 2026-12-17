@@ -135,7 +135,22 @@ async def plans_from_card(i, cog):
     await show_game_plans(i, game_name)
 
 
-class StreamButtons(SafeView):
+class FollowButtons(SafeView):
+    """Shared controls. The hosting view owns routing and storage."""
+
+    async def toggle(self, i, *, subscribe):
+        raise NotImplementedError
+
+    @discord.ui.button(label='訂閱開台私訊', emoji='🔔', custom_id='stream:follow:on', style=discord.ButtonStyle.primary)
+    async def subscribe(self, i, button):
+        await self.toggle(i, subscribe=True)
+
+    @discord.ui.button(label='取消訂閱', custom_id='stream:follow:off')
+    async def cancel(self, i, button):
+        await self.toggle(i, subscribe=False)
+
+
+class StreamButtons(FollowButtons):
     def __init__(self, *, timeout=None, ended=False):
         super().__init__(timeout=timeout)
         # Keep the persistent callbacks registered for buttons on existing cards.
@@ -146,13 +161,8 @@ class StreamButtons(SafeView):
             self.remove_item(self.apply)
             self.remove_item(self.plans)
 
-    @discord.ui.button(label='訂閱開台私訊', emoji='🔔', custom_id='stream:follow:on', style=discord.ButtonStyle.primary)
-    async def subscribe(self, i, button):
-        await center.guarded(i, lambda event, cog: change(event, cog, subscribe=True))
-
-    @discord.ui.button(label='取消訂閱', custom_id='stream:follow:off')
-    async def cancel(self, i, button):
-        await center.guarded(i, lambda event, cog: change(event, cog, subscribe=False))
+    async def toggle(self, i, *, subscribe):
+        await center.guarded(i, lambda event, cog: change(event, cog, subscribe=subscribe))
 
     @discord.ui.button(label='我也想開台', custom_id='stream:live:apply')
     async def apply(self, i, button):
