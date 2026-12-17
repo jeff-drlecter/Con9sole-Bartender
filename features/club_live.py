@@ -10,7 +10,7 @@ import config
 from core import squad_modes
 from core.private_source import Source
 from core.ui import SafeView
-from features import plan_services as plans
+from features import club_live_affinity, plan_services as plans
 from features.card_art import banner_file
 from features.club_live_preferences import ALL_GAMES, priorities
 from features.club_live_status import PRIORITY, RoomStatus, room_field, room_status
@@ -94,7 +94,7 @@ def host_tip(cog, i, channel, member, own, rows):
     return tip
 
 
-def current_plans(cog, i, checked, end, member, ranks):
+def current_plans(cog, i, checked, end, member, ranks, evidence=None):
     rows = []
     now = cog.book.clock()
     for row, channel in checked:
@@ -112,6 +112,7 @@ def current_plans(cog, i, checked, end, member, ranks):
     if ranks != ALL_GAMES:
         # Frequent channels are computed only among already authorized results.
         order_tonight(cog.book, i, rows)
+        club_live_affinity.personalize(cog, member, rows, evidence)
         rows.sort(key=lambda row: ranks.rank(row['channel']))
     else:
         rows.sort(key=lambda row: (row['start'], row['id']))
@@ -241,6 +242,9 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False,
         scope = words(i, '先看本區和常用頻道，也可到 <id:customize> 選擇遊戲。',
                          '先睇本區同常用頻道，亦可以去 <id:customize> 揀遊戲。')
     lines = [scope, intro]
+    if not all_games:
+        lines.append(words(i, '約局也會參考你常到場的遊戲和時段。選「全部遊戲」可改按時間排列。',
+                              '約局亦會參考你常到場嘅遊戲同時段。揀「全部遊戲」可以改按時間排。'))
     if config.GAME_DISCOVERY_ENABLED:
         lines.append(words(i, '按「比對目前遊戲」只查這次分享的遊戲，私人顯示可選專區，不記錄遊玩歷史。',
                               '撳「比對目前遊戲」只查今次分享緊嘅遊戲，私下睇有咩區可以揀，唔留遊玩紀錄。'))
@@ -364,12 +368,15 @@ class LiveBoard(SafeView):
                     rows, own = await check_plans(cog, i, beginner, ranks)
                 except FAILURES:
                     rows = None
-                tip = None
+                tip = evidence = None
+                if not all_games and rows and len(rows) > 1:
+                    evidence = await club_live_affinity.prepare(cog, i, member)
                 member, channel = await self.entry(i)
                 if tonight_end(cog.book.clock()) != end:
                     raise plans.AccessError('cutoff')
                 if rows is not None:
-                    rows = current_plans(cog, i, rows, end, member, ranks)
+                    ranks = ALL_GAMES if all_games else priorities(cog, member, channel)
+                    rows = current_plans(cog, i, rows, end, member, ranks, evidence)
                     tip = host_tip(cog, i, channel, member, own, rows)
                 snapshots = rooms or []
                 if rooms is not None:

@@ -936,3 +936,100 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.assertIn('<id:customize>', self.result()['content'])
         self.assertIsNone(self.result()['view'])
         self.assertEqual(self.book.interests(), [])
+
+    def history(self):
+        from features.community_outcomes import Outcomes
+        self.stamp = self.now - 28 * 86400
+        store = Outcomes(self.book.path.with_name('history.db'), clock=lambda: self.stamp)
+        self.outcomes = N(store=store, excluded=set())
+        self.bot.get_cog = {'SquadCards': self.cards, 'CommunityOutcomes': self.outcomes}.get
+        self.text(145).name = '組隊'
+        voice = self.voice(245)
+        self.sessions.clear()
+        return voice
+
+    def observe(self, day, *, hour=23, game='GTA', people=(10,), key=None, test=False, guild=None):
+        self.stamp = self.now - day * 86400 + (hour - 22) * 3600
+        self.outcomes.store.observe(guild or self.guild.id, key or f'private-{day}', None,
+            [self.people[uid] for uid in people], source=dict(origin='linked', channel=145,
+            voice=245, game=game), test=test)
+
+    async def test_private_game_and_hour_order_with_opt_out_and_expiry(self):
+        self.history()
+        self.game_route()
+        self.plan('GTA', offset=420)
+        self.plan('GTA', offset=3700)
+        self.plan('Apex Legends', 112, offset=3900)
+        self.plan('Monster Hunter', offset=360)
+        for day in (1, 2):
+            self.observe(day)
+        before = self.book.path.read_bytes(), self.outcomes.store.path.read_bytes()
+        await self.open()
+        body = self.body()
+        self.assertLess(body.index('Apex Legends'), body.index('GTA'))
+        self.assertLess(body.index('/101/902'), body.index('/101/901'))
+        self.assertNotIn('Monster Hunter', body)
+        self.assertNotIn('private-', body)
+        with patch.object(club_live.club_live_affinity, 'prepare', new_callable=AsyncMock) as prepare:
+            await self.click('全部遊戲')
+            prepare.assert_not_awaited()
+        body = self.body()
+        self.assertLess(body.index('Monster Hunter'), body.index('GTA'))
+        self.assertLess(body.index('/101/901'), body.index('/101/902'))
+        await self.click('返回推薦')
+        self.assertNotIn('Monster Hunter', self.body())
+        self.now += 180
+        self.text(145).permissions_for.return_value.view_channel = False
+        await self.click('更多今晚約局')
+        self.assertIn('過期', self.result()['content'])
+        self.assertIn('Monster Hunter', self.body())
+        self.assertEqual(before, (self.book.path.read_bytes(), self.outcomes.store.path.read_bytes()))
+        self.assertFalse(tonight_matching.STATS_DB.exists())
+
+    async def test_sparse_duplicate_unknown_or_unavailable_history_uses_normal_order(self):
+        self.history()
+        self.plan('Monster Hunter', offset=60)
+        self.plan('GTA', offset=3700)
+        await self.open()
+        self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
+        for key in ('a', 'b', 'a'):
+            self.observe(1, key=key)
+        self.observe(2, test=True)
+        self.observe(3, people=(11,))
+        self.observe(4, guild=1)
+        self.observe(0, hour=21)
+        self.observe(29)
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
+        self.observe(28, game=None)
+        await self.click('重新整理')
+        self.assertLess(self.body().index('GTA'), self.body().index('Monster Hunter'))
+        self.outcomes.excluded.add(245)
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
+        self.outcomes.excluded.clear()
+        self.outcomes.store.path = self.book.path.with_name('missing.db')
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
+        self.assertFalse(self.outcomes.store.path.exists())
+
+    async def test_history_requires_current_source_and_connect_permissions(self):
+        voice = self.history()
+        self.plan('Monster Hunter', offset=60)
+        self.plan('GTA', offset=3700)
+        for day in (1, 2):
+            self.observe(day)
+        await self.open()
+        self.assertLess(self.body().index('GTA'), self.body().index('Monster Hunter'))
+        async def revoke(cid):
+            if cid == 245:
+                self.text(145).permissions_for.return_value.read_message_history = False
+            return self.channels[cid]
+        self.guild.fetch_channel.side_effect = revoke
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
+        self.guild.fetch_channel.side_effect = self.channels.__getitem__
+        self.text(145).permissions_for.return_value.read_message_history = True
+        voice.permissions_for.return_value.connect = False
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
