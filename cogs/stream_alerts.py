@@ -403,7 +403,7 @@ class StreamAlerts(commands.Cog):
         embed.set_footer(text=stream_follows.card_footer(login, stream['id'], ended=ended))
         # Register the stable IDs once in cog_load, not one permanent view per post.
         interactive = getattr(self.store, 'follows', None) and identity(stream)
-        view = stream_follows.StreamButtons(timeout=180) if interactive else discord.ui.View()
+        view = stream_follows.StreamButtons(timeout=180, ended=ended) if interactive else discord.ui.View()
         view.add_item(discord.ui.Button(label='重溫 VOD' if ended and vod else '前往頻道' if ended else '觀看直播',
                                         url=vod if ended and vod else url))
         return embed, view
@@ -546,6 +546,9 @@ class StreamAlerts(commands.Cog):
                     if stream:
                         e['last_live'] = now
                     action = transition(e, stream)
+                    # A delivery failure also advances last_check. Do not certify the old
+                    # broadcast while reconciling an ended or recovered card.
+                    e.pop('verified_stream', None)
                     try:
                         if action == 'baseline':
                             # Migration/new/resumed entries do not backfill already-live sessions.
@@ -567,6 +570,11 @@ class StreamAlerts(commands.Cog):
                                 batches.append(batch)
                         elif action == 'offline':
                             await self.end_card(login, e)
+                        # Keep the original public card and delivery snapshot intact.
+                        # The game can change mid-session without triggering a new card.
+                        e['verified_stream'] = (
+                            dict(id=stream['id'], user_id=identity(stream), game_name=stream.get('game_name'))
+                            if stream else None)
                         e['last_check'] = now
                         self.store.save()
                         self.observe('account:'+login, action, obtained=True, pending=bool(e.get('pending')))

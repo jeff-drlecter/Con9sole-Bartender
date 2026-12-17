@@ -67,7 +67,7 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.cog.poll.coro(self.cog)
 
     def click(self, uid=1, mid=1000):
-        response = N(send_message=AsyncMock(), defer=AsyncMock())
+        response = N(send_message=AsyncMock(), defer=AsyncMock(), send_modal=AsyncMock())
         response.is_done = lambda: response.defer.called
         return N(guild=self.guild, guild_id=GUILD, channel_id=self.channel.id, user=self.people[uid],
                  message=self.messages[mid], client=self.bot, response=response, followup=N(send=AsyncMock()))
@@ -98,7 +98,8 @@ class Follows(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(call.kwargs['silent'])
             self.assertEqual(call.kwargs['content'], '')
             self.assertEqual(call.kwargs['allowed_mentions'].to_dict()['parse'], [])
-            self.assertEqual([x.label for x in call.kwargs['view'].children], ['訂閱開台私訊', '取消訂閱', '觀看直播'])
+            self.assertEqual([x.label for x in call.kwargs['view'].children],
+                             ['訂閱開台私訊', '取消訂閱', '我也想開台', '同遊戲約局', '觀看直播'])
         await self.tick(*streams)
         self.restart()
         self.assertFalse(self.cog.store.state['member_ping'])
@@ -158,8 +159,10 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         self.people[1].send.assert_not_awaited()
         i = self.click()
         await CenterPanel().subscriptions.callback(i)
-        sent = i.response.send_message.call_args
+        sent = i.followup.send.call_args
         self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertIn('狀態未能核實', sent.args[0])
+        self.assertNotIn('直播中', sent.args[0])
         select = sent.kwargs['view'].children[0]
         select._values = ['42']
         await select.callback(self.click(2))
@@ -192,8 +195,11 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         self.follow(tid='44')
         i = self.click()
         await CenterPanel().subscriptions.callback(i)
-        select = i.response.send_message.call_args.kwargs['view'].children[0]
+        select = i.followup.send.call_args.kwargs['view'].children[0]
         self.assertEqual([o.description for o in select.options], ['Twitch ID · 42', 'Twitch ID · 44'])
+        summary = i.followup.send.call_args.args[0]
+        self.assertIn('(ID 42) · 🔴 直播中', summary)
+        self.assertIn('(ID 44) · 狀態未能核實', summary)
         select._values = ['42']
         await select.callback(self.click())
         self.assertEqual(self.db.mine(GUILD, 1), [('44', 'alice')])
@@ -289,3 +295,132 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.tick(live())
         self.channel.send.assert_awaited_once()
         self.people[1].send.assert_awaited_once()
+
+    async def test_apply_opens_own_existing_review_flow_and_pending_is_not_resubmitted(self):
+        await self.tick(live())
+        self.restart()
+        controls = ui.StreamButtons()
+        self.assertTrue(controls.is_persistent())
+        i = self.click()
+        await controls.apply.callback(i)
+        modal = i.response.send_modal.await_args.args[0]
+        self.assertIsInstance(modal, ui.center.Application)
+        self.assertEqual(modal.uid, 1)
+        i.response.defer.assert_not_awaited()
+        self.assertNotIn('applications', self.cog.store.state)
+        self.cog.store.state['applications'] = {'1': dict(id='req', status='pending', login='my_channel')}
+        i = self.click()
+        await controls.apply.callback(i)
+        i.response.send_modal.assert_not_awaited()
+        sent = i.response.send_message.await_args
+        self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertIn('等待管理員審核', sent.args[0])
+        self.assertNotIn('my_channel', self.entries)
+        self.channel.send.assert_awaited_once()
+        self.assertFalse(self.db.mine(GUILD, 1))
+
+    async def test_plans_uses_latest_game_without_mutating_original_card_or_following(self):
+        await self.tick(dict(live(), game_name='Original'))
+        await self.tick(dict(live(), game_name='Latest'))
+        self.restart()
+        self.messages[1000].embeds[0].set_field_at(0, name='遊戲', value='Forged')
+        plans, i = AsyncMock(), self.click()
+        with patch.dict('sys.modules', {'features.stream_plans': N(show_game_plans=plans)}):
+            await ui.StreamButtons().plans.callback(i)
+        i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        plans.assert_awaited_once_with(i, 'Latest')
+        self.channel.send.assert_awaited_once()
+        self.messages[1000].edit.assert_not_awaited()
+        self.assertFalse(self.db.mine(GUILD, 1))
+        self.people[1].send.assert_not_awaited()
+
+    async def test_card_actions_check_message_binding_access_identity_and_freshness(self):
+        await self.tick(dict(live(), game_name='Game'))
+        entry = self.entries['alice']
+        plans = AsyncMock()
+        controls = ui.StreamButtons()
+
+        async def rejected():
+            apply, browse = self.click(), self.click()
+            await controls.apply.callback(apply)
+            await controls.plans.callback(browse)
+            apply.response.send_modal.assert_not_awaited()
+            self.assertTrue(apply.response.send_message.await_args.kwargs['ephemeral'])
+            self.assertTrue(browse.followup.send.await_args.kwargs['ephemeral'])
+            plans.assert_not_awaited()
+
+        with patch.dict('sys.modules', {'features.stream_plans': N(show_game_plans=plans)}):
+            for change in (dict(last_check=1), dict(message_id=199), dict(message_channel=999),
+                           dict(stream_id='new'), dict(enabled=False), dict(twitch_id='999'),
+                           dict(verified_stream=None), dict(pending={'id': 'new'})):
+                with self.subTest(change=change), patch.dict(entry, change):
+                    await rejected()
+            self.channel.permissions_for.return_value.read_message_history = False
+            await rejected()
+            self.channel.permissions_for.return_value.read_message_history = True
+            self.channel.fetch_message.side_effect = lambda mid: N(**{**vars(self.messages[mid]), 'author': N(id=1)})
+            await rejected()
+            self.channel.fetch_message.side_effect = self.messages.__getitem__
+            with patch.object(self.db, 'card', return_value=None):
+                await rejected()
+            await self.tick(live())
+            i = self.click()
+            await controls.plans.callback(i)
+            self.assertIn('未能識別', i.followup.send.await_args.args[0])
+            plans.assert_not_awaited()
+            await self.tick()
+            await rejected()
+
+    async def test_private_page_rechecks_live_card_and_offline_channel_on_each_open(self):
+        self.cog.store.state['member_channel'] = self.channel.id
+        await self.tick(live())
+        self.follow()
+
+        async def status():
+            i = self.click()
+            await CenterPanel().subscriptions.callback(i)
+            i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+            sent = i.followup.send.await_args
+            self.assertTrue(sent.kwargs['ephemeral'])
+            self.assertEqual(sent.kwargs['allowed_mentions'].to_dict()['parse'], [])
+            return sent.args[0]
+
+        self.assertIn('直播中', await status())
+        self.channel.fetch_message.side_effect = discord.NotFound(N(status=404, reason='gone'), 'gone')
+        self.assertIn('狀態未能核實', await status())
+        self.channel.fetch_message.side_effect = self.messages.__getitem__
+        with patch.dict(self.entries['alice'], last_check=1):
+            self.assertIn('狀態未能核實', await status())
+        self.guild.fetch_member.side_effect = lambda _: self.people[3]
+        self.assertIn('狀態未能核實', await status())
+        self.guild.fetch_member.side_effect = self.people.get
+        await self.tick()
+        self.assertIn('未開台', await status())
+        self.channel.permissions_for.return_value.read_message_history = False
+        self.assertIn('狀態未能核實', await status())
+        self.assertEqual(self.db.mine(GUILD, 1), [('42', 'alice')])
+
+    async def test_failed_offline_edit_cannot_refresh_old_card_as_live(self):
+        await self.tick(dict(live(), game_name='Game'))
+        self.messages[1000].edit.side_effect = TimeoutError()
+        await self.tick()
+        self.restart()
+        self.assertEqual(self.entries['alice']['stream_id'], '101')
+        self.assertIsNone(ui.status_source(self.cog.store.state, 'alice', '42'))
+        i = self.click()
+        await ui.StreamButtons().plans.callback(i)
+        self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+        self.channel.send.assert_awaited_once()
+
+    async def test_footer_changes_during_fresh_check_cannot_open_actions(self):
+        await self.tick(dict(live(), game_name='Game'))
+
+        async def stale(mid):
+            self.messages[mid].embeds[0].set_footer(text=ui.card_footer('alice', '101', ended=True))
+            return self.messages[mid]
+
+        self.channel.fetch_message.side_effect = stale
+        i = self.click()
+        await ui.StreamButtons().apply.callback(i)
+        i.response.send_modal.assert_not_awaited()
+        self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])

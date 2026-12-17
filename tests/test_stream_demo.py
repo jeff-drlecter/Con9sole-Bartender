@@ -25,6 +25,7 @@ class StreamDemoTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(call.kwargs['silent'])
             self.assertIn('沙盤模擬', call.kwargs['embed'].title)
             self.assertFalse(call.kwargs['embed'].image.url)
+            self.assertEqual([x.label for x in call.kwargs['view'].children], ['觀看直播'])
         self.assertEqual(await demo.check(close=True), ['offline', 'offline'])
         self.assertEqual(await demo.check(), ['unchanged', 'unchanged'])
         self.assertEqual(channel.send.await_count, 2)
