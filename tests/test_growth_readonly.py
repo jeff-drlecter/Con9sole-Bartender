@@ -6,6 +6,7 @@ from types import SimpleNamespace as NS
 import unittest
 
 from features.community_outcomes import Outcomes
+from features.community_dashboard import report as dashboard
 from scripts.inspect_growth_readonly import inspect, read_database, states
 
 
@@ -38,6 +39,24 @@ class GrowthReadOnlyTests(unittest.TestCase):
         self.path.write_bytes(b'not a database')
         self.assertIsNone(self.query()['outcomes']['rows'])
         self.assertEqual(self.path.read_bytes(), b'not a database')
+
+    def test_dashboard_never_creates_missing_sources_or_updates_receipts(self):
+        missing_referrals = self.root / 'missing-levels.sqlite3'
+        with self.assertRaises(sqlite3.OperationalError):
+            dashboard(self.path, missing_referrals, 1, self.now, None)
+        self.assertEqual(list(self.root.iterdir()), [])
+        store = self.store()
+        self.see(store, 'held-in-wal')
+        with sqlite3.connect(self.path) as writer:
+            writer.execute('PRAGMA journal_mode=WAL')
+            writer.execute("INSERT INTO outcome_meta VALUES('dashboard_fixture',1000)")
+            writer.commit()
+            files = (self.path, Path(str(self.path) + '-wal'))
+            before = [file.read_bytes() for file in files]
+            result = dashboard(self.path, missing_referrals, 1, self.now, None)
+            self.assertIsNone(result['retention'])
+            self.assertEqual(before, [file.read_bytes() for file in files])
+        self.assertFalse(missing_referrals.exists())
 
     def test_empty_raw_data_with_healthy_coverage_not_no_activity_claim(self):
         store = self.store()
