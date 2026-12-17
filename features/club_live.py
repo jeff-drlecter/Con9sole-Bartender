@@ -98,9 +98,15 @@ def current_plans(cog, i, checked, end, member, ranks, evidence=None):
     rows = []
     now = cog.book.clock()
     for row, channel in checked:
-        channel.guild = member.guild
-        permissions = channel.permissions_for(member)
-        if not (permissions.view_channel and permissions.read_message_history and permissions.send_messages):
+        # Gateway overwrites may change during later card or history lookups.
+        cached = cog.bot.get_channel(row['channel'])
+        if (not isinstance(cached, discord.TextChannel) or cached.guild.id != i.guild_id
+                or cached.id != row['channel'] or channel.id != row['channel']):
+            continue
+        current = copy(cached)
+        current.guild = channel.guild = member.guild
+        if not all(p.view_channel and p.read_message_history and p.send_messages
+                   for p in (channel.permissions_for(member), current.permissions_for(member))):
             continue
         p = cog.book.get(row['id'])
         if (p and p['guild'] == i.guild_id and p['channel'] == row['channel']
@@ -243,8 +249,8 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False,
                          '先睇本區同常用頻道，亦可以去 <id:customize> 揀遊戲。')
     lines = [scope, intro]
     if not all_games:
-        lines.append(words(i, '約局也會參考你常到場的遊戲和時段。選「全部遊戲」可改按時間排列。',
-                              '約局亦會參考你常到場嘅遊戲同時段。揀「全部遊戲」可以改按時間排。'))
+        lines.append(words(i, '排序也會參考常到場的遊戲、時段和曾同場的發起人。選「全部遊戲」可改按時間排列。',
+                              '排序亦會參考常到場嘅遊戲、時段同曾經同場嘅發起人。揀「全部遊戲」可以改按時間排。'))
     if config.GAME_DISCOVERY_ENABLED:
         lines.append(words(i, '按「比對目前遊戲」只查這次分享的遊戲，私人顯示可選專區，不記錄遊玩歷史。',
                               '撳「比對目前遊戲」只查今次分享緊嘅遊戲，私下睇有咩區可以揀，唔留遊玩紀錄。'))
@@ -370,7 +376,7 @@ class LiveBoard(SafeView):
                     rows = None
                 tip = evidence = None
                 if not all_games and rows and len(rows) > 1:
-                    evidence = await club_live_affinity.prepare(cog, i, member)
+                    evidence = await club_live_affinity.prepare(cog, i, member, rows)
                 member, channel = await self.entry(i)
                 if tonight_end(cog.book.clock()) != end:
                     raise plans.AccessError('cutoff')

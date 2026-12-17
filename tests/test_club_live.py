@@ -1033,3 +1033,64 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         voice.permissions_for.return_value.connect = False
         await self.click('重新整理')
         self.assertLess(self.body().index('Monster Hunter'), self.body().index('GTA'))
+
+    async def test_shared_sample_prioritizes_host_privately_without_contact(self):
+        self.history()
+        self.plan('Early', offset=60)
+        self.plan('Later', owner=11, offset=3600)
+        self.observe(1, people=(10, 11))
+        before = self.book.path.read_bytes(), self.outcomes.store.path.read_bytes()
+        await self.open()
+        body = self.body()
+        self.assertLess(body.index('Later'), body.index('Early'))
+        self.assertNotIn('private-', body)
+        self.assertNotIn('GTA', body)
+        self.assertNotIn('245', body)
+        self.assertNotIn('145', body)
+        self.assertFalse(hasattr(self.result()['view'], 'evidence'))
+        self.text(101).send.assert_not_called()
+        self.i.followup.send.assert_not_awaited()
+        await self.click('全部遊戲')
+        self.assertLess(self.body().index('Early'), self.body().index('Later'))
+        self.text(145).permissions_for.return_value.view_channel = False
+        await self.click('返回推薦')
+        self.assertLess(self.body().index('Early'), self.body().index('Later'))
+        self.assertEqual(before, (self.book.path.read_bytes(), self.outcomes.store.path.read_bytes()))
+        self.assertFalse(tonight_matching.STATS_DB.exists())
+
+    async def test_same_session_different_times_and_same_time_other_sessions_are_unknown(self):
+        self.history()
+        self.plan('Early', offset=60)
+        self.plan('Later', owner=11, offset=3600)
+        self.observe(1, hour=14)
+        self.observe(1, people=(11,), hour=17)
+        self.observe(1, key='separate', people=(11,), hour=14)
+        self.observe(2, people=(10, 11), test=True)
+        self.observe(3, people=(10, 11), guild=2)
+        self.observe(29, people=(10, 11))
+        await self.open()
+        self.assertLess(self.body().index('Early'), self.body().index('Later'))
+        # Daily visits can provide a shared sample after different first days.
+        self.observe(4, people=(11,), key='return', hour=18)
+        self.observe(3, people=(10, 11), key='return', hour=18)
+        await self.click('重新整理')
+        self.assertLess(self.body().index('Later'), self.body().index('Early'))
+
+    async def test_gateway_revocation_during_optional_history_lookup_hides_candidate(self):
+        self.history()
+        self.plan('Original', offset=60)
+        self.plan('Revoked', dest=103, owner=11, offset=3600)
+        self.observe(1, people=(10, 11))
+
+        async def fetch(cid):
+            if cid == 245:
+                previous = self.channels.pop(103)
+                self.text(103).permissions_for.return_value.send_messages = False
+                previous.fetch_message.assert_awaited_once()
+            return self.channels[cid]
+
+        self.guild.fetch_channel.side_effect = fetch
+        await self.open()
+        self.assertIn('Original', self.body())
+        self.assertNotIn('Revoked', self.body())
+        self.assertNotIn('/103/', self.body())
