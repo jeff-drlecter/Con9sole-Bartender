@@ -661,7 +661,7 @@ class StreamAlerts(commands.Cog):
             return
         await inter.response.send_message(embed=self.embed(), view=StreamAdmin(self), ephemeral=True, allowed_mentions=NONE)
 
-    @app_commands.command(name='stream_demo', description='在測試公告示範直播開台、去重及收台更新原卡')
+    @app_commands.command(name='stream_demo', description='在「驗收手記」示範直播訂閱、取消訂閱及原卡收台')
     @app_commands.guilds(discord.Object(id=config.GUILD_ID))
     @app_commands.default_permissions(manage_guild=True)
     async def demo(self, inter: discord.Interaction):
