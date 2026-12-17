@@ -26,13 +26,15 @@ async def main():
         key=p['id'];book.publish(key,99)
         for uid in range(4,8):book.act(key,uid,'join')
         book.link_voice(key,3,50)
-        plans=N(book=book,refresh=AsyncMock())
+        plans=N(book=book,refresh=AsyncMock(),lock=asyncio.Lock(),bot=None)
+        plans.refresh_card=lambda p:SquadPlans.refresh_card(plans,p)
         original=N(id=99,author=N(id=9),content='',edit=AsyncMock())
         old=N(id=88,author=N(id=9),content='',edit=AsyncMock())
         guild=N(get_member=lambda uid: N(display_name='隊長', name='captain') if uid == 3 else None)
         destination=N(id=20,guild=guild,fetch_message=AsyncMock(side_effect=lambda ident:{99:original,88:old}[ident]),send=AsyncMock())
         voice=N(id=50,category=N(name='EA SPORTS FC'),members=[N(id=3,display_name='host',bot=False)])
         bot=N(user=N(id=9),get_channel=lambda ident:{20:destination,50:voice}.get(ident),get_cog=lambda name:plans if name=='SquadPlans' else None,is_ready=lambda:True)
+        plans.bot=bot
         cog=N(bot=bot,save=lambda:None,notify_interested=AsyncMock())
         session=dict(id='voice-session',started=10000,participants={'3':'host'},destination=20,first_member=3)
         async def close(destination,original,session,*args,game_label=""):session['footprint']=900
@@ -45,6 +47,17 @@ async def main():
             assert book.get(key)['members']==[4,5,6,7]
             assert isinstance(original.edit.await_args.kwargs['view'],PlanView)
             assert original.edit.await_args.kwargs['embed'].fields[1].value == '隊長（captain）'
+            # An older voice render completes after an edit from the private panel.
+            def concurrent_change(**kwargs):
+                original.edit.side_effect = None
+                book.edit_live(book.get(key),3,mode='Rush',missing=1,alias='')
+            original.edit.side_effect=concurrent_change
+            cog.notify_interested.reset_mock()
+            await SquadCards.render(cog,voice,session)
+            assert 'Rush' in original.edit.await_args.kwargs['embed'].description
+            assert '尚欠 1 人' in original.edit.await_args.kwargs['embed'].description
+            cog.notify_interested.assert_not_awaited()
+            destination.send.assert_not_awaited()
             session['ended']=10100
             await SquadCards.render(cog,voice,session,ended=True)
             assert book.get(key)['status']=='ended' and book.get(key)['footprint']==900
