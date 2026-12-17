@@ -154,7 +154,8 @@ class CommunityOutcomes(commands.Cog):
         view=discord.ui.View(timeout=180)
         for label, method in [('約局成效','report'),('首次觀察／再次到場','returns_report'),
                               ('成員／觀測基線','baseline_report'),('FC 新人試行','fc_trial_report'),
-                              ('語音到場時段','play_times_report'),('新人到場／邀請來源','club_growth_report')]:
+                              ('語音到場時段','play_times_report'),('新人到場／邀請來源','club_growth_report'),
+                              ('社群儀表板','community_dashboard_report')]:
             button=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary)
             async def choose(i, method=method):
                 if i.user.id!=inter.user.id or i.guild_id!=inter.guild_id:
@@ -282,6 +283,33 @@ class CommunityOutcomes(commands.Cog):
             output = render(result)
         except Exception:
             log.warning('Club growth report unavailable; no missing counts inferred')
+            output = wording_text(inter.user, '統計資料暫時無法讀取；缺漏未當作零。')
+        if not await self.authorized(inter):
+            output = wording_text(inter.user, '權限已改變，統計未送出。')
+        await inter.followup.send(output, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    async def community_dashboard_report(self, inter: discord.Interaction):
+        from features.community_dashboard import report, render
+        from features.growth_baseline import enumerate_members
+
+        await inter.response.defer(ephemeral=True, thinking=True)
+        if not await self.authorized(inter):
+            await inter.followup.send(wording_text(inter.user, '只限本伺服器管理員。'), ephemeral=True,
+                                      allowed_mentions=discord.AllowedMentions.none())
+            return
+        try:
+            membership = await enumerate_members(inter.guild)
+        except Exception:
+            log.warning('Dashboard membership unavailable; roster denominator unknown')
+            membership = None
+        try:
+            invites = self.bot.get_cog('Invites')
+            referrals = getattr(getattr(invites, 'store', None), 'path', None)
+            output = await asyncio.to_thread(report, self.store.path, referrals, inter.guild_id, time.time(),
+                                             membership, excluded_channels=self.excluded)
+            output = render(output)
+        except Exception:
+            log.warning('Community dashboard unavailable; no missing counts inferred')
             output = wording_text(inter.user, '統計資料暫時無法讀取；缺漏未當作零。')
         if not await self.authorized(inter):
             output = wording_text(inter.user, '權限已改變，統計未送出。')
