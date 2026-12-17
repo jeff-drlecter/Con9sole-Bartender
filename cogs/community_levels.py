@@ -115,10 +115,23 @@ def _voice_label(name):
     return discord.utils.escape_markdown(text[:12] + ('…' if len(text) > 12 else ''))
 
 
-def _voice_detail(member, channel, cfg, afk, valid, connected, paused, clock, share, now):
+def _voice_rooms(guild, viewer):
+    """Never mistake missing members in the Discord cache for an empty room."""
+    rooms = []
+    for channel in guild.voice_channels + guild.stage_channels:
+        if not channel.permissions_for(viewer).view_channel:
+            continue
+        members = channel.members
+        if set(channel.voice_states) != {member.id for member in members}:
+            return None
+        humans = [m for m in members if not m.bot]
+        if humans:
+            rooms.append((channel, humans))
+    return rooms
+
+
+def _voice_detail(member, channel, cfg, afk, valid, paused, clock, share, now):
     state = member.voice
-    if not connected:
-        return '計時狀態未確認'
     if afk:
         return 'AFK 頻道'
     if not eligible(member, channel, cfg):
@@ -819,28 +832,31 @@ class CommunityLevels(commands.Cog):
         if not await self.guard(inter):
             return
         guild = inter.guild
-        viewer = guild.get_member(inter.user.id)
         private = dict(ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
-        if not viewer or not (viewer.guild_permissions.administrator or viewer.guild_permissions.manage_guild):
-            return await inter.followup.send('無法確認管理權限。', **private)
+        unavailable = '語音或會員資料未齊，無法判斷是否空閒。請稍後重新查詢。'
+
+        def snapshot():
+            if (not guild or self.bot.get_guild(inter.guild_id) is not guild or guild.unavailable
+                    or not self.bot.is_ready() or not self.gateway_confirmed):
+                return None, None
+            viewer = guild.get_member(inter.user.id)
+            if not viewer or not (viewer.guild_permissions.administrator or viewer.guild_permissions.manage_guild):
+                return None, None
+            return viewer, _voice_rooms(guild, viewer)
+
+        viewer, rooms = snapshot()
+        if rooms is None:
+            return await inter.followup.send(unavailable, **private)
 
         # Capture room membership and timer displays before any database await.
         ready = self.bot.is_ready()
         running, failed = self.voice_tick.is_running(), self.voice_tick.failed()
-        connected = self.gateway_confirmed and ready
         cfg = self.cfg
         paused = cfg['mode'] == 'off' or not running or failed
         now = time.monotonic()
         categories = {}
-        rooms = []
         rows = []
-        for channel in guild.voice_channels + guild.stage_channels:
-            if not channel.permissions_for(viewer).view_channel:
-                continue
-            humans = [m for m in channel.members if not m.bot]
-            if not humans:
-                continue
-            rooms.append(channel)
+        for channel, humans in rooms:
             afk = channel.id == afk_id(guild)
             valid = set() if afk else {m.id for m in voice_members(channel, cfg)}
             category = channel.category
@@ -851,7 +867,7 @@ class CommunityLevels(commands.Cog):
             heading = f'**{name}** · 真人 {len(humans)}，有效 {len(valid)}'
             for member in humans:
                 key = channel.id, member.id
-                detail = _voice_detail(member, channel, cfg, afk, valid, connected, paused,
+                detail = _voice_detail(member, channel, cfg, afk, valid, paused,
                                        self.voice_clock.get(key), self.share_windows.get(key), now)
                 rows.append((channel.id, heading, member.id, detail))
 
@@ -859,8 +875,6 @@ class CommunityLevels(commands.Cog):
         page = min(page, pages)
         visible = rows[(page-1)*8:page*8]
         summary = f'可見範圍內有 {len(rooms)} 間語音房或舞台有人 · 真人 {len(rows)} 人'
-        if not connected:
-            summary = '連線未確認，無法判斷是否空閒。以下為快取資料。'
         lines = [summary,
                  f'模式 {cfg["mode"]}｜Gateway {self.gateway_confirmed}｜Ready {ready}｜計時工作 {running}｜Failed {failed}',
                  f'語音 {cfg["voice_xp"]} XP/{cfg["voice_interval"]} 秒 · 連續分享畫面每 {SHARE_SECONDS} 秒 +1 XP']
@@ -872,17 +886,14 @@ class CommunityLevels(commands.Cog):
         totals = await asyncio.to_thread(self.ledger.voice_totals, inter.guild_id,
                                          [uid for _, _, uid, _ in visible])
         # Do not return a stale private snapshot after a permission or room change.
-        current = guild.get_member(inter.user.id)
-        if not current or not (current.guild_permissions.administrator or current.guild_permissions.manage_guild):
-            return await inter.followup.send('無法確認管理權限。', **private)
-        occupants = {(c.id, m.id) for c in guild.voice_channels + guild.stage_channels
-                     if c.permissions_for(current).view_channel for m in c.members if not m.bot}
+        current, latest = snapshot()
+        if latest is None:
+            return await inter.followup.send(unavailable, **private)
+        occupants = {(c.id, m.id) for c, members in latest for m in members}
         if (occupants != {(cid, uid) for cid, _, uid, _ in rows}
-                or any(guild.get_channel(c.id) is not c or not c.permissions_for(current).view_channel
-                       for c in rooms)
+                or any(guild.get_channel(c.id) is not c for c, _ in rooms)
                 or any(guild.get_channel(cid).category is not cat or not cat.permissions_for(current).view_channel
-                       for cid, cat in categories.items())
-                or (connected and not (self.bot.is_ready() and self.gateway_confirmed))):
+                       for cid, cat in categories.items())):
             return await inter.followup.send('房間或權限已變更，請重新查詢。', **private)
         last = None
         for cid, heading, uid, detail in visible:

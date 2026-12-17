@@ -18,6 +18,9 @@ class VoiceCheckTests(unittest.IsolatedAsyncioTestCase):
             channel=types.SimpleNamespace(id=3,name='call',parent_id=None,category_id=None,members=members,permissions_for=lambda u:types.SimpleNamespace(view_channel=True))
             guild=types.SimpleNamespace(id=1,voice_channels=[channel],stage_channels=[],afk_channel=None)
             channel.category=None
+            channel.voice_states={m.id:m.voice for m in members}
+            guild.unavailable=False
+            cog.bot.get_guild.return_value=guild
             user=types.SimpleNamespace(id=1,guild_permissions=types.SimpleNamespace(administrator=True))
             guild.get_member=lambda uid:user
             guild.get_channel=lambda cid:channel
@@ -59,6 +62,8 @@ class VoiceReportTests(unittest.IsolatedAsyncioTestCase):
         cog.voice_tick.get_task.return_value = None
         viewer = ns(id=1, guild_permissions=ns(administrator=False, manage_guild=True))
         self.guild = guild = ns(voice_channels=[], stage_channels=[], afk_channel=None)
+        guild.unavailable = False
+        cog.bot.get_guild.return_value = guild
         guild.get_member = lambda uid: viewer
         guild.get_channel = lambda cid: next((c for c in guild.voice_channels+guild.stage_channels if c.id==cid), None)
         self.inter = ns(guild=guild, guild_id=1, user=viewer, followup=ns(send=AsyncMock()))
@@ -69,6 +74,7 @@ class VoiceReportTests(unittest.IsolatedAsyncioTestCase):
                       suppress=False, self_stream=False)) for uid in ids]
         cat = ns(name='EA SPORTS FC', permissions_for=lambda u: ns(view_channel=True))
         room = ns(id=cid, name='小隊', members=members, category=cat, category_id=2,
+                  voice_states={m.id:m.voice for m in members},
                   permissions_for=lambda u: ns(view_channel=visible))
         (self.guild.stage_channels if stage else self.guild.voice_channels).append(room)
         return room
@@ -170,7 +176,39 @@ class VoiceReportTests(unittest.IsolatedAsyncioTestCase):
             self.inter.user.guild_permissions.manage_guild = False
             return {}
         with patch.object(self.cog.ledger, 'voice_totals', side_effect=revoke):
-            self.assertEqual(await self.report(), '無法確認管理權限。')
+            self.assertIn('無法判斷是否空閒', await self.report())
+
+    async def test_missing_member_fails_closed_before_query(self):
+        hidden = self.room(1, [], visible=False)
+        hidden.voice_states[11] = object()
+        self.assertIn('真人 0 人', await self.report())
+        stage = self.room(2, [], stage=True)
+        stage.voice_states[123456789] = object()
+        with patch.object(self.cog.ledger, 'voice_totals') as totals:
+            text = await self.report()
+            self.assertIn('無法判斷是否空閒', text)
+            self.assertNotIn('123456789', text)
+            self.assertNotIn('真人 0 人', text)
+            totals.assert_not_called()
+
+    async def test_unavailable_or_replaced_guild_never_returns_stale_results(self):
+        room = self.room(3, [10,11])
+        for obj, attr, value in [(self.guild,'unavailable',True),
+                                 (self.cog.bot.get_guild,'return_value',MagicMock()),
+                                 (room,'voice_states',{}), (self.cog,'gateway_confirmed',False)]:
+            with self.subTest(attr=attr):
+                original = getattr(obj,attr)
+                def change(*args):
+                    setattr(obj,attr,value)
+                    return {10:780}
+                with patch.object(self.cog.ledger, 'voice_totals', side_effect=change) as totals:
+                    for _ in range(2):
+                        text = await self.report()
+                        self.assertIn('無法判斷是否空閒', text)
+                        self.assertNotIn('<@', text)
+                        self.assertNotIn('780', text)
+                    totals.assert_called_once()
+                setattr(obj,attr,original)
 
     async def test_scoped_ledger(self):
         from core.sqlite_storage import connect_sqlite
