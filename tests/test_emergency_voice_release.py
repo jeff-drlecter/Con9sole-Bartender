@@ -185,6 +185,22 @@ class EmergencyVoice(unittest.TestCase):
             db.execute('DELETE FROM squad_card_posts')
         self.assertNotEqual(self.remote(self.stage('preflight')).returncode, 0)
 
+    def test_active_invite_is_not_idle_voice_even_before_revocation_is_recorded(self):
+        self.stores()
+        payload = self.stage('preflight')
+        for changes in ({}, {'ended':120}, {'scope_stopped':True}):
+            invite = dict(state='active')
+            if changes:
+                invite.update(code='PRIVATE', expires=9999999999, voice=16, creator=1,
+                              scope_stopped=changes.get('scope_stopped', False))
+            other = dict(self.session, id='e'*32, voice_invite=invite, ended=changes.get('ended'))
+            self.cards.write_text(json.dumps(dict(sessions={'15':self.session, '16':other})))
+            result = self.remote(payload)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn('PRIVATE', result.stdout + result.stderr)
+        self.cards.write_text(json.dumps(dict(sessions={'15':self.session}, community_name_updates={'a':1})))
+        self.assertNotEqual(self.remote(payload).returncode, 0)
+
     def test_completed_delivery_only_and_no_inferred_approval(self):
         self.stores()
         from features.plan_delivery import new_delivery, options

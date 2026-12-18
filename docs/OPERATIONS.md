@@ -115,7 +115,8 @@ the PR or a different tested base also hold the run.
 4. Check the UTC audit lines before backup and before cutover. Both live reads
    must validate the old runtime and the persisted session records. Only verified
    active voice changes to a warning. No active plan qualifies, even an untouched
-   instant card. Delivery, runtime, migration, backup restore, plan fingerprints,
+   instant card. Active or unsettled invite links, pending voice cleanup and room
+   updates also block. Delivery, runtime, migration, backup restore, plan fingerprints,
    single machine, post-deploy SHA and health gates still apply.
 5. Record run ID, reason, versions, requested cutover and the observed shutdown
    and ready timestamps from the job summary in the incident record. Follow normal

@@ -84,8 +84,9 @@ def quiet_instant(key, plan, now):
 
 def check_voice_records(cards):
     """Do not promote a truncated or unrecognised row to verified active voice."""
-    if any(cards.get(key, {}) != {} for key in ('voice_invite_cleanup_pending', 'voice_invite_uncertain')):
-        raise ValueError('Unresolved retired invite')
+    if any(cards.get(key, {}) != {} for key in (
+            'voice_invite_cleanup_pending', 'voice_invite_uncertain', 'community_name_updates')):
+        raise ValueError('Unresolved voice operation')
     seen = set()
     for key, row in cards['sessions'].items():
         if not (re.fullmatch('[1-9][0-9]*', key) and isinstance(row, dict)
@@ -99,7 +100,7 @@ def check_voice_records(cards):
         if (row.get('share_waiting') or any(field in row and row[field]['state'] != 'done'
                 for field in ('voice_cleanup', 'voice_scope_cleanup'))
                 or 'voice_invite' in row and row['voice_invite']['state'] not in {
-                    'expired', 'denied', 'revoked', 'active'}):
+                    'expired', 'denied', 'revoked'}):
             raise ValueError('Unresolved voice invite or cleanup')
         seen.add(row['id'])
         end = row.get('ended')
