@@ -196,6 +196,37 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ledger.daily_task_count(1, 10, 'voice', 2_000_000_900), 1)
             self.assertEqual([call.args[0].user.id for call in self.cog.task_credit.await_args_list], [10, 11])
 
+    async def test_later_teammate_completes_both_tasks_without_extra_voice_credit(self):
+        self.cog.cfg = self.cog.ledger.configure(1, mode='active')
+        self.cog.repair_pending = AsyncMock()
+        self.cog.apply_rewards = AsyncMock()
+        self.channel.members = [self.a]
+        self.b.voice.channel = None
+        task = types.SimpleNamespace(key='voice', target=1)
+        interaction = types.SimpleNamespace(user=self.a, guild_id=1, channel=self.channel)
+        with (patch('features.daily_bar.get_daily_bar_task', return_value=task),
+              patch('features.daily_bar.STATS_DB', Path(self.tmp.name) / 'daily.sqlite3')):
+            await self.voice_change(0, self.a, self_stream=True)
+            self.channel.members.append(self.b)
+            await self.voice_change(60, self.b, channel=self.channel)
+            for second in range(90, 360, 30):
+                await self.tick(second)
+            self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (26, 0))
+            self.assertEqual(self.cog.ledger.profile(1, 10)['total'], 26)
+            await self.tick(360)
+            await self.tick(360)
+            self.channel.members.remove(self.b)
+            await self.voice_change(370, self.b, channel=None)
+            await self.tick(600)
+            self.cog.ledger = Ledger(self.cog.ledger.path)
+            for user, voice in ((self.a, 52), (self.b, 25)):
+                interaction.user = user
+                status = await self.cog.daily_task_status(interaction, now=2_000_000_601)
+                self.assertEqual(status['progress'], 1)
+                self.assertIsNone(await self.cog.task_credit(interaction, now=2_000_000_601))
+                self.assertEqual(self.voice_xp(user.id), voice)
+                self.assertEqual(self.cog.ledger.profile(1, user.id)['total'], voice + 5)
+
     async def test_reopening_daily_task_after_solo_award_cannot_grant_teammate_bonus(self):
         self.cog.cfg = self.cog.ledger.configure(1, mode='active')
         self.cog.repair_pending = AsyncMock()
