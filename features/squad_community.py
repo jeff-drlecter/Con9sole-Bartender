@@ -90,7 +90,7 @@ class CommunityPicker(DirectoryView):
         await _reply(interaction, '請從自己的召集卡開啟公會選擇。')
         return False
 
-    async def render(self, interaction, *, page=1, replace=False, paging=False):
+    async def render(self, interaction, *, page=1, replace=False):
         if not await self.interaction_check(interaction):
             return
         if self.on_navigate and not replace:
@@ -98,7 +98,9 @@ class CommunityPicker(DirectoryView):
             return
         if not await self.cog.authorize(interaction, replace=replace):
             return
-        if paging and self.on_navigate and not await self.on_navigate(interaction):
+        # Directory authorization awaits Discord. Check the original session and
+        # room access afterwards on every in-place render, including the first.
+        if self.on_navigate and not await self.on_navigate(interaction):
             return
         cards = self.cog.directory.cards()
         pages = max(1, (len(cards) + PAGE_SIZE - 1) // PAGE_SIZE)
@@ -131,7 +133,7 @@ class CommunityPicker(DirectoryView):
             view.add_item(select)
         if pages > 1:
             for label, target in [('上一頁', page - 1), ('下一頁', page + 1)]:
-                view.button(label, partial(view.navigate, render=view.render, page=target, paging=True),
+                view.button(label, partial(view.navigate, render=view.render, page=target),
                             disabled=not 1 <= target <= pages)
         view.button('不選公會／移除公會', partial(view.select, key=None))
         if self.on_navigate:

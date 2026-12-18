@@ -708,13 +708,15 @@ class SquadCards(commands.Cog):
                 await send_or_followup(interaction, content='請從自己的召集卡重新開啟招募設定。', ephemeral=True)
                 return
             await interaction.response.defer()
-        elif not interaction.response.is_done():
-            await interaction.response.defer(ephemeral=True, thinking=True)
-        async with self.lock:
-            context = await self.community_room(interaction, key, expected, source)
-        if context is None:
-            await interaction.followup.send('只限原小隊房內的現行房主、獲授權房控管理者，或 Admin／Helper；約局請從原約局卡設定。', ephemeral=True)
-            return
+        else:
+            # The separate picker has no navigation callback to check the room.
+            if not interaction.response.is_done():
+                await interaction.response.defer(ephemeral=True, thinking=True)
+            async with self.lock:
+                context = await self.community_room(interaction, key, expected, source)
+            if context is None:
+                await interaction.followup.send('只限原小隊房內的現行房主、獲授權房控管理者，或 Admin／Helper；約局請從原約局卡設定。', ephemeral=True)
+                return
 
         async def settings(component, content):
             # Saving a community changes its revision, but never transfers ownership
