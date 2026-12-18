@@ -16,7 +16,7 @@ from features import team_storage as ts, menu_stats as stats
 class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
     async def test_hub_queue_serves_two_users_and_skips_user_who_left(self):
         cog = tv.TempVC(MagicMock())
-        cog._find_owned_room = AsyncMock(return_value=None)
+        self.enterContext(patch.object(tv.tempvc_storage, "owned_ids", return_value=[]))
         started, release = asyncio.Event(), asyncio.Event()
         created = []
         async def create(member, channel):
@@ -26,8 +26,9 @@ class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
                 await release.wait()
             return object()
         cog._create_temp_vc_for_member = create
-        hub = types.SimpleNamespace(id=99)
-        members = [types.SimpleNamespace(id=i, bot=False, guild=types.SimpleNamespace(id=1),
+        hub = types.SimpleNamespace(id=99, category_id=20, category=types.SimpleNamespace(id=20))
+        guild = types.SimpleNamespace(id=1, get_channel=lambda cid: hub if cid == hub.id else None)
+        members = [types.SimpleNamespace(id=i, bot=False, guild=guild,
                     voice=types.SimpleNamespace(channel=hub), move_to=AsyncMock(), send=AsyncMock()) for i in (1,2,3)]
         with patch.object(tv, 'mention_or_id', AsyncMock(return_value='m')), patch.object(tv, 'send_log', AsyncMock()), patch.object(tv, 'voice_arrow', return_value='join'), patch.object(tv, 'emb'), patch.object(tv, 'is_temp_vc_id', return_value=False), patch.object(tv, '_is_hub_channel', return_value=True):
             first = asyncio.create_task(cog.on_voice_state_update(members[0], types.SimpleNamespace(channel=None), types.SimpleNamespace(channel=hub)))
