@@ -1,4 +1,5 @@
 """Offline native-Follow intake, shared queue, history checks and real sender."""
+import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
@@ -570,3 +571,45 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.rows('auto_news', 'stage'), [('held',), ('held',)])
         self.channel.send.assert_not_awaited()
         self.cog.translate_reviewed.assert_not_awaited()
+
+    async def test_wwm_preview_requires_english_preview_and_eligible_original(self):
+        for i, (text, title) in enumerate((
+            ("Read the full release announcement.", "官方更新公告"),
+            ("Read the full release announcement.", "123456"),
+            ("123456", "Explore the valley"),
+        ), 1):
+            url = f"https://example.invalid/updates/{i}"
+            before = self.relay(text + "\n" + url, sequence=i)
+            await self.intake(before)
+            embed = discord.Embed(type="link", title=title, url=url)
+            await self.preview(before, NS(**(vars(before) | {"embeds": [embed]})))
+            await self.send()
+        self.assertEqual(self.rows('auto_news', 'stage'), [('held',), ('held',), ('linked',)])
+        self.cog.translate_reviewed.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+
+    async def test_wwm_preview_during_create_waits_for_first_receipt(self):
+        url = "https://example.invalid/announcement"
+        before = self.relay(url)
+        embed = discord.Embed(type="link", title="Explore the valley", url=url)
+        after = NS(**(vars(before) | {"embeds": [embed]}))
+        started, release = asyncio.Event(), asyncio.Event()
+        to_thread = asyncio.to_thread
+
+        async def slow_write(func, *args, **kwargs):
+            if func == self.store.observe:
+                started.set()
+                await release.wait()
+            return await to_thread(func, *args, **kwargs)
+
+        with patch('asyncio.to_thread', new=slow_write), patch.object(pilot.time, 'time', return_value=NOW):
+            create = asyncio.create_task(self.cog.on_message(before))
+            await asyncio.wait_for(started.wait(), timeout=2)
+            edit = asyncio.create_task(self.cog.on_message_edit(before, after))
+            await asyncio.sleep(0)
+            release.set()
+            await asyncio.gather(create, edit)
+        self.messages.append(after)
+        await self.send()
+        self.cog.translate_reviewed.assert_awaited_once_with(source_text(after), channel_id=DESTINATIONS[HMT])
+        self.channel.send.assert_awaited_once()

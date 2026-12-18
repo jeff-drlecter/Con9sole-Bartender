@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import time
+from types import SimpleNamespace
 
 import aiohttp
 import discord
@@ -16,7 +17,7 @@ from discord.ext import commands, tasks
 import config
 from core.gta_translation import (
     APEX_CHANNEL_ID, FC_CHANNEL_ID, FOLLOW_CHANNELS, GTA_CHANNEL_ID, OFFICIAL_UPDATE_CHANNELS, Job, TranslationLimit, TranslationQueue,
-    source_text, translation_input,
+    english_prose, source_text, translation_input,
 )
 from core import apex_updates, reviewed_games
 from core.automatic_receipts import AutomaticReceipts
@@ -88,6 +89,7 @@ class GTATranslation(commands.Cog):
         self.url = url
         self.token = token
         self.automatic = None
+        self.wwm_intake_lock = asyncio.Lock()
 
     async def cog_load(self):
         if self.automatic is not None:
@@ -115,7 +117,12 @@ class GTATranslation(commands.Cog):
             now = time.time()
             item = automatic_updates.from_follow(message, now)
             if item is not None:
-                await asyncio.to_thread(self.automatic.observe, item, message.id, now=now)
+                if item.channel == DESTINATIONS[automatic_updates.HMT]:
+                    # A cached edit can arrive while the initial receipt is still being written.
+                    async with self.wwm_intake_lock:
+                        await asyncio.to_thread(self.automatic.observe, item, message.id, now=now)
+                else:
+                    await asyncio.to_thread(self.automatic.observe, item, message.id, now=now)
             return
         if message.channel.id not in OFFICIAL_UPDATE_CHANNELS:
             return  # No legacy fallback for Town Hall.
@@ -160,14 +167,17 @@ class GTATranslation(commands.Cog):
                 or not 0 <= now - after.created_at.timestamp() < 600):
             return
         links = set(automatic_updates.message_links(before))
-        if any(e.type not in ("link", "video", "article") or e.url not in links for e in after.embeds):
-            return
+        for embed in after.embeds:
+            if (embed.type not in ("link", "video", "article") or embed.url not in links
+                    or not english_prose(source_text(SimpleNamespace(content="", embeds=[embed])))):
+                return
         previous = automatic_updates.from_follow(before, now)
         updated = automatic_updates.from_follow(after, now)
-        if (previous and updated and previous.follow_kind in ("source_only", "english")
+        if (previous and updated and (previous.follow_kind == "english" or not source_text(before))
                 and updated.follow_kind == "english" and previous.keys == updated.keys
                 and previous.body != updated.body):
-            await asyncio.to_thread(self.automatic.refresh_wwm_preview, previous, updated, after.id)
+            async with self.wwm_intake_lock:
+                await asyncio.to_thread(self.automatic.refresh_wwm_preview, previous, updated, after.id)
 
     async def process_job(self, job):
         if job.channel_id not in OFFICIAL_UPDATE_CHANNELS:
