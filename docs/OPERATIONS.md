@@ -90,6 +90,10 @@ A normal push or manual run keeps the existing idle policy. This emergency path 
 review environment policy and the effect of any new reviewer requirement on normal
 deployments. This change configures no reviewers, secrets or environments.
 Do not merge a hotfix expecting this path to work until that prerequisite is verified.
+The first installation must use an ordinary idle release. Both emergency reads
+require the running image to provide the in-memory plan validator. The checks
+never open a writable plan store or trigger its migration. Missing CI links to
+the PR or a different tested base also hold the run.
 
 1. Obtain Jeff's incident-specific permission for a single PR and exact reviewed head.
    Record 06 acceptance, successful required jobs, live voice check, absence of other

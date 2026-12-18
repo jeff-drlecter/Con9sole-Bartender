@@ -32,7 +32,8 @@ class EmergencyVoice(unittest.TestCase):
         self.pull = dict(number=17, merged=True, base=dict(ref='main', repo=repo),
                          head=dict(sha=HEAD, repo=repo), merge_commit_sha=MAIN)
         self.ci = dict(event='pull_request', status='completed', conclusion='success',
-                       head_repository=repo, head_sha=HEAD, id=29)
+                       head_repository=repo, head_sha=HEAD, id=29, pull_requests=[
+                           dict(number=17, head=dict(sha=HEAD), base=dict(ref='main', sha=PREVIOUS))])
         self.api = {
             'actions/runs/42/approvals': [self.review],
             'actions/runs/29/jobs': dict(total_count=2, jobs=[
@@ -64,7 +65,9 @@ class EmergencyVoice(unittest.TestCase):
             (self.pull['head'], dict(sha=MAIN)), (self.pull['base'], dict(ref='test')),
             (self.api['git/commits/' + HEAD]['tree'], dict(sha=PREVIOUS)),
             (self.api['git/ref/heads/main']['object'], dict(sha=PREVIOUS)),
-            (self.ci, dict(head_sha=MAIN, conclusion='failure', status='queued')),
+            (self.ci, dict(head_sha=MAIN, conclusion='failure', status='queued', pull_requests=[])),
+            (self.ci['pull_requests'][0], dict(number=18)),
+            (self.ci['pull_requests'][0]['base'], dict(ref='different', sha=MAIN)),
             (self.api, {'actions/runs/42/approvals': []}),
             (self.api['actions/runs/29/jobs']['jobs'][0], dict(conclusion='skipped', name='other')),
         ]
@@ -103,7 +106,8 @@ class EmergencyVoice(unittest.TestCase):
 
     def remote(self, cmd, *args, commit=PREVIOUS):
         return subprocess.run([sys.executable, *shlex.split(cmd)[1:], *args],
-                              env=dict(DRINK_DATA_DIR=str(self.root), PATH=os.environ['PATH'], APP_COMMIT=commit),
+                              env=dict(DRINK_DATA_DIR=str(self.root), PATH=os.environ['PATH'], APP_COMMIT=commit,
+                                       PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE='1'),
                               cwd=self.root, capture_output=True, text=True)
 
     def test_actual_ssh_payloads_backup_and_races(self):
@@ -162,6 +166,16 @@ class EmergencyVoice(unittest.TestCase):
             self.cards.write_text(json.dumps(dict(sessions={'15':self.session, '16':row})))
             with self.assertRaises(ValueError):
                 inspect(self.root, {}, app_root=self.root, snapshot=True, emergency=True)
+        for field, state in [('voice_invite', 'revoking'), ('voice_invite', 'uncertain'),
+                             ('voice_invite', 'requested'), ('voice_cleanup', 'pending'),
+                             ('voice_scope_cleanup', 'deferred')]:
+            row = {**self.session, field:dict(state=state)}
+            self.cards.write_text(json.dumps(dict(sessions={'15':row})))
+            with self.assertRaises(ValueError):
+                inspect(self.root, {}, app_root=self.root, snapshot=True, emergency=True)
+        self.cards.write_text('{"sessions":{},"voice_invite_cleanup_pending":{"pending":{}}}')
+        with self.assertRaises(ValueError):
+            inspect(self.root, {}, app_root=self.root, snapshot=True, emergency=True)
         self.cards.write_text('{"sessions":{}}')
         with sqlite3.connect(self.stats) as db:
             db.execute("INSERT INTO squad_card_posts VALUES('new_state')")
@@ -173,11 +187,15 @@ class EmergencyVoice(unittest.TestCase):
 
     def test_completed_delivery_only_and_no_inferred_approval(self):
         self.stores()
-        plan = dict(id='a', status='ended', delivery=dict(event={}, notices=[]),
-                    assembly=dict(due={}, nudge={}))
+        from features.plan_delivery import new_delivery, options
+        from features.plan_assembly_state import new_assembly
+        plan = dict(id='a', status='ended', game='FC', mode='Clubs', start=1, guild=1,
+                    owner=2, channel=3, party=1, capacity=None, members=[])
         def read():
             self.book.write_text(json.dumps(dict(schema=2, plans={'a':plan})))
             return inspect(self.root, {}, app_root=self.root, snapshot=True, emergency=True)
+        self.assertTrue(read()['voice_records_verified'])
+        plan.update(delivery=new_delivery(options(1, None)), assembly=new_assembly(False))
         self.assertTrue(read()['voice_records_verified'])
         for status in ('live', 'open', 'gathering', 'due', 'posting'):
             plan['status'] = status
@@ -185,11 +203,13 @@ class EmergencyVoice(unittest.TestCase):
                 require_idle(read(), preserve_instant=True, emergency=True)
         plan['status'] = 'ended'
         for key, field, value in [('delivery', 'event', {'state':'creating'}),
+                                  ('delivery', 'seen', None),
+                                  ('delivery', 'notices', [{'state':'sent'}]),
                                   ('delivery', 'notices', [{'state':'sending'}]),
                                   ('assembly', 'due', {'state':'unexpected'})]:
             old, plan[key][field] = plan[key][field], value
             with self.assertRaises(ValueError):
-                read()
+                require_idle(read(), preserve_instant=True, emergency=True)
             plan[key][field] = old
         with sqlite3.connect(self.stats) as db:
             db.execute("INSERT INTO squad_ended_sessions VALUES ('s')")

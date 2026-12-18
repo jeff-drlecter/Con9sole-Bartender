@@ -161,6 +161,28 @@ class PlanBook(InterestState):
         # Existing reservations must never be silently replaced with an empty book.
         raw = self.path.read_bytes() if self.path.exists() else None
         state = json.loads(raw) if raw is not None else {'plans': {}, 'schema': 2}
+        self.validate_loaded(state)
+        self.state = state
+        if state.get('schema', 1) < 2:
+            backup = self.path.with_suffix(self.path.suffix + '.before-unified-v2')
+            if raw is not None and backup.exists() and backup.read_bytes() != raw:
+                backup = backup.with_suffix(backup.suffix + '.' + uuid.uuid4().hex)
+            if raw is not None and not backup.exists():
+                with backup.open('xb') as handle:
+                    handle.write(raw)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            state = copy.deepcopy(state)
+            for p in state['plans'].values():
+                if p['status'] == 'started':
+                    p['status'] = 'due' if self.clock() <= deadline(p) else 'history'
+                p['dirty'] = bool(p.get('message'))
+            state['schema'] = 2
+            self._write(state)
+
+    @staticmethod
+    def validate_loaded(state):
+        """Validate and normalise a decoded snapshot in memory, without opening or migrating a store."""
         if not isinstance(state, dict) or not isinstance(state.get('plans'), dict):
             raise ValueError('Invalid squad plan book; original file preserved')
         if type(state.get('schema', 1)) is not int or state.get('schema', 1) not in (1, 2):
@@ -216,23 +238,6 @@ class PlanBook(InterestState):
                     p.pop(field, None)
             validate_context(p.get('team_context'), p['game'], p.get('play_style'))
         validate_interests(state)
-        self.state = state
-        if state.get('schema', 1) < 2:
-            backup = self.path.with_suffix(self.path.suffix + '.before-unified-v2')
-            if raw is not None and backup.exists() and backup.read_bytes() != raw:
-                backup = backup.with_suffix(backup.suffix + '.' + uuid.uuid4().hex)
-            if raw is not None and not backup.exists():
-                with backup.open('xb') as handle:
-                    handle.write(raw)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-            state = copy.deepcopy(state)
-            for p in state['plans'].values():
-                if p['status'] == 'started':
-                    p['status'] = 'due' if self.clock() <= deadline(p) else 'history'
-                p['dirty'] = bool(p.get('message'))
-            state['schema'] = 2
-            self._write(state)
 
     def _write(self, state):
         # Schema 2 readers require capacity > party. Keep the last valid target

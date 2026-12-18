@@ -82,10 +82,12 @@ def quiet_instant(key, plan, now):
     return n is None or (type(n) is int and 1 <= n <= (capacity or 198))
 
 
-def check_voice_records(sessions):
+def check_voice_records(cards):
     """Do not promote a truncated or unrecognised row to verified active voice."""
+    if any(cards.get(key, {}) != {} for key in ('voice_invite_cleanup_pending', 'voice_invite_uncertain')):
+        raise ValueError('Unresolved retired invite')
     seen = set()
-    for key, row in sessions.items():
+    for key, row in cards['sessions'].items():
         if not (re.fullmatch('[1-9][0-9]*', key) and isinstance(row, dict)
                 and re.fullmatch('[0-9a-f]{32}', row.get('id', '')) and row['id'] not in seen
                 and type(row.get('started')) in (int, float) and 0 < row['started'] <= time.time()
@@ -94,6 +96,11 @@ def check_voice_records(sessions):
                 and all(re.fullmatch('[1-9][0-9]*', uid) and isinstance(label, str)
                         for uid, label in row['participants'].items())):
             raise ValueError('Voice session evidence unavailable')
+        if (row.get('share_waiting') or any(field in row and row[field]['state'] != 'done'
+                for field in ('voice_cleanup', 'voice_scope_cleanup'))
+                or 'voice_invite' in row and row['voice_invite']['state'] not in {
+                    'expired', 'denied', 'revoked', 'active'}):
+            raise ValueError('Unresolved voice invite or cleanup')
         seen.add(row['id'])
         end = row.get('ended')
         if end is not None and not (type(end) in (int, float) and row['started'] <= end <= time.time()):
@@ -103,23 +110,15 @@ def check_voice_records(sessions):
 def check_delivery_records(book):
     if type(book.get('schema')) is not int or book['schema'] != 2:
         raise ValueError('Unsupported plan book')
-    for key, plan in book['plans'].items():
-        if plan.get('id') != key or plan['status'] == 'started' or plan.get('voice_attempt'):
-            raise ValueError('Unverified plan state')
-        delivery = plan['delivery']
-        event = delivery['event']
-        if not isinstance(event, dict) or (event and event['state'] not in {
-                'linked', 'blocked', 'failed', 'deleted', 'cancelled', 'completed'}):
-            raise ValueError('Unresolved event')
-        if not isinstance(delivery['notices'], list) or any(n['state'] not in {
-                'sent', 'failed', 'skipped', 'skipped_disabled', 'skipped_restart', 'skipped_access'}
-                for n in delivery['notices']):
-            raise ValueError('Unresolved host notice')
-        if 'assembly' in plan:
-            for kind in ('due', 'nudge'):
-                receipt = plan['assembly'][kind]
-                if not isinstance(receipt, dict) or (receipt and receipt['state'] not in {'sent', 'failed', 'skipped'}):
-                    raise ValueError('Unresolved assembly receipt')
+    # Require a compatible validator in the running image. Never construct a
+    # PlanBook on /data: its constructor can migrate a legacy file. Validate
+    # only the captured bytes, leaving the snapshot used by every guard intact.
+    import copy
+    from features.squad_plans import PlanBook
+    PlanBook.validate_loaded(copy.deepcopy(book))
+    for plan in book['plans'].values():
+        if plan['status'] == 'started' or plan.get('voice_attempt') or plan.get('community_rooms_pending'):
+            raise ValueError('Unverified plan operation')
 
 
 def inspect(root, environ=None, *, app_root=None, snapshot=False, emergency=False):
@@ -161,10 +160,11 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False, emergency=Fals
     payload = path('squad_plans.json').read_bytes()
     book = json.loads(payload)
     plans = book['plans']
-    sessions=json.loads(path('squad_cards.json','SQUAD_CARDS_PATH').read_text())['sessions']
+    cards=json.loads(path('squad_cards.json','SQUAD_CARDS_PATH').read_text())
+    sessions=cards['sessions']
     if not isinstance(plans,dict) or not isinstance(sessions,dict):raise ValueError('Invalid activity store')
     if emergency:
-        check_voice_records(sessions)
+        check_voice_records(cards)
         check_delivery_records(book)
     interests = book.get('interests', {})
     if not isinstance(interests, dict):
@@ -264,7 +264,7 @@ if __name__=='__main__':
                        emergency=emergency)
         if matching and result['plan_snapshot'] != args[2]:
             raise SystemExit('Plan book changed after preflight. Deployment held.')
-    except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
+    except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,AttributeError,ImportError):
         raise SystemExit('Readiness inspection unavailable; deployment remains unverified') from None
     print(json.dumps(result,ensure_ascii=False))
     if '--require-idle' in sys.argv:

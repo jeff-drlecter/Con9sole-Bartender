@@ -72,6 +72,11 @@ def authorize(env, inputs, get=github):
     require(ci['event'] == 'pull_request' and ci['head_sha'] == head and ci['status'] == 'completed'
             and ci['conclusion'] == 'success' and ci['head_repository']['full_name'] == REPO,
             'exact candidate CI unverified')
+    require(len(ci['pull_requests']) == 1, 'missing or ambiguous CI association')
+    linked = ci['pull_requests'][0]
+    require(linked['number'] == int(pr) and linked['head']['sha'] == head
+            and linked['base']['ref'] == 'main' and linked['base']['sha'] == parents[0],
+            'CI does not cover this PR and merge base')
     require(type(ci['id']) is int and ci['id'] > 0, 'invalid CI run')
     jobs = get(f'actions/runs/{ci["id"]}/jobs')
     require(jobs['total_count'] == len(jobs['jobs']) and all(
