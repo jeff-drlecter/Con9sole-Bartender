@@ -21,6 +21,7 @@ from core.json_storage import atomic_write_json, load_json_object
 from core.permissions import is_admin_or_helper, is_server_admin
 from core.action_guard import shared_async_lock
 from core.storage_paths import DATA_DIR
+from core.safe_send import send_or_followup
 from core.ui import SafeView
 from core.card_navigation import MainMenuButton, MainMenuView
 from features import game_id_reunion, squad_interest, squad_participants, voice_invites, voice_invite_trial as invite_trial
@@ -151,7 +152,8 @@ class GamePicker(discord.ui.Select):
             await self.cog.render(channel, session, manual_refresh=True)
         await interaction.edit_original_response(
             content=wording_text(getattr(interaction, "user", None), "遊戲已更新，模式同人數都可以唔填。"),
-            view=wording_view(interaction.user, RecruitmentChoices(self.cog, self.key, session)))
+            view=wording_view(interaction.user, RecruitmentChoices(self.cog, self.key, session,
+                actor=getattr(self.view, "community_actor", None))))
 
 
 class Details(discord.ui.Modal, title="組隊狀態"):
@@ -208,6 +210,7 @@ class RecruitmentChoices(discord.ui.View):
     def __init__(self, cog, key, session, *, actor=None):
         super().__init__(timeout=180)
         self.cog, self.key, self.session = cog, key, session
+        self.community_actor = actor
         self.community_source = (session.get('id'), session.get('destination'), session.get('message'),
                                  session.get('community_key'), session.get('community_revision', 0))
         profile = game_profile(cog.bot.get_channel(int(key)), session)
@@ -240,7 +243,11 @@ class RecruitmentChoices(discord.ui.View):
             self.add_item(button)
 
     async def community(self, interaction):
-        await self.cog.open_session_community(interaction, self.key, self.session, source=self.community_source)
+        if self.is_finished():
+            await send_or_followup(interaction, content='請重新開啟招募設定。', ephemeral=True)
+            return
+        await self.cog.open_session_community(interaction, self.key, self.session,
+                                              source=self.community_source, actor=self.community_actor)
 
     async def set_count(self, interaction, value):
         await interaction.response.defer(ephemeral=True)
@@ -653,19 +660,37 @@ class SquadCards(commands.Cog):
                 return None
         return tempvc, channel, owner
 
-    async def open_session_community(self, interaction, key, expected, *, source=None):
-        from features.squad_community import active_community, choose_community
+    async def open_session_community(self, interaction, key, expected, *, source=None, actor=None):
+        from features.squad_community import active_community, choose_community, private_source
         from features.community_directory import DirectoryUnavailable
         source = source or (expected.get('id'), expected.get('destination'), expected.get('message'),
                             expected.get('community_key'), expected.get('community_revision', 0))
         # The selector may perform REST authorization; acknowledge before locks/reads.
-        if not interaction.response.is_done():
+        if actor is not None:
+            message_id = getattr(getattr(interaction, 'message', None), 'id', None)
+            if interaction.response.is_done() or not private_source(interaction, actor.id, message_id):
+                await send_or_followup(interaction, content='請從自己的召集卡重新開啟招募設定。', ephemeral=True)
+                return
+            await interaction.response.defer()
+        elif not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True, thinking=True)
         async with self.lock:
             context = await self.community_room(interaction, key, expected, source)
         if context is None:
             await interaction.followup.send('只限原小隊房內的現行房主、獲授權房控管理者，或 Admin／Helper；約局請從原約局卡設定。', ephemeral=True)
             return
+
+        async def settings(component, content):
+            view = RecruitmentChoices(self, key, expected, actor=component.user)
+            await component.edit_original_response(content=content, embed=None,
+                view=wording_view(component.user, view), allowed_mentions=discord.AllowedMentions.none())
+
+        async def back(component):
+            async with self.lock:
+                if not await self.community_room(component, key, expected, source):
+                    await component.followup.send('場次或權限已變更，請重新開啟招募設定。', ephemeral=True)
+                    return
+            await settings(component, wording_text(component.user, '揀遊戲模式或快捷人數；全部選填，唔填都歡迎加入。'))
 
         async def selected(component, community_key):
             async with self.lock:
@@ -696,9 +721,15 @@ class SquadCards(commands.Cog):
                     return
                 await self.sync_community_room(channel, expected)
                 await self.render(channel, expected, manual_refresh=True)
-            await component.edit_original_response(content='已儲存公會設定；房名會按節流更新。', view=None)
+            if actor is None:
+                await component.edit_original_response(content='已儲存公會設定；房名會按節流更新。', view=None)
+                return
+            from cogs.community_directory import safe_text
+            result = f"已選擇公會「{safe_text(card['name'])}」。" if card else '已移除公會。'
+            await settings(component, result + '房名可能稍後才會更新。')
 
-        await choose_community(interaction, self.bot, selected, current_key=expected.get('community_key'))
+        await choose_community(interaction, self.bot, selected, current_key=expected.get('community_key'),
+                               on_back=back if actor is not None else None)
 
     async def sync_community_room(self, channel, session, *, clear=False):
         """Journal optional naming work without gating cards, notices or session end."""

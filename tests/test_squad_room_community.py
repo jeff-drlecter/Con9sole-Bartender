@@ -196,8 +196,14 @@ class _RecruitmentFixture(_RoomFixture):
         self.enterContext(patch('cogs.tempvc.user_can_admin_teardown', return_value=False))
 
     def interaction(self):
+        response = types.SimpleNamespace(is_done=Mock(return_value=False), send_message=AsyncMock())
+        async def defer(**kwargs):
+            response.is_done.return_value = True
+        response.defer = AsyncMock(side_effect=defer)
+        message = types.SimpleNamespace(id=501, flags=types.SimpleNamespace(ephemeral=True),
+            interaction_metadata=types.SimpleNamespace(user=self.member))
         return types.SimpleNamespace(guild_id=1, channel_id=30, guild=self.channel.guild, user=self.member,
-            response=types.SimpleNamespace(is_done=lambda: False, defer=AsyncMock()),
+            type=discord.InteractionType.component, message=message, response=response,
             followup=types.SimpleNamespace(send=AsyncMock()), edit_original_response=AsyncMock())
 
     async def callback(self):
@@ -574,3 +580,111 @@ class RecruitmentCommunityTests(_RecruitmentFixture):
         await restarted.retry_community_names()
         self.assertEqual(self.channel.name, '新場次公會')
         self.assertFalse(restarted.state['community_name_updates'])
+
+
+class PrivateRecruitmentPickerTests(_RecruitmentFixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        from cogs.community_directory import CommunityDirectory
+        from test_community_directory import member
+        self.directory = CommunityDirectory(self.bot)
+        cards = [dict(key=str(n), name=f'Team {n}', game='FC', archived=False) for n in range(26)]
+        self.directory.directory = types.SimpleNamespace(cards=lambda: cards, get=lambda key: cards[int(key)])
+        self.authorized = member(5, verified=True)
+        self.bot.fetch_guild = AsyncMock(return_value=types.SimpleNamespace(
+            fetch_member=AsyncMock(side_effect=lambda uid: self.authorized)))
+        self.enterContext(patch('cogs.squad_cards.interest_topic', return_value=None))
+        original = self.interaction()
+        original.message.id, original.message.flags.ephemeral = 99, False
+        await CardView(self.squad, '42', self.session).edit(original)
+        original.edit_original_response.assert_not_awaited()
+        self.assertTrue(original.response.send_message.await_args.kwargs['ephemeral'])
+        self.settings = original.response.send_message.await_args.kwargs['view']
+
+    async def click(self, view, label='公會（選填／清除）', *, key=None, denied=None):
+        i = denied or self.interaction()
+        if key is not None:
+            item = next(c for c in view.children if isinstance(c, discord.ui.Select))
+            item._values = [key]
+        else:
+            item = next(c for c in view.children if getattr(c, 'label', None) == label)
+        if await view.interaction_check(i):
+            await item.callback(i)
+        if denied:
+            i.edit_original_response.assert_not_awaited()
+            reply = i.followup.send.await_args or i.response.send_message.await_args
+            self.assertTrue(reply.kwargs['ephemeral'])
+            return
+        i.response.defer.assert_awaited_once_with()
+        i.response.send_message.assert_not_awaited()
+        i.followup.send.assert_not_awaited()
+        i.edit_original_response.assert_awaited_once()
+        edit = i.edit_original_response.await_args.kwargs
+        self.assertEqual(edit['allowed_mentions'].to_dict(), {'parse': []})
+        if isinstance(edit['view'], RecruitmentChoices):
+            self.assertIsNone(edit['embed'])
+        self.result = edit['content']
+        return edit['view']
+
+    async def test_original_settings_select_change_clear_page_and_back(self):
+        picker = await self.click(self.settings)
+        second = await self.click(picker, '下一頁')
+        first = await self.click(second, '上一頁')
+        settings = await self.click(first, '返回招募設定')
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        settings = await self.click(await self.click(settings), key='0')
+        self.assertIn('Team 0', self.result)
+        picker = await self.click(settings)
+        self.assertTrue(picker.children[0].options[0].default)
+        settings = await self.click(await self.click(picker, '下一頁'), key='25')
+        self.assertIn('Team 25', self.result)
+        settings = await self.click(await self.click(settings), '不選公會／移除公會')
+        self.assertIn('已移除', self.result)
+        self.assertIsInstance(settings, RecruitmentChoices)
+        self.assertIsNone(self.session['community_key'])
+        self.assertEqual(self.session['community_revision'], 3)
+        self.assertEqual(self.squad.render.await_count, 3)
+        self.assertEqual(self.session['message'], 99)
+        self.squad.notify_interested.assert_not_awaited()
+        self.destination.send.assert_not_awaited()
+        await self.drain()
+
+    async def test_public_wrong_owner_and_different_message_never_replaced(self):
+        picker = await self.click(self.settings)
+        for view, label in [(self.settings, '公會（選填／清除）'), (picker, '下一頁'),
+                            (picker, '返回招募設定'), (picker, '不選公會／移除公會')]:
+            for change in ('public', 'owner', 'ack', 'foreign', 'id'):
+                if view is self.settings and change == 'id':
+                    continue
+                with self.subTest(label=label, change=change):
+                    i = self.interaction()
+                    if change == 'public':
+                        i.message.flags.ephemeral = False
+                    elif change == 'owner':
+                        i.message.interaction_metadata.user = types.SimpleNamespace(id=7)
+                    elif change == 'foreign':
+                        i.user = types.SimpleNamespace(id=8)
+                    elif change == 'id':
+                        i.message.id += 1
+                    else:
+                        i.response.is_done.return_value = True
+                    await self.click(view, label, denied=i)
+        self.squad.save.assert_not_called()
+
+    async def test_revoked_expired_and_stale_controls_are_private(self):
+        picker = await self.click(self.settings)
+        self.session['community_revision'] = 1
+        await self.click(picker, key='1', denied=self.interaction())
+        await self.click(picker, '返回招募設定', denied=self.interaction())
+        self.session['community_revision'] = 0
+        self.member.voice = None
+        await self.click(picker, key='0', denied=self.interaction())
+        self.member.voice = types.SimpleNamespace(channel=self.channel)
+        self.authorized.roles = []
+        await self.click(picker, '下一頁', denied=self.interaction())
+        await self.click(picker, key='0', denied=self.interaction())
+        picker.stop()
+        await self.click(picker, '返回招募設定', denied=self.interaction())
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()

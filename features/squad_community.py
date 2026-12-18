@@ -63,13 +63,28 @@ def add_community_details(view, bot, key, *, custom_id, row=None):
     view.add_item(button)
 
 
+def private_source(interaction, owner_id, message_id):
+    """Only opt in to updating the same private component, never a public source."""
+    message = getattr(interaction, 'message', None)
+    origin = getattr(getattr(message, 'interaction_metadata', None), 'user', None)
+    return (message_id is not None and getattr(message, 'id', None) == message_id
+            and getattr(interaction, 'type', None) == discord.InteractionType.component
+            and getattr(getattr(message, 'flags', None), 'ephemeral', None) is True
+            and interaction.user.id == owner_id
+            and (origin is None or getattr(origin, 'id', None) == owner_id))
+
+
 class CommunityPicker(DirectoryView):
-    def __init__(self, cog, owner_id, on_select, current_key):
+    def __init__(self, cog, owner_id, on_select, current_key, *, message_id=None, on_back=None):
         super().__init__(cog, owner_id)
         self.on_select = on_select
         self.current_key = current_key
+        self.message_id, self.on_back = message_id, on_back
 
     async def interaction_check(self, interaction):
+        if self.on_back and (self.is_finished() or not private_source(interaction, self.owner_id, self.message_id)):
+            await _reply(interaction, '請從原召集卡重新開啟招募設定。')
+            return False
         if interaction.user.id == self.owner_id:
             return True
         await _reply(interaction, '請從自己的召集卡開啟公會選擇。')
@@ -77,6 +92,9 @@ class CommunityPicker(DirectoryView):
 
     async def render(self, interaction, *, page=1, replace=False):
         if not await self.interaction_check(interaction):
+            return
+        if self.on_back and not replace:
+            await _reply(interaction, '請重新開啟招募設定。')
             return
         if not await self.cog.authorize(interaction, replace=replace):
             return
@@ -91,7 +109,8 @@ class CommunityPicker(DirectoryView):
             description += '\n目前沒有有效公會；可繼續使用沒有公會的召集卡。'
         embed = discord.Embed(title='選擇召集卡公會', description=description)
         embed.set_footer(text=f'第 {page}／{pages} 頁 · 共 {len(cards)} 個 · 只有你看得到')
-        view = CommunityPicker(self.cog, self.owner_id, self.on_select, self.current_key)
+        view = CommunityPicker(self.cog, self.owner_id, self.on_select, self.current_key,
+                               message_id=self.message_id, on_back=self.on_back)
         if visible:
             select = discord.ui.Select(placeholder='選擇公會（名稱／遊戲）', row=0, options=[
                 discord.SelectOption(label=card['name'].replace('@', '@\u200b')[:100], value=card['key'],
@@ -113,14 +132,28 @@ class CommunityPicker(DirectoryView):
                 view.button(label, partial(view.navigate, render=view.render, page=target),
                             disabled=not 1 <= target <= pages)
         view.button('不選公會／移除公會', partial(view.select, key=None))
+        if self.on_back:
+            view.button('返回招募設定', view.back)
         await self.cog.send_panel(interaction, embed=embed, view=view, replace=replace)
+
+    async def back(self, interaction):
+        if not await self.interaction_check(interaction):
+            return
+        if interaction.response.is_done():
+            await _reply(interaction, '請重新開啟招募設定。')
+            return
+        await interaction.response.defer()
+        await self.on_back(interaction)
 
     async def select(self, interaction, key):
         if not await self.interaction_check(interaction):
             return
-        # Always thinking=True: the business callback must never edit a public source
-        # merely because this interaction came from a component.
-        if not await self.cog.authorize(interaction):
+        # Only the owner-bound recruitment panel edits its source. Plans keep
+        # their separate private response, even for component interactions.
+        if self.on_back and interaction.response.is_done():
+            await _reply(interaction, '請重新開啟招募設定。')
+            return
+        if not await self.cog.authorize(interaction, replace=self.on_back is not None):
             return
         if key is not None:
             card = self.cog.directory.get(key)
@@ -129,15 +162,16 @@ class CommunityPicker(DirectoryView):
         await self.on_select(interaction, key)
 
 
-async def choose_community(interaction, bot, on_select, *, current_key=None):
-    """Open a separate private picker; on_select receives an acknowledged interaction."""
+async def choose_community(interaction, bot, on_select, *, current_key=None, on_back=None):
+    """Default to a separate private picker unless returning to private recruitment."""
     cog = bot.get_cog('CommunityDirectory')
     if cog is None:
         await _reply(interaction, '公會目錄暫時無法開啟；你仍可使用沒有公會的召集卡。')
         return
-    view = CommunityPicker(cog, interaction.user.id, on_select, current_key)
+    message_id = interaction.message.id if on_back else None
+    view = CommunityPicker(cog, interaction.user.id, on_select, current_key,
+                           message_id=message_id, on_back=on_back)
     try:
-        # Never replace the calling draft/public card, even if it was already ACKed.
-        await view.render(interaction)
+        await view.render(interaction, replace=on_back is not None)
     except (DirectoryError, DirectoryUnavailable) as error:
         await cog.cog_app_command_error(interaction, error)
