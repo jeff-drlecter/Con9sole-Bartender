@@ -117,6 +117,16 @@ def describe(msg, name):
     # Keep all non-historical links in the conflict set, including unknown URLs.
     links = {current_article(name, title, link) or link for link in message_links(msg)}
     link = next(iter(links)) if len(links) == 1 else ""
+    if (name == TFT and len(links) == 2 and not native(msg)
+            and title == f"{TFT}｜Con9sole 繁中整理"):
+        # Retain the original single-source patch key if only history survives.
+        # Never fold arbitrary multi-link announcements into one release.
+        zh = next((u for u in links if u.startswith(RIOT + "/zh-tw/")), "")
+        en = next((u for u in links if u.startswith(RIOT + "/en-us/")), "")
+        if (current_article(TFT, title, zh) and current_article(TFT, title, en)
+                and identities(TFT, title, zh) == identities(TFT, title, en)
+                and text.endswith(f"官方來源：<{zh}>\n英文原文：<{en}>")):
+            link = zh
     source = current_article(name, title, link)
     stamp = msg.created_at.timestamp()
     original = getattr(msg.reference, "message_id", None)

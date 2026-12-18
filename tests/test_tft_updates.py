@@ -10,7 +10,7 @@ import test_automatic_updates as fixtures
 from cogs import gta_translation as pilot
 from core.automatic_receipts import AutomaticReceipts
 from core.automatic_updates import DESTINATIONS, TFT, TFT_EN_INDEX, identities, tft_notices
-from features.automatic_updates import tft_english_links
+from features.automatic_updates import describe, tft_english_links
 from test_automatic_updates import NOW
 
 
@@ -111,16 +111,47 @@ class RiotDelivery(unittest.IsolatedAsyncioTestCase):
         await self.poll([self.en])
         self.check_post()
 
-    async def test_existing_two_link_recap_blocks_another_send_without_receipt(self):
+    def existing_recap(self):
         recap = self.original(
             f"**{TFT}｜Con9sole 繁中整理**\n{self.zh.title}\n{self.zh.excerpt}\n"
             f"官方來源：<{self.zh.url}>\n英文原文：<{self.en.url}>"
         )
         recap.webhook_id = None
         recap.reference = None
-        self.messages.append(recap)
+        recap.id = 123
+        return recap
+
+    async def test_existing_two_link_recap_blocks_another_send_without_receipt(self):
+        self.messages.append(self.existing_recap())
+        self.zh = replace(self.zh, url=self.zh.url + "/")
         await self.poll([self.en])
         self.channel.send.assert_not_awaited()
+
+    async def test_two_link_recap_stops_linkless_follow_before_index_recheck(self):
+        msg = self.original(self.en.title + "\nThese are the latest gameplay changes.")
+        self.messages.extend([self.existing_recap(), msg])
+        with patch.object(pilot.time, "time", return_value=NOW):
+            await self.cog.on_message(msg)
+        with patch.object(pilot.automatic_updates, "fetch", return_value=[]) as fetch:
+            await self.send()
+        fetch.assert_not_awaited()
+        self.cog.translate_reviewed.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+
+    def test_only_matching_local_recap_can_use_both_links_as_one_article(self):
+        recap = self.existing_recap()
+        self.assertEqual(describe(recap, TFT)[2:], (set(self.zh.keys), self.zh.url))
+        for content in (
+            recap.content.replace(self.en.url, self.en.url.replace("19-2", "19-3")),
+            recap.content.replace(self.en.url, "https://example.invalid/patch"),
+            recap.content.replace("Con9sole 繁中整理", "其他來源"),
+            recap.content + "\n<https://example.invalid/other>",
+        ):
+            self.assertEqual(describe(self.original(content), TFT)[2:], (set(), ""))
+            other = self.existing_recap()
+            other.content = content
+            self.assertEqual(describe(other, TFT)[2:], (set(), ""))
+        self.assertEqual(describe(self.original(recap.content), TFT)[2:], (set(), ""))
 
     async def test_silent_reply_to_original(self):
         msg = self.original(self.en.title + "\nThese are the latest gameplay changes.")
