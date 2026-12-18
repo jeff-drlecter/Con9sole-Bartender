@@ -20,14 +20,14 @@ HEAD, MAIN, PREVIOUS = ('a' * 40, 'b' * 40, 'c' * 40)
 class EmergencyVoice(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.env = dict(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_RUN_ID='42',
+        self.env = dict(GITHUB_EVENT_NAME='workflow_dispatch', GITHUB_RUN_ID='42', REVIEW_ENVIRONMENT_ID='19',
                         GITHUB_SHA=MAIN, GITHUB_REF_PROTECTED='true', GITHUB_RUN_ATTEMPT='1',
                         GITHUB_REF='refs/heads/main', GITHUB_REPOSITORY=REPO,
                         GITHUB_STEP_SUMMARY=str(self.root / 'audit'))
         self.inputs = dict(emergency_voice='true', incident_pr='17', reviewed_head=HEAD,
                            release_commit=MAIN, incident_reason='修正跨區搬房')
         self.review = dict(state='approved', user=dict(id=232558228, login='jeff-drlecter'),
-                           environments=[dict(name='production')], comment=f'VOICE 17 {HEAD} {MAIN} 修正跨區搬房')
+                           environments=[dict(name='emergency-voice', id=19)], comment=f'VOICE 42 17 {HEAD} {MAIN} 修正跨區搬房')
         repo = dict(full_name=REPO)
         self.pull = dict(number=17, merged=True, base=dict(ref='main', repo=repo),
                          head=dict(sha=HEAD, repo=repo), merge_commit_sha=MAIN)
@@ -35,6 +35,10 @@ class EmergencyVoice(unittest.TestCase):
                        head_repository=repo, head_sha=HEAD, id=29, pull_requests=[
                            dict(number=17, head=dict(sha=HEAD), base=dict(ref='main', sha=PREVIOUS))])
         self.api = {
+            'environments/emergency-voice': dict(id=19, name='emergency-voice',
+                deployment_branch_policy=dict(protected_branches=True, custom_branch_policies=False),
+                protection_rules=[dict(type='required_reviewers', reviewers=[
+                    dict(type='User', reviewer=dict(self.review['user']))])]),
             'actions/runs/42/approvals': [self.review],
             'actions/runs/29/jobs': dict(total_count=2, jobs=[
                 dict(name=name, conclusion='success') for name in ('validate', 'runtime-python')]),
@@ -48,6 +52,48 @@ class EmergencyVoice(unittest.TestCase):
 
     def stage(self, stage):
         return prepare(stage, self.env, self.inputs, self.root, self.api.__getitem__)
+
+    def test_policy_before_review_and_binding_at_each_stage(self):
+        key = 'environments/emergency-voice'
+        gate = self.api[key]
+        self.assertEqual(prepare('policy', self.env, self.inputs, self.root, {key:gate}.__getitem__), '19')
+        self.assertIn('VOICE run 42', self.stage('review'))
+        for bad in [dict(gate, protection_rules=[]), dict(gate, name='production'),
+                    dict(gate, deployment_branch_policy=None),
+                    dict(gate, protection_rules=[dict(type='required_reviewers', reviewers=[
+                        dict(type='User', reviewer=dict(id=10, login='other'))])])]:
+            self.api[key] = bad
+            with self.assertRaises(ValueError):
+                self.stage('policy')
+        self.api[key] = gate
+        for stage in ('review', 'request', 'preflight', 'cutover'):
+            for target, field, bad in [
+                    (self.env, 'REVIEW_ENVIRONMENT_ID', ''),
+                    (self.review, 'comment', self.review['comment'].replace('42 ', '41 ')),
+                    (self.review, 'comment', self.review['comment'].replace(HEAD, PREVIOUS)),
+                    (self.review['environments'][0], 'name', 'production'),
+                    (self.review['environments'][0], 'id', 20),
+                    (gate, 'id', 20),
+                    (self.api, 'actions/runs/42/approvals', [])]:
+                old, target[field] = target[field], bad
+                with self.subTest(stage=stage, field=field), self.assertRaises(ValueError):
+                    self.stage(stage)
+                target[field] = old
+        del self.api[key]
+        with self.assertRaises(KeyError):
+            self.stage('policy')
+
+    def test_normal_entrypoint_without_approval_or_fly(self):
+        path = self.root / 'event'
+        for event, inputs in [('push', {}), ('workflow_dispatch', dict(emergency_voice='false'))]:
+            path.write_text(json.dumps(dict(inputs=inputs)))
+            result = subprocess.run([sys.executable, '-B', '-m', 'scripts.emergency_voice_release', 'request'],
+                                    cwd=ROOT, env=dict(GITHUB_EVENT_PATH=str(path), GITHUB_EVENT_NAME=event),
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual((result.returncode, result.stdout.strip()), (0, 'ordinary'))
+            for stage in ('policy', 'review', 'preflight', 'cutover'):
+                with self.assertRaises(ValueError):
+                    prepare(stage, dict(GITHUB_EVENT_NAME=event), inputs, self.root, self.fail)
 
     def test_only_explicit_first_protected_dispatch_with_matching_approval(self):
         self.assertEqual(self.stage('request'), 'emergency')
@@ -240,7 +286,18 @@ class EmergencyVoice(unittest.TestCase):
         workflow = (ROOT / '.github/workflows/fly-deploy.yml').read_text()
         self.assertIn('environment: production', workflow)
         self.assertIn('default: false', workflow)
-        self.assertNotIn('inputs.', workflow)
+        gates, deploy = workflow.split('\n  deploy:\n')
+        self.assertNotIn('secrets.', gates)
+        self.assertNotIn('flyctl', gates)
+        self.assertNotIn('environment: production', gates)
+        self.assertIn('environment: emergency-voice', gates)
+        self.assertIn('needs: emergency_policy', gates)
+        self.assertIn('emergency_voice_release review', gates)
+        self.assertIn('needs: [emergency_policy, emergency_review]', deploy)
+        self.assertIn("needs.emergency_policy.result == 'skipped' && needs.emergency_review.result == 'skipped'", deploy)
+        self.assertIn("needs.emergency_policy.result == 'success' && needs.emergency_review.result == 'success'", deploy)
+        self.assertNotIn('environment: emergency-voice', deploy)
+        self.assertNotIn('${{ inputs.', workflow)
         self.assertEqual(workflow.count('REQUEST: ${{ steps.request.outputs.mode }}'), 2)
         self.assertEqual(workflow.count('flyctl deploy --image'), 1)
         tokens = ['python scripts/verify.py all', 'emergency_voice_release request', 'release_machine.py',

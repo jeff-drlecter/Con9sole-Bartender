@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       emergency_voice:
-        description: "Emergency voice only (Beta) — requires Jeff's production review"
+        description: "Emergency voice only (Beta) — requires Jeff's separate approval"
         type: boolean
         default: false
       incident_pr:
@@ -26,9 +26,48 @@ permissions:
   contents: read
 
 jobs:
+  # Check first: referencing an environment that does not exist can create it.
+  emergency_policy:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.emergency_voice
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      identity: ${{ steps.policy.outputs.identity }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: policy
+        run: |
+          identity="$(python3 -m scripts.emergency_voice_release policy)"
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+
+  emergency_review:
+    needs: emergency_policy
+    if: needs.emergency_policy.result == 'success' && needs.emergency_policy.outputs.identity != ''
+    environment: emergency-voice
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REVIEW_ENVIRONMENT_ID: ${{ needs.emergency_policy.outputs.identity }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Jeff's approval before entering production
+        run: python3 -m scripts.emergency_voice_release review
+
   deploy:
-    if: github.ref == 'refs/heads/main'
+    needs: [emergency_policy, emergency_review]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (((github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.emergency_voice)) &&
+        needs.emergency_policy.result == 'skipped' && needs.emergency_review.result == 'skipped') ||
+       (github.event_name == 'workflow_dispatch' && inputs.emergency_voice &&
+        needs.emergency_policy.result == 'success' && needs.emergency_review.result == 'success'))
     environment: production
+    env:
+      REVIEW_ENVIRONMENT_ID: ${{ needs.emergency_policy.outputs.identity }}
     timeout-minutes: 30
     runs-on: ubuntu-latest
 

@@ -84,12 +84,22 @@ If reverting, restore the workflow and its scripts together.
 
 ### Emergency voice release (Beta, manual only)
 
-A normal push or manual run keeps the existing idle policy. This emergency path is
-**unavailable with branch protection alone**. It needs Jeff's review on the existing
-`production` environment for this exact workflow run. Before enablement, separately
-review environment policy and the effect of any new reviewer requirement on normal
-deployments. This change configures no reviewers, secrets or environments.
-Do not merge a hotfix expecting this path to work until that prerequisite is verified.
+Normal main pushes and ordinary manual runs skip both emergency jobs. Keep
+`production` and its existing protection unchanged. Adding a required reviewer to
+that shared environment would pause ordinary releases too.
+
+For a separately authorised setup, an administrator must first provision
+`emergency-voice` with protected branches only and Jeff (GitHub account
+`jeff-drlecter`) as its only required reviewer. No Fly token or other secret
+belongs there. Disable administrator bypass. If self-review is disabled, another
+authorised operator must start the run. The policy job checks the existing
+[environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+before the review job references it. Missing or unreadable policy stops the request.
+The review job checks the approval before production starts. Production rechecks
+the same environment ID, approval and version before using Fly, during preflight
+and immediately before cutover. Never configure the gate by running the workflow.
+Do not rely on this path until independently verified in GitHub.
+
 The first installation must use an ordinary idle release. Both emergency reads
 require the running image to provide the in-memory plan validator. The checks
 never open a writable plan store or trigger its migration. Missing CI links to
@@ -107,8 +117,8 @@ the PR or a different tested base also hold the run.
 3. On the existing Fly Deploy workflow select protected `main`, check
    `emergency_voice` and enter the PR number, full reviewed head, full resulting
    main SHA and a public non-sensitive reason (5–160 letters, digits, spaces or
-   simple punctuation). Jeff must approve that run's `production` review with
-   the exact comment `VOICE <number> <head> <main> <reason>` using single spaces.
+   simple punctuation). Jeff must approve that run's `emergency-voice` review with
+   the exact comment `VOICE <run-id> <number> <head> <main> <reason>` using single spaces.
    No prior comment, rerun, checkbox or chat approval substitutes for the
    [run review history](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run).
    Public read-only GitHub API failures, rate limits and ambiguous responses hold the run.

@@ -10,6 +10,7 @@ from urllib.request import urlopen
 
 REPO = 'jeff-drlecter/Con9sole-Bartender'
 OWNER_ID = 232558228
+REVIEW_ENV = 'emergency-voice'
 SHA = r'[0-9a-f]{40}'
 DETAILS = {'incident_pr', 'reviewed_head', 'release_commit', 'incident_reason'}
 
@@ -25,7 +26,21 @@ def github(path):
         return json.load(response)
 
 
-def authorize(env, inputs, get=github):
+def policy(get):
+    """Read the existing gate before GitHub can implicitly create an environment."""
+    gate = get(f'environments/{REVIEW_ENV}')
+    rules = [rule for rule in gate['protection_rules'] if rule['type'] == 'required_reviewers']
+    require(gate['name'] == REVIEW_ENV and type(gate['id']) is int and gate['id'] > 0
+            and gate['deployment_branch_policy'] == dict(protected_branches=True, custom_branch_policies=False)
+            and len(rules) == 1 and len(rules[0]['reviewers']) == 1,
+            'separate protected emergency environment required')
+    reviewer = rules[0]['reviewers'][0]
+    require(reviewer['type'] == 'User' and reviewer['reviewer']['id'] == OWNER_ID
+            and reviewer['reviewer']['login'] == 'jeff-drlecter', 'expected Jeff as sole emergency reviewer')
+    return gate['id']
+
+
+def request_details(env, inputs):
     """Return the permitted previous commit and audit line, or None for normal releases."""
     event = env['GITHUB_EVENT_NAME']
     if event == 'push' and not inputs:
@@ -46,15 +61,25 @@ def authorize(env, inputs, get=github):
             and re.fullmatch(r'[\w .，。/-]{5,160}', reason) and reason.strip() == reason,
             'invalid PR, version or reason')
 
-    # Review history belongs to this run. Branch policy alone is NOT an approval.
+    return run, sha, pr, head, reason
+
+
+def authorize(env, inputs, get=github):
+    details = request_details(env, inputs)
+    if not details:
+        return None
+    run, sha, pr, head, reason = details
+    identity = policy(get)
+    require(str(identity) == env.get('REVIEW_ENVIRONMENT_ID'), 'emergency environment changed')
+    # Verify the actual review even if a protection rule was bypassed or changed.
     reviews = get(f'actions/runs/{run}/approvals')
-    require(len(reviews) == 1, 'missing or ambiguous production approval')
+    require(len(reviews) == 1, 'missing or ambiguous emergency approval')
     review = reviews[0]
     require(review['state'] == 'approved' and review['user']['id'] == OWNER_ID
             and review['user']['login'] == 'jeff-drlecter'
-            and [e['name'] for e in review['environments']] == ['production']
-            and review['comment'] == f'VOICE {pr} {head} {sha} {reason}',
-            'Jeff must approve this exact production request')
+            and [(e.get('name'), e.get('id')) for e in review['environments']] == [(REVIEW_ENV, identity)]
+            and review['comment'] == f'VOICE {run} {pr} {head} {sha} {reason}',
+            'Jeff must approve this exact emergency request')
     pull = get(f'pulls/{pr}')
     require(pull['number'] == int(pr) and pull['merged'] is True and pull['base']['ref'] == 'main'
             and pull['head']['repo']['full_name'] == pull['base']['repo']['full_name'] == REPO
@@ -88,7 +113,13 @@ def authorize(env, inputs, get=github):
 
 
 def prepare(stage, env, inputs, directory, get=github):
+    if stage == 'policy':
+        require(request_details(env, inputs), 'expected an emergency request')
+        return str(policy(get))
     approval = authorize(env, inputs, get)
+    if stage == 'review':
+        require(approval, 'expected an emergency approval')
+        return approval[1]
     if stage == 'request':
         return 'emergency' if approval else 'ordinary'
     require(approval and stage in ('preflight', 'cutover'), 'missing emergency authorization')
