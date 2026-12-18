@@ -49,7 +49,7 @@ class TrialTests(unittest.IsolatedAsyncioTestCase):
             f.cog.state['voice_invite_trial']=config
             await f.cog.share_voice(f.interaction(),10)
             view=TempVCControlView(N(bot=f.bot),channel_id=10,user_id=7)
-            self.assertNotIn('招人入隊',{item.label for item in view.children})
+            self.assertNotIn(view.recruit_button, view.children)
         f.auth.assert_not_awaited(); f.voice.create_invite.assert_not_awaited()
         await f.sweep(); f.now+=30; await f.sweep()
         f.destination.send.assert_awaited_once()
@@ -72,7 +72,9 @@ class TrialTests(unittest.IsolatedAsyncioTestCase):
         f=self.f
         temp=N(bot=f.bot,_get_control_channel=lambda *args:(f.member,f.voice,None))
         view=TempVCControlView(temp,channel_id=10,user_id=7)
-        self.assertIn('招人入隊',{item.label for item in view.children})
+        self.assertIn(view.recruit_button, view.children)
+        self.assertEqual(view.recruit_button.label, '招人入隊 (Beta)')
+        self.assertLessEqual(len(view.recruit_button.label), 80)
         f.cog.state.pop('voice_invite_trial')
         i=f.interaction(); i.response.is_done=lambda:False; i.response.send_message=AsyncMock()
         await view.recruit_button.callback(i)

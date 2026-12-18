@@ -900,6 +900,8 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         mine['created_at'] = self.now - 900
         peer = self.plan('Apex', 100, offset=2400)
         await self.open()
+        self.assertEqual(self.body().count('(Beta)'), 1)
+        self.assertIn('📣 我的招募 · 救場建議 (Beta)', self.body())
         self.assertIn('至少 15 分鐘', self.body())
         self.assertIn('可先商量', self.body())
         self.assertIn('/100/901', self.body())
@@ -907,10 +909,12 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         peer['start'] += 1
         self.book.state['plans'][mine['id']]['members'] = [11]
         await self.click('重新整理')
+        self.assertIn('救場建議 (Beta)', self.body())
         self.assertIn('只差 1 人', self.body())
         self.assertNotIn('可先商量', self.body())
         await self.click('🌱 我的第一局')
         self.assertNotIn('我的招募', self.body())
+        self.assertNotIn('(Beta)', self.body())
         self.assertIn('先揪人', self.body())
         self.assertIn('今晚有空', [b.label for b in self.result()['view'].children])
         self.assertFalse(tonight_matching.STATS_DB.exists())
@@ -933,6 +937,7 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.people[500] = self.bot.user
         await self.open(beginner=True)
         await self.click('先揪人，時間再夾')
+        self.assertIn('首局指南 (Beta)」', self.result()['content'])
         self.assertIn('<id:customize>', self.result()['content'])
         self.assertIsNone(self.result()['view'])
         self.assertEqual(self.book.interests(), [])

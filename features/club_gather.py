@@ -6,6 +6,7 @@ import discord
 import config
 from core.squad_modes import PLAN_MODES
 from core.ui import SafeView
+from features.first_72h import FIRST_GAME_LABEL
 from features.menu_actions import is_private_component
 from features.plan_browse_ui import clipped, words
 from features.plan_services import AccessError
@@ -51,9 +52,9 @@ async def show_preview(cog, i, source, target, selected, mode, expires, prompt_i
     except AccessError as exc:
         if exc.reason == 'route_changed':
             await i.edit_original_response(content=words(i,
-                '請先到遊戲的組隊頻道，再從「我的俱樂部 → 首局指南」選「先揪人，時間再夾」。'
+                f'請先到遊戲的組隊頻道，再從「我的俱樂部 → {FIRST_GAME_LABEL}」選「先揪人，時間再夾」。'
                 '找不到頻道？請到 <id:customize> 選擇遊戲。未發布。',
-                '請先去遊戲嘅組隊頻道，再喺「我的俱樂部 → 首局指南」揀「先揪人，時間再夾」。'
+                f'請先去遊戲嘅組隊頻道，再喺「我的俱樂部 → {FIRST_GAME_LABEL}」揀「先揪人，時間再夾」。'
                 '搵唔到頻道？去 <id:customize> 揀遊戲。未出卡。'), embed=None, view=None, allowed_mentions=NONE)
             return
         await unavailable(i)
@@ -106,8 +107,8 @@ async def show_preview(cog, i, source, target, selected, mode, expires, prompt_i
 
 async def unavailable(i):
     await i.edit_original_response(embed=None, content=words(i,
-        '暫時無法核對遊戲、權限或原卡。請從 <id:customize> 選擇遊戲，再到該遊戲的組隊頻道重開「首局指南」。未發布。',
-        '暫時核對唔到遊戲、權限或原卡。請喺 <id:customize> 揀遊戲，再去該遊戲嘅組隊頻道重開「首局指南」。未出卡。'),
+        f'暫時無法核對遊戲、權限或原卡。請從 <id:customize> 選擇遊戲，再到該遊戲的組隊頻道重開「{FIRST_GAME_LABEL}」。未發布。',
+        f'暫時核對唔到遊戲、權限或原卡。請喺 <id:customize> 揀遊戲，再去該遊戲嘅組隊頻道重開「{FIRST_GAME_LABEL}」。未出卡。'),
         view=None, allowed_mentions=NONE)
 
 
