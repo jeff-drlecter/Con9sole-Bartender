@@ -756,6 +756,36 @@ class PrivateRecruitmentPickerTests(_RecruitmentFixture):
         self.squad.save.assert_not_called()
         self.squad.render.assert_not_awaited()
 
+    async def test_first_page_rechecks_room_after_directory_authorization(self):
+        fetch_member = self.bot.fetch_guild.return_value.fetch_member
+        for change in ('message', 'left', 'read', 'revision', 'ended'):
+            with self.subTest(change=change):
+                self.member.voice = types.SimpleNamespace(channel=self.channel)
+                self.destination.permissions_for.return_value.view_channel = True
+                self.session.update(community_revision=0, message=99, ended=None)
+
+                async def authorize(uid, change=change):
+                    if change == 'left':
+                        self.member.voice = None
+                    elif change == 'read':
+                        self.destination.permissions_for.return_value.view_channel = False
+                    elif change == 'revision':
+                        self.session['community_revision'] = 1
+                    elif change == 'ended':
+                        self.session['ended'] = 123
+                    else:
+                        self.session['message'] = 101
+                    return self.authorized
+
+                fetch_member.reset_mock()
+                fetch_member.side_effect = authorize
+                await self.click(self.settings, denied=self.interaction())
+                fetch_member.assert_awaited_once_with(self.member.id)
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
+        self.destination.send.assert_not_awaited()
+
     async def test_page_requires_the_same_open_session_and_room_access(self):
         picker = await self.click(self.settings)
         for change in ('revision', 'left', 'read', 'message', 'ended'):
