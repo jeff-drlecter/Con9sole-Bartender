@@ -403,21 +403,30 @@ class CommunityLevels(commands.Cog):
             if pair_started is not None:
                 channel = interaction.channel
                 key = channel.id, member.id
-                cohort = voice_cohort(channel, self.cfg)
-                if (task.key != 'voice' or not self.gateway_confirmed or not self.bot.is_ready()
-                        or self.paired_since.get(key) != pair_started or len(cohort) < 2
-                        or member.id not in {m.id for m in cohort}
-                        or time.monotonic() - pair_started < self.cfg['voice_interval']):
-                    return None
-                await asyncio.to_thread(complete_daily_bar_task, guild_id=interaction.guild_id,
-                    user_id=member.id, feature_key=task.key, joined_since=joined, now=current)
-            elif task.key in ('text', 'voice'):
-                progress = await asyncio.to_thread(self.ledger.daily_task_count, interaction.guild_id,
-                    member.id, task.key, now, joined=joined)
-                if progress >= task.target:
+                # INSERT OR IGNORE and a failed write can both return False. Read
+                # back the receipt before one bounded retry on the same HK day.
+                for attempt in range(2):
+                    cohort = voice_cohort(channel, self.cfg)
+                    if (task.key != 'voice' or not self.gateway_confirmed or not self.bot.is_ready()
+                            or self.cfg['mode'] != 'active' or self.paired_since.get(key) != pair_started
+                            or len(cohort) < 2 or member.id not in {m.id for m in cohort}
+                            or time.monotonic() - pair_started < self.cfg['voice_interval']
+                            or (attempt and calendar(time.time())[0] != calendar(now)[0])):
+                        return None
                     await asyncio.to_thread(complete_daily_bar_task, guild_id=interaction.guild_id,
                         user_id=member.id, feature_key=task.key, joined_since=joined, now=current)
-            completed = await asyncio.to_thread(get_daily_bar_completion, interaction.guild_id, member.id, now=current)
+                    completed = await asyncio.to_thread(get_daily_bar_completion, interaction.guild_id, member.id, now=current)
+                    if (completed and completed['task_key'] == task.key
+                            and datetime.fromisoformat(completed['completed_at']).timestamp() >= joined):
+                        break
+            else:
+                if task.key in ('text', 'voice'):
+                    progress = await asyncio.to_thread(self.ledger.daily_task_count, interaction.guild_id,
+                        member.id, task.key, now, joined=joined)
+                    if progress >= task.target:
+                        await asyncio.to_thread(complete_daily_bar_task, guild_id=interaction.guild_id,
+                            user_id=member.id, feature_key=task.key, joined_since=joined, now=current)
+                completed = await asyncio.to_thread(get_daily_bar_completion, interaction.guild_id, member.id, now=current)
             if completed is None or completed['task_key'] != task.key or datetime.fromisoformat(completed['completed_at']).timestamp() < joined:
                 return None
             result = await asyncio.to_thread(self.ledger.daily_bonus, interaction.guild_id, member.id, calendar(now)[0], now)
@@ -847,12 +856,14 @@ class CommunityLevels(commands.Cog):
                             self.voice_clock[key]=now
                 paired = self.pending_pair_tasks.get(key)
                 if paired is not None and now - paired >= self.cfg['voice_interval']:
-                    self.pending_pair_tasks.pop(key)
                     try:
                         await self.task_credit(SimpleNamespace(user=member, guild_id=guild.id,
                             channel=channel), pair_started=paired)
                     except Exception:
                         log.exception('Could not settle the paired voice task')
+                    finally:
+                        if self.pending_pair_tasks.get(key) == paired:
+                            self.pending_pair_tasks.pop(key)
             # Reconcile current membership, preserving clocks listeners added during awaits.
             self.reconcile_voice_members(channel,time.monotonic())
         channel_ids={c.id for c in guild.voice_channels+guild.stage_channels}

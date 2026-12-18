@@ -197,6 +197,25 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([call.args[0].user.id for call in self.cog.task_credit.await_args_list], [10, 11])
 
     async def test_later_teammate_completes_both_tasks_without_extra_voice_credit(self):
+        await self.check_later_teammate()
+
+    async def test_missing_first_pair_completion_is_retried_without_double_credit(self):
+        from features.daily_bar import complete_daily_bar_task
+        attempts = []
+
+        def fail_first_write(**kwargs):
+            if kwargs['user_id'] == self.a.id:
+                attempts.append(kwargs['now'])
+                if len(attempts) == 1:
+                    return False
+            return complete_daily_bar_task(**kwargs)
+
+        with patch('features.daily_bar.complete_daily_bar_task', side_effect=fail_first_write):
+            await self.check_later_teammate()
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], attempts[1])
+
+    async def check_later_teammate(self):
         self.cog.cfg = self.cog.ledger.configure(1, mode='active')
         self.cog.repair_pending = AsyncMock()
         self.cog.apply_rewards = AsyncMock()
