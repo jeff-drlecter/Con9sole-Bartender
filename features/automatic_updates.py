@@ -11,6 +11,7 @@ import discord
 import config
 from core import fc_news
 from core.automatic_updates import (
+    RIOT,
     riot_chinese, TFT, TFT_INDEX, TFT_EN_INDEX, tft_notices, ea_notices, APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
 )
 from core.fc27_publication import BOT_ID, ReviewError
@@ -66,6 +67,18 @@ async def fetch(session, name, store):
     return fresh
 
 
+def tft_english_links(items, now):
+    """Keep only unambiguous, published URLs from the existing English index."""
+    by_patch = {}
+    for item in items:
+        if item.published <= now and item.url.startswith(RIOT + "/en-us/"):
+            url = current_article(TFT, item.title, item.url)
+            if url:
+                patch = identities(TFT, item.title, url)
+                by_patch.setdefault(patch, set()).add(url)
+    return {patch: next(iter(urls)) for patch, urls in by_patch.items() if len(urls) == 1}
+
+
 def native(msg):
     return bool(msg.webhook_id and msg.flags.is_crossposted and msg.type == discord.MessageType.default)
 
@@ -104,6 +117,16 @@ def describe(msg, name):
     # Keep all non-historical links in the conflict set, including unknown URLs.
     links = {current_article(name, title, link) or link for link in message_links(msg)}
     link = next(iter(links)) if len(links) == 1 else ""
+    if (name == TFT and len(links) == 2 and not native(msg)
+            and title == f"{TFT}｜Con9sole 繁中整理"):
+        # Retain the original single-source patch key if only history survives.
+        # Never fold arbitrary multi-link announcements into one release.
+        zh = next((u for u in links if u.startswith(RIOT + "/zh-tw/")), "")
+        en = next((u for u in links if u.startswith(RIOT + "/en-us/")), "")
+        if (current_article(TFT, title, zh) and current_article(TFT, title, en)
+                and identities(TFT, title, zh) == identities(TFT, title, en)
+                and text.endswith(f"官方來源：<{zh}>\n英文原文：<{en}>")):
+            link = zh
     source = current_article(name, title, link)
     stamp = msg.created_at.timestamp()
     original = getattr(msg.reference, "message_id", None)
@@ -311,6 +334,12 @@ async def deliver(cog, job):
             text = translated
         day = datetime.fromtimestamp(item.published, HONG_KONG).strftime("%d/%m/%Y")
         content = f"**{OFFICIAL_UPDATE_CHANNELS[item.channel]}｜Con9sole 繁中整理**\n{day} · 來源發布日期\n{text}\n\n官方來源：<{item.url}>"
+        if riot_chinese(item):
+            english = cog.tft_english_links.get(identities(TFT, item.title, item.url))
+            if english:
+                linked = f"{content}\n英文原文：<{english}>"
+                if len(linked.encode("utf-16-le")) <= 4000:
+                    content = linked
         if len(content.encode("utf-16-le")) > 4000:
             raise ValueError("Recap exceeds Discord limit")
     # Packet and parent are checked atomically with both queue send claims.
