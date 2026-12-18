@@ -18,7 +18,7 @@ _USES = {
     "news": ("官方更新", "更新"),
     "guide": ("攻略", "攻略庫", "攻略情報庫"),
 }
-_NEWS = {"fc": updates.FC_CHANNEL_ID, "tft": updates.TFT_CHANNEL_ID, "gta": updates.GTA_CHANNEL_ID}
+_NEWS = {"fc": updates.FC_CHANNEL_ID, "tft": updates.TFT_CHANNEL_ID}
 # The forum inventory includes older editions, so pin the edition as well as the ID.
 _GUIDES = {
     "fc": (1550132905802469387, "fc27"),
@@ -46,17 +46,21 @@ def _intent(text):
 
 
 def _routes(game):
+    guide, edition = _GUIDES.get(game, (None, ""))
+    forum = (guide, f"{edition}-攻略情報庫🗂️")
+    # GTA Online routes are not verified destinations for GTA VI.
+    if game == "gta":
+        return {"guide": forum}
     if game == "fc":
         chat = config.FC_WELCOME_PILOT_CHANNEL_ID
     else:
         ids = [cid for cid, (_, slug, _) in GATHER_ROUTES.items() if slug == game]
         chat = ids[0] if len(ids) == 1 else None
     news = _NEWS.get(game)
-    guide, edition = _GUIDES.get(game, (None, ""))
     return {
         "chat": (chat, f"{game}-吹水組隊💬"),
         "news": (news, f"官方更新-{game}📢"),
-        "guide": (guide, f"{edition}-攻略情報庫🗂️"),
+        "guide": forum,
     }
 
 

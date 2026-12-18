@@ -30,6 +30,7 @@ class LocatorTests(unittest.TestCase):
         self.chat = self.add(CHAT, "fc-吹水組隊💬")
         self.add(1424226055446593556, "官方更新-fc📢", 5)
         self.add(FORUM, "fc27-攻略情報庫🗂️", 15)
+        self.add(1580883346966183936, "tft-吹水組隊💬")
         self.add(1460576849741611116, "gta-吹水組隊💬")
         self.add(1460576839385743493, "官方更新-gta📢")
         self.add(1520417922873561169, "gta-vi-攻略情報庫🗂️", 15)
@@ -55,9 +56,9 @@ class LocatorTests(unittest.TestCase):
     def test_explicit_names_and_edition(self):
         for query, ids in (
             ("ＥＡ ＳＰＯＲＴＳ ＦＣ ２７", [CHAT, 1424226055446593556, FORUM]),
-            ("GTA VI", [1460576849741611116, 1460576839385743493, 1520417922873561169]),
+            ("GTA VI", [1520417922873561169]),
             ("攻略庫 GTA6", [1520417922873561169]), ("FC 27 官方更新", [1424226055446593556]),
-            ("EA FC27 組隊", [CHAT]), ("俠盜獵車手6聊天", [1460576849741611116]),
+            ("EA FC27 組隊", [CHAT]), ("俠盜獵車手6攻略", [1520417922873561169]),
         ):
             with self.subTest(query=query):
                 result = self.links(query)
@@ -65,6 +66,12 @@ class LocatorTests(unittest.TestCase):
                 for cid in ids:
                     self.assertIn(f"](<https://discord.com/channels/{GID}/{cid}>)", result)
                 self.assertNotIn("<#", result)
+
+    def test_no_gta_online_fallback_even_when_visible(self):
+        for text in ("GTA VI 更新", "GTA6 聊天", "GTA VI 吹水", "GTA 6 官方更新"):
+            self.assertEqual(self.links(text), "")
+        self.guild._remove_channel(self.guild.get_channel(1520417922873561169))
+        self.assertEqual(self.links("GTA VI"), "")
 
     def test_exact_queries_only_and_ambiguous_aliases(self):
         for text in ("FC", "GTA", "FC26", "GTA V", "攻略", "FC27 TFT", "FC27 約一局",
@@ -129,7 +136,8 @@ class LocatorTests(unittest.TestCase):
             self.assertEqual(self.links("FC27攻略"), "")
         with patch.dict(locator._NEWS, tft=CHAT):
             self.assertEqual(self.links(), "")
-        with patch.dict(locator.GATHER_ROUTES, {888: (99, "gta", "GTA")}):
-            self.assertEqual(self.links("GTA6 聊天"), "")
+        self.assertIn("1580883346966183936", self.links("TFT 聊天"))
+        with patch.dict(locator.GATHER_ROUTES, {888: (99, "tft", "TFT")}):
+            self.assertEqual(self.links("TFT 聊天"), "")
         with patch.dict(locator.GATHER_ROUTES, clear=True):
-            self.assertEqual(self.links("GTA6 聊天"), "")
+            self.assertEqual(self.links("TFT 聊天"), "")
