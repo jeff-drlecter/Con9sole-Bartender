@@ -75,14 +75,14 @@ def private_source(interaction, owner_id, message_id):
 
 
 class CommunityPicker(DirectoryView):
-    def __init__(self, cog, owner_id, on_select, current_key, *, message_id=None, on_back=None):
+    def __init__(self, cog, owner_id, on_select, current_key, *, message_id=None, on_navigate=None):
         super().__init__(cog, owner_id)
         self.on_select = on_select
         self.current_key = current_key
-        self.message_id, self.on_back = message_id, on_back
+        self.message_id, self.on_navigate = message_id, on_navigate
 
     async def interaction_check(self, interaction):
-        if self.on_back and (self.is_finished() or not private_source(interaction, self.owner_id, self.message_id)):
+        if self.on_navigate and (self.is_finished() or not private_source(interaction, self.owner_id, self.message_id)):
             await _reply(interaction, '請從原召集卡重新開啟招募設定。')
             return False
         if interaction.user.id == self.owner_id:
@@ -90,13 +90,15 @@ class CommunityPicker(DirectoryView):
         await _reply(interaction, '請從自己的召集卡開啟公會選擇。')
         return False
 
-    async def render(self, interaction, *, page=1, replace=False):
+    async def render(self, interaction, *, page=1, replace=False, paging=False):
         if not await self.interaction_check(interaction):
             return
-        if self.on_back and not replace:
+        if self.on_navigate and not replace:
             await _reply(interaction, '請重新開啟招募設定。')
             return
         if not await self.cog.authorize(interaction, replace=replace):
+            return
+        if paging and self.on_navigate and not await self.on_navigate(interaction):
             return
         cards = self.cog.directory.cards()
         pages = max(1, (len(cards) + PAGE_SIZE - 1) // PAGE_SIZE)
@@ -110,7 +112,7 @@ class CommunityPicker(DirectoryView):
         embed = discord.Embed(title='選擇召集卡公會', description=description)
         embed.set_footer(text=f'第 {page}／{pages} 頁 · 共 {len(cards)} 個 · 只有你看得到')
         view = CommunityPicker(self.cog, self.owner_id, self.on_select, self.current_key,
-                               message_id=self.message_id, on_back=self.on_back)
+                               message_id=self.message_id, on_navigate=self.on_navigate)
         if visible:
             select = discord.ui.Select(placeholder='選擇公會（名稱／遊戲）', row=0, options=[
                 discord.SelectOption(label=card['name'].replace('@', '@\u200b')[:100], value=card['key'],
@@ -129,10 +131,10 @@ class CommunityPicker(DirectoryView):
             view.add_item(select)
         if pages > 1:
             for label, target in [('上一頁', page - 1), ('下一頁', page + 1)]:
-                view.button(label, partial(view.navigate, render=view.render, page=target),
+                view.button(label, partial(view.navigate, render=view.render, page=target, paging=True),
                             disabled=not 1 <= target <= pages)
         view.button('不選公會／移除公會', partial(view.select, key=None))
-        if self.on_back:
+        if self.on_navigate:
             view.button('返回招募設定', view.back)
         await self.cog.send_panel(interaction, embed=embed, view=view, replace=replace)
 
@@ -142,18 +144,18 @@ class CommunityPicker(DirectoryView):
         if interaction.response.is_done():
             await _reply(interaction, '請重新開啟招募設定。')
             return
-        await interaction.response.defer()
-        await self.on_back(interaction)
+        if await self.cog.authorize(interaction, replace=True):
+            await self.on_navigate(interaction, back=True)
 
     async def select(self, interaction, key):
         if not await self.interaction_check(interaction):
             return
         # Only the owner-bound recruitment panel edits its source. Plans keep
         # their separate private response, even for component interactions.
-        if self.on_back and interaction.response.is_done():
+        if self.on_navigate and interaction.response.is_done():
             await _reply(interaction, '請重新開啟招募設定。')
             return
-        if not await self.cog.authorize(interaction, replace=self.on_back is not None):
+        if not await self.cog.authorize(interaction, replace=self.on_navigate is not None):
             return
         if key is not None:
             card = self.cog.directory.get(key)
@@ -162,16 +164,16 @@ class CommunityPicker(DirectoryView):
         await self.on_select(interaction, key)
 
 
-async def choose_community(interaction, bot, on_select, *, current_key=None, on_back=None):
+async def choose_community(interaction, bot, on_select, *, current_key=None, on_navigate=None):
     """Default to a separate private picker unless returning to private recruitment."""
     cog = bot.get_cog('CommunityDirectory')
     if cog is None:
         await _reply(interaction, '公會目錄暫時無法開啟；你仍可使用沒有公會的召集卡。')
         return
-    message_id = interaction.message.id if on_back else None
+    message_id = interaction.message.id if on_navigate else None
     view = CommunityPicker(cog, interaction.user.id, on_select, current_key,
-                           message_id=message_id, on_back=on_back)
+                           message_id=message_id, on_navigate=on_navigate)
     try:
-        await view.render(interaction, replace=on_back is not None)
+        await view.render(interaction, replace=on_navigate is not None)
     except (DirectoryError, DirectoryUnavailable) as error:
         await cog.cog_app_command_error(interaction, error)

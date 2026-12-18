@@ -688,3 +688,24 @@ class PrivateRecruitmentPickerTests(_RecruitmentFixture):
         await self.click(picker, '返回招募設定', denied=self.interaction())
         self.squad.save.assert_not_called()
         self.squad.render.assert_not_awaited()
+
+    async def test_page_requires_the_same_open_session_and_room_access(self):
+        picker = await self.click(self.settings)
+        for change in ('revision', 'left', 'read', 'message', 'ended'):
+            with self.subTest(change=change):
+                self.member.voice = types.SimpleNamespace(channel=self.channel)
+                self.destination.permissions_for.return_value.view_channel = True
+                self.session.update(community_revision=0, message=99, ended=None)
+                if change == 'revision':
+                    self.session['community_revision'] = 1
+                elif change == 'left':
+                    self.member.voice = None
+                elif change == 'read':
+                    self.destination.permissions_for.return_value.view_channel = False
+                elif change == 'message':
+                    self.session['message'] = 101
+                else:
+                    self.session['ended'] = 123
+                await self.click(picker, '下一頁', denied=self.interaction())
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()

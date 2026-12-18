@@ -685,12 +685,14 @@ class SquadCards(commands.Cog):
             await component.edit_original_response(content=content, embed=None,
                 view=wording_view(component.user, view), allowed_mentions=discord.AllowedMentions.none())
 
-        async def back(component):
+        async def navigate(component, *, back=False):
             async with self.lock:
                 if not await self.community_room(component, key, expected, source):
                     await component.followup.send('場次或權限已變更，請重新開啟招募設定。', ephemeral=True)
-                    return
-            await settings(component, wording_text(component.user, '揀遊戲模式或快捷人數；全部選填，唔填都歡迎加入。'))
+                    return False
+            if back:
+                await settings(component, wording_text(component.user, '揀遊戲模式或快捷人數；全部選填，唔填都歡迎加入。'))
+            return True
 
         async def selected(component, community_key):
             async with self.lock:
@@ -729,7 +731,7 @@ class SquadCards(commands.Cog):
             await settings(component, result + '房名可能稍後才會更新。')
 
         await choose_community(interaction, self.bot, selected, current_key=expected.get('community_key'),
-                               on_back=back if actor is not None else None)
+                               on_navigate=navigate if actor is not None else None)
 
     async def sync_community_room(self, channel, session, *, clear=False):
         """Journal optional naming work without gating cards, notices or session end."""
