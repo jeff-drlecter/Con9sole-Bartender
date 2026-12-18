@@ -349,6 +349,7 @@ class RecruitmentCommunityTests(_RecruitmentFixture):
                 self.member.roles = [types.SimpleNamespace(id=8, name='helpers')] if staff_role == 'Helper' else []
                 self.member.guild_permissions = discord.Permissions(administrator=staff_role == 'Admin')
                 original = self.interaction()
+                original.message.id, original.message.flags.ephemeral = 99, False
                 original.response.send_message = AsyncMock()
                 with patch('cogs.squad_cards.interest_topic', return_value=None):
                     view = CardView(self.squad, '42', self.session)
@@ -625,6 +626,72 @@ class PrivateRecruitmentPickerTests(_RecruitmentFixture):
             self.assertIsNone(edit['embed'])
         self.result = edit['content']
         return edit['view']
+
+    async def test_public_settings_entry_rejects_old_card_and_wrong_origin(self):
+        view = CardView(self.squad, '42', self.session)
+        button = next(b for b in view.children if b.custom_id == 'squad:s')
+        for change in ('replaced', 'channel', 'guild', 'missing', 'private', 'deleted'):
+            with self.subTest(change=change):
+                i = self.interaction()
+                i.message.id, i.message.flags.ephemeral = 99, False
+                self.session.update(message=99, missing_card=False)
+                if change == 'replaced':
+                    self.session['message'] = 101
+                elif change == 'channel':
+                    i.channel_id = 17
+                elif change == 'guild':
+                    i.guild_id = 17
+                elif change == 'missing':
+                    i.message = None
+                elif change == 'deleted':
+                    self.session['missing_card'] = True
+                else:
+                    i.message.flags.ephemeral = True
+                await button.callback(i)
+                reply = i.response.send_message.await_args.kwargs
+                self.assertTrue(reply['ephemeral'])
+                self.assertNotIn('view', reply)
+                i.edit_original_response.assert_not_awaited()
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
+
+    async def test_game_change_cannot_rebind_old_settings(self):
+        game = next(c for c in self.settings.children if isinstance(c, GamePicker))
+        game._values = ['other']
+        self.session['message'] = 101
+        before = dict(self.session)
+        i = self.interaction()
+        await game.callback(i)
+        self.assertEqual(self.session, before)
+        self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+        i.edit_original_response.assert_not_awaited()
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
+
+    async def test_replacement_during_render_does_not_issue_rebound_controls(self):
+        async def replace(*args, **kwargs):
+            self.session['message'] = 101
+        self.squad.render.side_effect = replace
+        for change in ('game', 'community'):
+            with self.subTest(change=change):
+                self.session['message'] = 99
+                i = self.interaction()
+                if change == 'game':
+                    item = next(c for c in self.settings.children if isinstance(c, GamePicker))
+                    item._values = ['other']
+                else:
+                    picker = await self.click(self.settings)
+                    item = next(c for c in picker.children if isinstance(c, discord.ui.Select))
+                    item._values = ['0']
+                await item.callback(i)
+                self.assertEqual(self.session['message'], 101)
+                self.assertIsNone(i.edit_original_response.await_args.kwargs['view'])
+                self.assertIn('重新', i.edit_original_response.await_args.kwargs['content'])
+                i.followup.send.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
+        await self.drain()
 
     async def test_original_settings_select_change_clear_page_and_back(self):
         picker = await self.click(self.settings)
