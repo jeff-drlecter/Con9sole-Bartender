@@ -109,6 +109,51 @@ def voice_members(channel,cfg):
 SHARE_SECONDS = 300
 
 
+def _voice_label(name):
+    # Bound room labels even for emoji-heavy names, and never parse mentions.
+    text = ' '.join(name.split()).replace('<', '＜').replace('@', '＠')
+    return discord.utils.escape_markdown(text[:12] + ('…' if len(text) > 12 else ''))
+
+
+def _voice_rooms(guild, viewer):
+    """Never mistake missing members in the Discord cache for an empty room."""
+    rooms = []
+    for channel in guild.voice_channels + guild.stage_channels:
+        if not channel.permissions_for(viewer).view_channel:
+            continue
+        members = channel.members
+        if set(channel.voice_states) != {member.id for member in members}:
+            return None
+        humans = [m for m in members if not m.bot]
+        if humans:
+            rooms.append((channel, humans))
+    return rooms
+
+
+def _voice_detail(member, channel, cfg, afk, valid, paused, clock, share, now):
+    state = member.voice
+    if afk:
+        return 'AFK 頻道'
+    if not eligible(member, channel, cfg):
+        return '不計分的頻道或身分組'
+    if not state:
+        return '未取得語音狀態'
+    if state.self_deaf or state.deaf:
+        return '已關閉接收語音'
+    if state.afk:
+        return '暫離'
+    if state.suppress:
+        return '舞台聽眾'
+    if paused:
+        return '計時已暫停'
+    if member.id not in valid or len(valid) < 2:
+        return '等待第 2 位合資格玩家'
+    detail = '等待開始計時' if clock is None else f'計時 {max(0, int(now-clock))}秒'
+    if share and getattr(state, 'self_stream', False):
+        detail += f' · 分享畫面 {max(0, int(now-share.start))}秒'
+    return detail
+
+
 @dataclass
 class ShareWindow:
     start: float
@@ -780,41 +825,86 @@ class CommunityLevels(commands.Cog):
         await self.leaderboard.callback(self,inter,weekly=True,page=1,period=None)
 
     @levels.command(name='voice_check',description='唯讀核對現有語音出席、排除原因、計時及語音XP')
+    @app_commands.describe(page='明細頁碼，每頁最多 8 人。每次查詢會重新核對現況。')
     @app_commands.default_permissions(manage_guild=True)
-    async def voice_check(self,inter:discord.Interaction):
-        if not await self.guard(inter):return
-        task=self.voice_tick.get_task()
-        error=None
-        if task and task.done() and not task.cancelled():
-            failure=task.exception()
-            if failure:error=f'{type(failure).__name__}: {str(failure)[:180]}'
-        lines=[f'模式 {self.cfg["mode"]}｜Gateway {self.gateway_confirmed}｜Ready {self.bot.is_ready()}｜計時工作 {self.voice_tick.is_running()}｜Failed {self.voice_tick.failed()}',
-            f'語音 {self.cfg["voice_xp"]} XP/{self.cfg["voice_interval"]} 秒；分享畫面每連續 300 秒 +1 XP；只讀，不重設計時。']
-        if error:lines.append('工作錯誤：'+error)
-        now=time.monotonic()
-        for channel in inter.guild.voice_channels+inter.guild.stage_channels:
-            humans=[m for m in channel.members if not m.bot]
-            if not humans or not channel.permissions_for(inter.user).view_channel:continue
-            valid=voice_members(channel,self.cfg) if channel.id!=afk_id(inter.guild) else []
-            lines.append(f'{channel.name}：真人 {len(humans)}，有效 {len(valid)}')
+    async def voice_check(self, inter: discord.Interaction,
+                          page: app_commands.Range[int, 1, 10000] = 1):
+        if not await self.guard(inter):
+            return
+        guild = inter.guild
+        private = dict(ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        unavailable = '語音或會員資料未齊，無法判斷是否空閒。請稍後重新查詢。'
+
+        def snapshot():
+            if (not guild or self.bot.get_guild(inter.guild_id) is not guild or guild.unavailable
+                    or not self.bot.is_ready() or not self.gateway_confirmed):
+                return None, None
+            viewer = guild.get_member(inter.user.id)
+            if not viewer or not (viewer.guild_permissions.administrator or viewer.guild_permissions.manage_guild):
+                return None, None
+            return viewer, _voice_rooms(guild, viewer)
+
+        viewer, rooms = snapshot()
+        if rooms is None:
+            return await inter.followup.send(unavailable, **private)
+
+        # Capture room membership and timer displays before any database await.
+        ready = self.bot.is_ready()
+        running, failed = self.voice_tick.is_running(), self.voice_tick.failed()
+        cfg = self.cfg
+        paused = cfg['mode'] == 'off' or not running or failed
+        now = time.monotonic()
+        categories = {}
+        rows = []
+        for channel, humans in rooms:
+            afk = channel.id == afk_id(guild)
+            valid = set() if afk else {m.id for m in voice_members(channel, cfg)}
+            category = channel.category
+            name = _voice_label(channel.name)
+            if category and category.permissions_for(viewer).view_channel:
+                categories[channel.id] = category
+                name = _voice_label(category.name) + ' / ' + name
+            heading = f'**{name}** · 真人 {len(humans)}，有效 {len(valid)}'
             for member in humans:
-                state=member.voice
-                reasons=[]
-                if not eligible(member,channel,self.cfg):reasons.append('排除頻道／角色')
-                if channel.id==afk_id(inter.guild):reasons.append('AFK頻道')
-                if state:
-                    if state.self_deaf or state.deaf:reasons.append('耳聾')
-                    if state.afk:reasons.append('AFK')
-                    if state.suppress:reasons.append('舞台聽眾')
-                else:reasons.append('未有VoiceState')
-                clock=self.voice_clock.get((channel.id,member.id))
-                elapsed='未開始' if clock is None else f'{max(0,int(now-clock))}秒'
-                share = self.share_windows.get((channel.id, member.id))
-                if share:
-                    elapsed += f'；分享畫面 {max(0, int(now - share.start))}秒'
-                profile=await asyncio.to_thread(self.ledger.profile,inter.guild_id,member.id)
-                lines.append(f'<@{member.id}>：{",".join(reasons) or "有效"}；計時 {elapsed}；語音XP {profile["voice"]}')
-        await inter.followup.send('\n'.join(lines)[:1900],allowed_mentions=discord.AllowedMentions.none(),ephemeral=True)
+                key = channel.id, member.id
+                detail = _voice_detail(member, channel, cfg, afk, valid, paused,
+                                       self.voice_clock.get(key), self.share_windows.get(key), now)
+                rows.append((channel.id, heading, member.id, detail))
+
+        pages = max(1, (len(rows) + 7) // 8)
+        page = min(page, pages)
+        visible = rows[(page-1)*8:page*8]
+        summary = f'可見範圍內有 {len(rooms)} 間語音房或舞台有人 · 真人 {len(rows)} 人'
+        lines = [summary,
+                 f'模式 {cfg["mode"]}｜Gateway {self.gateway_confirmed}｜Ready {ready}｜計時工作 {running}｜Failed {failed}',
+                 f'語音 {cfg["voice_xp"]} XP/{cfg["voice_interval"]} 秒 · 連續分享畫面每 {SHARE_SECONDS} 秒 +1 XP']
+        task = self.voice_tick.get_task()
+        if task and task.done() and not task.cancelled():
+            failure = task.exception()
+            if failure:
+                lines.append(f'工作錯誤：{type(failure).__name__[:48]}: {str(failure)[:80]}')
+        totals = await asyncio.to_thread(self.ledger.voice_totals, inter.guild_id,
+                                         [uid for _, _, uid, _ in visible])
+        # Do not return a stale private snapshot after a permission or room change.
+        current, latest = snapshot()
+        if latest is None:
+            return await inter.followup.send(unavailable, **private)
+        occupants = {(c.id, m.id) for c, members in latest for m in members}
+        if (occupants != {(cid, uid) for cid, _, uid, _ in rows}
+                or any(guild.get_channel(c.id) is not c for c, _ in rooms)
+                or any(guild.get_channel(cid).category is not cat or not cat.permissions_for(current).view_channel
+                       for cid, cat in categories.items())):
+            return await inter.followup.send('房間或權限已變更，請重新查詢。', **private)
+        last = None
+        for cid, heading, uid, detail in visible:
+            if cid != last:
+                lines.append(heading)
+                last = cid
+            lines.append(f'<@{uid}> · {detail} · 語音XP {totals.get(uid, 0)}')
+        lines.append(f'第 {page}/{pages} 頁 · 只供查閱，不會重設計時。')
+        if pages > 1:
+            lines.append('使用 /levels voice_check 的 page 選擇其他頁。')
+        await inter.followup.send('\n'.join(lines), **private)
 
     @levels.command(name='rank',description='查看等級、升級進度及 XP 來源')
     async def rank(self,inter:discord.Interaction,member:discord.Member|None=None):
