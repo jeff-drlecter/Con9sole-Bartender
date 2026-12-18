@@ -11,6 +11,7 @@ import discord
 import config
 from core import fc_news
 from core.automatic_updates import (
+    RIOT,
     riot_chinese, TFT, TFT_INDEX, TFT_EN_INDEX, tft_notices, ea_notices, APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
 )
 from core.fc27_publication import BOT_ID, ReviewError
@@ -64,6 +65,18 @@ async def fetch(session, name, store):
             else:
                 raise ValueError("Unverified Steam announcement redirect")
     return fresh
+
+
+def tft_english_links(items, now):
+    """Keep only unambiguous, published URLs from the existing English index."""
+    by_patch = {}
+    for item in items:
+        if item.published <= now and item.url.startswith(RIOT + "/en-us/"):
+            url = current_article(TFT, item.title, item.url)
+            if url:
+                patch = identities(TFT, item.title, url)
+                by_patch.setdefault(patch, set()).add(url)
+    return {patch: next(iter(urls)) for patch, urls in by_patch.items() if len(urls) == 1}
 
 
 def native(msg):
@@ -311,6 +324,12 @@ async def deliver(cog, job):
             text = translated
         day = datetime.fromtimestamp(item.published, HONG_KONG).strftime("%d/%m/%Y")
         content = f"**{OFFICIAL_UPDATE_CHANNELS[item.channel]}｜Con9sole 繁中整理**\n{day} · 來源發布日期\n{text}\n\n官方來源：<{item.url}>"
+        if riot_chinese(item):
+            english = cog.tft_english_links.get(identities(TFT, item.title, item.url))
+            if english:
+                linked = f"{content}\n英文原文：<{english}>"
+                if len(linked.encode("utf-16-le")) <= 4000:
+                    content = linked
         if len(content.encode("utf-16-le")) > 4000:
             raise ValueError("Recap exceeds Discord limit")
     # Packet and parent are checked atomically with both queue send claims.

@@ -88,6 +88,7 @@ class GTATranslation(commands.Cog):
         self.url = url
         self.token = token
         self.automatic = None
+        self.tft_english_links = {}
 
     async def cog_load(self):
         if self.automatic is not None:
@@ -173,11 +174,15 @@ class GTATranslation(commands.Cog):
     @tasks.loop(hours=1)
     async def poll_publishers(self):
         sources = (automatic_updates.TFT_EN_INDEX, *DESTINATIONS, fc_news.RSS)
+        # Only use verified articles from this poll. A failed index must not reuse old links.
+        self.tft_english_links = {}
         failed = 0
         for name in sources:
             try:
                 items = await automatic_updates.fetch(self.session, name, self.automatic)
                 now = time.time()
+                if name == automatic_updates.TFT_EN_INDEX:
+                    self.tft_english_links = automatic_updates.tft_english_links(items, now)
                 for item in items:
                     if item.published <= now:
                         await asyncio.to_thread(self.automatic.observe, item, now=now)
