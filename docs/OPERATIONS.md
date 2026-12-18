@@ -82,6 +82,45 @@ or replay a card for a restart. After startup check the original card and plan
 record. These checks are point-in-time observations, not a global lock.
 If reverting, restore the workflow and its scripts together.
 
+### Emergency voice release (Beta, manual only)
+
+A normal push or manual run keeps the existing idle policy. This emergency path is
+**unavailable with branch protection alone**. It needs Jeff's review on the existing
+`production` environment for this exact workflow run. Before enablement, separately
+review environment policy and the effect of any new reviewer requirement on normal
+deployments. This change configures no reviewers, secrets or environments.
+Do not merge a hotfix expecting this path to work until that prerequisite is verified.
+
+1. Obtain Jeff's incident-specific permission for a single PR and exact reviewed head.
+   Record 06 acceptance, successful required jobs, live voice check, absence of other
+   blockers, budget and recovery evidence. A persisted session cannot establish live
+   occupancy. Stop on unknown evidence. Never move users or clear voice or EXP data.
+2. Use the normal protected merge. Let its automatic job finish. Only consider a
+   manual attempt after confirming the sole hold was persisted active voice before
+   cutover. Never repeat a successful or uncertain cutover. Require the running
+   commit to be the merge's first parent and the merged tree to match the reviewed
+   candidate. A changed base that changes the tree requires review again.
+3. On the existing Fly Deploy workflow select protected `main`, check
+   `emergency_voice` and enter the PR number, full reviewed head, full resulting
+   main SHA and a public non-sensitive reason (5–160 letters, digits, spaces or
+   simple punctuation). Jeff must approve that run's `production` review with
+   the exact comment `VOICE <number> <head> <main> <reason>` using single spaces.
+   No prior comment, rerun, checkbox or chat approval substitutes for the
+   [run review history](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run).
+   Public read-only GitHub API failures, rate limits and ambiguous responses hold the run.
+4. Check the UTC audit lines before backup and before cutover. Both live reads
+   must validate the old runtime and the persisted session records. Only verified
+   active voice changes to a warning. No active plan qualifies, even an untouched
+   instant card. Delivery, runtime, migration, backup restore, plan fingerprints,
+   single machine, post-deploy SHA and health gates still apply.
+5. Record run ID, reason, versions, requested cutover and the observed shutdown
+   and ready timestamps from the job summary in the incident record. Follow normal
+   Discord acceptance and rollback checks. If the pair is unavailable, record
+   unknown downtime. A window alone proves no missing EXP. Reconcile only verified
+   missed intervals against the existing ledger with duplicate protection and an
+   audit trail. Never infer points, replay notices or auto-award. Restore the
+   workflow and matching scripts together if reverting this policy.
+
 ### Retiring the legacy weekly activity reminder
 
 The admin-only `/activity_add`, `/activity_add_time`, `/activity_set`,
