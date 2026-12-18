@@ -106,6 +106,19 @@ def voice_members(channel,cfg):
             not (m.voice.self_deaf or m.voice.deaf or m.voice.afk or m.voice.suppress)]
 
 
+def is_sharing(state):
+    return getattr(state, 'self_stream', False) is True
+
+
+def voice_qualifies(count, state):
+    return count >= 2 or (count == 1 and is_sharing(state))
+
+
+def voice_cohort(channel, cfg):
+    members = [] if channel.id == afk_id(channel.guild) else voice_members(channel, cfg)
+    return members if members and voice_qualifies(len(members), members[0].voice) else []
+
+
 SHARE_SECONDS = 300
 
 
@@ -146,10 +159,10 @@ def _voice_detail(member, channel, cfg, afk, valid, paused, clock, share, now):
         return '舞台聽眾'
     if paused:
         return '計時已暫停'
-    if member.id not in valid or len(valid) < 2:
+    if member.id not in valid or not voice_qualifies(len(valid), state):
         return '等待第 2 位合資格玩家'
     detail = '等待開始計時' if clock is None else f'計時 {max(0, int(now-clock))}秒'
-    if share and getattr(state, 'self_stream', False):
+    if share and is_sharing(state):
         detail += f' · 分享畫面 {max(0, int(now-share.start))}秒'
     return detail
 
@@ -217,6 +230,7 @@ class CommunityLevels(commands.Cog):
         self.role_lock=asyncio.Lock()
         self.gateway_confirmed=False
         self.voice_clock={}
+        self.paired_since = {}
         self.share_windows = {}
         self.share_due = {}
         self.cfg={}
@@ -263,7 +277,7 @@ class CommunityLevels(commands.Cog):
                        description=f"狀態：**{cfg['mode']}**\n"+({'active':'已正式計分及維護等級角色；公告按設定發送。','preview':'試行計分中，暫不派角色或發升級公告。','off':'計分已暫停，現有 XP 會保留。'}[cfg['mode']]))
         cap_note=f"Bot 活動每日最多 {cfg['activity_daily_cap']} 次" if cfg['activity_daily_cap'] else wording_text(wording_member, 'Bot 活動冇額外每日上限')
         e.add_field(name='文字／Bot 活動',value=f"共用 {max(cfg['text_cooldown'],cfg['activity_cooldown'])} 秒冷卻；每次 1 XP\n{cap_note}\n新增、取消或切換通知偏好不計 EXP",inline=False)
-        e.add_field(name='語音',value=f"最少 2 位有效真人；每 {cfg['voice_interval']//60} 分鐘 {cfg['voice_xp']} XP\n分享畫面每連續滿 5 分鐘另加 1 XP，僅限分享者。\n排除 AFK、耳聾及舞台聽眾",inline=False)
+        e.add_field(name='語音',value=f"最少 2 位有效真人，或 1 位有效真人正在分享畫面；每 {cfg['voice_interval']//60} 分鐘 {cfg['voice_xp']} XP\n分享畫面每連續滿 5 分鐘另加 1 XP，僅限分享者。\n排除 AFK、耳聾及舞台聽眾",inline=False)
         e.add_field(name='其他',value=f"Booster 文字／活動 ×{cfg['booster_multiplier']}\n來源 {len(cfg['sources'])} 個｜角色獎勵 {len(effective_rewards(cfg['rewards']))} 個\n離開清分 {cfg['clear_on_leave']}；每週一香港時間自動開始新榜",inline=False)
         if cfg['mode']=='active':
             pending=await asyncio.to_thread(activation_pending,self.ledger,config.GUILD_ID)
@@ -276,15 +290,26 @@ class CommunityLevels(commands.Cog):
             return
         multiplier=self.cfg['booster_multiplier'] if member.premium_since else 1
         stamp = time.time() if now is None else now
+        task_eligible = source == 'text'
+        if source == 'voice':
+            key = channel.id, member.id
+            start = self.voice_clock.get(key)
         async with self.lock:
             if self.cfg['mode']=='off' or not eligible(member,channel,self.cfg):return
             if not await self.ensure_current_membership(member,time.time()):return
             joined=self.member_joined(member)
             if joined is not None and now is not None and now<joined:return
             if source=='voice':
-                cohort=voice_members(channel,self.cfg) if channel.id!=afk_id(channel.guild) else []
-                if not self.gateway_confirmed or not self.bot.is_ready() or len(cohort)<2 or member.id not in {m.id for m in cohort}:
+                cohort = voice_cohort(channel, self.cfg)
+                if (not self.gateway_confirmed or not self.bot.is_ready() or
+                        start is None or self.voice_clock.get(key) != start or
+                        member.id not in {m.id for m in cohort}):
                     return
+                # A mixed or solo interval earns ordinary voice XP, never the teammate task.
+                paired = self.paired_since.get(key)
+                task_eligible = len(cohort) >= 2 and paired is not None and paired <= start
+                if not task_eligible:
+                    event = 'vsolo:' + event.removeprefix('v:')
             result=await asyncio.to_thread(self.ledger.award,config.GUILD_ID,member.id,source,event,
                                           stamp,multiplier=multiplier)
             normal_result=result
@@ -293,7 +318,7 @@ class CommunityLevels(commands.Cog):
                 if bonus:result=(result[0] if result else bonus[0],bonus[1])
         if result and self.cfg['mode']=='active':
             from features.daily_bar import get_daily_bar_task
-            if normal_result and source in ('text', 'voice') and get_daily_bar_task(member.guild.id,
+            if normal_result and task_eligible and get_daily_bar_task(member.guild.id,
                     now=datetime.fromtimestamp(stamp, timezone.utc)).key == source:
                 from types import SimpleNamespace
                 try:
@@ -566,28 +591,29 @@ class CommunityLevels(commands.Cog):
 
     def reset_voice_clocks(self):
         self.voice_clock.clear()
+        self.paired_since.clear()
         self.share_windows.clear()
         self.share_due.clear()
 
-    def observe_shares(self, channel, members, now, *, ended=frozenset()):
+    def observe_shares(self, channel, members, now, *, ended=None):
         """Freeze earned segments before any awaits, including a stop between ticks."""
         if not self.gateway_confirmed or not self.bot.is_ready() or self.cfg['mode'] == 'off':
             self.share_windows.clear()
             self.share_due.clear()
             return
         live = {(channel.id, m.id): m for m in members
-                if getattr(m.voice, 'self_stream', False) is True}
+                if is_sharing(m.voice)}
         for key, window in list(self.share_windows.items()):
             if key[0] != channel.id:
                 continue
-            if key in live or key in ended:
+            if key in live or key == ended:
                 # Use absolute boundaries so a late 30-second tick never shifts the next one.
                 while now - window.start >= (window.segments + 1) * SHARE_SECONDS:
                     window.segments += 1
                     boundary = window.start + window.segments * SHARE_SECONDS
                     receipt = (*key, window.session, window.segments)
                     self.share_due[receipt] = (window.member, channel, time.time() - (now - boundary))
-            if key not in live or key in ended:
+            if key not in live or key == ended:
                 self.share_windows.pop(key)
         for key, member in live.items():
             if key not in self.share_windows:
@@ -616,15 +642,30 @@ class CommunityLevels(commands.Cog):
             if result and self.cfg['mode'] == 'active':
                 await self.apply_rewards(member, result)
 
-    def reconcile_voice_members(self,channel,now, *, ended=frozenset()):
-        members=[] if channel.id == afk_id(channel.guild) else voice_members(channel,self.cfg)
-        valid={(channel.id,m.id) for m in members} if len(members)>=2 else set()
+    def reconcile_voice_members(self, channel, now, *, ended=None, lost=False):
+        cohort = voice_cohort(channel, self.cfg)
+        valid = {(channel.id, m.id) for m in cohort}
+        if lost and ended in self.voice_clock:
+            # A rapid leave/return or deafen/restore may already look paired in cache.
+            peers = [k for k in self.voice_clock if k[0] == channel.id and k != ended]
+            if len(peers) == 1:
+                self.paired_since.pop(peers[0], None)
+                if peers[0] not in self.share_windows:
+                    self.voice_clock.pop(peers[0])
         for key in list(self.voice_clock):
-            if key[0]==channel.id and key not in valid:
-                self.voice_clock.pop(key,None)
+            if key[0] != channel.id:
+                continue
+            # Stopping a stream breaks ordinary voice only when it depended on sharing.
+            interrupted = key == ended and (lost or key not in self.paired_since or len(cohort) < 2)
+            if key not in valid or interrupted:
+                self.voice_clock.pop(key)
+                self.paired_since.pop(key, None)
         for key in valid:
-            self.voice_clock.setdefault(key,now)
-        cohort = members if len(members) >= 2 else []
+            self.voice_clock.setdefault(key, now)
+            if len(cohort) >= 2:
+                self.paired_since.setdefault(key, now)
+            else:
+                self.paired_since.pop(key, None)
         self.observe_shares(channel, cohort, now, ended=ended)
         return cohort
 
@@ -658,16 +699,6 @@ class CommunityLevels(commands.Cog):
             for member in getattr(guild,'members',[]):
                 if not member.bot:await self.ensure_current_membership(member,time.time())
 
-    def interrupted_shares(self, cid, uid):
-        """Losing a member also interrupts their last eligible teammate."""
-        key = (cid, uid)
-        ended = {key}
-        if key in self.voice_clock:
-            peers = {k for k in self.voice_clock if k[0] == cid and k != key}
-            if len(peers) < 2:
-                ended.update(peers)
-        return ended
-
     @commands.Cog.listener()
     async def on_voice_state_update(self,member,before,after):
         if (member.guild.id != config.GUILD_ID or not self.gateway_confirmed or
@@ -680,14 +711,11 @@ class CommunityLevels(commands.Cog):
         states = (before, after)
         blocked = any(getattr(state, flag, False) for state in states
                       for flag in ('self_deaf', 'deaf', 'afk', 'suppress'))
+        continuous = all(is_sharing(state) for state in states)
         for cid, channel in channels.items():
-            if blocked or any(getattr(state.channel, 'id', None) != cid for state in states):
-                ended = self.interrupted_shares(cid, member.id)
-            elif not all(getattr(state, 'self_stream', False) for state in states):
-                ended = {(cid, member.id)}
-            else:
-                ended = set()
-            self.reconcile_voice_members(channel, now, ended=ended)
+            lost = blocked or any(getattr(state.channel, 'id', None) != cid for state in states)
+            ended = (cid, member.id) if lost or not continuous else None
+            self.reconcile_voice_members(channel, now, ended=ended, lost=lost)
         await self.settle_shares()
 
     @commands.Cog.listener()
@@ -698,8 +726,7 @@ class CommunityLevels(commands.Cog):
             return
         channel = after.voice.channel if after.voice else None
         if channel and eligible(before, channel, self.cfg) != eligible(after, channel, self.cfg):
-            ended = self.interrupted_shares(channel.id, after.id)
-            self.reconcile_voice_members(channel, time.monotonic(), ended=ended)
+            self.reconcile_voice_members(channel, time.monotonic(), ended=(channel.id, after.id), lost=True)
             await self.settle_shares()
 
     @commands.Cog.listener()
@@ -781,8 +808,8 @@ class CommunityLevels(commands.Cog):
                     return
                 key=(channel.id,member.id)
                 start=self.voice_clock.get(key)
-                current=voice_members(channel,self.cfg) if channel.id!=afk_id(channel.guild) else []
-                if start is None or len(current)<2 or member.id not in {m.id for m in current}:
+                current = voice_cohort(channel, self.cfg)
+                if start is None or member.id not in {m.id for m in current}:
                     continue
                 if now-start>=self.cfg['voice_interval']:
                     await self.credit(member,channel,'voice',f'v:{channel.id}:{member.id}:{int(time.time())}')
@@ -791,8 +818,8 @@ class CommunityLevels(commands.Cog):
                         self.reset_voice_clocks()
                         return
                     if self.voice_clock.get(key)==start:
-                        current=voice_members(channel,self.cfg) if channel.id!=afk_id(channel.guild) else []
-                        if len(current)>=2 and member.id in {m.id for m in current}:
+                        current = voice_cohort(channel, self.cfg)
+                        if member.id in {m.id for m in current}:
                             self.voice_clock[key]=now
             # Reconcile current membership, preserving clocks listeners added during awaits.
             self.reconcile_voice_members(channel,time.monotonic())
@@ -800,6 +827,7 @@ class CommunityLevels(commands.Cog):
         for key in list(self.voice_clock):
             if key[0] not in channel_ids:
                 self.voice_clock.pop(key,None)
+                self.paired_since.pop(key, None)
                 self.share_windows.pop(key,None)
         await self.settle_shares()
 

@@ -30,7 +30,7 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
         self.a, self.b = self.make_member(10), self.make_member(11)
         self.channel.members = [self.a, self.b]
         self.bot.get_guild.return_value = self.guild
-        self.cog.voice_clock = {(30, 10): 0, (30, 11): 0}
+        self.cog.reconcile_voice_members(self.channel, 0)
 
     async def asyncTearDown(self):
         self.guild_patch.stop()
@@ -149,6 +149,117 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
         with self.clock(seconds):
             await levels.CommunityLevels.voice_tick.coro(self.cog)
 
+    async def test_solo_share_starts_only_on_explicit_stream_stops_without_backfill(self):
+        self.channel.members = [self.a]
+        await self.tick(0)
+        await self.voice_change(10, self.a, self_video=True, self_stream=1)
+        await self.tick(310)
+        self.assertFalse(self.cog.voice_clock)
+        await self.voice_change(320, self.a, self_stream=True)
+        await self.tick(619)
+        self.assertEqual(self.voice_xp(10), 0)
+        await self.tick(620)
+        await self.tick(620)
+        self.assertEqual(self.voice_xp(10), 26)
+        self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'voice', 2_000_000_620), 0)
+        await self.voice_change(910, self.a, self_stream=False)
+        self.assertFalse(self.cog.voice_clock)
+        self.assertFalse(self.cog.share_windows)
+        await self.tick(1300)
+        self.assertEqual(self.voice_xp(10), 26)
+
+    async def test_solo_then_peer_joins_leaves_and_returns_only_full_pair_counts_for_task(self):
+        self.cog.cfg = self.cog.ledger.configure(1, mode='active')
+        self.cog.repair_pending = AsyncMock()
+        self.cog.apply_rewards = AsyncMock()
+        self.cog.task_credit = AsyncMock()
+        self.channel.members = [self.a]
+        self.b.voice.channel = None
+        await self.voice_change(0, self.a, self_stream=True)
+        task = types.SimpleNamespace(key='voice')
+        with patch('features.daily_bar.get_daily_bar_task', return_value=task):
+            await self.tick(300)
+            self.channel.members.append(self.b)
+            await self.voice_change(310, self.b, channel=self.channel)
+            self.channel.members.remove(self.b)
+            await self.voice_change(580, self.b, channel=None)
+            self.channel.members.append(self.b)
+            await self.voice_change(599, self.b, channel=self.channel)
+            await self.tick(600)
+            self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (52, 0))
+            self.cog.task_credit.assert_not_awaited()
+            ledger = Ledger(self.cog.ledger.path)
+            self.assertEqual(ledger.daily_task_count(1, 10, 'voice', 2_000_000_600), 0)
+            await self.tick(900)
+            await self.tick(900)
+            self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (78, 25))
+            self.assertEqual(ledger.daily_task_count(1, 10, 'voice', 2_000_000_900), 1)
+            self.assertEqual([call.args[0].user.id for call in self.cog.task_credit.await_args_list], [10, 11])
+
+    async def test_solo_stop_between_ticks_settles_only_completed_share_segments(self):
+        self.channel.members = [self.a]
+        await self.voice_change(0, self.a, self_stream=True)
+        await self.voice_change(301, self.a, self_stream=False)
+        await self.voice_change(302, self.a, self_stream=False)
+        await self.tick(330)
+        self.assertEqual(self.voice_xp(10), 1)
+        self.assertFalse(self.cog.voice_clock)
+        self.assertFalse(self.cog.share_windows)
+
+    async def test_solo_clock_replaced_while_waiting_for_ledger_lock(self):
+        self.channel.members = [self.a]
+        self.cog.cfg = self.cog.ledger.configure(1, voice_interval=60)
+        await self.voice_change(0, self.a, self_stream=True)
+        async with self.cog.lock:
+            pending = asyncio.create_task(self.tick(60))
+            await asyncio.sleep(0)
+            self.assertFalse(pending.done())
+            await self.voice_change(61, self.a, self_stream=False)
+            await self.voice_change(62, self.a, self_stream=True)
+        await pending
+        self.assertEqual(self.voice_xp(10), 0)
+        self.assertEqual(self.cog.voice_clock[(30, 10)], 62)
+        await self.tick(122)
+        self.assertEqual(self.voice_xp(10), 25)
+
+    async def test_solo_move_disconnect_and_reconfirmed_share_start_fresh(self):
+        self.channel.members = [self.a]
+        await self.voice_change(0, self.a, self_stream=True)
+        other = self.make_channel(31)
+        self.guild.voice_channels.append(other)
+        self.channel.members, other.members = [], [self.a]
+        await self.voice_change(299, self.a, channel=other)
+        await self.tick(598)
+        await self.cog.on_disconnect()
+        self.cog.reconcile_memberships = AsyncMock()
+        self.cog.reconcile_sources = AsyncMock()
+        await self.cog.on_ready()
+        await self.tick(1200)
+        await self.tick(1499)
+        self.assertEqual(self.voice_xp(10), 0)
+        await self.tick(1500)
+        self.assertEqual(self.voice_xp(10), 26)
+
+    async def test_solo_stream_cannot_bypass_voice_exclusions(self):
+        self.channel.members = [self.a]
+        self.cog.cfg = self.cog.ledger.configure(1, excluded_roles=[99], excluded_channels=[31])
+        await self.voice_change(0, self.a, self_stream=True)
+        for flag in ('self_deaf', 'deaf', 'afk', 'suppress'):
+            await self.voice_change(1, self.a, **{flag: True})
+            self.assertFalse(self.cog.voice_clock)
+            self.assertFalse(self.cog.share_windows)
+            await self.voice_change(1, self.a, **{flag: False})
+        self.a.roles = [types.SimpleNamespace(id=99)]
+        await self.tick(310)
+        self.a.roles = []
+        self.channel.category_id = 31
+        await self.tick(620)
+        self.channel.category_id = None
+        self.a.bot = True
+        await self.tick(930)
+        self.assertEqual(self.voice_xp(10), 0)
+        self.assertFalse(self.cog.voice_clock)
+
     async def test_mid_interval_streaming_independent_of_voice_and_tasks(self):
         await self.voice_change(120, self.a, self_stream=True)
         await self.voice_change(140, self.b, self_video=True)
@@ -190,16 +301,18 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
     async def test_loss_of_peer_disconnect_and_afk_clear_only_unfinished_time(self):
         await self.voice_change(0, self.a, self_stream=True)
         await self.voice_change(290, self.b, self_deaf=True)
-        self.assertFalse(self.cog.share_windows)
+        self.assertEqual(self.cog.share_windows[(30, 10)].start, 0)
+        await self.tick(300)
+        self.assertEqual(self.voice_xp(10), 26)
         await self.voice_change(310, self.b, self_deaf=False)
-        await self.tick(600)
+        await self.tick(599)
         await self.cog.on_disconnect()
         self.assertFalse(self.cog.share_windows)
         self.cog.gateway_confirmed = True
         await self.tick(610)
         self.guild.afk_channel = self.channel
         await self.tick(920)
-        self.assertEqual(self.voice_xp(10), 0)
+        self.assertEqual(self.voice_xp(10), 26)
         self.assertFalse(self.cog.share_windows)
 
     async def test_move_and_ineligible_states_cannot_carry_partial_sharing(self):
@@ -257,16 +370,16 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.tick(599)
         self.assertEqual(self.voice_xp(10), 26)
 
-    async def test_excluded_peer_role_interrupts_stream_without_voice_event(self):
+    async def test_excluded_peer_role_preserves_stream_without_voice_event(self):
         self.cog.cfg = self.cog.ledger.configure(1, mode='preview', excluded_roles=[99])
         await self.voice_change(0, self.a, self_stream=True)
         before = types.SimpleNamespace(**vars(self.b))
         self.b.roles = [types.SimpleNamespace(id=99)]
         with self.clock(299):
             await self.cog.on_member_update(before, self.b)
-        self.assertFalse(self.cog.share_windows)
+        self.assertEqual(self.cog.share_windows[(30, 10)].start, 0)
         await self.tick(301)
-        self.assertEqual(self.voice_xp(10), 0)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (26, 0))
 
     async def rapid_toggle(self, member, initial, interrupted):
         # Replay discord.py updating the same cached VoiceState twice before
@@ -290,15 +403,24 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
             await self.cog.on_voice_state_update(*stop)
             await self.cog.on_voice_state_update(*restart)
         await self.tick(300)
+
+    async def test_shared_after_stream_restart(self):
+        await self.rapid_toggle(self.a, dict(self_stream=True), dict(self_stream=False))
         self.assertEqual(self.voice_xp(10), 25)
         await self.tick(599)
         self.assertEqual(self.voice_xp(10), 26)
 
-    async def test_shared_after_stream_restart(self):
+    async def test_solo_rapid_restart_resets_voice_and_share_together(self):
+        self.channel.members = [self.a]
         await self.rapid_toggle(self.a, dict(self_stream=True), dict(self_stream=False))
+        self.assertEqual(self.voice_xp(10), 0)
+        await self.tick(599)
+        self.assertEqual(self.voice_xp(10), 26)
 
     async def test_shared_after_only_peer_deafens_briefly(self):
         await self.rapid_toggle(self.b, dict(self_deaf=False), dict(self_deaf=True))
+        self.assertEqual(self.voice_xp(10), 26)
+        self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'voice', 2_000_000_300), 0)
 
     async def test_peer_exclusion_between_ticks_preserves_completed_segment(self):
         self.cog.cfg = self.cog.ledger.configure(1, mode='preview', excluded_roles=[99])
@@ -308,11 +430,11 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
         with self.clock(301):
             await self.cog.on_member_update(before, self.b)
         self.assertEqual(self.voice_xp(10), 1)
-        self.assertFalse(self.cog.share_windows)
+        self.assertEqual(self.cog.share_windows[(30, 10)].segments, 1)
         await self.tick(330)
-        self.assertEqual(self.voice_xp(10), 1)
+        self.assertEqual(self.voice_xp(10), 26)
 
-    async def test_peer_role_restored_before_dispatch_interrupts_sharing(self):
+    async def test_peer_role_restored_before_dispatch_preserves_sharing_only(self):
         self.cog.cfg = self.cog.ledger.configure(1, mode='preview', excluded_roles=[99])
         await self.voice_change(0, self.a, self_stream=True)
         before = types.SimpleNamespace(**vars(self.b))
@@ -320,7 +442,8 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
         with self.clock(299):
             await self.cog.on_member_update(before, self.b)
         await self.tick(300)
-        self.assertEqual(self.voice_xp(10), 25)
+        self.assertEqual(self.voice_xp(10), 26)
+        self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'voice', 2_000_000_300), 0)
 
     async def test_two_simultaneous_settlements_and_hong_kong_week_boundary(self):
         from datetime import datetime, timedelta, timezone

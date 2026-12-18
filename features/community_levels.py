@@ -349,7 +349,7 @@ class Ledger:
         start = current.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         with connect_sqlite(self.path) as db:
             return db.execute(
-                "SELECT COUNT(*) FROM xp_events WHERE guild=? AND user=? AND source=? AND event NOT LIKE 'guide:%' AND event NOT LIKE 'vs:%' AND stamp>=? AND stamp<=?",
+                "SELECT COUNT(*) FROM xp_events WHERE guild=? AND user=? AND source=? AND event NOT LIKE 'guide:%' AND event NOT LIKE 'vs:%' AND event NOT LIKE 'vsolo:%' AND stamp>=? AND stamp<=?",
                 (guild, user, source, max(start, joined), now)).fetchone()[0]
 
     def daily_bonus(self,guild,user,day,now):
