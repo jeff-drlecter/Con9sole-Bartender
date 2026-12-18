@@ -395,6 +395,16 @@ class Ledger:
                              (guild,user)).fetchone() or (0,0,0,0,0)
         return dict(zip(('total','text','activity','voice','imported'),row))
 
+    def voice_totals(self, guild, users):
+        """Read just the voice totals on one private diagnostic page."""
+        if not users:
+            return {}
+        params = ",".join("?" for _ in users)
+        with connect_sqlite(self.path) as db:
+            return dict(db.execute(
+                f"SELECT user, voice FROM xp WHERE guild=? AND user IN ({params})",
+                (guild, *users)))
+
     def event_proof(self,guild,event):
         with connect_sqlite(self.path) as db:
             return db.execute('SELECT user,amount,stamp FROM xp_events WHERE guild=? AND event=?',
