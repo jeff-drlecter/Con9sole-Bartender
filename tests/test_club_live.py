@@ -422,7 +422,7 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         await self.click('全部遊戲')
         self.assertNotIn('Apex', self.body())
         self.assertIn('所有可查看', self.body())
-        await self.click('🌱 我的第一局')
+        await self.click('🌱 首局指南 (Beta)')
         self.assertIn('所有可查看', self.body())
         await self.click('全部風格')
         await self.click('返回推薦')
@@ -577,14 +577,14 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.assertIn('請先向房主確認', body)
         for label in ('Elsewhere', 'History', 'Late', 'Joined', 'Mine', 'Full', 'Ended'):
             self.assertNotIn(label, body)
-        await self.click('🌱 我的第一局')
+        await self.click('🌱 首局指南 (Beta)')
         body = self.body()
         self.assertIn('只報名', body)
         self.assertIn('First', body)
         self.assertNotIn('Here', body)
         self.assertNotIn('Apex Legends', body)
         await self.click('重新整理')
-        self.assertIn('我的第一局', self.body())
+        self.assertIn('首局指南 (Beta)', self.body())
         await self.click('更多今晚約局')
         self.assertTrue(self.result()['view'].beginner and self.result()['view'].tonight)
         self.assertEqual(before, self.book.path.read_bytes())
@@ -596,7 +596,7 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         for attr, replacement in [('user', self.people[11]), ('channel_id', 101), ('guild_id', 1),
                                   ('message', N(flags=discord.MessageFlags(ephemeral=False)))]:
             with patch.object(self.i, attr, replacement):
-                for label in ('更多今晚約局', '同遊戲配對／撤回', '返回俱樂部', '重新整理', '🌱 我的第一局'):
+                for label in ('更多今晚約局', '同遊戲配對／撤回', '返回俱樂部', '重新整理', '🌱 首局指南 (Beta)'):
                     await self.click(label)
                     self.assertTrue(self.i.response.send_message.await_args.kwargs['ephemeral'])
         self.i.edit_original_response.assert_awaited_once()
@@ -912,9 +912,11 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.assertIn('救場建議 (Beta)', self.body())
         self.assertIn('只差 1 人', self.body())
         self.assertNotIn('可先商量', self.body())
-        await self.click('🌱 我的第一局')
+        await self.click('🌱 首局指南 (Beta)')
         self.assertNotIn('我的招募', self.body())
-        self.assertNotIn('(Beta)', self.body())
+        self.assertNotIn('救場建議', self.body())
+        self.assertEqual(self.body().count('(Beta)'), 1)
+        self.assertEqual(self.result()['embed'].title, '🌱 首局指南 (Beta)')
         self.assertIn('先揪人', self.body())
         self.assertIn('今晚有空', [b.label for b in self.result()['view'].children])
         self.assertFalse(tonight_matching.STATS_DB.exists())

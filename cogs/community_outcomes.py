@@ -153,7 +153,7 @@ class CommunityOutcomes(commands.Cog):
             return
         view=discord.ui.View(timeout=180)
         for label, method in [('約局成效','report'),('首次觀察／再次到場','returns_report'),
-                              ('成員／觀測基線','baseline_report'),('FC 新人試行','fc_trial_report'),
+                              ('成員／觀測基線','baseline_report'),('FC 新人試行 (Beta)','fc_trial_report'),
                               ('語音到場時段','play_times_report'),('新人到場／邀請來源','club_growth_report'),
                               ('社群儀表板','community_dashboard_report')]:
             button=discord.ui.Button(label=label,style=discord.ButtonStyle.secondary)

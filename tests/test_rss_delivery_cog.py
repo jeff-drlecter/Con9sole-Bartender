@@ -147,6 +147,7 @@ async def main():
         i=SimpleNamespace(user=SimpleNamespace(id=1),guild_id=config.GUILD_ID,channel_id=123,
             response=SimpleNamespace(send_message=AsyncMock(),defer=AsyncMock()),followup=SimpleNamespace(send=AsyncMock()))
         assert await cog.personal_access(i)
+        assert cog.personal_panel_text().splitlines()[0] == '🧪 個人情報測試區 (Beta)'
         panel=PersonalPanel(cog)
         assert panel.is_persistent()
         assert len(panel.children)==5

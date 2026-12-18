@@ -429,7 +429,7 @@ class RSSDelivery(commands.Cog):
         await self.bot.wait_until_ready()
 
     def personal_panel_text(self):
-        return ('🧪 個人情報測試區\n按「調整偏好」選擇平台、商店、內容類型及關鍵字，再按「我的情報」。\n'
+        return ('🧪 個人情報測試區 (Beta)\n按「調整偏好」選擇平台、商店、內容類型及關鍵字，再按「我的情報」。\n'
                 '結果只對你顯示，偏好會保存。「虛構資料試篩選」只供測試。\n'
                 '另有「今日精選」「本月精選」「最近熱門」；熱門採用 Steam 官方榜單。\n'
                 '目前不發個人通知，不改正式訂閱。')
