@@ -111,6 +111,17 @@ class RiotDelivery(unittest.IsolatedAsyncioTestCase):
         await self.poll([self.en])
         self.check_post()
 
+    async def test_existing_two_link_recap_blocks_another_send_without_receipt(self):
+        recap = self.original(
+            f"**{TFT}｜Con9sole 繁中整理**\n{self.zh.title}\n{self.zh.excerpt}\n"
+            f"官方來源：<{self.zh.url}>\n英文原文：<{self.en.url}>"
+        )
+        recap.webhook_id = None
+        recap.reference = None
+        self.messages.append(recap)
+        await self.poll([self.en])
+        self.channel.send.assert_not_awaited()
+
     async def test_silent_reply_to_original(self):
         msg = self.original(self.en.title + "\nThese are the latest gameplay changes.")
         self.messages.append(msg)

@@ -87,8 +87,8 @@ class GTATranslation(commands.Cog):
         self.session = session
         self.url = url
         self.token = token
-        self.automatic = None
         self.tft_english_links = {}
+        self.automatic = None
 
     async def cog_load(self):
         if self.automatic is not None:
