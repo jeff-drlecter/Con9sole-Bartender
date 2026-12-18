@@ -16,7 +16,7 @@ from features import team_storage as ts, menu_stats as stats
 class ReliabilityTests(unittest.IsolatedAsyncioTestCase):
     async def test_hub_queue_serves_two_users_and_skips_user_who_left(self):
         cog = tv.TempVC(MagicMock())
-        cog._find_owned_room = AsyncMock(return_value=None)
+        self.enterContext(patch.object(tv.tempvc_storage, "owned_ids", return_value=[]))
         started, release = asyncio.Event(), asyncio.Event()
         created = []
         async def create(member, channel):

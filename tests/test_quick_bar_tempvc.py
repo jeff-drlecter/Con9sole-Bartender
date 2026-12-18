@@ -271,6 +271,23 @@ class TempVCFlowTests(unittest.IsolatedAsyncioTestCase):
         i.user.move_to.assert_awaited_once_with(room, reason="Reuse existing small-team room")
         i.guild.create_voice_channel.assert_not_awaited()
 
+    async def test_hub_keeps_unresolved_non_voice_record_without_creating_or_moving(self):
+        for cached in (True, False):
+            with self.subTest(cached=cached):
+                i, _, _, _ = self.room_creation_fixture()
+                stage = MagicMock(spec=discord.StageChannel)
+                stage.id, stage.guild, stage.category_id = 81, i.guild, 30
+                utils.track_temp_vc(stage.id, guild_id=i.guild_id, creator_id=i.user.id)
+                lookup = i.guild.get_channel.side_effect
+                i.guild.get_channel.side_effect = lambda cid: stage if cached and cid == stage.id else lookup(cid)
+                i.guild.fetch_channel = AsyncMock(return_value=stage)
+                await self.enter_hub(i)
+                self.assertEqual(i.guild.fetch_channel.await_count, int(not cached))
+                i.guild.create_voice_channel.assert_not_awaited()
+                i.user.move_to.assert_not_awaited()
+                i.user.send.assert_not_awaited()
+                self.assertEqual(tempvc_storage.owned_ids(i.guild_id, i.user.id), [81])
+
     async def test_hub_unknown_or_denied_mapping_is_not_replaced(self):
         i, _, _, _ = self.room_creation_fixture()
         utils.track_temp_vc(81, guild_id=i.guild_id, creator_id=i.user.id)

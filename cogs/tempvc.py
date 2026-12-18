@@ -1291,7 +1291,9 @@ class TempVC(commands.Cog):
                                 await member.move_to(room, reason="Reuse existing small-team room")
                             return
                         hub = self._current_hub(member, hub_id, category_id)
-                        if hub is None:
+                        # Only a confirmed 404 clears an old mapping. A channel
+                        # of another type still occupies the owner's room slot.
+                        if hub is None or tempvc_storage.owned_ids(member.guild.id, member.id):
                             return
                         created = await self._create_temp_vc_for_member(member, hub)
                     if created is None:
