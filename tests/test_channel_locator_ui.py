@@ -26,6 +26,7 @@ class ChannelLocatorMenuTests(unittest.IsolatedAsyncioTestCase):
         self.guild.id = config.GUILD_ID
         self.guild.unavailable = False
         self.user = member(guild=self.guild)
+        self.user._roles = []
         self.guild.get_member.side_effect = {self.user.id: self.user}.get
         self.channels = {}
         for channel_id, name, kind in (
@@ -102,7 +103,8 @@ class ChannelLocatorMenuTests(unittest.IsolatedAsyncioTestCase):
     async def test_tft_destinations_across_wording_preferences(self):
         for code in ("hk", "tw", "neutral"):
             with self.subTest(code=code):
-                await self.submit(await self.open_search(code), "TFT", (TALK, NEWS, GUIDE))
+                message, _ = await self.submit(await self.open_search(code), "TFT", (TALK, NEWS, GUIDE))
+                self.assertIn("吹水組隊" if code == "hk" else "聊天組隊", message)
 
     async def test_specific_destination(self):
         for query, cid in (("TFT 攻略", GUIDE), ("TFT 更新", NEWS)):
