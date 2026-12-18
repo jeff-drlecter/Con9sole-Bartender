@@ -160,6 +160,12 @@ async def main():
         assert all(len(c.description)<=1500 for c in cards)
         view=PreferencesView(cog,1,DEFAULT)
         assert len(view.children)==8
+        from core.rss_personal_ui import IntelligenceSettings
+        settings = IntelligenceSettings(cog, i.user.id, i.user)
+        guide = cog.personal_panel_text().splitlines()[1]
+        assert guide.startswith(f'按「{panel.preferences.label}」→「{settings.filters.label}」')
+        assert guide.endswith(f'再按「{view.news.label}」。')
+        settings.stop()
         assert await view.interaction_check(i)
         i.user.id=2
         assert not await view.interaction_check(i)
