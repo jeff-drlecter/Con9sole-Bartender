@@ -144,6 +144,31 @@ class GTATranslation(commands.Cog):
             await asyncio.to_thread(self.store.add, message.id, origin or message.id, body,
                                     channel_id=channel_id, review_keys=tuple(keys))
 
+    @commands.Cog.listener()
+    async def on_message_edit(self, before: discord.Message, after: discord.Message):
+        # Discord can attach a link preview after the initial Follow event.
+        if self.automatic is None or after.channel.id != DESTINATIONS[automatic_updates.HMT]:
+            return
+        now = time.time()
+        if (before.id != after.id or before.channel.id != after.channel.id
+                or not before.guild or not after.guild or before.guild.id != config.GUILD_ID
+                or after.guild.id != config.GUILD_ID or before.webhook_id != after.webhook_id
+                or not automatic_updates.native(before) or not automatic_updates.native(after)
+                or before.flags.has_thread or after.flags.has_thread
+                or getattr(before, "edited_at", None) or getattr(after, "edited_at", None)
+                or before.content != after.content or before.embeds or not after.embeds
+                or not 0 <= now - after.created_at.timestamp() < 600):
+            return
+        links = set(automatic_updates.message_links(before))
+        if any(e.type not in ("link", "video", "article") or e.url not in links for e in after.embeds):
+            return
+        previous = automatic_updates.from_follow(before, now)
+        updated = automatic_updates.from_follow(after, now)
+        if (previous and updated and previous.follow_kind in ("source_only", "english")
+                and updated.follow_kind == "english" and previous.keys == updated.keys
+                and previous.body != updated.body):
+            await asyncio.to_thread(self.automatic.refresh_wwm_preview, previous, updated, after.id)
+
     async def process_job(self, job):
         if job.channel_id not in OFFICIAL_UPDATE_CHANNELS:
             raise ValueError("Unknown official update channel")

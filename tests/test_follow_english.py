@@ -454,3 +454,119 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
         self.cog.translate_reviewed.assert_awaited_once_with(source_text(english),channel_id=english.channel.id)
         self.channel.send.assert_awaited_once()
         self.assertEqual(self.channel.send.call_args.kwargs['reference'].message_id,english.id)
+
+    async def preview(self, before, after, seconds=5):
+        self.messages[:] = [after]
+        with patch('cogs.gta_translation.time.time', return_value=NOW + seconds):
+            await self.cog.on_message_edit(before, after)
+
+    async def test_wwm_late_link_and_video_previews_reach_original_once(self):
+        for i, (text, kind, url) in enumerate((
+            ("", "link", "https://www.wherewindsmeetgame.com/hmt/news/official/1203patchnotes.html"),
+            ("Watch our new trailer!\n", "video", "https://example.invalid/trailer"),
+        ), 1):
+            with self.subTest(kind=kind):
+                before = self.relay(text + url, sequence=i)
+                await self.intake(before)
+                embed = discord.Embed(type=kind, title="New adventures await", description="Explore the valley.", url=url)
+                after = NS(**(vars(before) | {"embeds": [embed]}))
+                await self.preview(before, after)
+                await self.preview(before, after)
+                with patch('cogs.gta_translation.time.time', return_value=NOW + 300):
+                    await self.cog.publish_notices.coro(self.cog)
+                self.channel.send.assert_not_awaited()
+                await self.send()
+                self.cog.translate_reviewed.assert_awaited_once_with(source_text(after), channel_id=DESTINATIONS[HMT])
+                self.channel.send.assert_awaited_once()
+                options = self.channel.send.call_args.kwargs
+                self.assertEqual(options['reference'].message_id, before.id)
+                self.assertEqual(options['reference'].channel_id, DESTINATIONS[HMT])
+                self.assertTrue(options['silent'] and options['suppress_embeds'])
+                self.assertFalse(options['mention_author'])
+                self.assertEqual(options['allowed_mentions'].to_dict(), {'parse': []})
+                self.cog.automatic = AutomaticReceipts(self.path, NOW + 5000)
+                await self.preview(before, after)
+                await self.intake(before)
+                await self.send()
+                self.channel.send.assert_awaited_once()
+                self.channel.send.reset_mock()
+                self.cog.translate_reviewed.reset_mock()
+                self.messages.clear()
+
+    async def test_wwm_preview_does_not_promote_unverified_edits_or_old_links(self):
+        url = "https://example.invalid/announcement"
+        before = self.relay(url)
+        await self.intake(before)
+        embed = discord.Embed(type="link", title="Explore the valley", url=url)
+        after = NS(**(vars(before) | {"embeds": [embed]}))
+        for change in (
+            {"id": before.id + 1}, {"reference": NS(message_id=before.id + 1)},
+            {"content": "Edited message\n" + url}, {"webhook_id": None}, {"guild": NS(id=1)},
+            {"channel": NS(id=DESTINATIONS['GTA'])}, {"edited_at": before.created_at},
+            {"flags": NS(is_crossposted=True, has_thread=True)},
+            {"embeds": [discord.Embed(type="link", title="Other site", url=url + "2")]},
+            {"embeds": [discord.Embed(title="New rich embed", url=url)]},
+            {"embeds": [discord.Embed(type="link", title="官方更新公告", url=url)]},
+        ):
+            await self.preview(before, NS(**(vars(after) | change)))
+        await self.preview(before, after, seconds=601)
+        self.assertEqual(self.rows('auto_news', 'stage'), [('linked',)])
+        await self.send()
+        self.channel.send.assert_not_awaited()
+        self.cog.translate_reviewed.assert_not_awaited()
+
+    async def test_wwm_preview_preserves_hold_and_does_not_translate_changed_text(self):
+        url = "https://example.invalid/announcement"
+        before = self.relay("Read our latest changes.\n" + url)
+        await self.intake(before)
+        embed = discord.Embed(type="link", title="Explore the valley", url=url)
+        after = NS(**(vars(before) | {"embeds": [embed]}))
+        await self.preview(before, NS(**(vars(after) | {"content": "Rewritten release.\n" + url})))
+        await self.send()
+        await self.preview(before, after)
+        await self.send()
+        self.assertEqual(self.rows('auto_news', 'stage'), [('held',)])
+        self.channel.send.assert_not_awaited()
+        self.cog.translate_reviewed.assert_not_awaited()
+
+    async def test_wwm_preview_respects_other_owner_and_existing_translation_claim(self):
+        for i, prefix in enumerate(("", "See the new features.\n"), 1):
+            url = f"https://example.invalid/story/{i}"
+            before = self.relay(prefix + url, sequence=i)
+            await self.intake(before)
+            if not prefix:
+                with connect_sqlite(self.path) as db:
+                    db.execute("UPDATE fc27_delivery_owner SET owner='manual' WHERE version=?",
+                               ("follow:" + str(before.reference.message_id),))
+            else:
+                key, item, parent, _ = self.store.next(NOW + 610)
+                self.assertIsNotNone(self.store.follow_job(key, item, parent, NOW + 610))
+            original = self.rows('auto_news', 'stage,packet,available')
+            embed = discord.Embed(type="link", title="Explore the valley", url=url)
+            await self.preview(before, NS(**(vars(before) | {"embeds": [embed]})))
+            self.assertEqual(self.rows('auto_news', 'stage,packet,available'), original)
+        self.assertIn(('manual',), self.rows('fc27_delivery_owner', 'owner'))
+        self.channel.send.assert_not_awaited()
+        self.cog.translate_reviewed.assert_not_awaited()
+
+    async def test_wwm_preview_keeps_history_checks_for_reply_and_thread(self):
+        for i in (1, 2):
+            url = f"https://example.invalid/article/{i}"
+            before = self.relay(url, sequence=i)
+            await self.intake(before)
+            embed = discord.Embed(type="article", title="Explore the valley", url=url)
+            after = NS(**(vars(before) | {"embeds": [embed]}))
+            await self.preview(before, after)
+            if i == 1:
+                reply = self.original("繁體中文翻譯已經發佈。")
+                reply.id = 123
+                reply.webhook_id = None
+                reply.type = discord.MessageType.reply
+                reply.reference.message_id = before.id
+                self.messages.append(reply)
+            else:
+                after.flags.has_thread = True
+            await self.send()
+        self.assertEqual(self.rows('auto_news', 'stage'), [('held',), ('held',)])
+        self.channel.send.assert_not_awaited()
+        self.cog.translate_reviewed.assert_not_awaited()

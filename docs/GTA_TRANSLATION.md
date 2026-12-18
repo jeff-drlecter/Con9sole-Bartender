@@ -95,6 +95,8 @@ SELECT message_id, stage, attempt FROM posts WHERE stage IN ('posting', 'failed'
 
 燕雲**官網繁中**不用機器翻譯；燕雲 **Discord 英文正文**照常翻譯。歷史查重以文章／可靠識別資料為準，不會單憑同日日期將未確認地區的英文修正視作港澳台更新。清楚屬於 Reveal Trailer、Showcase、Player Stories、聚會等的標題，不會只因內文提到「update」便阻止新的港澳台官網更新。真正無法識別的修正／維護公告、已有中文回覆、原帖已有討論串、來源文字在入列後改動或歷史不完整，仍會 hold 供核對。
 
+燕雲 Follow 如果先收到連結，Discord 其後才加入英文預覽，助手只在轉發後首十分鐘內、仍有快取原帖且收到首次預覽事件時更新原收據。只接受原文已有網址的連結、影片或文章預覽，原文、來源與識別資料須維持一致。原定處理時間不變，已開始翻譯、已暫停或已有其他流程接手的項目不重開。沒有快取或未收到預覽事件時不回查舊帖。
+
 網站路徑先等十分鐘讓 Follow 到達；發送前再次核對目的地。沒有匹配原帖時網站可發一則來源整理；Follow 本身則必須有可核實原帖。只有短網址、不同語言且沒有共同文章／版本證據時，無法保證跨來源為同一篇，會保留歧義保障。停用或回退前核對未完成及 posting 收據，保留 SQLite；回退舊程式不代表可以重播 baseline。
 
 離線測試：`python -m unittest discover -s tests -p test_follow_english.py -v`、`test_automatic_updates.py`、`test_gta_translation.py`；完整執行 `python scripts/verify.py all`。這些使用合成正文、模擬 Google／Discord transport 及臨時 SQLite，沒有使用正式翻譯額度或送出訊息。
