@@ -196,6 +196,26 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ledger.daily_task_count(1, 10, 'voice', 2_000_000_900), 1)
             self.assertEqual([call.args[0].user.id for call in self.cog.task_credit.await_args_list], [10, 11])
 
+    async def test_reopening_daily_task_after_solo_award_cannot_grant_teammate_bonus(self):
+        self.cog.cfg = self.cog.ledger.configure(1, mode='active')
+        self.cog.repair_pending = AsyncMock()
+        self.cog.apply_rewards = AsyncMock()
+        self.channel.members = [self.a]
+        interaction = types.SimpleNamespace(user=self.a, guild_id=1, channel=self.channel)
+        task = types.SimpleNamespace(key='voice', target=1)
+        with (patch('features.daily_bar.get_daily_bar_task', return_value=task),
+              patch('features.daily_bar.get_daily_bar_completion', return_value=None),
+              patch('features.daily_bar.complete_daily_bar_task') as complete):
+            await self.voice_change(0, self.a, self_stream=True)
+            await self.tick(300)
+            self.cog.ledger = Ledger(self.cog.ledger.path)
+            now = 2_000_000_301
+            status = await self.cog.daily_task_status(interaction, now=now)
+            self.assertEqual(status['progress'], 0)
+            self.assertIsNone(await self.cog.task_credit(interaction, now=now))
+            complete.assert_not_called()
+            self.assertEqual(self.cog.ledger.profile(1, 10)['total'], 26)
+
     async def test_solo_stop_between_ticks_settles_only_completed_share_segments(self):
         self.channel.members = [self.a]
         await self.voice_change(0, self.a, self_stream=True)

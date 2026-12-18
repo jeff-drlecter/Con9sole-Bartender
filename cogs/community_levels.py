@@ -656,7 +656,8 @@ class CommunityLevels(commands.Cog):
             if key[0] != channel.id:
                 continue
             # Stopping a stream breaks ordinary voice only when it depended on sharing.
-            interrupted = key == ended and (lost or key not in self.paired_since or len(cohort) < 2)
+            depended_on_share = key in self.share_windows and key not in self.paired_since
+            interrupted = key == ended and (lost or depended_on_share or len(cohort) < 2)
             if key not in valid or interrupted:
                 self.voice_clock.pop(key)
                 self.paired_since.pop(key, None)

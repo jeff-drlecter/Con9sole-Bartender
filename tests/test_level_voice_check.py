@@ -102,8 +102,12 @@ class VoiceReportTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('等待開始計時', text)
         room.members[1].voice.self_deaf = True
         text = await self.report()
-        self.assertIn('等待第 2 位', text)
+        self.assertIn('真人 2，有效 1', text)
+        self.assertIn('計時 50秒 · 分享畫面 30秒', text)
         self.assertIn('已關閉接收語音', text)
+        room.members[0].voice.self_stream = False
+        text = await self.report()
+        self.assertIn('等待第 2 位', text)
         self.assertNotIn('50秒', text)
         self.assertNotIn('30秒', text)
         room.members[1].voice.self_deaf = False
@@ -112,6 +116,24 @@ class VoiceReportTests(unittest.IsolatedAsyncioTestCase):
         self.cog.gateway_confirmed = False
         self.assertIn('無法判斷是否空閒', await self.report())
         self.assertEqual(self.cog.voice_clock, {(3,10):300})
+
+    async def test_solo_stream_report_keeps_real_count_and_is_read_only(self):
+        room = self.room(3, [10])
+        room.guild = self.guild
+        member = room.members[0]
+        self.assertIn('等待第 2 位', await self.report())
+        member.voice.self_stream = True
+        self.cog.reconcile_voice_members(room, 300)
+        text = await self.report()
+        self.assertIn('1 間語音房或舞台有人 · 真人 1 人', text)
+        self.assertIn('真人 1，有效 1', text)
+        self.assertIn('計時 50秒 · 分享畫面 50秒', text)
+        self.assertNotIn('等待第 2 位', text)
+        self.assertEqual(self.cog.voice_clock, {(3, 10): 300})
+        self.assertEqual(self.cog.share_windows[3, 10].start, 300)
+        self.assertEqual(self.cog.ledger.profile(1, 10)['voice'], 0)
+        self.guild.afk_channel = room
+        self.assertIn('AFK 頻道', await self.report())
 
     async def test_pages_stage_visibility_and_single_batch(self):
         self.room(1, [999], visible=False)
