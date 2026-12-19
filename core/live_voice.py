@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 import time
 
 import discord
 
 from core.gateway_reader import cache_snapshot
+
+log = logging.getLogger(__name__)
 
 
 def _hidden(channel):
@@ -64,6 +67,7 @@ class LiveVoice:
         self.guild_id = guild_id
         self.revision = 0
         self.pending = None
+        self.gap = "waiting_ready"
         self.invalidate()
 
     def invalidate(self):
@@ -76,6 +80,7 @@ class LiveVoice:
 
     def dispatch(self, event, *args):
         if event == "disconnect":
+            self.gap = "disconnect"
             self.invalidate()
             return
         if event != "socket_event_type":
@@ -83,12 +88,18 @@ class LiveVoice:
         name = args[0]
         ws = self.bot.ws
         if name == "READY":
+            self.gap = "waiting_guild_sync"
             self.invalidate()
             self.socket = ws
         elif ws is None or ws is not self.socket or name == "RESUMED":
+            if name == "RESUMED":
+                self.gap = "resumed_without_full_sync"
+            elif self.socket is not None:
+                self.gap = "socket_replaced"
             self.invalidate()
             return
         elif type(ws.sequence) is not int or self.sequence != ws.sequence:
+            self.gap = "dispatch_gap"
             self.invalidate()
             return
         else:
@@ -108,14 +119,17 @@ class LiveVoice:
             ws.wait_for(name, lambda _: True, lambda data: self._parsed(ws, name, data))
 
     def _parsed(self, ws, name, data):
+        stage = "gateway_frame"
         try:
             if ws is not self.socket or type(ws.sequence) is not int or ws.sequence < 0:
+                self.gap = stage
                 self.invalidate()
                 return
             if name == "READY":
                 self.sequence = ws.sequence
                 return
             if ws.sequence != self.sequence:
+                self.gap = "sequence_gap"
                 self.invalidate()
                 return
             if name == "GUILD_MEMBERS_CHUNK":
@@ -134,13 +148,16 @@ class LiveVoice:
                 if int(data.get("guild_id", data.get("id", 0))) != self.guild_id:
                     return
                 if name.startswith("CHANNEL_") and _hidden(data):
+                    self.gap = "obfuscated_update"
                     self.baseline = None
                 if name.startswith("GUILD_MEMBER_") and int(data['user']['id']) != self.bot.user.id:
                     return
                 if self.baseline is not None:
+                    stage = "visibility_changed"
                     _inventory(self.baseline.voice_channels + self.baseline.stage_channels, self.baseline)
                 return
             if name == "VOICE_STATE_UPDATE":
+                stage = "voice_state"
                 if int(data["guild_id"]) != self.guild_id:
                     return
                 guild = self.bot.get_guild(self.guild_id)
@@ -148,15 +165,19 @@ class LiveVoice:
                 # discord.py can interpret an unresolved channel as a departure.
                 if data["channel_id"] is None:
                     if state is not None:
+                        self.gap = stage
                         self.invalidate()
                 elif state is None or state.channel.id != int(data["channel_id"]):
+                    self.gap = stage
                     self.invalidate()
                 return
             if int(data["id"]) != self.guild_id:
                 return
             self.baseline = None
+            self.gap = "guild_unavailable"
             if name == "GUILD_DELETE" or data.get("unavailable"):
                 return
+            self.gap = stage = "initial_states"
             guild = self.bot.get_guild(self.guild_id)
             states = data["voice_states"]
             if type(states) is not list or len(states) != len(guild._voice_states):
@@ -164,13 +185,20 @@ class LiveVoice:
             for state in states:
                 if guild._voice_states[int(state["user_id"])].channel.id != int(state["channel_id"]):
                     return
-            if type(data["channels"]) is not list or any(map(_hidden, data["channels"])):
+            self.gap = stage = "initial_inventory"
+            if type(data["channels"]) is not list:
+                return
+            if any(map(_hidden, data["channels"])):
+                self.gap = "obfuscated_inventory"
                 return
             raw = sorted((int(ch["id"]), ch["type"]) for ch in data["channels"] if ch["type"] in (2, 13))
             if raw == sorted((c.id, c.type.value) for c in guild.voice_channels + guild.stage_channels):
+                stage = "initial_visibility" if guild.me else "missing_self"
                 _inventory(guild.voice_channels + guild.stage_channels, guild)
+                self.gap = "not_current"
                 self.baseline = guild
         except Exception:
+            self.gap = stage
             self.invalidate()
 
     def _current(self, guild, revision):
@@ -206,37 +234,54 @@ class LiveVoice:
         """Compare fresh HTTP inventory and two Gateway samples around a nonce round trip."""
         revision, guild = self.revision, self.baseline
         start = time.monotonic()
+        stage = "not_current"
+        sampled = False
         try:
             async with asyncio.timeout(3):
                 if not self._current(guild, revision):
                     return None
+                stage = "http_unavailable"
                 raw = await guild._state.http.get_all_guild_channels(guild.id)
                 if guild is not self.baseline:
                     return None
                 try:
+                    stage = "http_inventory"
                     inventory = _http_inventory(raw, guild)
+                    stage = "inventory_mismatch"
                     if inventory != _inventory(guild.voice_channels + guild.stage_channels, guild):
                         raise ValueError
                 except Exception:
+                    self.gap = stage
                     self.baseline = None
                     return None
+                stage = "scope_changed"
                 if not self._current(guild, revision):
                     return None
+                stage = "cache_incomplete"
                 first = cache_snapshot(guild, self.guild_id, inventory)
                 if first is None:
                     return None
                 # Request only our own Bot on the same Gateway.
                 before = self.sequence
+                stage = "gateway_round_trip"
                 if not await self._round_trip():
                     return None
                 await asyncio.sleep(0)
+                stage = "sample_changed"
                 if not self._current(guild, revision) or self.sequence <= before:
                     return None
                 if cache_snapshot(guild, self.guild_id, inventory) != first:
                     return None
                 if 0 <= time.monotonic() - start < 3:
+                    sampled = True
                     return first[1]
+                stage = "expired"
         except Exception:
             # Never log responses, identifiers, permissions or exception bodies.
             return None
+        finally:
+            if not sampled:
+                # Locally distinguish coverage failures using fixed categories
+                # only, on demand. No event name, payload, exception or count.
+                log.warning("Voice coverage unknown at %s", self.gap if self.baseline is None else stage)
         return None

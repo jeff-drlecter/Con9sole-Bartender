@@ -81,6 +81,23 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
         await self.connect()
         self.assertEqual(await self.monitor.read_count(), 0)
 
+    async def test_only_static_failure_categories_no_payload_or_counts(self):
+        with self.assertNoLogs("core.live_voice"):
+            self.assertEqual(await self.monitor.read_count(), 0)
+        with self.assertLogs("core.live_voice") as logged:
+            self.fetch.side_effect = ValueError("private fixture")
+            self.assertIsNone(await self.monitor.read_count())
+            await self.baseline(channels=[dict(id=101, type=2, flags=1<<17, name='private fixture')])
+            self.assertIsNone(await self.monitor.read_count())
+            self.monitor.dispatch('disconnect')
+            self.assertIsNone(await self.monitor.read_count())
+            await self.event('RESUMED')
+            self.assertIsNone(await self.monitor.read_count())
+        self.assertEqual(logged.output, [
+            'WARNING:core.live_voice:Voice coverage unknown at ' + category for category in
+            ('http_unavailable', 'obfuscated_inventory', 'disconnect', 'resumed_without_full_sync')
+        ])
+
     async def test_partial_inventory_is_not_idle(self):
         await self.baseline(channels=[dict(id=101, type=2)])
         self.assertIsNone(await self.monitor.read_count())
