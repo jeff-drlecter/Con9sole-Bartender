@@ -4,7 +4,7 @@ import re
 import time
 import weakref
 
-from gateway_reader import cache_snapshot
+from core.gateway_reader import cache_snapshot
 
 # Exercise both sides of a strict deadline. Not a production policy.
 WINDOW_NS = 3_000_000_000

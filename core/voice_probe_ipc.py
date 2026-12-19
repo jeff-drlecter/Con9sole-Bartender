@@ -1,0 +1,206 @@
+"""On-demand, local-only voice observation. Never grants release authority."""
+from __future__ import annotations
+
+import asyncio
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import socket
+import stat
+import struct
+import sys
+from time import monotonic
+
+_GUILD = 626378673523785731
+_UID = 10001
+_PATH = Path('/tmp/con9sole-voice-v1/probe.sock')
+_PHASES = ('premerge', 'preflight', 'after-backup', 'compare')
+_TIMEOUT = 5.0
+_READ_TIMEOUT = 4.0
+_LIMIT = 256
+
+
+def _sha(value):
+    return re.fullmatch('[0-9a-f]{40}', value) and value != '0' * 40
+
+
+def _check_runtime(running, machine, guild_id):
+    if not (type(guild_id) is int and guild_id == _GUILD
+            and _sha(running) and running == os.getenv('APP_COMMIT')
+            and re.fullmatch('[0-9a-f]{1,32}', machine) and machine == os.getenv('FLY_MACHINE_ID')):
+        raise ValueError('Unknown runtime')
+
+
+def _peer_uid(writer):
+    sock = writer.get_extra_info('socket')
+    creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize('iII'))
+    return struct.unpack('iII', creds)[1]
+
+
+def _private(info, kind):
+    if not (kind(info.st_mode) and info.st_uid == _UID and not info.st_mode & 0o077):
+        raise PermissionError('Unsafe probe path')
+
+
+def _request(phase, candidate, running, machine, attempt, nonce):
+    if not (phase in _PHASES and _sha(candidate)
+            and re.fullmatch(r'[1-9][0-9]{0,18}(?:\.[1-9][0-9]{0,8})?', attempt)
+            and re.fullmatch('[0-9a-f]{32}', nonce)):
+        raise ValueError('Invalid observation context')
+    return f'v1 {_GUILD} {phase} {candidate} {running} {machine} {attempt} {nonce}'.encode('ascii')
+
+
+async def _frame(reader):
+    # One bounded ASCII line per direction, explicitly terminated by EOF.
+    line = await reader.readuntil()
+    if await reader.read(1):
+        raise ValueError('Unexpected trailing data')
+    return line[:-1]
+
+
+class _Probe:
+    def __init__(self, read_count, running, machine):
+        self.read_count = read_count
+        self.running = running
+        self.machine = machine
+        self.clients = set()
+        self.closing = False
+        self.bound = None
+        self.lock = None
+
+    async def handle(self, reader, writer):
+        task = asyncio.current_task()
+        self.clients.add(task)
+        try:
+            async with asyncio.timeout(_TIMEOUT):
+                if self.closing or _peer_uid(writer) not in (0, _UID):
+                    return
+                request = await _frame(reader)
+                _, _, phase, candidate, _, _, attempt, nonce = request.decode('ascii').split(' ')
+                if request != _request(phase, candidate, self.running, self.machine, attempt, nonce):
+                    return
+                started = monotonic()
+                async with asyncio.timeout(_READ_TIMEOUT):
+                    count = await self.read_count()
+                if self.closing or monotonic() - started >= _READ_TIMEOUT:
+                    return
+                if type(count) is int and count >= 0:
+                    writer.write(request + b' ' + str(count).encode('ascii') + b'\n')
+                    await writer.drain()
+        except Exception:
+            # Callback faults and invalid frames yield no evidence or diagnostics.
+            pass
+        finally:
+            writer.close()
+            self.clients.discard(task)
+
+    async def close(self):
+        if self.closing:
+            return
+        self.closing = True
+        self.server.close()
+        for task in self.clients:
+            task.cancel()
+        await asyncio.gather(*self.clients, return_exceptions=True)
+        await self.server.wait_closed()
+        self.cleanup()
+
+    def cleanup(self):
+        try:
+            if self.bound is not None:
+                current = _PATH.lstat()
+                if stat.S_ISSOCK(current.st_mode) and os.path.samestat(self.bound, current):
+                    _PATH.unlink()
+        except FileNotFoundError:
+            pass
+        finally:
+            os.close(self.lock)
+            self.lock = None
+
+
+async def start_probe(read_count, *, running: str, machine: str, guild_id: int):
+    """Start in the bot loop. The caller must await close() on shutdown."""
+    _check_runtime(running, machine, guild_id)
+    if os.geteuid() != _UID or not hasattr(socket, 'SO_PEERCRED'):
+        raise PermissionError('Unsupported probe identity')
+    _PATH.parent.mkdir(mode=0o700, exist_ok=True)
+    probe = _Probe(read_count, running, machine)
+    # Keep the private directory locked until all users of this endpoint close.
+    probe.lock = os.open(_PATH.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _private(os.fstat(probe.lock), stat.S_ISDIR)
+        fcntl.flock(probe.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _remove_stale_socket()
+        listener = socket.socket(socket.AF_UNIX)
+        try:
+            listener.bind(str(_PATH))
+            probe.bound = _PATH.lstat()
+            _PATH.chmod(0o600, follow_symlinks=False)
+            probe.server = await asyncio.start_unix_server(probe.handle, sock=listener, limit=_LIMIT)
+            return probe
+        except BaseException:
+            listener.close()
+            raise
+    except BaseException:
+        probe.cleanup()
+        raise
+
+
+def _remove_stale_socket():
+    try:
+        previous = _PATH.lstat()
+    except FileNotFoundError:
+        return
+    _private(previous, stat.S_ISSOCK)
+    with socket.socket(socket.AF_UNIX) as check:
+        check.setblocking(False)
+        if check.connect_ex(str(_PATH)) != errno.ECONNREFUSED:
+            raise OSError('Probe already in use')
+    if not os.path.samestat(previous, _PATH.lstat()):
+        raise OSError('Probe changed')
+    _PATH.unlink()
+
+
+async def _observe(phase, candidate, running, machine, attempt):
+    started = monotonic()
+    _check_runtime(running, machine, _GUILD)
+    request = _request(phase, candidate, running, machine, attempt, secrets.token_hex(16))
+    _private(_PATH.parent.lstat(), stat.S_ISDIR)
+    _private(_PATH.lstat(), stat.S_ISSOCK)
+    async with asyncio.timeout(_TIMEOUT):
+        reader, writer = await asyncio.open_unix_connection(str(_PATH), limit=_LIMIT)
+        try:
+            if _peer_uid(writer) != _UID:
+                return None
+            writer.write(request + b'\n')
+            writer.write_eof()
+            await writer.drain()
+            echoed, count = (await _frame(reader)).rsplit(b' ', 1)
+            if (echoed == request and re.fullmatch(rb'0|[1-9][0-9]{0,18}', count)
+                    and monotonic() - started < _TIMEOUT):
+                return int(count)
+        finally:
+            writer.close()
+    return None
+
+
+def main(argv=None):
+    count = None
+    try:
+        args = sys.argv[1:] if argv is None else argv
+        names = ('--phase', '--candidate', '--running', '--machine', '--attempt')
+        if len(args) == 2 * len(names) and set(args[::2]) == set(names):
+            values = dict(zip(args[::2], args[1::2]))
+            count = asyncio.run(_observe(*(values[name] for name in names)))
+    except Exception:
+        pass
+    print(json.dumps({'covered': count is not None, 'humans': count}, separators=(',', ':')))
+    return int(count is None)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -1,4 +1,4 @@
-"""Offline only. Count one synchronous cache snapshot, never authorise release."""
+"""Count one synchronous cache snapshot, never authorise release."""
 
 import discord
 
