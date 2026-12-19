@@ -1,42 +1,49 @@
 from __future__ import annotations
 
 import asyncio
-import sys
-import types
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
-try:
-    import twitchio  # noqa: F401
-except ModuleNotFoundError:
-    twitchio_module = types.ModuleType("twitchio")
-    twitchio_ext_module = types.ModuleType("twitchio.ext")
-    twitchio_commands_module = types.ModuleType("twitchio.ext.commands")
-    twitchio_commands_module.Bot = type("Bot", (), {})
-    twitchio_ext_module.commands = twitchio_commands_module
-    twitchio_module.ext = twitchio_ext_module
-    sys.modules["twitchio"] = twitchio_module
-    sys.modules["twitchio.ext"] = twitchio_ext_module
-    sys.modules["twitchio.ext.commands"] = twitchio_commands_module
+import discord
+from discord.ext import commands
 
-from cogs.twitch_relay import TwitchRelay
+from cogs import twitch_relay
 
 
 class TwitchLifecycleTests(unittest.IsolatedAsyncioTestCase):
-    async def test_cog_unload_closes_client_and_cancels_connect_task(self) -> None:
-        relay = object.__new__(TwitchRelay)
-        relay.twitch_bot = AsyncMock()
-        relay._connect_task = asyncio.create_task(asyncio.sleep(60))
-        connect_task = relay._connect_task
-        twitch_bot = relay.twitch_bot
+    async def test_extension_load_remove_and_reload_await_transport_cleanup(self) -> None:
+        started = asyncio.Event()
+        cleaned = asyncio.Event()
 
-        await relay.cog_unload()
+        async def run_transport():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0)
+                cleaned.set()
 
-        twitch_bot.close.assert_awaited_once()
-        self.assertTrue(connect_task.cancelled())
-        self.assertIsNone(relay.twitch_bot)
-        self.assertIsNone(relay._connect_task)
+        async with commands.Bot(command_prefix="!", intents=discord.Intents.none()) as bot:
+            with patch.object(twitch_relay.TwitchIRC, "_run", side_effect=run_transport):
+                await twitch_relay.setup(bot)
+                await asyncio.wait_for(started.wait(), 1)
+                relay = bot.get_cog("TwitchRelay")
+                connect_task = relay.twitch._task
+                await relay.cog_load()
+                self.assertIs(relay.twitch._task, connect_task)
 
+                await bot.remove_cog("TwitchRelay")
+                self.assertTrue(cleaned.is_set())
+                self.assertTrue(connect_task.cancelled())
+                self.assertIsNone(relay.twitch._socket)
 
-if __name__ == "__main__":
-    unittest.main()
+                started.clear()
+                await twitch_relay.setup(bot)
+                await asyncio.wait_for(started.wait(), 1)
+                self.assertIsNot(bot.get_cog("TwitchRelay").twitch._task, connect_task)
+
+    async def test_idle_unload_does_not_start_transport(self) -> None:
+        relay = twitch_relay.TwitchRelay(object())
+        with patch.object(relay.twitch, "_run", new_callable=AsyncMock) as run:
+            await relay.cog_unload()
+        run.assert_not_awaited()
