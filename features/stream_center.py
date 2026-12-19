@@ -467,12 +467,20 @@ async def queue(i, cog, page=0):
     uid, a = copy.deepcopy(rows[page % len(rows)])
     view = Actions(i.user.id, admin=True)
 
-    def decide(decision, *, confirmed_until=None):
+    def decide(decision, *, confirmed_until=None, proof=None):
         async def handle(event, active):
             await event.response.defer(ephemeral=True, thinking=True)
             approve = decision == "approve"
             outcome = decision
+            token = proof
             if approve:
+                # Supersede older confirmations before waiting for Twitch, even if lookup fails.
+                if active.store.state.get("applications", {}).get(str(uid)) != a:
+                    raise ValueError(STALE)
+                active.review_checks = {item["id"]: active.review_checks[item["id"]]
+                                        for _, item in pending(active.store.state)
+                                        if item["id"] in active.review_checks}
+                token = active.review_checks[a["id"]] = object()
                 tid, display = await lookup(active, a["login"])
                 if tid != a["twitch_id"]:
                     raise ValueError("Twitch 帳號已變更，請退回申請重新核對。")
@@ -483,18 +491,21 @@ async def queue(i, cog, page=0):
                 await require_admin(event, active)
                 if active.store.state.get("applications", {}).get(str(uid)) != a:
                     raise ValueError(STALE)
+                if token is not None and active.review_checks.get(a["id"]) is not token:
+                    raise ValueError(STALE)
                 if confirmed_until is not None and time.monotonic() >= confirmed_until:
                     raise ValueError(STALE)
                 if approve and outcome != classify(a["display"]):
                     # No second Twitch request. Confirm this exact, short-lived result only.
                     check = Actions(event.user.id, admin=True)
                     check.timeout = 60
-                    check.add("確認新分類並批准", decide(outcome, confirmed_until=time.monotonic() + 60), BRAND)
+                    check.add("確認新分類並批准", decide(outcome, confirmed_until=time.monotonic() + 60, proof=token), BRAND)
                     check.add("返回審核", lambda inter, service: queue(inter, service, page))
                     return await private(event, f"{link(a['login'])} 的顯示名稱已改為 {clean(display)}，"
                                          f"將歸入{group_text(active.store.state, outcome)}。"
                                          "請在 60 秒內確認。", view=check)
                 result = change(active, apps.review, uid, a["id"], outcome)
+                active.review_checks.pop(a["id"], None)
                 notice = "已處理申請 · " + STATUS[result["status"]]
                 if result["status"] == "approved":
                     notice += " · " + group_text(active.store.state, outcome)
@@ -679,7 +690,7 @@ async def check_accounts(cog, due, now):
     check = [k for k in due if entries[k].get("twitch_id") and
              now - entries[k].get("identity_check", 0) >= 86400]
     if not check:
-        return due
+        return due, {}
     try:
         result = await cog.api.get("users", [("login", k) for k in check])
         data = result.get("data") if isinstance(result, dict) else None
@@ -693,7 +704,7 @@ async def check_accounts(cog, due, now):
         # A failed optional check must not suppress unrelated streams.
         for k in check:
             entries[k]["identity_check"] = now - 86400 + 3600
-        return due
+        return due, dict.fromkeys(check)
     invalid = []
     for k in check:
         e = entries[k]
@@ -703,10 +714,9 @@ async def check_accounts(cog, due, now):
             invalid.append(k)
         else:
             e.pop("identity_issue", None)
-            refresh_group(cog.store.state, k, profile)
     if invalid:
         await suspend(cog, invalid)
-    return [k for k in due if k not in invalid]
+    return [k for k in due if k not in invalid], profiles
 
 
 async def check_departures(cog, guild, due):

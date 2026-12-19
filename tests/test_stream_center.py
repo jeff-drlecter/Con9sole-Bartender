@@ -288,6 +288,23 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         grant.assert_awaited_once_with(self.guild, 1, 99)
 
     @patch.object(ui, "grant_streamer_role")
+    async def test_later_failed_or_mismatched_review_invalidates_old_confirmation(self, grant):
+        review = await self.apply()
+        for failure in ("changed", "timeout"):
+            self.cog.api.get.side_effect = None
+            self.cog.api.get.return_value["data"][0].update(id="32", display_name="家用夠の小明")
+            changed = result(await self.press(review, "確認歸屬並批准", 7))
+            if failure == "changed":
+                self.cog.api.get.return_value["data"][0]["id"] = "98"
+            else:
+                self.cog.api.get.side_effect = TimeoutError
+            await self.press(review, "確認歸屬並批准", 7)
+            await self.press(changed.kwargs["view"], "確認新分類並批准", 7)
+            grant.assert_not_awaited()
+            self.assertFalse(self.state()["entries"])
+            self.assertEqual(self.state()["applications"]["1"]["status"], "pending")
+
+    @patch.object(ui, "grant_streamer_role")
     async def test_changed_group_approval_expires(self, grant):
         review = await self.apply()
         self.cog.api.get.return_value["data"][0]["display_name"] = "家用夠の小明"
@@ -370,16 +387,24 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         due, now = ["apollo", "second"], time.time()
         entries = self.cog.store.state["entries"]
         self.cog.api.get.reset_mock()
+
+        async def poll(at):
+            for entry in entries.values():
+                entry["last_check"] = 0
+            with patch("cogs.stream_alerts.time", N(time=lambda: at)):
+                await self.cog.poll.coro(self.cog)
+            self.cog.api.streams.assert_awaited_with(due)
+
         for batch in (profiles * 2, [profiles[0], dict(profiles[1], id="32")],
                       [dict(profile, display_name=None) for profile in profiles]):
             self.cog.api.get.return_value = {"data": batch}
-            self.assertEqual(await ui.check_accounts(self.cog, due, now), due)
+            await poll(now)
             self.assertEqual([entries[k]["group"] for k in due], ["partner", "member"])
             now += 86401
         self.cog.api.get.return_value = {"data": profiles}
-        self.assertEqual(await ui.check_accounts(self.cog, due, now), due)
+        await poll(now)
         self.assertEqual([entries[k]["group"] for k in due], ["member", "partner"])
-        await ui.check_accounts(self.cog, due, now + 10)
+        await poll(now + 10)
         self.assertEqual(self.cog.api.get.await_count, 4)
         self.cog.api.get.assert_awaited_with("users", [("login", name) for name in due])
         self.staff.send.assert_not_called()

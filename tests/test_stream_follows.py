@@ -89,6 +89,30 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         with patch('core.stream_subscriptions.time.time', return_value=1700000000):
             self.db.follow(GUILD, tid, uid, login)
 
+    async def test_conflicting_daily_profile_and_stream_never_redirect_a_new_card(self):
+        partner = MagicMock(spec=discord.TextChannel)
+        partner.guild, partner.id = self.guild, 113
+        partner.send = AsyncMock(side_effect=self.post)
+        self.entries['alice'].update(twitch_id='42')
+        self.entries['bob'].update(twitch_id='43')
+        self.cog.channel = lambda group: self.channel if group == 'member' else partner
+        self.cog.api.get.return_value = {'data': [
+            dict(login='alice', id='42', display_name='家用夠の Alice'),
+            dict(login='bob', id='43', display_name='Bob')]}
+        await self.tick(dict(live(), user_name='Alice'),
+                        dict(live('bob', '43', '102'), user_name='家用夠の Bob'))
+        self.cog.api.get.assert_awaited_once()
+        self.cog.api.streams.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
+        partner.send.assert_awaited_once()
+        self.restart()
+        for login, group, channel in [('alice', 'member', self.channel.id), ('bob', 'partner', partner.id)]:
+            self.assertEqual(self.entries[login]['group'], group)
+            self.assertEqual(self.entries[login]['message_channel'], channel)
+        await self.tick(dict(live(), user_name='家用夠の Alice'), dict(live('bob', '43', '102'), user_name='Bob'))
+        self.channel.send.assert_awaited_once()
+        partner.send.assert_awaited_once()
+
     async def test_poll_reclassifies_without_moving_current_card_or_notifying_twice(self):
         import time
         other = MagicMock(spec=discord.TextChannel)

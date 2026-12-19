@@ -68,6 +68,17 @@ def refresh_group(state: dict, login: str, user: object) -> str | None:
     return group
 
 
+def refresh_observed(state: dict, login: str, profiles: dict, stream: dict | None) -> str | None:
+    """Reconcile this poll before deciding the destination. A failed check is not a missing check."""
+    profile = profiles.get(login)
+    if stream is not None:
+        live = dict(id=stream.get('user_id'), login=stream.get('user_login'), display_name=stream.get('user_name'))
+        if login in profiles and (not profile or any(profile.get(k) != v for k, v in live.items())):
+            return None
+        profile = live
+    return refresh_group(state, login, profile) if profile else None
+
+
 @dataclass(frozen=True)
 class GroupChange:
     login: str

@@ -18,7 +18,7 @@ from discord.ext import commands, tasks
 import config
 from features import stream_center as center, stream_follows
 from core.stream_subscriptions import identity
-from core.stream_classification import classify, refresh_group
+from core.stream_classification import classify, refresh_observed
 from core.permissions import is_server_admin
 from core.private_source import Source, SourceUnavailable
 from core.storage_paths import DATA_DIR
@@ -360,6 +360,7 @@ class StreamAlerts(commands.Cog):
         self.last_error = ''
         self.last_success = 0
         self.preview_times = {}
+        self.review_checks = {}
 
     async def cog_load(self):
         self.store = AlertStore(DATA_DIR / 'twitch_alerts.sqlite3', os.getenv('TWITCH_ALERT_BOOTSTRAP', ''))
@@ -571,7 +572,7 @@ class StreamAlerts(commands.Cog):
                 guild = self.bot.get_guild(config.GUILD_ID) if hasattr(self.bot, "get_guild") else None
                 if guild:
                     due = await center.check_departures(self, guild, due)
-                due = await center.check_accounts(self, due, now)
+                due, profiles = await center.check_accounts(self, due, now)
                 if not due:
                     return
                 streams = await self.api.streams(due)
@@ -585,12 +586,9 @@ class StreamAlerts(commands.Cog):
                         await center.suspend(self, [login])
                         continue
                     e.setdefault('observed_since', now)
+                    # Never move an existing or reserved card. New sessions use the reconciled group.
+                    refresh_observed(self.store.state, login, profiles, stream)
                     if stream:
-                        # Use the existing stream response. Pending and delivered cards retain
-                        # their original destinations, even when the next broadcast changes group.
-                        refresh_group(self.store.state, login, {
-                            'id': stream.get('user_id'), 'login': stream.get('user_login'),
-                            'display_name': stream.get('user_name')})
                         e['last_live'] = now
                     action = transition(e, stream)
                     # A delivery failure also advances last_check. Do not certify the old
