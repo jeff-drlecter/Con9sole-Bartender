@@ -30,30 +30,20 @@ class ReviewRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(cog.render.await_count, 2)
 
     async def test_twitch_relay_blocks_all_mentions_without_changing_text(self):
-        class FakeTwitchBot:
-            def __init__(self, **kwargs):
-                self.nick = "bartender"
-                self.connect = AsyncMock()
-                self.close = AsyncMock()
-
         destination = types.SimpleNamespace(send=AsyncMock())
-        message = types.SimpleNamespace(
-            echo=False, content="@everyone @here <@123> <@&456>",
-            author=types.SimpleNamespace(name="viewer", display_name="Viewer"),
-            channel=types.SimpleNamespace(name="stream"), tags={"id": "regression-mention"},
+        message = twitch_relay.ChatMessage(
+            channel="stream", login="viewer", display_name="Viewer",
+            content="@everyone @here <@123> <@&456>", message_id="regression-mention",
         )
-        with patch.object(twitch_relay.twitch_commands, "Bot", FakeTwitchBot), \
-             patch.object(twitch_relay, "BOT_OAUTH", "test-only"), \
-             patch.object(twitch_relay, "RELAY_CONFIG", [{"twitch_channel": "stream", "discord_channel_id": 30}]), \
-             patch.object(twitch_relay, "_safe_get_messageable_channel", AsyncMock(return_value=destination)), \
-             patch.dict(twitch_relay._recent_td, {}, clear=True), \
-             patch.dict(twitch_relay._recent_tw_ids, {}, clear=True):
+        with (
+            patch.object(twitch_relay, "RELAY_CONFIG", [{"twitch_channel": "stream", "discord_channel_id": 30}]),
+            patch.object(twitch_relay, "_safe_get_messageable_channel", AsyncMock(return_value=destination)),
+            patch.dict(twitch_relay._recent_td, {}, clear=True),
+            patch.dict(twitch_relay._recent_tw_ids, {}, clear=True),
+        ):
             relay = twitch_relay.TwitchRelay(object())
-            try:
-                await relay.twitch_bot.event_message(message)
-                destination.send.assert_awaited_once()
-                args, kwargs = destination.send.call_args
-                self.assertEqual(args[0], "[Twitch] Viewer: " + message.content)
-                self.assertEqual(kwargs["allowed_mentions"].to_dict(), {"parse": []})
-            finally:
-                await relay.cog_unload()
+            await relay._twitch_to_discord(message)
+            destination.send.assert_awaited_once()
+            args, kwargs = destination.send.call_args
+            self.assertEqual(args[0], "[Twitch] Viewer: " + message.content)
+            self.assertEqual(kwargs["allowed_mentions"].to_dict(), {"parse": []})
