@@ -138,7 +138,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
             Embed=make_embed,
             AllowedMentions=Mentions, Object=lambda **kw: types.SimpleNamespace(**kw),
             NotFound=type('NotFound', (Exception,), {}))
-        scope = dict(discord=fake_discord, humans=namespace['humans'], CardView=lambda *a: None,
+        scope = dict(discord=fake_discord, humans=namespace['humans'], CardView=lambda *a, show_community: None,
                      FootprintView=FootprintView,
                      game_profile=lambda *a: '', GAME_LABELS={}, interest_topic=lambda *a: None,
                      config=types.SimpleNamespace(GUILD_ID=1), run_stats=AsyncMock(),
@@ -198,7 +198,9 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                     for n in c.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'edit')
         submit = next(n for c in parsed.body if isinstance(c, ast.ClassDef) and c.name == 'Details'
                       for n in c.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'on_submit')
-        scope = dict(squad_modes=squad_modes, interest_topic=lambda *args: None, sync_mode_name=Mock(), humans=namespace['humans'],
+        from cogs.squad_cards import conflicts_with_community
+        scope = dict(squad_modes=squad_modes, conflicts_with_community=conflicts_with_community,
+                     interest_topic=lambda *args: None, sync_mode_name=Mock(), humans=namespace['humans'],
                      is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'),
                      Details=lambda *args: object(), RecruitmentChoices=lambda *args, actor=None: object())
         scope.update(wording_text=__import__("features.wording", fromlist=["text"]).text, wording_view=__import__("features.wording", fromlist=["view_copy"]).view_copy)

@@ -735,9 +735,10 @@ class PrivateRecruitmentPickerTests(_RecruitmentFixture):
 
     async def test_unknown_or_conflicting_room_never_uses_its_name_for_game(self):
         self.channel.name = 'FC'
-        for game, category in (('', None), ('FC', 'Monster Hunter'), ('未識別', None), ('', 'GTA VI')):
+        for game, category in (('', None), ('FC', 'Monster Hunter'), ('未識別', None),
+                               ('', 'GTA VI'), ('', '💰｜GTA VI')):
             with self.subTest(game=game):
-                self.directory.directory.get('0')['game'] = 'GTA' if category == 'GTA VI' else 'FC'
+                self.directory.directory.get('0')['game'] = 'GTA' if 'GTA' in (category or '') else 'FC'
                 self.session['game'] = game
                 self.channel.category = types.SimpleNamespace(name=category) if category else None
                 picker = await self.click(self.settings)

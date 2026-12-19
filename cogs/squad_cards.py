@@ -59,7 +59,9 @@ def game_profile(channel, session):
 def room_game(channel, session):
     """Room category or explicit recruitment choice only. Never infer from a room name."""
     category = squad_modes.category_voice_game(channel, session)
-    exact = canonical_game(getattr(getattr(channel, 'category', None), 'name', None))
+    label = getattr(getattr(channel, 'category', None), 'name', None)
+    # Treat a server's decorative prefix separately from its exact game label.
+    exact = canonical_game(re.split('[｜|]', label)[-1]) if isinstance(label, str) else None
     if category and exact and not same_game(category, exact):
         return ''  # The existing category hint can be broader than an exact title (e.g. GTA VI).
     game = session.get('game')
