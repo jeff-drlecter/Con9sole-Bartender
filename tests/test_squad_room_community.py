@@ -296,6 +296,35 @@ class RecruitmentCommunityTests(_RecruitmentFixture):
                 self.assertNotIn('squad-community:s', [c.custom_id for c in kwargs['view'].children])
                 self.assertEqual(kwargs['allowed_mentions'].to_dict(), {'parse': []})
 
+    async def test_replacement_does_not_inherit_stale_community_alongside_rank(self):
+        from features.recruit_rank import declaration
+        from features.voice_rank import FIELD
+        self.session.update(game='聯盟戰棋 TFT', mode='積分對戰', recruit_rank=declaration('solo', '銀牌'),
+                            community_key='team')
+        card = self.directory.directory.get.return_value
+        card['game'] = 'TFT'
+
+        async def removed(**kwargs):
+            self.assertEqual([f.name for f in kwargs['embed'].fields], [FIELD, '公會'])
+            card['game'] = replacement
+            raise discord.NotFound(types.SimpleNamespace(status=404, reason='Gone'), 'Gone')
+
+        self.destination.fetch_message.return_value = types.SimpleNamespace(id=99, content='', edit=removed)
+        self.destination.send = AsyncMock(return_value=types.SimpleNamespace(id=101))
+        for replacement in ('FC', 'TFT'):
+            card['game'] = 'TFT'
+            self.session['message'] = 99
+            self.destination.send.reset_mock()
+            with patch('cogs.squad_cards.interest_topic', return_value=None), \
+                    patch('cogs.squad_cards.run_stats', AsyncMock(return_value=None)):
+                await SquadCards.render(self.squad, self.channel, self.session)
+            self.destination.send.assert_awaited_once()
+            kwargs = self.destination.send.await_args.kwargs
+            fields = [FIELD, '公會'] if replacement == 'TFT' else [FIELD]
+            self.assertEqual([f.name for f in kwargs['embed'].fields], fields)
+            self.assertEqual('squad-community:s' in [c.custom_id for c in kwargs['view'].children], replacement == 'TFT')
+            self.assertEqual(kwargs['allowed_mentions'].to_dict(), {'parse': []})
+
     async def test_public_card_only_name_private_button_and_no_footprint_metadata(self):
         callback = await self.callback()
         await callback(self.interaction(), 'team')

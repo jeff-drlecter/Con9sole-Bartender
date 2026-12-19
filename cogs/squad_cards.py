@@ -1198,7 +1198,7 @@ class SquadCards(commands.Cog):
                             view=PlanView(plans, plan, show_community=community is not None))
             community = (matching_community(self.bot, session['community_key'], room_game(channel, session))
                          if session.get('community_key') else None)
-            result = embed.copy() if community else embed
+            result = deepcopy(embed) if community else embed
             add_community_field(result, community)
             return dict(embed=result, view=CardView(self, str(channel.id), session,
                                                     show_community=community is not None))
