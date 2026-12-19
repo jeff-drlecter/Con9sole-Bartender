@@ -264,6 +264,30 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
                 self.channel.send.assert_not_awaited()
                 self.cog.translate_reviewed.assert_not_awaited()
 
+    async def test_wwm_later_launch_does_not_disambiguate_a_mixed_announcement(self):
+        for body, extra in (
+            (self.console, "This patch also includes the changes from 18 December."),
+            (self.console, "This also applies to the Dec. 18 patch."),
+            (self.console, "Includes the changes from 18th Dec."),
+            (self.console, "Includes changes from 12.18."),
+            (self.console, "Version 2.5 is also included."),
+            (self.console, "Also applies to Xbox players."),
+            (self.console, "Also applies to PC players."),
+            (self.console, "New Draw Set available now."),
+            (self.draw, "Issues with logins have been fixed."),
+            (self.draw, "Performance fixed."),
+            (self.draw, "Additional downtime planned."),
+            (self.draw, "Also available on PlayStation."),
+        ):
+            with self.subTest(extra=extra):
+                self.setUp()
+                self.december_recap()
+                await self.intake(self.relay(body + "\n" + extra, sequence=1))
+                await self.send()
+                self.assertEqual(self.rows("auto_news", "stage"), [("held",)])
+                self.channel.send.assert_not_awaited()
+                self.cog.translate_reviewed.assert_not_awaited()
+
     async def test_hmt_same_day_unidentified_fix_does_not_prove_same_regional_update(self):
         msg=self.relay('Important fixes are now live.\nAn issue with login has been resolved.')
         await self.intake(msg)

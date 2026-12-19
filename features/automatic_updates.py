@@ -217,9 +217,20 @@ def distinct_hmt_notice(item, recap, article):
     if draw:
         suffix = re.sub(r"^ until [A-Za-z]{3,9} \d{1,2}(?:, \d{4})?", "", suffix, flags=re.I)
     rest = body[:launch_clause.start()] + suffix
-    if re.search(r"\b(?:fixes|maintenance|hotfix|patch notes)\b|"
-                 r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d|"
-                 r"\b\d{1,2}[-/]\d{1,2}\b", rest, re.I):
+    # Strip only the expected platform/size labels. Any remaining release
+    # signal or date could refer back to the edition already covered.
+    if console:
+        rest = rest.replace("dedicated PlayStation patch", "", 1)
+        rest = re.sub(r"\bPatch Size:\s*(?:Approximately\s+)?\d+(?:\.\d+)?\s*[MG]B\b", "", rest, flags=re.I)
+        if re.search(r"\bdraw set\b", rest, re.I):
+            return False
+    elif re.search(r"\b(?:PlayStation|PS[45])\b", rest, re.I):
+        return False
+    if (HMT_RELEASE.search(rest)
+            or re.search(r"\b(?:Xbox|PC|Steam|Android|iOS|mobile|Nintendo|version|edition)\b|"
+                         r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+                         r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b|"
+                         r"\d[./-]\d", rest, re.I)):
         return False
     published = datetime.fromtimestamp(item.published, HONG_KONG).date()
     try:
