@@ -1,5 +1,6 @@
 """Independent voice timer interleaving regressions; no Discord connection."""
 import asyncio
+import itertools
 import tempfile
 import types
 import unittest
@@ -450,6 +451,72 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.share_windows[(30, 10)].start, 0)
         await self.tick(301)
         self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (26, 0))
+
+    async def queued_changes(self, initially_sharing, peer_deaf, events, *, settle=True):
+        players = {m.id: m for m in self.channel.members}
+        guild = types.SimpleNamespace(_voice_states={}, get_channel=lambda _: self.channel,
+                                      get_member=players.get)
+
+        def update(uid, **flags):
+            payload = dict(user_id=str(uid), session_id='test', **flags)
+            return levels.discord.Guild._update_voice_state(guild, payload, self.channel.id)
+
+        _, _, self.a.voice = update(10, self_stream=initially_sharing)
+        _, _, self.b.voice = update(11, self_deaf=peer_deaf)
+        self.cog.reset_voice_clocks()
+        self.cog.reconcile_voice_members(self.channel, 0)
+        # discord.py queues callbacks, mutating the cached after objects first.
+        queued = [update(uid, **flags) for uid, flags in events]
+        with self.clock(299):
+            for event in queued:
+                await self.cog.on_voice_state_update(*event)
+        if settle:
+            await self.tick(300)
+            await self.tick(300)
+
+    async def test_queued_voice_clock_matches_ordered_eligibility(self):
+        # All initially eligible A states and all 1–4 event interleavings.
+        for sharing, deaf in ((True, True), (True, False), (False, False)):
+            for length in range(1, 5):
+                for order in itertools.product('AB', repeat=length):
+                    with self.subTest(sharing=sharing, deaf=deaf, order=order):
+                        stream, blocked = sharing, deaf
+                        continuous = True
+                        events = []
+                        for actor in order:
+                            if actor == 'A':
+                                stream = not stream
+                                events.append((10, dict(self_stream=stream)))
+                            else:
+                                blocked = not blocked
+                                events.append((11, dict(self_deaf=blocked)))
+                            continuous = continuous and (stream or not blocked)
+                        await self.queued_changes(sharing, deaf, events, settle=False)
+                        self.assertEqual(self.cog.voice_clock.get((30, 10)) == 0, continuous)
+                        await asyncio.sleep(0)
+                        self.assertFalse(self.cog.voice_edges)
+
+    async def test_start_sharing_before_peer_deafens_keeps_voice(self):
+        await self.queued_changes(False, False, [(10, dict(self_stream=True)), (11, dict(self_deaf=True))])
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (25, 0))
+        self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'voice', 2_000_000_300), 0)
+
+    async def test_solo_restart_before_peer_returns_breaks_voice(self):
+        await self.queued_changes(True, True, [(10, dict(self_stream=False)), (10, dict(self_stream=True)),
+                                               (11, dict(self_deaf=False))])
+        self.assertEqual(self.voice_xp(10), 0)
+        await self.tick(599)
+        self.assertEqual(self.voice_xp(10), 26)
+
+    async def test_stream_gap_during_brief_peer_absence_breaks_voice(self):
+        await self.queued_changes(True, False, [(11, dict(self_deaf=True)), (10, dict(self_stream=False)),
+                                                (10, dict(self_stream=True)), (11, dict(self_deaf=False))])
+        self.assertEqual(self.voice_xp(10), 0)
+
+    async def test_peer_returns_before_stream_gap_keeps_voice(self):
+        await self.queued_changes(True, True, [(11, dict(self_deaf=False)), (10, dict(self_stream=False)),
+                                               (10, dict(self_stream=True))])
+        self.assertEqual(self.voice_xp(10), 25)
 
     async def rapid_toggle(self, member, initial, interrupted):
         # Replay discord.py updating the same cached VoiceState twice before

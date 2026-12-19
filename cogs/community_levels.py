@@ -233,6 +233,7 @@ class CommunityLevels(commands.Cog):
         self.voice_clock={}
         self.paired_since = {}
         self.pending_pair_tasks = {}
+        self.voice_edges = {}
         self.share_windows = {}
         self.share_due = {}
         self.cfg={}
@@ -621,6 +622,7 @@ class CommunityLevels(commands.Cog):
         self.voice_clock.clear()
         self.paired_since.clear()
         self.pending_pair_tasks.clear()
+        self.voice_edges.clear()
         self.share_windows.clear()
         self.share_due.clear()
 
@@ -671,9 +673,50 @@ class CommunityLevels(commands.Cog):
             if result and self.cfg['mode'] == 'active':
                 await self.apply_rewards(member, result)
 
-    def reconcile_voice_members(self, channel, now, *, ended=None, lost=False):
+    def paired_continuity(self, channel, voice_event):
+        """Reconstruct a burst of two players' in-room changes from immutable before states."""
+        cid = channel.id
+        if not voice_event:
+            self.voice_edges.pop(cid, None)
+            return {}
+        uid, before = voice_event
+        players = {m.id: m for m in channel.members if eligible(m, channel, self.cfg)}
+        if (len(players) != 2 or uid not in players or getattr(before.channel, 'id', None) != cid
+                or not all(hasattr(before, flag) for flag in ('self_deaf', 'deaf', 'afk', 'suppress'))
+                or not all(m.voice for m in players.values())):
+            self.voice_edges.pop(cid, None)
+            return {}
+
+        def flags(state):
+            present = not (state.self_deaf or state.deaf or state.afk or state.suppress)
+            return present, is_sharing(state)
+
+        # discord.py can mutate both cached 'after' objects before either listener
+        # runs. Keep only this event-loop turn's booleans. A tick, move, role
+        # change or reset discards the batch before it can affect later credit.
+        if not self.voice_edges:
+            asyncio.get_running_loop().call_soon(self.voice_edges.clear)
+        if cid not in self.voice_edges or self.voice_edges[cid][0].keys() != players.keys():
+            starts = {i: self.voice_clock.get((cid, i)) for i in players}
+            self.voice_edges[cid] = (starts, [])
+        starts, edges = self.voice_edges[cid]
+        edges.append((uid, flags(before)))
+        if all(i == uid for i, _ in edges):
+            return {}
+        states = {i: flags(m.voice) for i, m in players.items()}
+        continuous = {i: start for i, start in starts.items() if start is not None}
+        for actor, previous in reversed(edges):
+            states[actor] = previous
+            paired = all(present for present, _ in states.values())
+            for i, (present, streaming) in states.items():
+                if not present or not (paired or streaming):
+                    continuous.pop(i, None)
+        return {(cid, i): continuous.get(i) for i in players}
+
+    def reconcile_voice_members(self, channel, now, *, ended=None, lost=False, voice_event=None):
         cohort = voice_cohort(channel, self.cfg)
         valid = {(channel.id, m.id) for m in cohort}
+        continuity = self.paired_continuity(channel, voice_event)
         if lost and ended in self.voice_clock:
             # A rapid leave/return or deafen/restore may already look paired in cache.
             peers = [k for k in self.voice_clock if k[0] == channel.id and k != ended]
@@ -691,7 +734,11 @@ class CommunityLevels(commands.Cog):
                 self.voice_clock.pop(key)
                 self.paired_since.pop(key, None)
         for key in valid:
-            self.voice_clock.setdefault(key, now)
+            if key in continuity:
+                start = continuity[key]
+                self.voice_clock[key] = now if start is None else start
+            else:
+                self.voice_clock.setdefault(key, now)
             if len(cohort) >= 2:
                 self.paired_since.setdefault(key, now)
             else:
@@ -748,7 +795,8 @@ class CommunityLevels(commands.Cog):
         for cid, channel in channels.items():
             lost = blocked or any(getattr(state.channel, 'id', None) != cid for state in states)
             ended = (cid, member.id) if lost or not continuous else None
-            self.reconcile_voice_members(channel, now, ended=ended, lost=lost)
+            self.reconcile_voice_members(channel, now, ended=ended, lost=lost,
+                                         voice_event=(member.id, before))
         await self.settle_shares()
 
     @commands.Cog.listener()
