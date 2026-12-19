@@ -48,7 +48,8 @@ def _private(info, kind):
 
 def _request(phase, candidate, running, machine, attempt, nonce):
     if not (phase in _PHASES and _sha(candidate)
-            and re.fullmatch('[1-9][0-9]{0,18}', attempt) and re.fullmatch('[0-9a-f]{32}', nonce)):
+            and re.fullmatch(r'[1-9][0-9]{0,18}(?:\.[1-9][0-9]{0,8})?', attempt)
+            and re.fullmatch('[0-9a-f]{32}', nonce)):
         raise ValueError('Invalid observation context')
     return f'v1 {_GUILD} {phase} {candidate} {running} {machine} {attempt} {nonce}'.encode('ascii')
 

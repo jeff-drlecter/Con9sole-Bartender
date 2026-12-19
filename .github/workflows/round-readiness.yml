@@ -2,6 +2,11 @@ name: Round integration read-only inspection
 
 on:
   workflow_dispatch:
+    inputs:
+      candidate:
+        description: "Optional full PR head SHA for premerge comparison (Beta). Blank compares current main."
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -29,3 +34,15 @@ jobs:
           flyctl status --app con9sole-bartender
           inspection_command="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/inspect_round_readiness.py").read_text()))')"
           flyctl ssh console --app con9sole-bartender -C "$inspection_command"
+      - name: Identify the single existing machine for comparison
+        id: existing
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl machine list --app con9sole-bartender --json | python scripts/release_machine.py
+      - name: Compare live voice occupancy (Beta, manual verification still required)
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          MACHINE: ${{ steps.existing.outputs.machine }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: python scripts/voice_compare.py

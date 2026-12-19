@@ -43,6 +43,31 @@ health before and after enabling. To roll back, unset the flag and restart by
 the normal approved release path before disabling the portal intent. No data
 migration is required.
 
+## Live voice comparison (Beta)
+
+Run the existing read-only round inspection on main. For a premerge sample,
+pass the full approved head with `-f candidate=<40 hex digits>`. Leave it blank
+to sample current main. The workflow validates the running machine and image,
+then asks the existing Bot once over a private local socket. There is no extra
+worker, polling, storage, permission, network listener or schema change.
+Only coverage and human count are reported. A successful inspection can show
+busy rooms. It is never permission to merge or deploy.
+
+1. Install the reader under the existing manual checks. An older runtime
+   cannot answer. Keep private Admin `/levels voice_check` before merge and
+   immediately before cutover, alongside all persistent and backup checks.
+2. Compare aggregate results privately during idle, occupied, enter/leave
+   and reconnect events. Count stages, AFK and non-EXP users. Stop on busy,
+   stale or unknown data, disagreement or incomplete coverage. RESUMED alone
+   cannot clear lost coverage. Wait for a fresh READY and complete guild sync.
+   Never force a disconnect or move members for testing.
+3. Retain manual checks until real comparisons pass and an independently
+   verified gate can revoke stale evidence across the final switch. The HTTP
+   inventory can share Gateway blind spots. A nonce response does not prove
+   the event queue is empty. Do not reuse a sample for another step or run.
+   No automatic clearance is enabled. To roll back, restore the previous
+   approved image and matching inspection workflow under normal safeguards.
+
 ## Routine checks
 
 ```bash
