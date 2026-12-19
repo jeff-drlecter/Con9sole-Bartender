@@ -33,6 +33,18 @@ def _inventory(channels, guild):
     return tuple(sorted(rooms))
 
 
+class _InventoryError(ValueError):
+    """Static failure category only. Never use payload or exception text."""
+
+
+def _channel_id(value):
+    if type(value) is str and value.isascii() and value.isdecimal() and len(value) <= 20:
+        value = int(value)
+    if type(value) is not int or not 0 < value < 2**64:
+        raise _InventoryError('http_id')
+    return value
+
+
 def _http_inventory(raw, guild):
     # Same endpoint as Guild.fetch_channels, check flags before the SDK
     # converts the response and discards the obfuscated bit.
@@ -41,16 +53,35 @@ def _http_inventory(raw, guild):
     if type(raw) is not list:
         raise ValueError
     for row in raw:
-        cid = int(row["id"])
-        if (cid in seen or int(row["guild_id"]) != guild.id or _hidden(row)
-                or type(row["type"]) is not int):
-            raise ValueError
-        discord.ChannelType(row["type"])  # Reject unsupported types.
+        cid = _channel_id(row.get('id'))
+        if cid in seen:
+            raise _InventoryError('http_duplicate')
+        if type(row.get("type")) is not int or row["type"] not in (0, 2, 4, 5, 13, 15, 16):
+            raise _InventoryError('http_type')
+        # GET /guilds/{id}/channels is scoped to the current guild. For
+        # omitted guild_id require a second, exact Gateway object binding.
+        # A present but invalid/foreign value must never use this fallback.
+        if "guild_id" in row:
+            if _channel_id(row["guild_id"]) != guild.id:
+                raise _InventoryError('http_guild')
+        else:
+            cached = guild.get_channel(cid)
+            if (cached is None or cached.guild is not guild or cached.id != cid
+                    or cached.type is not discord.ChannelType(row["type"])):
+                raise _InventoryError('http_unbound')
+        if _hidden(row):
+            raise _InventoryError('http_hidden')
         seen.add(cid)
         if row['type'] in (2, 13):
             cls = discord.VoiceChannel if row["type"] == 2 else discord.StageChannel
-            rooms.append(cls(guild=guild, state=guild._state, data=row))
-    return _inventory(rooms, guild)
+            try:
+                rooms.append(cls(guild=guild, state=guild._state, data=row))
+            except Exception:
+                raise _InventoryError('http_shape') from None
+    try:
+        return _inventory(rooms, guild)
+    except Exception:
+        raise _InventoryError('http_visibility') from None
 
 
 class LiveVoice:
@@ -250,6 +281,10 @@ class LiveVoice:
                     stage = "inventory_mismatch"
                     if inventory != _inventory(guild.voice_channels + guild.stage_channels, guild):
                         raise ValueError
+                except _InventoryError as exc:
+                    self.gap = exc.args[0]
+                    self.baseline = None
+                    return None
                 except Exception:
                     self.gap = stage
                     self.baseline = None

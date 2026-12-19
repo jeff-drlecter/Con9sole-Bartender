@@ -121,6 +121,44 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
             await self.baseline()
             self.assertEqual(await self.monitor.read_count(), 0)
 
+    async def test_guild_scoped_inventory_with_optional_guild_field(self):
+        self.guild = fixture((12, 102))
+        await self.baseline()
+        def scoped(gid):
+            rows = self.raw(gid)
+            for row in rows:
+                del row['guild_id']
+                row['id'] = str(row['id'])
+            return rows
+        self.fetch.side_effect = scoped
+        self.assertEqual(await self.monitor.read_count(), 1)
+        self.fetch.assert_awaited_once_with(1)
+        self.guild = fixture()
+        await self.baseline()
+        self.assertEqual(await self.monitor.read_count(), 0)
+        for change in ({'id': '404'}, {'type': 13}, {'type': 1}, {'type': 100},
+                       {'guild_id': None}, {'guild_id': '2'}, {'guild_id': True},
+                       {'id': 101.9}, {'flags': 1 << 17}):
+            def bad(gid):
+                rows = scoped(gid)
+                next(r for r in rows if r['id'] == '101').update(change)
+                return rows
+            self.fetch.side_effect = bad
+            self.assertIsNone(await self.monitor.read_count(), change)
+            self.fetch.side_effect = scoped
+            self.assertIsNone(await self.monitor.read_count())
+            await self.baseline()
+        outsider = fixture().get_channel(101)
+        with patch.object(discord.Guild, 'get_channel', return_value=outsider):
+            self.assertIsNone(await self.monitor.read_count())
+        self.assertIsNone(await self.monitor.read_count())
+
+    async def test_inventory_diagnostic_excludes_invalid_values(self):
+        self.fetch.side_effect = lambda gid: [{'id': 'private fixture'}]
+        with self.assertLogs('core.live_voice') as captured:
+            self.assertIsNone(await self.monitor.read_count())
+        self.assertEqual(captured.output, ['WARNING:core.live_voice:Voice coverage unknown at http_id'])
+
     async def test_lost_then_restored_permission_needs_sync(self):
         for name in ('CHANNEL_UPDATE', 'GUILD_MEMBER_UPDATE', 'GUILD_ROLE_UPDATE'):
             with patch.object(discord.StageChannel, 'permissions_for', return_value=discord.Permissions.none()):
