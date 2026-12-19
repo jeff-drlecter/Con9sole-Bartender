@@ -24,37 +24,36 @@ from quick_bar_fakes import interaction
 
 class Orders(unittest.TestCase):
     def test_unique_solution_all_permutations_and_options(self):
-        for daily in (False, True):
-            positions = set()
-            for seed in range(0, 200_000_000, 999_983):
-                game = puzzle(seed, daily=daily)
-                self.assertEqual(game, puzzle(seed, daily=daily))
-                self.assertEqual(len(set(game.choices)), 3)
-                self.assertEqual(len(set(game.order)), 4 if daily else 3)
-                positions.add(game.answer)
+        positions = set()
+        for seed in range(0, 200_000_000, 999_983):
+            game = puzzle(seed)
+            self.assertEqual(game, puzzle(seed))
+            self.assertEqual(len(set(game.choices)), 3)
+            self.assertEqual(len(set(game.order)), 4)
+            positions.add(game.answer)
 
-                def matches(order):
-                    for clue in game.clues:
-                        left = order.index(clue[:2])
-                        if '緊接' in clue:
-                            if left != order.index(clue[5:7]) + 1:
-                                return False
-                        elif '早送出' in clue:
-                            if left >= order.index(clue[3:5]):
-                                return False
-                        elif left == len(order) - 1 or ('第一' in clue and left == 0):
+            def matches(order):
+                for clue in game.clues:
+                    left = order.index(clue[:2])
+                    if '緊接' in clue:
+                        if left != order.index(clue[5:7]) + 1:
                             return False
-                    return True
+                    elif '早送出' in clue:
+                        if left >= order.index(clue[3:5]):
+                            return False
+                    elif left == len(order) - 1 or ('第一' in clue and left == 0):
+                        return False
+                return True
 
-                self.assertEqual([o for o in permutations(game.order) if matches(o)], [game.order])
-                for i, choice in enumerate(game.choices):
-                    self.assertCountEqual(choice, game.order)
-                    self.assertEqual(i == game.answer, matches(choice))
-                    if i != game.answer:
-                        self.assertIn(game.hints[i], game.clues)
-                    else:
-                        self.assertEqual(game.hints[i], '')
-            self.assertEqual(positions, {0, 1, 2})
+            self.assertEqual([o for o in permutations(game.order) if matches(o)], [game.order])
+            for i, choice in enumerate(game.choices):
+                self.assertCountEqual(choice, game.order)
+                self.assertEqual(i == game.answer, matches(choice))
+                if i != game.answer:
+                    self.assertIn(game.hints[i], game.clues)
+                else:
+                    self.assertEqual(game.hints[i], '')
+        self.assertEqual(positions, {0, 1, 2})
 
 
 class OrderUI(unittest.IsolatedAsyncioTestCase):
@@ -94,14 +93,16 @@ class OrderUI(unittest.IsolatedAsyncioTestCase):
                 return []
             return db.execute('SELECT * FROM bar_order_daily').fetchall()
 
-    async def practice(self):
+    async def open(self):
         inter = self.click()
         await self.entry().callback(inter)
-        result = inter.response.send_message.await_args.kwargs
-        self.assertTrue(result['ephemeral'])
+        inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        result = inter.edit_original_response.await_args.kwargs
         self.assertEqual(result['allowed_mentions'].to_dict()['parse'], [])
-        inter.edit_original_response.assert_not_called()
-        return result['view']
+        self.assertIn('四杯挑戰', result['content'])
+        self.assertNotIn('三杯', result['content'])
+        self.assertFalse(any('三杯' in b.label for b in result['view'].children))
+        return result['content'], result['view']
 
     async def press(self, button):
         inter = self.click()
@@ -132,8 +133,10 @@ class OrderUI(unittest.IsolatedAsyncioTestCase):
             inter.message.flags.ephemeral = False
             await entry.callback(inter)
             inter.response.edit_message.assert_not_called()
-            panel = inter.response.send_message.await_args.kwargs
-            self.assertTrue(panel['ephemeral'])
+            inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+            panel = inter.edit_original_response.await_args.kwargs
+            self.assertIn('四杯挑戰', panel['content'])
+            self.assertIn('5 俱樂部幣', section['embed'].description)
             self.assertIn('吧枱' if code == 'hk' else '吧台', panel['content'])
             first = panel['view']
             original = first.game
@@ -143,33 +146,32 @@ class OrderUI(unittest.IsolatedAsyncioTestCase):
             success, done = await self.press(self.answer(retry))
             self.assertIn(original.reason, success)
             self.assertFalse(any(b.label in ('A', 'B', 'C') for b in done.children))
-            again, _ = await self.press(done.practice)
-            self.assertIn('三杯練習', again)
-            self.assertEqual(self.rows(), [])
+            self.assertEqual(len(done.children), 1)
+            self.assertTrue(self.rows()[0][-1])
+            self.now += timedelta(days=1)
 
     async def test_daily_retry_reopen_solved_and_lazy_reset(self):
-        first, challenge = await self.press((await self.practice()).challenge)
+        first, challenge = await self.open()
         original = challenge.game
         _, retry = await self.press(self.answer(challenge, False))
         self.cog.store = CheckinStore(self.store.path)
-        reopened, other = await self.press((await self.practice()).challenge)
+        reopened, other = await self.open()
         self.assertEqual(first, reopened)
         self.assertEqual(original, retry.game)
         done, solved = await self.press(self.answer(retry))
         self.assertIn('01/01 00:00', done)
         self.assertEqual(done, (await self.press(self.answer(other, False)))[0])
-        self.assertEqual(done, (await self.press((await self.practice()).challenge))[0])
+        self.assertEqual(done, (await self.open())[0])
         self.assertEqual(self.store.balance(1, 10), 0)
         self.now += timedelta(seconds=1)
-        _, practice = await self.press(solved.practice)
         self.assertEqual(self.rows()[0][2], '2026-12-31')
-        _, new = await self.press(practice.challenge)
+        _, new = await self.open()
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(self.rows()[0][2], '2027-01-01')
         self.assertFalse(new.daily.solved)
 
     async def test_midnight_old_answer_never_opens_new_day(self):
-        _, old = await self.press((await self.practice()).challenge)
+        _, old = await self.open()
         before = self.rows()
         self.now += timedelta(seconds=1)
         text, fresh = await self.press(self.answer(old))
@@ -178,95 +180,101 @@ class OrderUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(before, self.rows())
 
     async def test_unauthorized_public_or_revoked_blocked(self):
-        practice = await self.practice()
+        _, active = await self.open()
+        before = self.rows()
         for key, value in [('id', 33), ('roles', []), ('pending', True), ('bot', True)]:
             inter = self.click()
             setattr(inter.user, key, value)
-            await practice.challenge.callback(inter)
+            await self.answer(active).callback(inter)
             self.assertTrue(inter.response.send_message.await_args.kwargs['ephemeral'])
             inter.edit_original_response.assert_not_called()
         inter = self.click()
         inter.message.flags.ephemeral = False
-        await practice.challenge.callback(inter)
+        await self.answer(active).callback(inter)
         inter.response.defer.assert_not_called()
         inter = self.click()
         inter.permissions.use_application_commands = False
         await self.entry().callback(inter)
         self.assertNotIn('view', inter.response.send_message.await_args.kwargs)
-        self.assertEqual([], self.rows())
-        _, active = await self.press(practice.challenge)
+        self.assertEqual(before, self.rows())
         inter = self.click()
         inter.permissions.view_channel = False
         await self.answer(active).callback(inter)
         self.assertFalse(self.rows()[0][-1])
 
     async def test_revocation_during_acknowledgement(self):
-        practice = await self.practice()
         inter = self.click()
 
-        async def revoke():
+        async def revoke(**kwargs):
             inter.user.roles = []
 
         inter.response.defer.side_effect = revoke
-        await practice.challenge.callback(inter)
-        self.assertTrue(inter.followup.send.await_args.kwargs['ephemeral'])
+        await self.entry().callback(inter)
+        self.assertIn('會員資格', inter.edit_original_response.await_args.kwargs['content'])
         self.assertEqual(self.rows(), [])
-        inter.edit_original_response.assert_not_called()
+        _, active = await self.open()
+        inter = self.click()
+        inter.response.defer.side_effect = revoke
+        before = self.rows()
+        await self.answer(active).callback(inter)
+        self.assertTrue(inter.followup.send.await_args.kwargs['ephemeral'])
+        self.assertEqual(self.rows(), before)
 
     async def test_double_click_lost_response_and_write_failure(self):
-        practice = await self.practice()
         with patch('features.bar_order_ui.open_daily', side_effect=sqlite3.OperationalError):
             failed = self.click()
-            await practice.challenge.callback(failed)
-            self.assertTrue(failed.followup.send.await_args.kwargs['ephemeral'])
+            await self.entry().callback(failed)
+            failed.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+            self.assertIn('稍後再試', failed.edit_original_response.await_args.kwargs['content'])
             self.assertEqual(self.rows(), [])
         lost = self.click()
         lost.edit_original_response.side_effect = TimeoutError
-        with self.assertRaises(TimeoutError):
-            await practice.challenge.callback(lost)
+        with self.assertLogs('con9sole-bartender.ui', level='ERROR'):
+            await self.entry().callback(lost)
+        self.assertTrue(lost.followup.send.await_args.kwargs['ephemeral'])
         before = self.rows()
-        clicks = [self.click(), self.click()]
-        await asyncio.gather(*(practice.challenge.callback(i) for i in clicks))
-        self.assertEqual(sum(i.edit_original_response.await_count for i in clicks), 1)
+        _, card = await self.open()
         self.assertEqual(before, self.rows())
+        button = self.answer(card)
+        clicks = [self.click(), self.click()]
+        await asyncio.gather(*(button.callback(i) for i in clicks))
+        self.assertEqual(sum(i.edit_original_response.await_count for i in clicks), 1)
+        self.assertTrue(self.rows()[0][-1])
         self.assertEqual(len(before), 1)
 
     async def test_twenty_replays_keep_one_view_and_retire_old_answers(self):
         from discord.ui.view import ViewStore
         from core.card_navigation import MAIN_MENU_ID
         store = ViewStore(MagicMock())
-        view = await self.practice()
+        _, view = await self.open()
         self.addCleanup(view.stop)
         store.add_view(view, 500)
         old = self.answer(view)
         for _ in range(20):
-            _, next_view = await self.press(view.practice)
+            _, next_view = await self.press(self.answer(view, False))
             self.assertIs(next_view, view)
             store.add_view(next_view, 500)
             await asyncio.sleep(0)
             registered = store._views[500]
-            self.assertEqual(len(registered), 6)
+            self.assertEqual(len(registered), 4)
             self.assertIn((discord.ComponentType.button.value, MAIN_MENU_ID), registered)
             self.assertTrue(all(item.view is view for item in registered.values()))
         self.assertNotIn((discord.ComponentType.button.value, old.custom_id), registered)
         stale = self.click()
         await old.callback(stale)
         stale.edit_original_response.assert_not_called()
-        _, daily = await self.press(view.challenge)
-        store.add_view(daily, 500)
-        self.assertEqual(len(store._views[500]), 5)
-        _, finished = await self.press(self.answer(daily))
+        _, finished = await self.press(self.answer(view))
         store.add_view(finished, 500)
-        self.assertEqual(len(store._views[500]), 2)
+        self.assertEqual(len(store._views[500]), 1)
         self.assertIn((discord.ComponentType.button.value, MAIN_MENU_ID), store._views[500])
 
     async def test_return_home_blocks_late_daily_but_failed_navigation_can_retry(self):
         from discord.ui.view import ViewStore
         from core.card_navigation import MAIN_MENU_ID
         store = ViewStore(MagicMock())
-        view = await self.practice()
+        _, view = await self.open()
         store.add_view(view, 500)
-        challenge = view.challenge
+        challenge = self.answer(view)
         home = next(b for b in view.children if b.custom_id == MAIN_MENU_ID)
         failed = self.click()
         failed.client.get_cog = lambda _: None
@@ -293,7 +301,7 @@ class OrderUI(unittest.IsolatedAsyncioTestCase):
         late = self.click()
         await challenge.callback(late)
         late.edit_original_response.assert_not_called()
-        self.assertEqual(self.rows(), [])
+        self.assertFalse(self.rows()[0][-1])
 
     async def test_search_does_not_open_daily(self):
         search = MenuSearchModal(self.menu)
@@ -304,5 +312,9 @@ class OrderUI(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result['ephemeral'])
         entry = next(b for b in result['view'].children if getattr(b, 'item', None)
                      and b.item.id == 'bar_order')
-        await entry.callback(self.click())
         self.assertEqual(self.rows(), [])
+        from features.menu_search import find_paths
+        self.assertFalse(find_paths('三杯', 'hk'))
+        self.assertTrue(find_paths('四杯', 'hk'))
+        await entry.callback(self.click())
+        self.assertEqual(len(self.rows()), 1)

@@ -41,7 +41,7 @@ DAILY_BAR_TASKS: tuple[DailyBarTask, ...] = (
         title="叫一杯酒",
         description="今日搵酒保幫你調一杯特選飲品。",
         method="用 `/drink`，或者喺吧枱撳「飲一杯」。",
-        note="完成後再打開今日任務，就會見到完成狀態。",
+        note="自飲每日首杯免費，之後每杯 5 俱樂部幣。",
     ),
     DailyBarTask(
         key="drink_gift",
@@ -49,7 +49,7 @@ DAILY_BAR_TASKS: tuple[DailyBarTask, ...] = (
         title="請一位成員飲一杯酒",
         description="揀一位成員，請佢飲一杯酒保特選。",
         method="用 `/drink to:@成員`，或者喺吧枱撳「請人飲」揀對方。",
-        note="賜酒 cooldown 會照常運作。",
+        note="賜酒免費不限杯數，每次相隔 30 秒。",
     ),
     DailyBarTask(
         key="cheers",

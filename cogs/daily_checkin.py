@@ -88,8 +88,8 @@ class DailyCheckin(commands.Cog):
         await open_adjustment(inter, self.store)
 
     async def bar_order_entry(self, inter: discord.Interaction):
-        from features.bar_order_ui import open_practice
-        await open_practice(inter, self.store.path)
+        from features.bar_order_ui import open_challenge
+        await open_challenge(inter, self.store.path)
 
     async def blackjack_entry(self, inter: discord.Interaction):
         from features.club_blackjack_ui import open_blackjack

@@ -30,7 +30,11 @@
 
 `features/channel_locator.py` 沿用既有聊天與更新頻道 ID，按遊戲版本指定攻略論壇並核對攻略庫清單。提交時以同服快取核對頻道 ID、名稱、類型，以及提交者和目前會員的有效查看權限。無法確認的項目不顯示，沒有可見結果時沿用一般搜尋提示。此功能不讀取訊息、不發通知，也不額外向 Discord 查詢。入口及權限測試見 `tests/test_member_menu_search.py`、`tests/test_channel_locator.py` 及 `tests/test_channel_locator_ui.py`。
 
-「俱樂部娛樂」內的「吧枱排單 (Beta)」只開私人練習卡。三杯練習不限次，不寫入紀錄。按「每日四杯」才按香港日期取得當日挑戰，答錯或重新開啟保留原題。過關顯示解法及下一次開放時間。每服每人只在現有 daily_checkin.sqlite3 的 bar_order_daily 表保存一筆當日資料，包括日期、題目種子和完成狀態。次日首次開題覆蓋前一筆，不排程、不扣幣、不發獎勵、不發通知。回退舊版可忽略新表，毋須刪除紀錄。以 `PYTHONPATH=tests python -m unittest test_bar_order test_bar_order_store test_unified_menu` 重播。修改題庫時要保留當日種子的選項次序。
+「飲一杯」與 `/drink`（包括指定自己）共用每日免費首杯。香港及台灣時間 00:00 重置。上線前的飲品不追扣。之後每杯 5 俱樂部幣，只在本人於同一頻道的私人頁 60 秒內確認後預留。公開飲品保持靜音，不列消費。賜酒給其他會員免費不限杯數，不佔雙方首杯，保留原本的 30 秒防連按間隔及收酒者提及。
+
+自飲用原互動編號寫入 `daily_checkin.sqlite3` 的 `club_self_drinks`。送出獲確認才結算，收費以助手為操作人，寫入 `club_coin_adjustments` 的 `self-drink` 扣款。送出失敗或未收到確認就釋放預留，同一請求不重送。若中斷或結算失敗，待核對的預留仍佔用可用餘額。回退前核對 `SELECT COUNT(*) FROM club_self_drinks WHERE status='pending'` 為零，有未決紀錄先對照送出證據逐單核實，無證據不得重發、補扣或清表。舊版可讀已結算扣款，不能識別預留。離線重播用 `PYTHONPATH=tests python -m unittest test_drink_pricing test_quick_bar_flows`。
+
+「俱樂部娛樂」內的「吧枱排單 (Beta)」直接開啟私人的每日四杯挑戰，按香港日期每天免費一題。答錯或重新開啟保留原題。過關顯示解法及下一次開放時間。每服每人只在現有 daily_checkin.sqlite3 的 bar_order_daily 表保存一筆當日資料，包括日期、題目種子和完成狀態。次日首次開題覆蓋前一筆，不排程、不扣幣、不發獎勵、不發通知。回退舊版可忽略新表，毋須刪除紀錄。以 `PYTHONPATH=tests python -m unittest test_bar_order test_bar_order_store test_unified_menu` 重播。修改題庫時要保留當日種子的選項次序。
 
 21 點的私人操作卡及指定頻道旁觀卡使用 `features/club_table.py` 離線繪製牌桌，只傳入已公開的手牌、明牌點數與暗牌標記。缺少附加檔案權限或繪圖失敗時保留文字，更新原訊息時清除舊圖。只有明確拒絕上載才改用純文字重試，回應不明時不補發。「牌桌示範」使用固定牌序，可試要牌、停牌及重試，不開局、不扣幣、不建立旁觀卡。繪圖同時最多兩張，忙碌時即時保留文字及按鈕。「規則提示」只回覆持牌者，不執行牌局動作。用 `python scripts/verify.py growth` 驗證。
 
