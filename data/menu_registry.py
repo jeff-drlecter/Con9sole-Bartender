@@ -396,6 +396,7 @@ HOME_MENU_ITEMS = [replace(item, layer="home") for item in QUICK_MENU_ITEMS]
 SECTION_MENU_ITEMS: dict[str, list[MenuItem]] = {
     "entertainment": [
         MenuItem("daily_bar", "今日小任務", "📅", "secondary", "entertainment", 0, "DailyBar"),
+        MenuItem("bar_order", "吧枱排單 (Beta)", "🧩", "secondary", "entertainment", 0, "DailyCheckin", "bar_order_entry"),
         MenuItem("club_games", "買大細／圍骰", "🎲", "primary", "entertainment", 1, "DailyCheckin", "games_entry"),
         MenuItem("blackjack", "21 點 Blackjack", "🃏", "primary", "entertainment", 1, "DailyCheckin", "blackjack_entry"),
         MenuItem("dice_duel", "鬥大點數", "⚔️", "primary", "entertainment", 1, "DailyCheckin", "duels_entry"),

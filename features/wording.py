@@ -5,6 +5,7 @@ import discord
 # Exact authored literals, including static f-string pieces. Dynamic values are
 # interpolated only AFTER lookup at the call site; names and content stay intact.
 TW = {
+ '吧枱排單 (Beta)': '吧台排單 (Beta)',
  '買大細／圍骰': '猜大小／圍骰',
  '幫人加油': '幫別人加油',
  '搵隊友／約局': '找隊友／約局',
