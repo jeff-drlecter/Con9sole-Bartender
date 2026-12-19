@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 import time
 
 import discord
 
 from core.gateway_reader import cache_snapshot
+
+log = logging.getLogger(__name__)
 
 
 def _hidden(channel):
@@ -30,24 +33,83 @@ def _inventory(channels, guild):
     return tuple(sorted(rooms))
 
 
-def _http_inventory(raw, guild):
+class _InventoryError(ValueError):
+    """Static failure category only. Never use payload or exception text."""
+
+
+def _channel_id(value):
+    if type(value) is str and value.isascii() and value.isdecimal() and len(value) <= 20:
+        value = int(value)
+    if type(value) is not int or not 0 < value < 2**64:
+        raise _InventoryError('http_id')
+    return value
+
+
+_ROOM_TYPES = (0, 2, 4, 5, 13, 15, 16)
+_SERVER_HOME = 20  # https://github.com/Rapptz/discord.py/pull/10553
+
+
+def _server_home(channels, guild):
+    # 2.7.1 drops Server Home from the guild cache. Only recognise a single
+    # non-voice home with the same identity in the two raw inventories.
+    home = None
+    seen = set()
+    for row in channels:
+        cid = _channel_id(row.get("id"))
+        kind = row.get("type")
+        if cid in seen or type(kind) is not int or kind not in (*_ROOM_TYPES, _SERVER_HOME):
+            raise _InventoryError("unsupported_inventory")
+        seen.add(cid)
+        if kind != _SERVER_HOME:
+            continue
+        if (home is not None or guild.get_channel(cid) is not None
+                or any(s.channel_id == cid for s in guild.stage_instances)
+                or _channel_id(row.get("guild_id", guild.id)) != guild.id
+                or type(row.get("flags", 0)) is not int or row.get("flags", 0) & (1 << 17)
+                or any(k in row for k in ("bitrate", "user_limit", "rtc_region", "video_quality_mode",
+                                          "voice_states", "members", "stage_instance_id"))):
+            raise _InventoryError("home_ambiguous")
+        home = cid
+    return home
+
+
+def _http_inventory(raw, guild, home):
     # Same endpoint as Guild.fetch_channels, check flags before the SDK
     # converts the response and discards the obfuscated bit.
     rooms = []
-    seen = set()
     if type(raw) is not list:
         raise ValueError
+    if _server_home(raw, guild) != home:
+        raise _InventoryError('home_mismatch')
     for row in raw:
-        cid = int(row["id"])
-        if (cid in seen or int(row["guild_id"]) != guild.id or _hidden(row)
-                or type(row["type"]) is not int):
-            raise ValueError
-        discord.ChannelType(row["type"])  # Reject unsupported types.
-        seen.add(cid)
+        cid = _channel_id(row.get('id'))
+        if cid == home:
+            if _channel_id(row.get("guild_id")) != guild.id:
+                raise _InventoryError('http_guild')
+            continue
+        # GET /guilds/{id}/channels is scoped to the current guild. For
+        # omitted guild_id require a second, exact Gateway object binding.
+        # A present but invalid/foreign value must never use this fallback.
+        if "guild_id" in row:
+            if _channel_id(row["guild_id"]) != guild.id:
+                raise _InventoryError('http_guild')
+        else:
+            cached = guild.get_channel(cid)
+            if (cached is None or cached.guild is not guild or cached.id != cid
+                    or cached.type is not discord.ChannelType(row["type"])):
+                raise _InventoryError('http_unbound')
+        if _hidden(row):
+            raise _InventoryError('http_hidden')
         if row['type'] in (2, 13):
             cls = discord.VoiceChannel if row["type"] == 2 else discord.StageChannel
-            rooms.append(cls(guild=guild, state=guild._state, data=row))
-    return _inventory(rooms, guild)
+            try:
+                rooms.append(cls(guild=guild, state=guild._state, data=row))
+            except Exception:
+                raise _InventoryError('http_shape') from None
+    try:
+        return _inventory(rooms, guild)
+    except Exception:
+        raise _InventoryError('http_visibility') from None
 
 
 class LiveVoice:
@@ -64,6 +126,7 @@ class LiveVoice:
         self.guild_id = guild_id
         self.revision = 0
         self.pending = None
+        self.gap = "waiting_ready"
         self.invalidate()
 
     def invalidate(self):
@@ -72,10 +135,12 @@ class LiveVoice:
             self.pending[1].set_result(False)
         self.socket = None
         self.sequence = None
+        self.home = None
         self.baseline = None
 
     def dispatch(self, event, *args):
         if event == "disconnect":
+            self.gap = "disconnect"
             self.invalidate()
             return
         if event != "socket_event_type":
@@ -83,12 +148,18 @@ class LiveVoice:
         name = args[0]
         ws = self.bot.ws
         if name == "READY":
+            self.gap = "waiting_guild_sync"
             self.invalidate()
             self.socket = ws
         elif ws is None or ws is not self.socket or name == "RESUMED":
+            if name == "RESUMED":
+                self.gap = "resumed_without_full_sync"
+            elif self.socket is not None:
+                self.gap = "socket_replaced"
             self.invalidate()
             return
         elif type(ws.sequence) is not int or self.sequence != ws.sequence:
+            self.gap = "dispatch_gap"
             self.invalidate()
             return
         else:
@@ -102,20 +173,24 @@ class LiveVoice:
                     "CHANNEL_CREATE", "CHANNEL_UPDATE", "CHANNEL_DELETE", "GUILD_UPDATE",
                     "GUILD_MEMBER_UPDATE", "GUILD_MEMBER_REMOVE", "GUILD_MEMBER_ADD",
                     "GUILD_ROLE_UPDATE", "GUILD_ROLE_DELETE", "GUILD_ROLE_CREATE",
+                    "STAGE_INSTANCE_CREATE", "STAGE_INSTANCE_UPDATE", "STAGE_INSTANCE_DELETE",
                     "GUILD_MEMBERS_CHUNK"):
             # Resolve to None, never the raw event. No asynchronous event
             # handler can run between this callback and the library parser.
             ws.wait_for(name, lambda _: True, lambda data: self._parsed(ws, name, data))
 
     def _parsed(self, ws, name, data):
+        stage = "gateway_frame"
         try:
             if ws is not self.socket or type(ws.sequence) is not int or ws.sequence < 0:
+                self.gap = stage
                 self.invalidate()
                 return
             if name == "READY":
                 self.sequence = ws.sequence
                 return
             if ws.sequence != self.sequence:
+                self.gap = "sequence_gap"
                 self.invalidate()
                 return
             if name == "GUILD_MEMBERS_CHUNK":
@@ -130,17 +205,29 @@ class LiveVoice:
                             and members[0]['user'].get('bot') is True
                         )
                 return
+            if self.home is not None and name.startswith(("CHANNEL_", "STAGE_INSTANCE_")):
+                key = "channel_id" if name.startswith("STAGE_INSTANCE_") else "id"
+                if _channel_id(data.get(key)) == self.home:
+                    self.gap = "home_changed"
+                    self.baseline = None
+                    return
+            if name.startswith("STAGE_INSTANCE_"):
+                return
             if name.startswith(("CHANNEL_", "GUILD_ROLE_", "GUILD_MEMBER_")) or name == "GUILD_UPDATE":
                 if int(data.get("guild_id", data.get("id", 0))) != self.guild_id:
                     return
-                if name.startswith("CHANNEL_") and _hidden(data):
-                    self.baseline = None
+                if name.startswith("CHANNEL_"):
+                    if _hidden(data) or data["type"] not in _ROOM_TYPES:
+                        self.gap = "inventory_changed"
+                        self.baseline = None
                 if name.startswith("GUILD_MEMBER_") and int(data['user']['id']) != self.bot.user.id:
                     return
                 if self.baseline is not None:
+                    stage = "visibility_changed"
                     _inventory(self.baseline.voice_channels + self.baseline.stage_channels, self.baseline)
                 return
             if name == "VOICE_STATE_UPDATE":
+                stage = "voice_state"
                 if int(data["guild_id"]) != self.guild_id:
                     return
                 guild = self.bot.get_guild(self.guild_id)
@@ -148,15 +235,20 @@ class LiveVoice:
                 # discord.py can interpret an unresolved channel as a departure.
                 if data["channel_id"] is None:
                     if state is not None:
+                        self.gap = stage
                         self.invalidate()
                 elif state is None or state.channel.id != int(data["channel_id"]):
+                    self.gap = stage
                     self.invalidate()
                 return
             if int(data["id"]) != self.guild_id:
                 return
             self.baseline = None
+            self.home = None
+            self.gap = "guild_unavailable"
             if name == "GUILD_DELETE" or data.get("unavailable"):
                 return
+            self.gap = stage = "initial_states"
             guild = self.bot.get_guild(self.guild_id)
             states = data["voice_states"]
             if type(states) is not list or len(states) != len(guild._voice_states):
@@ -164,13 +256,26 @@ class LiveVoice:
             for state in states:
                 if guild._voice_states[int(state["user_id"])].channel.id != int(state["channel_id"]):
                     return
-            if type(data["channels"]) is not list or any(map(_hidden, data["channels"])):
+            self.gap = stage = "initial_inventory"
+            if type(data["channels"]) is not list:
+                return
+            self.home = _server_home(data["channels"], guild)
+            if self.home is not None and any(
+                _channel_id(stage_row["channel_id"]) == self.home for stage_row in data.get("stage_instances", [])
+            ):
+                self.gap = "home_ambiguous"
+                return
+            if any(map(_hidden, data["channels"])):
+                self.gap = "obfuscated_inventory"
                 return
             raw = sorted((int(ch["id"]), ch["type"]) for ch in data["channels"] if ch["type"] in (2, 13))
             if raw == sorted((c.id, c.type.value) for c in guild.voice_channels + guild.stage_channels):
+                stage = "initial_visibility" if guild.me else "missing_self"
                 _inventory(guild.voice_channels + guild.stage_channels, guild)
+                self.gap = "not_current"
                 self.baseline = guild
         except Exception:
+            self.gap = stage
             self.invalidate()
 
     def _current(self, guild, revision):
@@ -206,37 +311,58 @@ class LiveVoice:
         """Compare fresh HTTP inventory and two Gateway samples around a nonce round trip."""
         revision, guild = self.revision, self.baseline
         start = time.monotonic()
+        stage = "not_current"
+        sampled = False
         try:
             async with asyncio.timeout(3):
                 if not self._current(guild, revision):
                     return None
+                stage = "http_unavailable"
                 raw = await guild._state.http.get_all_guild_channels(guild.id)
                 if guild is not self.baseline:
                     return None
                 try:
-                    inventory = _http_inventory(raw, guild)
+                    stage = "http_inventory"
+                    inventory = _http_inventory(raw, guild, self.home)
+                    stage = "inventory_mismatch"
                     if inventory != _inventory(guild.voice_channels + guild.stage_channels, guild):
                         raise ValueError
-                except Exception:
+                except _InventoryError as exc:
+                    self.gap = exc.args[0]
                     self.baseline = None
                     return None
+                except Exception:
+                    self.gap = stage
+                    self.baseline = None
+                    return None
+                stage = "scope_changed"
                 if not self._current(guild, revision):
                     return None
+                stage = "cache_incomplete"
                 first = cache_snapshot(guild, self.guild_id, inventory)
                 if first is None:
                     return None
                 # Request only our own Bot on the same Gateway.
                 before = self.sequence
+                stage = "gateway_round_trip"
                 if not await self._round_trip():
                     return None
                 await asyncio.sleep(0)
+                stage = "sample_changed"
                 if not self._current(guild, revision) or self.sequence <= before:
                     return None
                 if cache_snapshot(guild, self.guild_id, inventory) != first:
                     return None
                 if 0 <= time.monotonic() - start < 3:
+                    sampled = True
                     return first[1]
+                stage = "expired"
         except Exception:
             # Never log responses, identifiers, permissions or exception bodies.
             return None
+        finally:
+            if not sampled:
+                # Locally distinguish coverage failures using fixed categories
+                # only, on demand. No event name, payload, exception or count.
+                log.warning("Voice coverage unknown at %s", self.gap if self.baseline is None else stage)
         return None

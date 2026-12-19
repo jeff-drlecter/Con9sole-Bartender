@@ -81,6 +81,23 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
         await self.connect()
         self.assertEqual(await self.monitor.read_count(), 0)
 
+    async def test_only_static_failure_categories_no_payload_or_counts(self):
+        with self.assertNoLogs("core.live_voice"):
+            self.assertEqual(await self.monitor.read_count(), 0)
+        with self.assertLogs("core.live_voice") as logged:
+            self.fetch.side_effect = ValueError("private fixture")
+            self.assertIsNone(await self.monitor.read_count())
+            await self.baseline(channels=[dict(id=101, type=2, flags=1<<17, name='private fixture')])
+            self.assertIsNone(await self.monitor.read_count())
+            self.monitor.dispatch('disconnect')
+            self.assertIsNone(await self.monitor.read_count())
+            await self.event('RESUMED')
+            self.assertIsNone(await self.monitor.read_count())
+        self.assertEqual(logged.output, [
+            'WARNING:core.live_voice:Voice coverage unknown at ' + category for category in
+            ('http_unavailable', 'obfuscated_inventory', 'disconnect', 'resumed_without_full_sync')
+        ])
+
     async def test_partial_inventory_is_not_idle(self):
         await self.baseline(channels=[dict(id=101, type=2)])
         self.assertIsNone(await self.monitor.read_count())
@@ -103,6 +120,88 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await self.monitor.read_count())
             await self.baseline()
             self.assertEqual(await self.monitor.read_count(), 0)
+
+    async def test_guild_scoped_inventory_with_optional_guild_field(self):
+        self.guild = fixture((12, 102))
+        await self.baseline()
+        def scoped(gid):
+            rows = self.raw(gid)
+            for row in rows:
+                del row['guild_id']
+                row['id'] = str(row['id'])
+            return rows
+        self.fetch.side_effect = scoped
+        self.assertEqual(await self.monitor.read_count(), 1)
+        self.fetch.assert_awaited_once_with(1)
+        self.guild = fixture()
+        await self.baseline()
+        self.assertEqual(await self.monitor.read_count(), 0)
+        for change in ({'id': '404'}, {'type': 13}, {'type': 1}, {'type': 100},
+                       {'guild_id': None}, {'guild_id': '2'}, {'guild_id': True},
+                       {'id': 101.9}, {'flags': 1 << 17}):
+            def bad(gid):
+                rows = scoped(gid)
+                next(r for r in rows if r['id'] == '101').update(change)
+                return rows
+            self.fetch.side_effect = bad
+            self.assertIsNone(await self.monitor.read_count(), change)
+            self.fetch.side_effect = scoped
+            self.assertIsNone(await self.monitor.read_count())
+            await self.baseline()
+        outsider = fixture().get_channel(101)
+        with patch.object(discord.Guild, 'get_channel', return_value=outsider):
+            self.assertIsNone(await self.monitor.read_count())
+        self.assertIsNone(await self.monitor.read_count())
+
+    async def test_inventory_diagnostic_excludes_invalid_values(self):
+        self.fetch.side_effect = lambda gid: [{'id': 'private fixture'}]
+        with self.assertLogs('core.live_voice') as captured:
+            self.assertIsNone(await self.monitor.read_count())
+        self.assertEqual(captured.output, ['WARNING:core.live_voice:Voice coverage unknown at http_id'])
+
+    async def test_server_home_is_not_a_voice_room(self):
+        raw_home = dict(id='404', type=20, flags=0)
+        for occupants, expected in [((), 0), (((12, 102),), 1), (((12, 101), (13, 103)), 2)]:
+            self.guild = fixture(*occupants)
+            await self.baseline(channels=self.raw(1) + [raw_home])
+            self.fetch.side_effect = lambda gid: [raw_home | dict(guild_id=str(gid))] + self.raw(gid)
+            self.assertEqual(await self.monitor.read_count(), expected)
+        await self.event('CHANNEL_UPDATE', raw_home | dict(guild_id='1', type=0))
+        self.assertIsNone(await self.monitor.read_count())
+
+    async def test_unconfirmed_home_or_other_unknown_types_never_count_as_empty(self):
+        home = dict(id=404, type=20, guild_id=1, flags=0)
+        for bad in ([], [home, home], [home, home | dict(id=405)],
+                    [home | dict(id=405)], [home | dict(id=101)], [home | dict(type=21)],
+                    [home | dict(flags=1 << 17)], [home | dict(guild_id=2)],
+                    [home | dict(user_limit=2)], [home | dict(bitrate=64000)]):
+            for initial, http in ((bad, [home]), ([home], bad), (bad, bad)):
+                if initial == http and (not bad or bad == [home | dict(id=405)]):
+                    continue
+                await self.connect()
+                await self.baseline(channels=self.raw(1) + initial)
+                self.fetch.side_effect = lambda gid: self.raw(gid) + http
+                self.assertIsNone(await self.monitor.read_count(), (initial, http))
+        await self.connect()
+        await self.baseline(channels=self.raw(1) + [home])
+        self.fetch.side_effect = lambda gid: self.raw(gid) + [dict(id=404, type=20)]
+        self.assertIsNone(await self.monitor.read_count())
+
+    async def test_home_changes_even_when_event_omits_or_conflicts_with_guild(self):
+        home = dict(id=404, type=20, guild_id=1, flags=0)
+        channel_rows = self.raw(1) + [home]
+        self.fetch.side_effect = lambda gid: channel_rows
+        for event, change in [('CHANNEL_UPDATE', dict(id='404', type=20)),
+                              ('CHANNEL_UPDATE', dict(id='404', type=21)),
+                              ('CHANNEL_DELETE', dict(id=404, type=20)),
+                              ('CHANNEL_DELETE', dict(id=404, type=20, guild_id=2)),
+                              ('STAGE_INSTANCE_CREATE', dict(channel_id='404', guild_id=1)),
+                              ('STAGE_INSTANCE_UPDATE', dict(channel_id=404))]:
+            await self.baseline(channels=channel_rows)
+            self.assertEqual(await self.monitor.read_count(), 0)
+            self.assertIsNone(await self.invalid_after(event, change))
+        await self.baseline(channels=channel_rows, stage_instances=[dict(channel_id='404')])
+        self.assertIsNone(await self.monitor.read_count())
 
     async def test_lost_then_restored_permission_needs_sync(self):
         for name in ('CHANNEL_UPDATE', 'GUILD_MEMBER_UPDATE', 'GUILD_ROLE_UPDATE'):
