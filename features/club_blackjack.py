@@ -150,7 +150,7 @@ class BlackjackStore:
             balance = CheckinStore._balance(db, guild, user)
             if balance < stake:
                 raise InsufficientCoins("The stake exceeds the available club coins")
-            if balance + stake > MAX_COIN_VALUE:
+            if balance + stake + CheckinStore._wallet_liability(db, guild, user) > MAX_COIN_VALUE:
                 raise CoinBalanceOverflow("Potential blackjack winnings exceed SQLite INTEGER max")
             deck = _new_deck()
             player, dealer = [deck.pop(0)], [deck.pop(0)]
