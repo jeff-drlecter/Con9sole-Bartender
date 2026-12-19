@@ -101,6 +101,25 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         self.assertIn("加入「主播」身份組", review.args[0])
         return review.kwargs["view"]
 
+    async def test_manual_creation_uses_verified_name_and_rejects_incomplete_profiles(self):
+        from cogs.stream_alerts import AddStream
+        self.cog.show = AsyncMock()
+        user = dict(login="apollo", id="32", display_name="家用夠の 阿晴")
+        for response in ({}, {"data": None}, {"data": [dict(user, id="032")]},
+                         {"data": [dict(user, display_name="")]}, {"data": [user, user]}):
+            self.cog.api.get.return_value = response
+            form = AddStream(self.cog)
+            form.login._value = "apollo"
+            await form.on_submit(self.inter(7))
+            self.assertFalse(self.state()["entries"])
+        self.cog.api.get.return_value = {"data": [user]}
+        form = AddStream(self.cog)
+        form.login._value = "apollo"
+        await form.on_submit(self.inter(7))
+        row = self.state()["entries"]["apollo"]
+        self.assertEqual((row["group"], row["twitch_id"], row["initialized"]), ("member", "32", False))
+        self.staff.send.assert_not_awaited()
+
     async def test_stream_rules_and_admin_panel_direct_viewers_to_twitch_for_reminders(self):
         i = await self.press(ui.CenterPanel(), "宣傳規則")
         for notice in (result(i).args[0], self.cog.embed().description):

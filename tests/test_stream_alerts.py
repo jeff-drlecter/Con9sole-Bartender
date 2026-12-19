@@ -131,6 +131,15 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await api.streams(['alice'])
 
+    async def test_conflicting_paged_display_names_do_not_change_the_group(self):
+        api = TwitchAPI(None, 'client', 'secret')
+        api.get = AsyncMock(side_effect=[{'data': [STREAM], 'pagination': {'cursor': 'next'}},
+                                         {'data': [dict(STREAM, user_name='家用夠の 小晴')]}])
+        result = await api.streams(['alice'])
+        self.assertIsNone(result['alice'].get('user_name'))
+        self.assertEqual(result['alice']['id'], STREAM['id'])
+        self.assertEqual(api.get.await_count, 2)
+
     async def test_token_cached_and_401_refresh_only_once(self):
         api = TwitchAPI(None, 'client', 'secret')
         api.request = AsyncMock(side_effect=[{'access_token': 'TOKEN', 'expires_in': 4000},

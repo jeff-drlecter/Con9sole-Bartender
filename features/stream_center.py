@@ -15,6 +15,7 @@ from core.card_navigation import MainMenuButton
 from core.permissions import is_server_admin
 from core.private_source import SourceUnavailable, fresh_member
 from core.stream_classification import classify, refresh_group
+from core.stream_subscriptions import identity
 from core.twitch_alerts import normalize_login
 from core.ui import SafeModal, SafeView
 from features.card_art import banner_file
@@ -103,13 +104,14 @@ async def lookup(cog, login):
     if not cog.api:
         raise ValueError("Twitch 暫時無法使用，請稍後再試。")
     result = await cog.api.get("users", [("login", login)])
-    if len(result["data"]) != 1 or not isinstance(result["data"][0], dict):
+    data = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
         raise ValueError("未能確認唯一的 Twitch 頻道，請檢查帳號或網址。")
-    user = result["data"][0]
-    tid, display = str(user.get("id", "")), user.get("display_name")
-    if user.get("login") != login or not tid.isascii() or not tid.isdigit() or not tid.strip("0"):
+    user = data[0]
+    tid, display = identity({"user_id": user.get("id")}), user.get("display_name")
+    if user.get("login") != login or not tid:
         raise ValueError("未能核對 Twitch 頻道，請稍後再試。")
-    if not classify(display) or len(display) > 100:
+    if not classify(display):
         raise ValueError("未能核對 Twitch 顯示名稱，請稍後再試。")
     return tid, display
 
@@ -679,9 +681,10 @@ async def check_accounts(cog, due, now):
     if not check:
         return due
     try:
-        data = (await cog.api.get("users", [("login", k) for k in check]))["data"]
-        if any(not isinstance(u, dict) or u.get("login") not in check or not str(u.get("id", "")).isdigit()
-               for u in data):
+        result = await cog.api.get("users", [("login", k) for k in check])
+        data = result.get("data") if isinstance(result, dict) else None
+        if not isinstance(data, list) or any(not isinstance(u, dict) or u.get("login") not in check
+                                             or not identity({"user_id": u.get("id")}) for u in data):
             raise RuntimeError("Incomplete Twitch profile check")
         profiles = {u["login"]: u for u in data}
         if len(profiles) != len(data) or len({str(u["id"]) for u in data}) != len(data):
