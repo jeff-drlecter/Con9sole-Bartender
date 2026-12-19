@@ -679,9 +679,14 @@ class CommunityLevels(commands.Cog):
         if not voice_event:
             self.voice_edges.pop(cid, None)
             return {}
-        uid, before = voice_event
+        member, before, after = voice_event
+        uid = member.id
         players = {m.id: m for m in channel.members if eligible(m, channel, self.cfg)}
-        if (len(players) < 2 or uid not in players or getattr(before.channel, 'id', None) != cid
+        # The cache may already omit a peer who left just after sharing began.
+        # Replay their before state only for the old room, never their clocks.
+        departed = (uid not in players and getattr(after.channel, 'id', None) != cid
+                    and eligible(member, channel, self.cfg))
+        if (not players or (uid not in players and not departed) or getattr(before.channel, 'id', None) != cid
                 or not all(hasattr(before, flag) for flag in ('self_deaf', 'deaf', 'afk', 'suppress'))
                 or not all(m.voice for m in players.values())):
             self.voice_edges.pop(cid, None)
@@ -692,8 +697,8 @@ class CommunityLevels(commands.Cog):
             return present, is_sharing(state)
 
         # discord.py can mutate both cached 'after' objects before either listener
-        # runs. Keep only this event-loop turn's clocks and flags. A tick, move, role
-        # change or reset discards the batch before it can affect later credit.
+        # runs. Keep only this event-loop turn's clocks and flags. A tick, arrival,
+        # role change or reset discards the batch before it can affect later credit.
         if not self.voice_edges:
             asyncio.get_running_loop().call_soon(self.voice_edges.clear)
         if cid not in self.voice_edges or self.voice_edges[cid][0].keys() != players.keys():
@@ -809,7 +814,7 @@ class CommunityLevels(commands.Cog):
             lost = blocked or any(getattr(state.channel, 'id', None) != cid for state in states)
             ended = (cid, member.id) if lost or not continuous else None
             self.reconcile_voice_members(channel, now, ended=ended, lost=lost,
-                                         voice_event=(member.id, before))
+                                         voice_event=(member, before, after))
         await self.settle_shares()
 
     @commands.Cog.listener()

@@ -454,12 +454,14 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
 
     async def queued_changes(self, initially_sharing, peer_deaf, events, *, settle=True, pending=False):
         players = {m.id: m for m in self.channel.members}
-        guild = types.SimpleNamespace(_voice_states={}, get_channel=lambda _: self.channel,
-                                      get_member=players.get)
+        guild = self.guild
+        guild._voice_states = {}
+        guild.get_member = players.get
+        guild.get_channel = {room.id: room for room in guild.voice_channels}.get
 
-        def update(uid, **flags):
+        def update(uid, channel_id=30, **flags):
             payload = dict(user_id=str(uid), session_id='test', **flags)
-            return levels.discord.Guild._update_voice_state(guild, payload, self.channel.id)
+            return levels.discord.Guild._update_voice_state(guild, payload, channel_id)
 
         _, _, self.a.voice = update(10, self_stream=initially_sharing)
         _, _, self.b.voice = update(11, self_deaf=peer_deaf)
@@ -473,6 +475,10 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
             self.cog.pending_pair_tasks[(30, 10)] = 0
         # discord.py queues callbacks, mutating the cached after objects first.
         queued = [update(uid, **flags) for uid, flags in events]
+        for room in guild.voice_channels:
+            room.members = levels.discord.VoiceChannel.members.fget(room)
+        for uid, member in players.items():
+            member.voice = guild._voice_states.get(uid)
         with self.clock(299):
             for event in queued:
                 await self.cog.on_voice_state_update(*event)
@@ -501,6 +507,47 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(self.cog.voice_clock.get((30, 10)) == 0, continuous)
                         await asyncio.sleep(0)
                         self.assertFalse(self.cog.voice_edges)
+
+    async def test_start_sharing_before_peer_leaves_keeps_voice_only(self):
+        await self.queued_changes(False, False, [(10, dict(self_stream=True)), (11, dict(channel_id=None))])
+        self.assertIsNone(self.b.voice)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (25, 0))
+        self.assertEqual(self.cog.voice_clock, {(30, 10): 300})
+        self.assertFalse(self.cog.paired_since)
+        self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'voice', 2_000_000_300), 0)
+        await self.tick(599)
+        self.assertEqual(self.voice_xp(10), 26)
+
+    async def test_peer_leaves_before_sharing_restarts_voice(self):
+        await self.queued_changes(False, False, [(11, dict(channel_id=None)), (10, dict(self_stream=True))])
+        self.assertEqual(self.cog.voice_clock, {(30, 10): 299})
+        self.assertEqual(self.voice_xp(10), 0)
+        await self.tick(599)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (26, 0))
+
+    async def test_start_sharing_before_peer_moves_keeps_voice_not_pending_task(self):
+        self.guild.voice_channels.append(self.make_channel(31))
+        await self.queued_changes(False, False, [(10, dict(self_stream=True)), (11, dict(channel_id=31))],
+                                  pending=True)
+        self.assertEqual(self.b.voice.channel.id, 31)
+        self.assertEqual(self.cog.voice_clock, {(30, 10): 240})
+        self.assertFalse(self.cog.pending_pair_tasks)
+        self.assertFalse(self.cog.paired_since)
+        await self.tick(540)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (25, 0))
+        self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'voice', 2_000_000_540), 0)
+
+    async def test_ineligible_departure_cannot_bridge_solo_share_gap(self):
+        for excluded in ('deaf', 'bot', 'role'):
+            with self.subTest(excluded=excluded):
+                self.channel.members = [self.a, self.b]
+                self.cog.cfg = self.cog.ledger.configure(1, mode='preview', excluded_roles=[99])
+                self.b.bot = excluded == 'bot'
+                self.b.roles = [types.SimpleNamespace(id=99)] if excluded == 'role' else []
+                await self.queued_changes(True, excluded == 'deaf', [
+                    (10, dict(self_stream=False)), (10, dict(self_stream=True)), (11, dict(channel_id=None))])
+                self.assertEqual(self.cog.voice_clock, {(30, 10): 299})
+                self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (0, 0))
 
     async def test_start_sharing_before_peer_deafens_keeps_voice(self):
         await self.queued_changes(False, False, [(10, dict(self_stream=True)), (11, dict(self_deaf=True))])
