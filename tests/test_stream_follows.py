@@ -109,7 +109,9 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.tick(*streams)
         await self.tick()
         for msg in self.messages.values():
-            self.assertNotIn('自薦', msg.edit.await_args.kwargs['embed'].footer.text)
+            footer = msg.edit.await_args.kwargs['embed'].footer.text
+            self.assertEqual(footer.splitlines()[0], ui.LIVE_HINT)
+            self.assertTrue(footer.endswith(' • 已收台'))
             self.assertEqual(len(msg.edit.await_args.kwargs['view'].children), 3)
         await self.tick(*streams)
         self.assertEqual(self.channel.send.await_count, 2)
@@ -154,6 +156,10 @@ class Follows(unittest.IsolatedAsyncioTestCase):
             yield message
         self.channel.history = history
         for footer, valid in [(message.embeds[0].footer.text, True), (marker, True),
+                              (ui.card_footer('alice', '101', ended=True), True),
+                              (ui.card_footer('alice', '102', ended=True), False),
+                              (ui.card_footer('bob', '101', ended=True), False),
+                              (marker + ' • 已收台', False),
                               (marker + '1', False), ('unrelated\n' + marker, False), (None, False)]:
             with self.subTest(footer=footer):
                 message.embeds[0].set_footer(text=footer)

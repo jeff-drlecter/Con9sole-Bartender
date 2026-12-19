@@ -39,6 +39,8 @@ class StreamDemoTests(unittest.IsolatedAsyncioTestCase):
         for group, message in zip(('成員', '友台'), messages.values(), strict=True):
             message.edit.assert_awaited_once()
             self.assertEqual(message.edit.await_args.kwargs['embed'].title, f'【沙盤模擬・{group}】開台通知示範 (Beta) · 已收台')
+            self.assertEqual(message.edit.await_args.kwargs['embed'].footer.text.splitlines()[0],
+                             '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入')
             self.assertEqual([b.label for b in message.edit.await_args.kwargs['view'].children], ['前往頻道'])
         self.assertIn('直播卡 2 張', demo.summary())
 
