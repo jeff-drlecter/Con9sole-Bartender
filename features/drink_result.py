@@ -61,12 +61,14 @@ async def send_social_result(
     )
 
 
-async def acknowledge_social_result(interaction: discord.Interaction) -> None:
+async def acknowledge_social_result(
+    interaction: discord.Interaction, *, content: str | None = None
+) -> None:
     """Best-effort private receipt; never retry the confirmed public result."""
     try:
         # Resolve the private defer so later private followups remain independent.
         await interaction.edit_original_response(
-            content="結果已送出，請查看頻道。",
+            content=content or "結果已送出，請查看頻道。",
             allowed_mentions=discord.AllowedMentions.none(),
         )
     except Exception:

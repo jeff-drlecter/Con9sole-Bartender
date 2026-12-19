@@ -71,7 +71,7 @@ class RoomIntentTests(unittest.IsolatedAsyncioTestCase):
     async def open(self):
         choices = RecruitmentChoices(self.cog, '42', self.session)
         self.addCleanup(choices.stop)
-        button = next(b for b in choices.children if getattr(b, 'label', '') == '球會招募偏好')
+        button = next(b for b in choices.children if getattr(b, 'label', '') == '球會招募偏好 (Beta)')
         i = self.interaction()
         await button.callback(i)
         i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)

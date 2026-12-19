@@ -414,7 +414,7 @@ class TempVCControlView(SafeView):
     async def change_limit_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await interaction.response.send_modal(wording_modal(interaction.user, ChangeLimitModal(self.cog, self.channel_id)))
 
-    @discord.ui.button(label="招人入隊", emoji="📣", style=discord.ButtonStyle.primary, row=0)
+    @discord.ui.button(label="招人入隊 (Beta)", emoji="📣", style=discord.ButtonStyle.primary, row=0)
     async def recruit_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         member, channel, error = self.cog._get_control_channel(interaction, self.channel_id)
         if error or channel is None or member is None:

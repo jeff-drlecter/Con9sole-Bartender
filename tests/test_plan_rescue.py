@@ -93,12 +93,14 @@ class PlanRescueTests(unittest.IsolatedAsyncioTestCase):
         self.cog.book = PlanBook(self.book.path, clock=lambda: self.now)
         for hk in (True, False):
             text, view = await self.manage(hk=hk)
+            self.assertEqual(text.count('**救場建議 (Beta)**'), 1)
             self.assertEqual(text.count('15 分鐘'), 1)
             self.assertIn('未有人' if hk else '尚無人', text)
             self.assertFalse(view.edit.disabled)
             self.assertIn(view.edit.label, text)
         for admin in (True, False):
             text, view = await self.manage(uid=4, admin=admin)
+            self.assertNotIn('(Beta)', text)
             self.assertNotIn('15 分鐘', text)
             self.assertNotIn('同遊戲配對', [b.label for b in view.children])
         self.channel.permissions_for.return_value.send_messages = False
@@ -109,6 +111,7 @@ class PlanRescueTests(unittest.IsolatedAsyncioTestCase):
         self.book.act(self.key, 2, 'late')
         saved = self.book.path.read_bytes()
         text, view = await self.manage()
+        self.assertIn('**救場建議 (Beta)**', text)
         self.assertIn('只差 1 人', text)
         button = next(b for b in view.children if b.label == '同遊戲配對')
         i = self.click(private=True)

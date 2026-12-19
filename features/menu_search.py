@@ -18,6 +18,7 @@ ALIASES = {
     "tempvc": ("語音房", "開咪", "voice"),
     "guild_cards": ("公會卡", "球會", "guild"),
     "daily_bar": ("每日任務", "每日小任務", "daily_bar"),
+    "bar_order": ("排單", "四杯", "解謎"),
     "blackjack": ("廿一點", "二十一點", "21點", "bj", "牌桌示範"),
     "club_games": ("骰寶", "買大小", "骰子"),
     "dice_duel": ("玩家對戰", "鬥骰", "比點數"),
@@ -67,7 +68,7 @@ def _matches(text, code):
             # Only offer direct buttons that open a private page. Other matches
             # guide the player to their top-level section, as before.
             button = section_button
-            if item.id in {"squad_plans", "tonight", "guild_cards", "daily_bar"}:
+            if item.id in {"squad_plans", "tonight", "guild_cards", "daily_bar", "bar_order"}:
                 button = item
             elif not parent and item.id in SECTION_MENU_ITEMS:
                 button = item

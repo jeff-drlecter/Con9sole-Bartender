@@ -9,7 +9,7 @@ from core.card_navigation import MainMenuButton
 from core.private_source import Source, SourceUnavailable
 from core.squad_modes import category_game
 from core.ui import SafeView
-from features.first_72h import first_game_steps, in_first_72h
+from features.first_72h import FIRST_GAME_LABEL, first_game_steps, in_first_72h
 from features.language_preferences import language
 from features.plan_browse_ui import clipped, words
 from features.squad_plans import tonight_end
@@ -85,7 +85,7 @@ class Hub(SafeView):
         from features.club_live import open_live
         await with_plans(i, open_live)
 
-    @discord.ui.button(label='首局指南', emoji='🌱', row=0)
+    @discord.ui.button(label=FIRST_GAME_LABEL, emoji='🌱', row=0)
     async def starter(self, i, button):
         await first_game(i)
 

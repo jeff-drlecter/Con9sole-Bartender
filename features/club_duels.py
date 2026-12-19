@@ -86,7 +86,7 @@ class DuelStore:
         balance = CheckinStore._balance(db, guild, user)
         if balance < stake:
             raise InsufficientCoins("Both players must have the available duel stake")
-        if balance + stake + CheckinStore._blackjack_liability(db, guild, user) > MAX_COIN_VALUE:
+        if balance + stake + CheckinStore._wallet_liability(db, guild, user) > MAX_COIN_VALUE:
             raise CoinBalanceOverflow("Potential duel winnings exceed wallet or hand liability limit")
 
     def get(self, guild: int, round_id: int) -> Duel | None:

@@ -206,13 +206,14 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(phrase, result)
             self.assertIn('<id:customize>', result)
             self.assertIn('首 72 小時', result)
-            self.assertIn('首局指南', result)
+            self.assertIn('首局指南 (Beta)', result)
             self.assertIn('只報名', result)
             self.assertIn('先揪人，時間再夾', result)
             self.assertIn('不會登記、報名或通知', result)
             view = i.edit_original_response.await_args.kwargs['view']
+            self.assertLessEqual(len(view.first_game.label), 80)
             self.assertEqual(view.first_game.style, discord.ButtonStyle.primary)
-            self.assertEqual([b.label for b in view.children], ['找隊友', '今晚有空', '首局指南', '主選單'])
+            self.assertEqual([b.label for b in view.children], ['找隊友', '今晚有空', '首局指南 (Beta)', '主選單'])
             self.assertFalse(view.is_persistent())
         self.add.assert_awaited_once()
         self.members[NEW]['pending'] = True
@@ -249,7 +250,7 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
             i.user.roles = [N(name=ROLE_NAMES[code], managed=False, permissions=discord.Permissions.none())
                             for code in choices]
             body = await self.verify(i)
-            self.assertIn('撳「首局指南」' if choices == ('hk',) else '按「首局指南」', body)
+            self.assertIn('撳「首局指南 (Beta)」' if choices == ('hk',) else '按「首局指南 (Beta)」', body)
             view = i.edit_original_response.await_args.kwargs['view']
             self.assertEqual(view.children[0].label, expected)
         i.channel = N(permissions_for=lambda user: discord.Permissions(view_channel=True, read_message_history=True))

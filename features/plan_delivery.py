@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 
 import discord
 
-from core.card_navigation import MainMenuView
 from features.squad_plans import confirmed
 
 _DEFAULT_MINIMUM = object()
@@ -360,6 +359,7 @@ class PlanDelivery:
             return
 
     async def flush_notices(self, p):
+        from core.card_navigation import MainMenuView
         from features.plan_services import AccessError
         d = p.get('delivery')
         if not d:

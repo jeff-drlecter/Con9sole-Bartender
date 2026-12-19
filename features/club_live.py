@@ -17,7 +17,8 @@ from features.club_live_status import PRIORITY, RoomStatus, room_field, room_sta
 from features.game_discovery import compare_game
 from features.language_preferences import language
 from features.menu_actions import is_private_component
-from features.plan_rescue import rescue_reason
+from features.first_72h import FIRST_GAME_LABEL
+from features.plan_rescue import RESCUE_LABEL, rescue_reason
 from features.plan_browse_ui import browse, clipped, order_tonight, tonight_pick, words
 from features.squad_plans import PLAY_STYLES, context_line, public_status, tonight_end
 from features.tonight_matching_ui import open_matching
@@ -264,10 +265,10 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False,
                 '未定時間？喺遊戲組隊頻道揀「先揪人，時間再夾」，確認後先會靜音出卡。'))
         lines.append(words(i, '同遊戲配對須雙方在本頻道主動登記才會互見名稱，可隨時撤回。',
                               '同遊戲配對要雙方喺呢個頻道主動登記先會互見名稱，隨時可以撤回。'))
-    embed = discord.Embed(title='🌱 我的第一局' if beginner else '🎮 Live Board · 今晚推薦',
+    embed = discord.Embed(title=f'🌱 {FIRST_GAME_LABEL}' if beginner else '🎮 Live Board · 今晚推薦',
                           description='\n'.join(lines), colour=0x4087DE)
     if tip:
-        embed.add_field(name='📣 我的招募', value=tip, inline=False)
+        embed.add_field(name=f'📣 我的招募 · {RESCUE_LABEL}', value=tip, inline=False)
     for section, items in [('今晚約局', rows), ('即時語音房', rooms)]:
         if items is None:
             embed.add_field(name=section, inline=False, value=words(i,
@@ -422,7 +423,7 @@ class LiveBoard(SafeView):
     async def refresh(self, i, button):
         await self.show(i)
 
-    @discord.ui.button(label='🌱 我的第一局')
+    @discord.ui.button(label=f'🌱 {FIRST_GAME_LABEL}')
     async def switch(self, i, button):
         await self.show(i, switch=True)
 

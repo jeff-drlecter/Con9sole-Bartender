@@ -222,7 +222,7 @@ class PrivateTrialTests(unittest.IsolatedAsyncioTestCase):
         with patch('cogs.community_outcomes.config.FC_WELCOME_PILOT_START',0,create=True):
             await cog.menu_entry(inter)
             view = inter.response.send_message.call_args.kwargs['view']
-            button = next(child for child in view.children if child.label == 'FC 新人試行')
+            button = next(child for child in view.children if child.label == 'FC 新人試行 (Beta)')
             await button.callback(inter)
         self.assertTrue(inter.response.defer.call_args.kwargs['ephemeral'])
         self.assertTrue(inter.followup.send.call_args.kwargs['ephemeral'])

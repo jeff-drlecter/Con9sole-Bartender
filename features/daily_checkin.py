@@ -12,6 +12,7 @@ from core.sqlite_storage import connect_sqlite, enable_wal
 from features.club_spectators import SpectatorStore
 
 COINS = 10
+DRINK_PRICE = 5
 DICE_STAKE = 5  # Historical fixed-stake receipts only; new rounds require a stake.
 TRIPLE_PAYOUT = 24
 MAX_COIN_VALUE = (1 << 63) - 1
@@ -151,6 +152,16 @@ class CheckinStore:
                 PRIMARY KEY(guild,request_id))""")
             db.execute("""CREATE INDEX IF NOT EXISTS club_coin_adjustments_target
                 ON club_coin_adjustments(guild,target)""")
+            db.execute(f"""CREATE TABLE IF NOT EXISTS club_self_drinks (
+                guild INTEGER NOT NULL, user INTEGER NOT NULL, request_id INTEGER NOT NULL,
+                day TEXT NOT NULL, price INTEGER NOT NULL CHECK(price IN (0,{DRINK_PRICE})),
+                status TEXT NOT NULL CHECK(status IN ('pending','delivered','failed')),
+                reserved_at REAL NOT NULL, finished_at REAL,
+                PRIMARY KEY(guild,request_id))""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS club_self_drink_pending
+                ON club_self_drinks(guild,user,day) WHERE status='pending'""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS club_self_drink_free
+                ON club_self_drinks(guild,user,day) WHERE price=0 AND status='delivered'""")
             db.execute("""CREATE TABLE IF NOT EXISTS club_coin_duels (
                 guild INTEGER NOT NULL, round_id INTEGER NOT NULL,
                 challenger INTEGER NOT NULL, opponent INTEGER NOT NULL CHECK(opponent<>challenger),
@@ -185,9 +196,9 @@ class CheckinStore:
                 (guild,user,day,coins,interaction,credited_at) VALUES(?,?,?,?,?,?)""",
                 (guild, user, day, COINS, interaction, when.timestamp()))
             if result.rowcount == 1:
-                liability = self._blackjack_liability(db, guild, user)
+                liability = self._wallet_liability(db, guild, user)
                 if liability and self._balance(db, guild, user) + liability > MAX_COIN_VALUE:
-                    raise CoinBalanceOverflow("Credit would exceed outstanding hand liability limit")
+                    raise CoinBalanceOverflow("Credit would exceed outstanding wallet liability limit")
             return result.rowcount == 1
 
     def delivered(self, guild: int, user: int, when: datetime, message: int) -> None:
@@ -214,7 +225,7 @@ class CheckinStore:
         # credits in the original ledger includes both old and future claims
         # without a migration/backfill or a second credit that could drift.
         try:
-            credits, net, blackjack, adjustments, duel_challenger, duel_opponent = db.execute("""SELECT
+            credits, net, blackjack, adjustments, duel_challenger, duel_opponent, held = db.execute("""SELECT
                 (SELECT COALESCE(SUM(coins),0) FROM daily_checkins WHERE guild=? AND user=?) AS credits,
                 (SELECT COALESCE(SUM(delta),0) FROM club_coin_dice WHERE guild=? AND user=?) AS net,
                 (SELECT COALESCE(SUM(CASE WHEN status='open' THEN -stake ELSE delta END),0)
@@ -224,11 +235,13 @@ class CheckinStore:
                 (SELECT COALESCE(SUM(challenger_delta),0) FROM club_coin_duels
                     WHERE guild=? AND challenger=?) AS duel_challenger,
                 (SELECT COALESCE(SUM(opponent_delta),0) FROM club_coin_duels
-                    WHERE guild=? AND opponent=?) AS duel_opponent""",
-                (guild, user, guild, user, guild, user, guild, user, guild, user, guild, user)).fetchone()
+                    WHERE guild=? AND opponent=?) AS duel_opponent,
+                (SELECT COALESCE(SUM(price),0) FROM club_self_drinks
+                    WHERE guild=? AND user=? AND status='pending') AS held""",
+                (guild, user) * 7).fetchone()
             # Add the aggregates as Python integers so SQLite never silently
             # promotes an overflowing integer addition to an imprecise REAL.
-            return credits + net + blackjack + adjustments + duel_challenger + duel_opponent
+            return credits + net + blackjack + adjustments + duel_challenger + duel_opponent - held
         except sqlite3.OperationalError as error:
             if str(error) == "integer overflow":
                 # Large grants/removals may cause a lifetime module subtotal or
@@ -242,21 +255,27 @@ class CheckinStore:
                         FROM club_coin_blackjack WHERE guild=? AND user=?
                     UNION ALL SELECT delta FROM club_coin_adjustments WHERE guild=? AND target=?
                     UNION ALL SELECT challenger_delta FROM club_coin_duels WHERE guild=? AND challenger=?
-                    UNION ALL SELECT opponent_delta FROM club_coin_duels WHERE guild=? AND opponent=?)""",
-                    (guild, user, guild, user, guild, user, guild, user, guild, user, guild, user)).fetchone()[0]
+                    UNION ALL SELECT opponent_delta FROM club_coin_duels WHERE guild=? AND opponent=?
+                    UNION ALL SELECT -price FROM club_self_drinks
+                        WHERE guild=? AND user=? AND status='pending')""",
+                    (guild, user) * 7).fetchone()[0]
                 return int(total or "0")
             raise
 
     @staticmethod
-    def _blackjack_liability(db, guild: int, user: int) -> int:
+    def _wallet_liability(db, guild: int, user: int) -> int:
         # Available balance already excludes the stake; a win returns it plus
         # one stake profit. At most one open hand exists for this owner.
         stake = db.execute("""SELECT stake FROM club_coin_blackjack
             WHERE guild=? AND user=? AND status='open'""", (guild, user)).fetchone()
-        return 2 * stake[0] if stake else 0
+        # A failed delivery releases its hold. Leave room for every such
+        # refund even while a hand is open or a previous day is unresolved.
+        held = db.execute("""SELECT COALESCE(SUM(price),0) FROM club_self_drinks
+            WHERE guild=? AND user=? AND status='pending'""", (guild, user)).fetchone()[0]
+        return (2 * stake[0] if stake else 0) + held
 
     def balance(self, guild: int, user: int) -> int:
-        """Spendable credits plus settled game nets, less open-hand stakes."""
+        """Spendable credits plus settled game nets, less open stakes and holds."""
         with connect_sqlite(self.path) as db:
             return self._balance(db, guild, user)
 
@@ -276,8 +295,8 @@ class CheckinStore:
         after = before + delta
         if after < 0:
             raise InsufficientCoins("Adjustment would remove more than available club coins")
-        if after + cls._blackjack_liability(db, guild, target) > MAX_COIN_VALUE:
-            raise CoinBalanceOverflow("Adjustment exceeds wallet or outstanding hand liability limit")
+        if after + cls._wallet_liability(db, guild, target) > MAX_COIN_VALUE:
+            raise CoinBalanceOverflow("Adjustment exceeds wallet or outstanding wallet liability limit")
         return after
 
     def preview_adjustment(self, guild: int, target: int, delta: int) -> int:
@@ -318,6 +337,9 @@ class CheckinStore:
                 if saved[:6] != data[:6] or saved[7] != expected_balance:
                     raise AdjustmentConflict("Request ID already belongs to a different adjustment")
                 return CoinAdjustment(*saved)
+            if db.execute("""SELECT 1 FROM club_self_drinks WHERE guild=? AND request_id=?""",
+                          (guild, request_id)).fetchone():
+                raise AdjustmentConflict("Request ID already belongs to a drink")
             before = self._balance(db, guild, target)
             if before != expected_balance:
                 raise StaleCoinPreview("Available balance changed; preview the adjustment again")
@@ -350,7 +372,7 @@ class CheckinStore:
             if balance < stake:
                 raise InsufficientCoins("The stake exceeds the available club coins")
             multiplier = TRIPLE_PAYOUT if side == "triple" else 1
-            if balance + multiplier * stake + self._blackjack_liability(db, guild, user) > MAX_COIN_VALUE:
+            if balance + multiplier * stake + self._wallet_liability(db, guild, user) > MAX_COIN_VALUE:
                 raise CoinBalanceOverflow("Potential winnings exceed SQLite INTEGER max")
             dice = tuple(secrets.randbelow(6) + 1 for _ in range(3))
             total = sum(dice)

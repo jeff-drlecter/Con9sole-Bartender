@@ -1,0 +1,144 @@
+"""Runner only. Resolve a single protected dispatch, never a reusable bypass flag."""
+import json
+import os
+import re
+import shlex
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.request import urlopen
+
+REPO = 'jeff-drlecter/Con9sole-Bartender'
+OWNER_ID = 232558228
+REVIEW_ENV = 'emergency-voice'
+SHA = r'[0-9a-f]{40}'
+DETAILS = {'incident_pr', 'reviewed_head', 'release_commit', 'incident_reason'}
+
+
+def require(condition, detail):
+    if not condition:
+        raise ValueError('Release held: ' + detail)
+
+
+def github(path):
+    # This public repository needs no extra token scopes. No credential goes on the wire.
+    with urlopen(f'https://api.github.com/repos/{REPO}/{path}', timeout=10) as response:
+        return json.load(response)
+
+
+def policy(get):
+    """Read the existing gate before GitHub can implicitly create an environment."""
+    gate = get(f'environments/{REVIEW_ENV}')
+    rules = [rule for rule in gate['protection_rules'] if rule['type'] == 'required_reviewers']
+    require(gate['name'] == REVIEW_ENV and type(gate['id']) is int and gate['id'] > 0
+            and gate['deployment_branch_policy'] == dict(protected_branches=True, custom_branch_policies=False)
+            and len(rules) == 1 and len(rules[0]['reviewers']) == 1,
+            'separate protected emergency environment required')
+    reviewer = rules[0]['reviewers'][0]
+    require(reviewer['type'] == 'User' and reviewer['reviewer']['id'] == OWNER_ID
+            and reviewer['reviewer']['login'] == 'jeff-drlecter', 'expected Jeff as sole emergency reviewer')
+    return gate['id']
+
+
+def request_details(env, inputs):
+    """Return the permitted previous commit and audit line, or None for normal releases."""
+    event = env['GITHUB_EVENT_NAME']
+    if event == 'push' and not inputs:
+        return None
+    require(event == 'workflow_dispatch' and isinstance(inputs, dict)
+            and inputs.keys() <= DETAILS | {'emergency_voice'}, 'unexpected release inputs')
+    if inputs.get('emergency_voice', 'false') == 'false':
+        require(not any(inputs.get(k, '') != '' for k in DETAILS), 'incomplete emergency request')
+        return None
+    run, sha = env['GITHUB_RUN_ID'], env['GITHUB_SHA']
+    require(inputs['emergency_voice'] == 'true' and env['GITHUB_REPOSITORY'] == REPO
+            and env['GITHUB_REF'] == 'refs/heads/main' and env['GITHUB_REF_PROTECTED'] == 'true'
+            and env['GITHUB_RUN_ATTEMPT'] == '1' and re.fullmatch('[1-9][0-9]*', run),
+            'expected first dispatch on protected main')
+    pr, head, reason = inputs['incident_pr'], inputs['reviewed_head'], inputs['incident_reason']
+    require(re.fullmatch('[1-9][0-9]*', pr) and re.fullmatch(SHA, head)
+            and re.fullmatch(SHA, sha) and sha == inputs['release_commit']
+            and re.fullmatch(r'[\w .，。/-]{5,160}', reason) and reason.strip() == reason,
+            'invalid PR, version or reason')
+
+    return run, sha, pr, head, reason
+
+
+def authorize(env, inputs, get=github):
+    details = request_details(env, inputs)
+    if not details:
+        return None
+    run, sha, pr, head, reason = details
+    identity = policy(get)
+    require(str(identity) == env.get('REVIEW_ENVIRONMENT_ID'), 'emergency environment changed')
+    # Verify the actual review even if a protection rule was bypassed or changed.
+    reviews = get(f'actions/runs/{run}/approvals')
+    require(len(reviews) == 1, 'missing or ambiguous emergency approval')
+    review = reviews[0]
+    require(review['state'] == 'approved' and review['user']['id'] == OWNER_ID
+            and review['user']['login'] == 'jeff-drlecter'
+            and [(e.get('name'), e.get('id')) for e in review['environments']] == [(REVIEW_ENV, identity)]
+            and review['comment'] == f'VOICE {run} {pr} {head} {sha} {reason}',
+            'Jeff must approve this exact emergency request')
+    pull = get(f'pulls/{pr}')
+    require(pull['number'] == int(pr) and pull['merged'] is True and pull['base']['ref'] == 'main'
+            and pull['head']['repo']['full_name'] == pull['base']['repo']['full_name'] == REPO
+            and pull['head']['sha'] == head and pull['merge_commit_sha'] == sha,
+            'PR does not match this release')
+    merged = get(f'git/commits/{sha}')
+    candidate = get(f'git/commits/{head}')
+    parents = [p['sha'] for p in merged['parents']]
+    require(merged['sha'] == sha and candidate['sha'] == head and len(parents) in (1, 2)
+            and re.fullmatch(SHA, parents[0]) and parents[1:] in ([], [head])
+            and re.fullmatch(SHA, merged['tree']['sha'])
+            and merged['tree']['sha'] == candidate['tree']['sha'], 'unreviewed merge contents')
+    runs = get(f'actions/workflows/python-checks.yml/runs?event=pull_request&head_sha={head}&per_page=1')
+    ci = runs['workflow_runs'][0]
+    require(ci['event'] == 'pull_request' and ci['head_sha'] == head and ci['status'] == 'completed'
+            and ci['conclusion'] == 'success' and ci['head_repository']['full_name'] == REPO,
+            'exact candidate CI unverified')
+    require(len(ci['pull_requests']) == 1, 'missing or ambiguous CI association')
+    linked = ci['pull_requests'][0]
+    require(linked['number'] == int(pr) and linked['head']['sha'] == head
+            and linked['base']['ref'] == 'main' and linked['base']['sha'] == parents[0],
+            'CI does not cover this PR and merge base')
+    require(type(ci['id']) is int and ci['id'] > 0, 'invalid CI run')
+    jobs = get(f'actions/runs/{ci["id"]}/jobs')
+    require(jobs['total_count'] == len(jobs['jobs']) and all(
+        [j['conclusion'] for j in jobs['jobs'] if j['name'] == name] == ['success']
+        for name in ('validate', 'runtime-python')), 'required jobs not green')
+    require(get('git/ref/heads/main')['object']['sha'] == sha, 'main moved')
+    return parents[0], (f'Jeff (jeff-drlecter) approved VOICE run {run}, PR {pr}, head {head}, '
+                        f'main {sha}, previous {parents[0]}, CI {ci["id"]}, reason {reason}')
+
+
+def prepare(stage, env, inputs, directory, get=github):
+    if stage == 'policy':
+        require(request_details(env, inputs), 'expected an emergency request')
+        return str(policy(get))
+    approval = authorize(env, inputs, get)
+    if stage == 'review':
+        require(approval, 'expected an emergency approval')
+        return approval[1]
+    if stage == 'request':
+        return 'emergency' if approval else 'ordinary'
+    require(approval and stage in ('preflight', 'cutover'), 'missing emergency authorization')
+    previous, audit = approval
+    with open(env['GITHUB_STEP_SUMMARY'], 'a') as out:
+        print(f'- {datetime.now(timezone.utc).isoformat()} {stage} verified — {audit}', file=out)
+    # The runner supplies only a validated SHA to the inline inspection. No member
+    # data, approval text, API credentials or new remote command-line switch.
+    source = f'_verified_previous_commit = {previous!r}\n' + (directory / 'inspect_round_readiness.py').read_text()
+    if stage == 'cutover':
+        return shlex.join(['python', '-c', source])
+    from scripts.preflight_release import command
+    return command(directory, record_plans=True, readiness_source=source)
+
+
+if __name__ == '__main__':
+    try:
+        event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+        print(prepare(sys.argv[1], os.environ, event.get('inputs', {}), Path(__file__).resolve().parent))
+    except (OSError, ValueError, LookupError, TypeError) as exc:
+        raise SystemExit(str(exc) if str(exc).startswith('Release held:') else
+                         'Release held: request or GitHub evidence unavailable') from None

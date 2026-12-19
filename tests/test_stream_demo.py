@@ -21,11 +21,12 @@ class StreamDemoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await demo.check(), ['live', 'live'])
         self.assertEqual(await demo.check(), ['unchanged', 'unchanged'])
         self.assertEqual(channel.send.await_count, 2)
-        for call in channel.send.await_args_list:
+        self.assertIn('**直播通知沙盤示範 (Beta)**', demo.summary())
+        for group, call in zip(('成員', '友台'), channel.send.await_args_list, strict=True):
             self.assertEqual(call.kwargs['content'], '')
             self.assertEqual(call.kwargs['allowed_mentions'].to_dict()['parse'], [])
             self.assertTrue(call.kwargs['silent'])
-            self.assertIn('沙盤模擬', call.kwargs['embed'].title)
+            self.assertEqual(call.kwargs['embed'].title, f'【沙盤模擬・{group}】開台通知示範 (Beta)')
             self.assertFalse(call.kwargs['embed'].image.url)
             view = call.kwargs['view']
             self.assertEqual([x.label for x in view.children], ['訂閱開台私訊', '取消訂閱', '我的測試訂閱', '觀看直播'])
@@ -35,9 +36,9 @@ class StreamDemoTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await demo.check(), ['unchanged', 'unchanged'])
         self.assertEqual(channel.send.await_count, 2)
         self.assertEqual(demo.sent_ids, [101, 102])
-        for message in messages.values():
+        for group, message in zip(('成員', '友台'), messages.values(), strict=True):
             message.edit.assert_awaited_once()
-            self.assertIn('已收台', message.edit.await_args.kwargs['embed'].title)
+            self.assertEqual(message.edit.await_args.kwargs['embed'].title, f'【沙盤模擬・{group}】開台通知示範 (Beta) · 已收台')
             self.assertEqual([b.label for b in message.edit.await_args.kwargs['view'].children], ['前往頻道'])
         self.assertIn('直播卡 2 張', demo.summary())
 

@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -12,10 +16,15 @@ from cogs.cheers import Cheers
 from cogs.drink import Drink
 from data.drink_data import DrinkEntry
 from features.member_picker import MemberPicker
+from features.daily_checkin import CheckinStore
+
+
+_interactions = itertools.count(900)
 
 
 def interaction(*args, **kwargs):
     result = base_interaction(*args, **kwargs)
+    result.id = next(_interactions)
     result.app_permissions = discord.Permissions(view_channel=True, send_messages=True, send_messages_in_threads=True, embed_links=True)
     result.public_message = MagicMock(spec=discord.Message)
     result.public_message.edit = AsyncMock()
@@ -51,7 +60,16 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
             eng="Test", zh="測試", desc="Test", typ="short", rarity="Rare"
         )
         stub("pick_weighted_drink", return_value=self.drink)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = CheckinStore(Path(tmp.name) / "checkin.sqlite3")
+        self.when = datetime(2026, 5, 1, 15, 30, tzinfo=timezone.utc)
+        clock = patch("features.self_drink.now", side_effect=lambda: self.when)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.cog = Drink(MagicMock())
+        self.cog.bot.user.id = 90
+        self.cog.bot.get_cog.return_value.store = self.store
         self.cog._record_usage = AsyncMock()
         self.cog._complete_daily_bar = AsyncMock()
 
@@ -59,8 +77,156 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         for patcher in reversed(self.patches):
             patcher.stop()
 
+    def click(self, **kwargs):
+        i = interaction(**kwargs)
+        i.type = discord.InteractionType.component
+        i.message.flags = discord.MessageFlags(ephemeral=True)
+        return i
+
+    async def free_then_quote(self):
+        self.assertTrue(self.store.claim(1, 10, 500, self.when))
+        first = interaction()
+        from features.menu_views import SectionMenuView
+        first.client.get_cog = {"Drink": self.cog}.get
+        panel = SectionMenuView(MagicMock(), "entertainment")
+        await next(b for b in panel.children if b.item.id == "drink").callback(first)
+        self.assertIn("首杯免費", first.edit_original_response.await_args.kwargs["content"])
+        return await self.quote()
+
+    async def quote(self):
+        i = interaction()
+        await Drink.drink.callback(self.cog, i, i.user)
+        i.response.defer.assert_awaited_once_with(thinking=True, ephemeral=True)
+        i.channel.send.assert_not_awaited()
+        payload = i.edit_original_response.await_args.kwargs
+        self.assertIn("5 俱樂部幣", payload["content"])
+        self.assertEqual(payload["allowed_mentions"].to_dict(), {"parse": []})
+        return payload["view"]
+
+    async def test_self_menu_and_slash_share_quota_and_confirm_once_per_order(self):
+        view = await self.free_then_quote()
+        self.assertEqual(self.store.balance(1, 10), 10)
+        a, b = self.click(), self.click()
+        await asyncio.gather(view.confirm.callback(a), view.confirm.callback(b))
+        self.assertEqual(a.channel.send.await_count + b.channel.send.await_count, 1)
+        sent = a if a.channel.send.await_count else b
+        self.assertTrue(sent.channel.send.await_args.kwargs["silent"])
+        self.assertNotIn("俱樂部幣", str(sent.channel.send.await_args.kwargs["embed"].to_dict()))
+        self.assertIn("已扣 5", sent.edit_original_response.await_args.kwargs["content"])
+        self.assertEqual(self.store.balance(1, 10), 5)
+        third = await self.quote()
+        await third.confirm.callback(self.click())
+        self.assertEqual(self.store.balance(1, 10), 0)
+        denied = self.click()
+        await self.cog.menu_entry(denied)
+        self.assertIn("不足", denied.edit_original_response.await_args.kwargs["content"])
+        denied.channel.send.assert_not_awaited()
+        self.assertEqual(self.record.call_count, 3)
+        self.assertEqual(self.cog._complete_daily_bar.await_count, 3)
+
+    async def test_gifts_never_use_either_daily_cup_or_require_coins(self):
+        for _ in range(3):
+            i = self.click()
+            target = member(20, guild=i.guild)
+            i.guild.get_member.return_value = target
+            self.assertTrue(await self.cog._gift_from_picker(i, to=target))
+        for user in (10, 20):
+            self.assertTrue(await self.cog.do_drink(self.click(user=member(user))))
+            self.assertEqual(self.store.balance(1, user), 0)
+        gift = self.click()
+        gift.guild.get_member.return_value = member(20, guild=gift.guild)
+        self.assertTrue(await self.cog.do_drink(gift, to=gift.guild.get_member.return_value))
+        self.touch_gift.assert_called_with(10)
+        self.assertEqual(self.touch_gift.call_count, 4)
+
+    async def test_quote_rechecks_owner_channel_permission_cancel_and_hk_midnight(self):
+        view = await self.free_then_quote()
+        outside = self.click()
+        outside.channel_id += 1
+        public = self.click()
+        public.message.flags.ephemeral = False
+        for blocked in (public, outside, self.click(user=member(20))):
+            await view.confirm.callback(blocked)
+            blocked.channel.send.assert_not_awaited()
+            self.assertTrue(blocked.response.send_message.await_args.kwargs["ephemeral"])
+        await view.cancel.callback(self.click())
+        await view.confirm.callback(self.click())
+        denied = await self.quote()
+        await denied.confirm.callback(self.click(can_send=False))
+        expired = await self.quote()
+        expired.deadline = 0
+        await expired.confirm.callback(self.click())
+        old = await self.quote()
+        self.when += timedelta(minutes=30)
+        await old.confirm.callback(self.click())
+        self.assertEqual(self.record.call_count, 1)
+        self.assertTrue(await self.cog.do_drink(self.click()))
+        self.assertEqual(self.store.balance(1, 10), 10)
+
+    async def test_cooldown_after_quote_closes_card_without_misleading_wait_or_charge(self):
+        view = await self.free_then_quote()
+        self.cooldown.return_value = 12
+        click = self.click()
+        await view.confirm.callback(click)
+        closed = click.response.edit_message.await_args.kwargs
+        self.assertIsNone(closed["view"])
+        self.assertIn("私人回覆", closed["content"])
+        self.assertNotIn("正在", closed["content"])
+        self.assertTrue(click.followup.send.await_args.kwargs["ephemeral"])
+        self.assertIn("12.0 秒", click.followup.send.await_args.kwargs["content"])
+        click.channel.send.assert_not_awaited()
+        self.assertEqual(self.store.balance(1, 10), 10)
+        self.record.assert_called_once()
+
+    async def test_confirm_rechecks_funds_after_another_order(self):
+        first = await self.free_then_quote()
+        second = await self.quote()
+        stale = await self.quote()
+        for order in (first, second):
+            await order.confirm.callback(self.click())
+        click = self.click()
+        await stale.confirm.callback(click)
+        self.assertIn("不足", click.edit_original_response.await_args.kwargs["content"])
+        click.channel.send.assert_not_awaited()
+        self.assertEqual(self.store.balance(1, 10), 0)
+        self.assertEqual(self.record.call_count, 3)
+
+    async def test_paid_order_waits_across_midnight_releases_reservation(self):
+        from features.drink_pricing import reserve_drink
+        view = await self.free_then_quote()
+
+        def delayed(*args, **kwargs):
+            result = reserve_drink(*args, **kwargs)
+            self.when += timedelta(minutes=30)
+            return result
+
+        click = self.click()
+        with patch("features.self_drink.reserve_drink", side_effect=delayed):
+            await view.confirm.callback(click)
+        self.assertIn("過期", click.edit_original_response.await_args.kwargs["content"])
+        click.channel.send.assert_not_awaited()
+        self.assertTrue(await self.cog.do_drink(interaction()))
+        self.assertEqual(self.store.balance(1, 10), 10)
+
+    async def test_failed_paid_send_releases_hold_and_awards_nothing(self):
+        view = await self.free_then_quote()
+        click = self.click()
+        click.channel.send.side_effect = TimeoutError()
+        with self.assertLogs("con9sole-bartender.drink", level="ERROR"):
+            await view.confirm.callback(click)
+        self.assertEqual(self.store.balance(1, 10), 10)
+        click.channel.send.assert_awaited_once()
+        self.record.assert_called_once()
+        self.touch.assert_called_once()
+        self.cog._complete_daily_bar.assert_awaited_once()
+        await view.confirm.callback(self.click())
+        self.assertEqual(self.store.balance(1, 10), 10)
+        retried = await self.quote()
+        await retried.confirm.callback(self.click())
+        self.assertEqual(self.store.balance(1, 10), 5)
+
     async def test_drink_shows_confirmed_xp_without_dispatching_twice(self):
-        levels = MagicMock(action_credit=AsyncMock(return_value='會員 XP +1'))
+        levels = MagicMock(store=self.store, action_credit=AsyncMock(return_value='會員 XP +1'))
         self.cog.bot.get_cog.return_value = levels
         i = interaction()
         self.assertTrue(await self.cog.do_drink(i))
@@ -87,6 +253,7 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
             return True
 
         self.record.side_effect = no_milestone
+        self.when += timedelta(days=1)
         ordinary = interaction()
         ordinary.app_permissions.attach_files = True
         self.assertTrue(await self.cog.do_drink(ordinary))
@@ -95,6 +262,7 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(payload["embed"].image.url)
         self.record.side_effect = None
         self.record.return_value = True
+        self.when += timedelta(days=1)
         repeat = interaction()
         repeat.app_permissions.attach_files = True
         self.assertTrue(await self.cog.do_drink(repeat))
@@ -308,6 +476,7 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         from features.drink_views import DrinkResultView
         for use_self in (False, True):
             with self.subTest(explicit_self=use_self):
+                self.when += timedelta(days=1)
                 i = interaction()
                 await Drink.drink.callback(self.cog, i, i.user if use_self else None)
                 payload = i.channel.send.await_args.kwargs

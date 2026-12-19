@@ -107,6 +107,30 @@ class AutomaticReceipts(Receipts):
                                "DO UPDATE SET owner=excluded.owner WHERE owner='observed'",
                                [(alias, owner) for alias in item.keys])
 
+    def refresh_wwm_preview(self, previous, updated, parent):
+        """Update only the exact, unclaimed Follow packet. Keep the original due time."""
+        with connect_sqlite(self.path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT id FROM auto_news WHERE parent=? AND packet=? "
+                             "AND stage IN ('linked','pending')",
+                             (parent, json.dumps(asdict(previous), ensure_ascii=False))).fetchone()
+            if not row or db.execute("SELECT 1 FROM posts WHERE message_id=? OR source_id=?",
+                                     (parent, previous.follow_source)).fetchone():
+                return
+            key = row[0]
+            owner = "automatic:" + str(key)
+            aliases = {r[0] for r in db.execute("SELECT alias FROM auto_alias WHERE news=?", (key,))}
+            if aliases != set(updated.keys):
+                return
+            for alias in aliases:
+                held = db.execute("SELECT owner FROM fc27_delivery_owner WHERE version=?", (alias,)).fetchone()
+                if held not in ((owner,), ("observed",)):
+                    return
+            db.executemany("UPDATE fc27_delivery_owner SET owner=? WHERE version=? AND owner='observed'",
+                           [(owner, alias) for alias in aliases])
+            db.execute("UPDATE auto_news SET packet=?,stage='pending' WHERE id=?",
+                       (json.dumps(asdict(updated), ensure_ascii=False), key))
+
     def next(self, now):
         with connect_sqlite(self.path) as db:
             db.execute("BEGIN IMMEDIATE")
