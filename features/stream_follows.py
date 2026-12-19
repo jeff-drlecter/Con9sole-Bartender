@@ -34,8 +34,7 @@ def _marker(login, stream_id):
 def card_footer(login, stream_id, *, ended):
     # Keep the hint visible without making an ended card pass live-only checks.
     suffix = ' • 已收台' if ended else ''
-    hint = ZONE_ENDED_HINT if ended else ZONE_LIVE_HINT
-    return f'{hint}\n{_marker(login, stream_id)}{suffix}'
+    return f'{PROMO_HINT}\n{_marker(login, stream_id)}{suffix}'
 
 
 def live_footers(login, stream_id):
@@ -181,7 +180,7 @@ class StreamButtons(FollowButtons):
             # CenterPanel registers this ID once for restarts and older workers.
             self.remove_item(self.apply_at_center)
 
-    @discord.ui.button(label='申請加入', emoji='📺', custom_id='stream:center:apply', style=center.BRAND)
+    @discord.ui.button(label='自薦開台', emoji='📺', custom_id='stream:center:apply', style=center.BRAND)
     async def apply_at_center(self, i, button):
         # This starts the viewer's own application. Never reopen a live action.
         await center.guarded(i, center.start)
@@ -189,7 +188,7 @@ class StreamButtons(FollowButtons):
     async def toggle(self, i, *, subscribe):
         await center.guarded(i, lambda event, cog: change(event, cog, subscribe=subscribe))
 
-    @discord.ui.button(label='我也想開台', custom_id='stream:live:apply')
+    @discord.ui.button(label='自薦開台', emoji='📺', custom_id='stream:live:apply')
     async def apply(self, i, button):
         await center.guarded(i, apply_from_card)
 

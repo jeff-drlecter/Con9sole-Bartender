@@ -97,12 +97,12 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.channel.send.await_count, 2)
         for call in self.channel.send.await_args_list:
             self.assertEqual(call.kwargs['embed'].footer.text.splitlines()[0],
-                             '💡 想自薦開台？在直播專區的開台卡按「我也想開台」。')
+                             '💡 也有 Twitch 頻道？按「自薦開台」申請宣傳。')
             self.assertTrue(call.kwargs['silent'])
             self.assertEqual(call.kwargs['content'], '')
             self.assertEqual(call.kwargs['allowed_mentions'].to_dict()['parse'], [])
             self.assertEqual([x.label for x in call.kwargs['view'].children],
-                             ['訂閱開台私訊', '取消訂閱', '我也想開台', '同遊戲約局', '觀看直播'])
+                             ['訂閱開台私訊', '取消訂閱', '自薦開台', '同遊戲約局', '觀看直播'])
         await self.tick(*streams)
         self.restart()
         self.assertFalse(self.cog.store.state['member_ping'])
@@ -110,7 +110,7 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.tick()
         for msg in self.messages.values():
             footer = msg.edit.await_args.kwargs['embed'].footer.text
-            self.assertEqual(footer.splitlines()[0], ui.ZONE_ENDED_HINT)
+            self.assertEqual(footer.splitlines()[0], ui.PROMO_HINT)
             self.assertTrue(footer.endswith(' • 已收台'))
             self.assertEqual(len(msg.edit.await_args.kwargs['view'].children), 4)
         await self.tick(*streams)
@@ -139,7 +139,7 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         for call in self.channel.send.await_args_list[1:]:
             self.assertTrue(call.kwargs['silent'])
             self.assertEqual([button.label for button in call.kwargs['view'].children],
-                             ['我也想開台', '同遊戲約局', '觀看直播'])
+                             ['自薦開台', '同遊戲約局', '觀看直播'])
         for member in self.people.values():
             member.send.assert_not_awaited()
         self.assertEqual(self.db.card(GUILD, self.channel.id, 1001), ('42', 'alice', '103'))
@@ -363,6 +363,15 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         self.dm_policy.stop()
         streams = [live(), live('bob', '43', '102')]
         await self.tick(*streams)
+        self.assertEqual(len(self.messages), 2)
+        for mid, sent in zip(self.messages, self.channel.send.await_args_list, strict=True):
+            control = sent.kwargs['view'].children[0]
+            self.assertEqual((control.label, control.custom_id), ('自薦開台', 'stream:live:apply'))
+            self.assertIn('按「自薦開台」申請宣傳', sent.kwargs['embed'].footer.text)
+            i = self.click(uid=2, mid=mid)
+            await control.callback(i)
+            self.assertEqual(i.response.send_modal.await_args.args[0].uid, 2)
+            self.messages[mid].edit.assert_not_awaited()
         await self.tick()
         self.restart()
         panel = CenterPanel()
@@ -371,10 +380,10 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         for mid, message in self.messages.items():
             updated = message.edit.await_args.kwargs
             self.assertNotIn('社群資訊', str(updated['embed'].to_dict()))
-            self.assertIn('直播專區的收台卡按「申請加入」', updated['embed'].footer.text)
+            self.assertIn('按「自薦開台」申請宣傳', updated['embed'].footer.text)
             message.embeds = [updated['embed']]
             children = updated['view'].children
-            self.assertEqual([b.label for b in children], ['申請加入', '前往頻道'])
+            self.assertEqual([b.label for b in children], ['自薦開台', '前往頻道'])
             self.assertEqual(children[0].custom_id, panel.apply.custom_id)
             for button in (children[0], panel.apply):
                 i = self.click(uid=2, mid=mid)
@@ -392,7 +401,7 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.channel.send.await_count, 2)
         for message in self.messages.values():
             self.assertEqual(message.edit.await_count, 2)
-            self.assertIn('我也想開台', message.edit.await_args.kwargs['embed'].footer.text)
+            self.assertIn('自薦開台', message.edit.await_args.kwargs['embed'].footer.text)
 
     async def test_legacy_live_card_still_opens_private_application_but_ended_does_not(self):
         await self.tick(live())
