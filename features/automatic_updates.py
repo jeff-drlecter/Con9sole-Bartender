@@ -183,6 +183,70 @@ def hmt_release_candidate(titles, text):
     return bool(HMT_RELEASE.search(text))
 
 
+def distinct_hmt_notice(item, recap, article):
+    """Disambiguate two dated Follow formats, never grant a new delivery identity."""
+    if (getattr(getattr(recap, "author", None), "id", None) != BOT_ID
+            or recap.webhook_id or recap.embeds or not article or not article.endswith("update.html")
+            or not item.follow_source or "://" in item.body):
+        return False
+    # The website card's publication date is not the date of the update.
+    lines = recap.content.splitlines()
+    if (len(lines) < 4 or lines[0] != "**Where Winds Meet｜Con9sole 繁中整理**"
+            or lines[-1] != f"官方來源：<{article}>" or recap.content.count("://") != 1
+            or not re.fullmatch(r"\d\d/\d\d/\d{4} · 來源發布日期", lines[1])):
+        return False
+    days = re.findall(r"(\d{1,2})月(\d{1,2})日", recap.content)
+    if (len(set(days)) != 1 or not re.search(r"\d+月\d+日\s*\d+\.\d+\s*版本內容一覽", lines[2])
+            or re.search(r"PlayStation|\bPS[45]|主機|專屬補丁|外觀|套裝|抽取|抽獎|時裝|draw set", recap.content, re.I)):
+        return False
+    month, day = map(int, days[0])
+    if not article.endswith(f"/{month:02}{day:02}update.html"):
+        return False
+    # Only a launch/start clause counts. An expiry, generic patch or mixed notice
+    # cannot resolve the ambiguity. Keep the ordinary hold across year boundaries.
+    body = re.sub(r"(?im)^[# >]*Update (?:Details[ \t]*$|Type:)", "", item.body.replace("*", ""))
+    when = r"(?P<date>[A-Za-z]{3,9} \d{1,2})"
+    draw = re.search(r"\bNew Draw Set \[(?P<subject>[^]\n]+)\] will be available after the " + when + r" update\b", body, re.I)
+    console = re.search(r"\bThe (?P<subject>[A-Za-z ]{1,40}) update will officially launch on " + when + r"\.", body, re.I)
+    launch_clause = draw or console
+    if not launch_clause or len(re.findall(r"\bupdate\b", body, re.I)) != 1:
+        return False
+    if console and not ("dedicated PlayStation patch" in body and "All PlayStation players" in body):
+        return False
+    suffix = body[launch_clause.end():]
+    if draw:
+        suffix = re.sub(r"^ until [A-Za-z]{3,9} \d{1,2}(?:, \d{4})?", "", suffix, flags=re.I)
+    # The variable topic inside the launch clause can itself name another
+    # platform or maintenance. Only discard the fixed wording and date.
+    rest = " ".join((body[:launch_clause.start()], launch_clause["subject"], suffix))
+    # Strip only the expected platform/size labels. Any remaining release
+    # signal or date could refer back to the edition already covered.
+    if console:
+        rest = rest.replace("dedicated PlayStation patch", "", 1)
+        rest = re.sub(r"\bPatch Size:\s*(?:Approximately\s+)?\d+(?:\.\d+)?\s*[MG]B\b", "", rest, flags=re.I)
+        if re.search(r"\bdraw set\b", rest, re.I):
+            return False
+    elif re.search(r"\b(?:PlayStation|PS[45])\b", rest, re.I):
+        return False
+    if (HMT_RELEASE.search(rest)
+            or re.search(r"\b(?:Xbox|PC|Steam|Android|iOS|mobile|Nintendo|version|edition)\b|"
+                         r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+                         r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b|"
+                         r"\d[./-]\d", rest, re.I)):
+        return False
+    published = datetime.fromtimestamp(item.published, HONG_KONG).date()
+    try:
+        edition = published.replace(month=month, day=day)
+        date_text = launch_clause["date"]
+        date_format = "%b %d %Y" if len(date_text.split()[0]) == 3 else "%B %d %Y"
+        launch = datetime.strptime(f"{date_text} {published.year}", date_format).date()
+        posted = datetime.strptime(lines[1][:10], "%d/%m/%Y").date()
+    except ValueError:
+        return False
+    return (0 <= (edition - posted).days <= 14 and abs((published - edition).days) <= 7
+            and edition < launch and 0 <= (launch - published).days <= 14)
+
+
 def comparable_editions(left, right):
     def families(keys):
         return {k.rsplit(":", 1)[0] if ":" in k else "fc27" for k in keys
@@ -226,7 +290,8 @@ async def destination(channel, item, aliases, parent, since):
             # unidentifiable English fix cannot prove it differs from a recent
             # regional recap merely because it already has a native parent.
             if (unidentified_hmt_release and not native(msg) and "Con9sole 繁中整理" in text
-                    and abs(msg.created_at.timestamp() - item.published) < 2 * 86400):
+                    and abs(msg.created_at.timestamp() - item.published) < 2 * 86400
+                    and not distinct_hmt_notice(item, msg, article)):
                 uncertain_recap = True
             relevant = (hmt_release_candidate(titles, text) if name == HMT else not unrelated_promotion(titles))
             separate_hmt_article = (name == HMT and article and article != item.url

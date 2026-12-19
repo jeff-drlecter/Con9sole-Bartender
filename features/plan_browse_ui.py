@@ -1,13 +1,12 @@
 """Private, freshly queried pages; original cards retain the signup controls."""
 from datetime import datetime
-from features.squad_plans import HK, tonight_end
+from features.squad_plans import HK, PLAY_STYLES, PREFERENCES, tonight_end
 import math
 import discord
 from core.ui import SafeView, SafeModal
 from features.plan_services import query, fresh_source, AccessError
 from features.plan_community import add_draft_picker, draft_line
 from features.language_preferences import language
-from features.squad_plans import PLAY_STYLES
 from features.team_context import add_context, preview_line
 
 
@@ -132,12 +131,20 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
             else:detail+='空位待核對\n'
         elif r['status'] in {'open','due','gathering'} and r.get('url'):
             detail+='報名狀態待核對\n'
-        detail+=f"{clipped(r['mode'],160)} · {states.get(r['status'],'狀態待核對')}\n"
-        if r.get('play_style') in PLAY_STYLES:detail+=PLAY_STYLES[r['play_style']]+'\n'
+        suffix = f" · {states.get(r['status'], '狀態待核對')}\n"
+        badges = []
+        if r.get('play_style') in PLAY_STYLES:
+            badges.append(PLAY_STYLES[r['play_style']])
+        if tonight and r.get('mic_optional'):
+            badges.append(PREFERENCES['mic'])
+        if badges:
+            suffix += ' · '.join(badges) + '\n'
         link_label='前往原卡報名' if can_pick(cog,r,i.user.id) else '查看原卡'
-        detail+=f"[{link_label}]({r['url']})" if r['url'] else states.get(r['availability'],'來源目前無法使用')
-        # Ten bounded fields plus title/filter/footer stay below Discord's 6,000 total.
-        embed.add_field(name=clipped(f"{r['game']} · {labels[r['group']]}",120),value=detail[:440],inline=False)
+        suffix += f"[{link_label}]({r['url']})" if r['url'] else states.get(r['availability'],'來源目前無法使用')
+        # Reserve the complete link and badges before clipping the mode on a ten-row page.
+        mode_limit = min(160, 440 - len(detail) - len(suffix))
+        mode = clipped(r['mode'], mode_limit) if mode_limit > 0 else ''
+        embed.add_field(name=clipped(f"{r['game']} · {labels[r['group']]}",120),value=detail+mode+suffix,inline=False)
     if not rows:
         empty=words(i,'目前沒有符合篩選的約局，可清除篩選或發起約局。','暫時冇符合篩選嘅約局，可以清除篩選或發起約局。') if filters else words(i,'目前沒有可顯示的約局，可以發起約局，找隊友一起玩。','暫時冇可顯示嘅約局，可以發起約局，搵隊友一齊玩。')
         embed.description=((embed.description+'\n\n') if embed.description else '')+empty
