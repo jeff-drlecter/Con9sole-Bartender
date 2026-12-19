@@ -11,6 +11,7 @@ import discord
 import config
 from core import fc_news
 from core.automatic_updates import (
+    RIOT,
     riot_chinese, TFT, TFT_INDEX, TFT_EN_INDEX, tft_notices, ea_notices, APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
 )
 from core.fc27_publication import BOT_ID, ReviewError
@@ -66,6 +67,18 @@ async def fetch(session, name, store):
     return fresh
 
 
+def tft_english_links(items, now):
+    """Keep only unambiguous, published URLs from the existing English index."""
+    by_patch = {}
+    for item in items:
+        if item.published <= now and item.url.startswith(RIOT + "/en-us/"):
+            url = current_article(TFT, item.title, item.url)
+            if url:
+                patch = identities(TFT, item.title, url)
+                by_patch.setdefault(patch, set()).add(url)
+    return {patch: next(iter(urls)) for patch, urls in by_patch.items() if len(urls) == 1}
+
+
 def native(msg):
     return bool(msg.webhook_id and msg.flags.is_crossposted and msg.type == discord.MessageType.default)
 
@@ -104,6 +117,16 @@ def describe(msg, name):
     # Keep all non-historical links in the conflict set, including unknown URLs.
     links = {current_article(name, title, link) or link for link in message_links(msg)}
     link = next(iter(links)) if len(links) == 1 else ""
+    if (name == TFT and len(links) == 2 and not native(msg)
+            and title == f"{TFT}｜Con9sole 繁中整理"):
+        # Retain the original single-source patch key if only history survives.
+        # Never fold arbitrary multi-link announcements into one release.
+        zh = next((u for u in links if u.startswith(RIOT + "/zh-tw/")), "")
+        en = next((u for u in links if u.startswith(RIOT + "/en-us/")), "")
+        if (current_article(TFT, title, zh) and current_article(TFT, title, en)
+                and identities(TFT, title, zh) == identities(TFT, title, en)
+                and text.endswith(f"官方來源：<{zh}>\n英文原文：<{en}>")):
+            link = zh
     source = current_article(name, title, link)
     stamp = msg.created_at.timestamp()
     original = getattr(msg.reference, "message_id", None)
@@ -160,6 +183,70 @@ def hmt_release_candidate(titles, text):
     return bool(HMT_RELEASE.search(text))
 
 
+def distinct_hmt_notice(item, recap, article):
+    """Disambiguate two dated Follow formats, never grant a new delivery identity."""
+    if (getattr(getattr(recap, "author", None), "id", None) != BOT_ID
+            or recap.webhook_id or recap.embeds or not article or not article.endswith("update.html")
+            or not item.follow_source or "://" in item.body):
+        return False
+    # The website card's publication date is not the date of the update.
+    lines = recap.content.splitlines()
+    if (len(lines) < 4 or lines[0] != "**Where Winds Meet｜Con9sole 繁中整理**"
+            or lines[-1] != f"官方來源：<{article}>" or recap.content.count("://") != 1
+            or not re.fullmatch(r"\d\d/\d\d/\d{4} · 來源發布日期", lines[1])):
+        return False
+    days = re.findall(r"(\d{1,2})月(\d{1,2})日", recap.content)
+    if (len(set(days)) != 1 or not re.search(r"\d+月\d+日\s*\d+\.\d+\s*版本內容一覽", lines[2])
+            or re.search(r"PlayStation|\bPS[45]|主機|專屬補丁|外觀|套裝|抽取|抽獎|時裝|draw set", recap.content, re.I)):
+        return False
+    month, day = map(int, days[0])
+    if not article.endswith(f"/{month:02}{day:02}update.html"):
+        return False
+    # Only a launch/start clause counts. An expiry, generic patch or mixed notice
+    # cannot resolve the ambiguity. Keep the ordinary hold across year boundaries.
+    body = re.sub(r"(?im)^[# >]*Update (?:Details[ \t]*$|Type:)", "", item.body.replace("*", ""))
+    when = r"(?P<date>[A-Za-z]{3,9} \d{1,2})"
+    draw = re.search(r"\bNew Draw Set \[(?P<subject>[^]\n]+)\] will be available after the " + when + r" update\b", body, re.I)
+    console = re.search(r"\bThe (?P<subject>[A-Za-z ]{1,40}) update will officially launch on " + when + r"\.", body, re.I)
+    launch_clause = draw or console
+    if not launch_clause or len(re.findall(r"\bupdate\b", body, re.I)) != 1:
+        return False
+    if console and not ("dedicated PlayStation patch" in body and "All PlayStation players" in body):
+        return False
+    suffix = body[launch_clause.end():]
+    if draw:
+        suffix = re.sub(r"^ until [A-Za-z]{3,9} \d{1,2}(?:, \d{4})?", "", suffix, flags=re.I)
+    # The variable topic inside the launch clause can itself name another
+    # platform or maintenance. Only discard the fixed wording and date.
+    rest = " ".join((body[:launch_clause.start()], launch_clause["subject"], suffix))
+    # Strip only the expected platform/size labels. Any remaining release
+    # signal or date could refer back to the edition already covered.
+    if console:
+        rest = rest.replace("dedicated PlayStation patch", "", 1)
+        rest = re.sub(r"\bPatch Size:\s*(?:Approximately\s+)?\d+(?:\.\d+)?\s*[MG]B\b", "", rest, flags=re.I)
+        if re.search(r"\bdraw set\b", rest, re.I):
+            return False
+    elif re.search(r"\b(?:PlayStation|PS[45])\b", rest, re.I):
+        return False
+    if (HMT_RELEASE.search(rest)
+            or re.search(r"\b(?:Xbox|PC|Steam|Android|iOS|mobile|Nintendo|version|edition)\b|"
+                         r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+                         r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b|"
+                         r"\d[./-]\d", rest, re.I)):
+        return False
+    published = datetime.fromtimestamp(item.published, HONG_KONG).date()
+    try:
+        edition = published.replace(month=month, day=day)
+        date_text = launch_clause["date"]
+        date_format = "%b %d %Y" if len(date_text.split()[0]) == 3 else "%B %d %Y"
+        launch = datetime.strptime(f"{date_text} {published.year}", date_format).date()
+        posted = datetime.strptime(lines[1][:10], "%d/%m/%Y").date()
+    except ValueError:
+        return False
+    return (0 <= (edition - posted).days <= 14 and abs((published - edition).days) <= 7
+            and edition < launch and 0 <= (launch - published).days <= 14)
+
+
 def comparable_editions(left, right):
     def families(keys):
         return {k.rsplit(":", 1)[0] if ":" in k else "fc27" for k in keys
@@ -203,7 +290,8 @@ async def destination(channel, item, aliases, parent, since):
             # unidentifiable English fix cannot prove it differs from a recent
             # regional recap merely because it already has a native parent.
             if (unidentified_hmt_release and not native(msg) and "Con9sole 繁中整理" in text
-                    and abs(msg.created_at.timestamp() - item.published) < 2 * 86400):
+                    and abs(msg.created_at.timestamp() - item.published) < 2 * 86400
+                    and not distinct_hmt_notice(item, msg, article)):
                 uncertain_recap = True
             relevant = (hmt_release_candidate(titles, text) if name == HMT else not unrelated_promotion(titles))
             separate_hmt_article = (name == HMT and article and article != item.url
@@ -311,6 +399,12 @@ async def deliver(cog, job):
             text = translated
         day = datetime.fromtimestamp(item.published, HONG_KONG).strftime("%d/%m/%Y")
         content = f"**{OFFICIAL_UPDATE_CHANNELS[item.channel]}｜Con9sole 繁中整理**\n{day} · 來源發布日期\n{text}\n\n官方來源：<{item.url}>"
+        if riot_chinese(item):
+            english = cog.tft_english_links.get(identities(TFT, item.title, item.url))
+            if english:
+                linked = f"{content}\n英文原文：<{english}>"
+                if len(linked.encode("utf-16-le")) <= 4000:
+                    content = linked
         if len(content.encode("utf-16-le")) > 4000:
             raise ValueError("Recap exceeds Discord limit")
     # Packet and parent are checked atomically with both queue send claims.

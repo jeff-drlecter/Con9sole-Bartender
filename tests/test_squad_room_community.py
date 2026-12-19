@@ -196,8 +196,14 @@ class _RecruitmentFixture(_RoomFixture):
         self.enterContext(patch('cogs.tempvc.user_can_admin_teardown', return_value=False))
 
     def interaction(self):
+        response = types.SimpleNamespace(is_done=Mock(return_value=False), send_message=AsyncMock())
+        async def defer(**kwargs):
+            response.is_done.return_value = True
+        response.defer = AsyncMock(side_effect=defer)
+        message = types.SimpleNamespace(id=501, flags=types.SimpleNamespace(ephemeral=True),
+            interaction_metadata=types.SimpleNamespace(user=self.member))
         return types.SimpleNamespace(guild_id=1, channel_id=30, guild=self.channel.guild, user=self.member,
-            response=types.SimpleNamespace(is_done=lambda: False, defer=AsyncMock()),
+            type=discord.InteractionType.component, message=message, response=response,
             followup=types.SimpleNamespace(send=AsyncMock()), edit_original_response=AsyncMock())
 
     async def callback(self):
@@ -343,6 +349,7 @@ class RecruitmentCommunityTests(_RecruitmentFixture):
                 self.member.roles = [types.SimpleNamespace(id=8, name='helpers')] if staff_role == 'Helper' else []
                 self.member.guild_permissions = discord.Permissions(administrator=staff_role == 'Admin')
                 original = self.interaction()
+                original.message.id, original.message.flags.ephemeral = 99, False
                 original.response.send_message = AsyncMock()
                 with patch('cogs.squad_cards.interest_topic', return_value=None):
                     view = CardView(self.squad, '42', self.session)
@@ -574,3 +581,255 @@ class RecruitmentCommunityTests(_RecruitmentFixture):
         await restarted.retry_community_names()
         self.assertEqual(self.channel.name, '新場次公會')
         self.assertFalse(restarted.state['community_name_updates'])
+
+
+class PrivateRecruitmentPickerTests(_RecruitmentFixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        from cogs.community_directory import CommunityDirectory
+        from test_community_directory import member
+        self.directory = CommunityDirectory(self.bot)
+        cards = [dict(key=str(n), name=f'Team {n}', game='FC', archived=False) for n in range(26)]
+        self.directory.directory = types.SimpleNamespace(cards=lambda: cards, get=lambda key: cards[int(key)])
+        self.authorized = member(5, verified=True)
+        self.member.roles = list(self.authorized.roles)
+        self.bot.fetch_guild = AsyncMock(return_value=types.SimpleNamespace(
+            fetch_member=AsyncMock(side_effect=lambda uid: self.authorized)))
+        self.enterContext(patch('cogs.squad_cards.interest_topic', return_value=None))
+        original = self.interaction()
+        original.message.id, original.message.flags.ephemeral = 99, False
+        await CardView(self.squad, '42', self.session).edit(original)
+        original.edit_original_response.assert_not_awaited()
+        self.assertTrue(original.response.send_message.await_args.kwargs['ephemeral'])
+        self.settings = original.response.send_message.await_args.kwargs['view']
+
+    async def click(self, view, label='公會（選填／清除）', *, key=None, denied=None):
+        i = denied or self.interaction()
+        if key is not None:
+            item = next(c for c in view.children if isinstance(c, discord.ui.Select))
+            item._values = [key]
+        else:
+            item = next(c for c in view.children if getattr(c, 'label', None) == label)
+        if await view.interaction_check(i):
+            await item.callback(i)
+        if denied:
+            i.edit_original_response.assert_not_awaited()
+            reply = i.followup.send.await_args or i.response.send_message.await_args
+            self.assertTrue(reply.kwargs['ephemeral'])
+            return
+        i.response.defer.assert_awaited_once_with()
+        i.response.send_message.assert_not_awaited()
+        i.followup.send.assert_not_awaited()
+        i.edit_original_response.assert_awaited_once()
+        edit = i.edit_original_response.await_args.kwargs
+        self.assertEqual(edit['allowed_mentions'].to_dict(), {'parse': []})
+        if isinstance(edit['view'], RecruitmentChoices):
+            self.assertIsNone(edit['embed'])
+        self.result = edit['content']
+        return edit['view']
+
+    async def test_public_settings_entry_rejects_old_card_and_wrong_origin(self):
+        view = CardView(self.squad, '42', self.session)
+        button = next(b for b in view.children if b.custom_id == 'squad:s')
+        for change in ('replaced', 'channel', 'guild', 'missing', 'private', 'deleted'):
+            with self.subTest(change=change):
+                i = self.interaction()
+                i.message.id, i.message.flags.ephemeral = 99, False
+                self.session.update(message=99, missing_card=False)
+                if change == 'replaced':
+                    self.session['message'] = 101
+                elif change == 'channel':
+                    i.channel_id = 17
+                elif change == 'guild':
+                    i.guild_id = 17
+                elif change == 'missing':
+                    i.message = None
+                elif change == 'deleted':
+                    self.session['missing_card'] = True
+                else:
+                    i.message.flags.ephemeral = True
+                await button.callback(i)
+                reply = i.response.send_message.await_args.kwargs
+                self.assertTrue(reply['ephemeral'])
+                self.assertNotIn('view', reply)
+                i.edit_original_response.assert_not_awaited()
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
+
+    async def test_game_change_cannot_rebind_old_settings(self):
+        game = next(c for c in self.settings.children if isinstance(c, GamePicker))
+        game._values = ['other']
+        self.session['message'] = 101
+        before = dict(self.session)
+        i = self.interaction()
+        await game.callback(i)
+        self.assertEqual(self.session, before)
+        self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+        i.edit_original_response.assert_not_awaited()
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
+
+    async def test_replacement_during_render_does_not_issue_rebound_controls(self):
+        async def replace(*args, **kwargs):
+            self.session['message'] = 101
+        self.squad.render.side_effect = replace
+        for change in ('game', 'community'):
+            with self.subTest(change=change):
+                self.session['message'] = 99
+                i = self.interaction()
+                if change == 'game':
+                    item = next(c for c in self.settings.children if isinstance(c, GamePicker))
+                    item._values = ['other']
+                else:
+                    picker = await self.click(self.settings)
+                    item = next(c for c in picker.children if isinstance(c, discord.ui.Select))
+                    item._values = ['0']
+                await item.callback(i)
+                self.assertEqual(self.session['message'], 101)
+                self.assertIsNone(i.edit_original_response.await_args.kwargs['view'])
+                self.assertIn('重新', i.edit_original_response.await_args.kwargs['content'])
+                i.followup.send.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
+        await self.drain()
+
+    async def test_original_settings_select_change_clear_page_and_back(self):
+        picker = await self.click(self.settings)
+        second = await self.click(picker, '下一頁')
+        first = await self.click(second, '上一頁')
+        settings = await self.click(first, '返回招募設定')
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        settings = await self.click(await self.click(settings), key='0')
+        self.assertIn('Team 0', self.result)
+        picker = await self.click(settings)
+        self.assertTrue(picker.children[0].options[0].default)
+        settings = await self.click(await self.click(picker, '下一頁'), key='25')
+        self.assertIn('Team 25', self.result)
+        settings = await self.click(await self.click(settings), '不選公會／移除公會')
+        self.assertIn('已移除', self.result)
+        self.assertIsInstance(settings, RecruitmentChoices)
+        self.assertIsNone(self.session['community_key'])
+        self.assertEqual(self.session['community_revision'], 3)
+        self.assertEqual(self.squad.render.await_count, 3)
+        self.assertEqual(self.session['message'], 99)
+        self.squad.notify_interested.assert_not_awaited()
+        self.destination.send.assert_not_awaited()
+        await self.drain()
+
+    async def test_public_wrong_owner_and_different_message_never_replaced(self):
+        picker = await self.click(self.settings)
+        for view, label in [(self.settings, '公會（選填／清除）'), (picker, '下一頁'),
+                            (picker, '返回招募設定'), (picker, '不選公會／移除公會')]:
+            for change in ('public', 'owner', 'ack', 'foreign', 'id'):
+                if view is self.settings and change == 'id':
+                    continue
+                with self.subTest(label=label, change=change):
+                    i = self.interaction()
+                    if change == 'public':
+                        i.message.flags.ephemeral = False
+                    elif change == 'owner':
+                        i.message.interaction_metadata.user = types.SimpleNamespace(id=7)
+                    elif change == 'foreign':
+                        i.user = types.SimpleNamespace(id=8)
+                    elif change == 'id':
+                        i.message.id += 1
+                    else:
+                        i.response.is_done.return_value = True
+                    await self.click(view, label, denied=i)
+        self.squad.save.assert_not_called()
+
+    async def test_revoked_expired_and_stale_controls_are_private(self):
+        picker = await self.click(self.settings)
+        self.session['community_revision'] = 1
+        await self.click(picker, key='1', denied=self.interaction())
+        await self.click(picker, '返回招募設定', denied=self.interaction())
+        self.session['community_revision'] = 0
+        self.member.voice = None
+        await self.click(picker, key='0', denied=self.interaction())
+        self.member.voice = types.SimpleNamespace(channel=self.channel)
+        self.authorized.roles = []
+        await self.click(picker, '下一頁', denied=self.interaction())
+        await self.click(picker, key='0', denied=self.interaction())
+        picker.stop()
+        await self.click(picker, '返回招募設定', denied=self.interaction())
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+
+    async def test_last_room_check_requires_current_directory_access(self):
+        picker = await self.click(self.settings)
+        # Directory access was granted, but the newer room lookup sees revocation.
+        self.member.roles = []
+        for view, action in ((self.settings, {}), (picker, {'label': '下一頁'}),
+                             (picker, {'label': '返回招募設定'}),
+                             (picker, {'key': '1'}), (picker, {'label': '不選公會／移除公會'})):
+            with self.subTest(action=action), patch.dict(self.session, {}):
+                before = dict(self.session)
+                await self.click(view, denied=self.interaction(), **action)
+                self.assertEqual(self.session, before)
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
+        self.destination.send.assert_not_awaited()
+
+    async def test_staff_can_still_navigate_without_verified(self):
+        from test_community_directory import member
+        for role in ('admin', 'helper'):
+            with self.subTest(role=role):
+                self.authorized = member(5, **{role: True})
+                self.member.roles = list(self.authorized.roles)
+                self.member.guild_permissions = self.authorized.guild_permissions
+                picker = await self.click(self.settings)
+                self.assertIsInstance(await self.click(picker, '返回招募設定'), RecruitmentChoices)
+
+    async def test_first_page_rechecks_room_after_directory_authorization(self):
+        fetch_member = self.bot.fetch_guild.return_value.fetch_member
+        for change in ('message', 'left', 'read', 'revision', 'ended'):
+            with self.subTest(change=change):
+                self.member.voice = types.SimpleNamespace(channel=self.channel)
+                self.destination.permissions_for.return_value.view_channel = True
+                self.session.update(community_revision=0, message=99, ended=None)
+
+                async def authorize(uid, change=change):
+                    if change == 'left':
+                        self.member.voice = None
+                    elif change == 'read':
+                        self.destination.permissions_for.return_value.view_channel = False
+                    elif change == 'revision':
+                        self.session['community_revision'] = 1
+                    elif change == 'ended':
+                        self.session['ended'] = 123
+                    else:
+                        self.session['message'] = 101
+                    return self.authorized
+
+                fetch_member.reset_mock()
+                fetch_member.side_effect = authorize
+                await self.click(self.settings, denied=self.interaction())
+                fetch_member.assert_awaited_once_with(self.member.id)
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
+        self.destination.send.assert_not_awaited()
+
+    async def test_page_requires_the_same_open_session_and_room_access(self):
+        picker = await self.click(self.settings)
+        for change in ('revision', 'left', 'read', 'message', 'ended'):
+            with self.subTest(change=change):
+                self.member.voice = types.SimpleNamespace(channel=self.channel)
+                self.destination.permissions_for.return_value.view_channel = True
+                self.session.update(community_revision=0, message=99, ended=None)
+                if change == 'revision':
+                    self.session['community_revision'] = 1
+                elif change == 'left':
+                    self.member.voice = None
+                elif change == 'read':
+                    self.destination.permissions_for.return_value.view_channel = False
+                elif change == 'message':
+                    self.session['message'] = 101
+                else:
+                    self.session['ended'] = 123
+                await self.click(picker, '下一頁', denied=self.interaction())
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()

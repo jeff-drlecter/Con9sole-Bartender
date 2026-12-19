@@ -82,7 +82,47 @@ def quiet_instant(key, plan, now):
     return n is None or (type(n) is int and 1 <= n <= (capacity or 198))
 
 
-def inspect(root, environ=None, *, app_root=None, snapshot=False):
+def check_voice_records(cards):
+    """Do not promote a truncated or unrecognised row to verified active voice."""
+    if any(cards.get(key, {}) != {} for key in (
+            'voice_invite_cleanup_pending', 'voice_invite_uncertain', 'community_name_updates')):
+        raise ValueError('Unresolved voice operation')
+    seen = set()
+    for key, row in cards['sessions'].items():
+        if not (re.fullmatch('[1-9][0-9]*', key) and isinstance(row, dict)
+                and re.fullmatch('[0-9a-f]{32}', row.get('id', '')) and row['id'] not in seen
+                and type(row.get('started')) in (int, float) and 0 < row['started'] <= time.time()
+                and type(row.get('destination')) is int and row['destination'] > 0
+                and isinstance(row.get('participants'), dict)
+                and all(re.fullmatch('[1-9][0-9]*', uid) and isinstance(label, str)
+                        for uid, label in row['participants'].items())):
+            raise ValueError('Voice session evidence unavailable')
+        if (row.get('share_waiting') or any(field in row and row[field]['state'] != 'done'
+                for field in ('voice_cleanup', 'voice_scope_cleanup'))
+                or 'voice_invite' in row and row['voice_invite']['state'] not in {
+                    'expired', 'denied', 'revoked'}):
+            raise ValueError('Unresolved voice invite or cleanup')
+        seen.add(row['id'])
+        end = row.get('ended')
+        if end is not None and not (type(end) in (int, float) and row['started'] <= end <= time.time()):
+            raise ValueError('Voice session end unavailable')
+
+
+def check_delivery_records(book):
+    if type(book.get('schema')) is not int or book['schema'] != 2:
+        raise ValueError('Unsupported plan book')
+    # Require a compatible validator in the running image. Never construct a
+    # PlanBook on /data: its constructor can migrate a legacy file. Validate
+    # only the captured bytes, leaving the snapshot used by every guard intact.
+    import copy
+    from features.squad_plans import PlanBook
+    PlanBook.validate_loaded(copy.deepcopy(book))
+    for plan in book['plans'].values():
+        if plan['status'] == 'started' or plan.get('voice_attempt') or plan.get('community_rooms_pending'):
+            raise ValueError('Unverified plan operation')
+
+
+def inspect(root, environ=None, *, app_root=None, snapshot=False, emergency=False):
     environ = os.environ if environ is None else environ
     root = Path(root).resolve(strict=True)
     def path(name, override=None):
@@ -106,11 +146,27 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False):
             unknown |= any(not isinstance(origins.get(str(uid)),dict) or any(type(origins[str(uid)].get(k)) is not bool for k in ('game','plan')) for uid in json.loads(users))
             uncertain |= state=='uncertain';pending |= state=='pending'
         card_unknown=bool(db.execute("SELECT 1 FROM squad_card_posts WHERE state='uncertain' LIMIT 1").fetchone())
+        if emergency:
+            unfinished_close = db.execute("""
+                SELECT 1 FROM squad_interest_delivery d JOIN squad_ended_sessions e
+                  ON d.session_id=e.session_id
+                WHERE d.state='sent' AND d.message_id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM squad_closed_notices n WHERE n.session_id=d.session_id
+                    AND n.scope=d.scope AND n.batch=d.batch AND n.message_id=d.message_id
+                    AND n.compact=1) LIMIT 1""").fetchone()
+            if (not has_origins or unfinished_close
+                    or db.execute("SELECT 1 FROM squad_interest_delivery WHERE state IS NULL OR state NOT IN ('sent','cancelled') LIMIT 1").fetchone()
+                    or db.execute("SELECT 1 FROM squad_card_posts WHERE state IS NULL OR state NOT IN ('sent','rejected') LIMIT 1").fetchone()):
+                raise ValueError('Unverified notification state')
     payload = path('squad_plans.json').read_bytes()
     book = json.loads(payload)
     plans = book['plans']
-    sessions=json.loads(path('squad_cards.json','SQUAD_CARDS_PATH').read_text())['sessions']
+    cards=json.loads(path('squad_cards.json','SQUAD_CARDS_PATH').read_text())
+    sessions=cards['sessions']
     if not isinstance(plans,dict) or not isinstance(sessions,dict):raise ValueError('Invalid activity store')
+    if emergency:
+        check_voice_records(cards)
+        check_delivery_records(book)
     interests = book.get('interests', {})
     if not isinstance(interests, dict):
         raise ValueError('Invalid interest store')
@@ -120,6 +176,8 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False):
                             for row in interests.values())
     active={'open','due','gathering','live'}
     evidence = {}
+    if emergency:
+        evidence['voice_records_verified'] = True
     if snapshot:
         known = active | {'posting', 'started', 'history', 'expired', 'ended', 'cancelled'}
         if any(p['status'] not in known for p in plans.values()):
@@ -128,7 +186,7 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False):
         now = time.time()
         eligible = (book.get('schema') == 2 and bool(current)
                     and all(quiet_instant(k, p, now) for k, p in current))
-        evidence = dict(plan_snapshot=hashlib.sha256(payload).hexdigest(),
+        evidence.update(plan_snapshot=hashlib.sha256(payload).hexdigest(),
                         resumable_instant_only=eligible)
     return dict(**legacy, **evidence, inspection='completed_read_only',notification_store='integrity_checked',
         receipt_origin_column=has_origins,unclassified_active_receipts_present=unknown,
@@ -148,7 +206,7 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False):
         deployment_approved=False)
 
 
-def require_idle(result, *, preserve_instant=False):
+def require_idle(result, *, preserve_instant=False, emergency=False):
     """A deployment guard, not a substitute for identity acceptance.
 
     Refuse even valid pending work: this release must not replace a dispatcher
@@ -162,9 +220,15 @@ def require_idle(result, *, preserve_instant=False):
              'assembly_delivery_unresolved_present', 'persisted_active_voice_sessions_present')
     if preserve_instant and not re.fullmatch('[0-9a-f]{64}', result.get('plan_snapshot', '')):
         raise ValueError('Missing plan snapshot')
-    resumable = (preserve_instant and result.get('active_plans_present') is True
+    if emergency and (not preserve_instant or result.get('receipt_origin_column') is not True
+                      or result.get('voice_records_verified') is not True):
+        raise ValueError('Missing emergency evidence')
+    voice = 'persisted_active_voice_sessions_present'
+    verified_active = emergency and result.get(voice) is True
+    resumable = (not emergency and preserve_instant and result.get('active_plans_present') is True
                  and result.get('resumable_instant_only') is True)
     blocked = [key for key in flags if result.get(key) is not False
+               and not (key == voice and verified_active)
                and not (key == 'active_plans_present' and resumable)]
     legacy_state = result.get('legacy_activity_state')
     if legacy_state == 'checked_read_only':
@@ -179,6 +243,8 @@ def require_idle(result, *, preserve_instant=False):
         blocked.append('inspection')
     if blocked:
         raise ValueError('Deployment held: ' + ', '.join(blocked))
+    if verified_active:
+        print('WARNING: approved emergency release with persisted active voice. Review shutdown/ready evidence.')
 
 
 if __name__=='__main__':
@@ -188,15 +254,23 @@ if __name__=='__main__':
         matching = len(args) == 3 and args[:2] == ['--require-idle', '--match-plans']
         if args and args != ['--require-idle'] and not (recording or matching):
             raise ValueError('Unknown inspection arguments')
-        result=inspect(os.getenv('DRINK_DATA_DIR') or '/data', snapshot=recording or matching)
+        # Only the protected runner builds this inline script. Neither argv nor
+        # the machine environment selects an emergency exception.
+        previous = globals().get('_verified_previous_commit')
+        emergency = previous is not None
+        if emergency and (not (recording or matching) or not re.fullmatch('[a-f0-9]{40}', previous)
+                          or os.environ.get('APP_COMMIT') != previous):
+            raise ValueError('Unexpected deployed base')
+        result=inspect(os.getenv('DRINK_DATA_DIR') or '/data', snapshot=recording or matching,
+                       emergency=emergency)
         if matching and result['plan_snapshot'] != args[2]:
             raise SystemExit('Plan book changed after preflight. Deployment held.')
-    except (OSError,sqlite3.Error,ValueError,KeyError,TypeError):
+    except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,AttributeError,ImportError):
         raise SystemExit('Readiness inspection unavailable; deployment remains unverified') from None
     print(json.dumps(result,ensure_ascii=False))
     if '--require-idle' in sys.argv:
         try:
-            require_idle(result, preserve_instant=recording or matching)
+            require_idle(result, preserve_instant=recording or matching, emergency=emergency)
             if recording:
                 print('checked_plans=' + result['plan_snapshot'])
         except ValueError as exc:

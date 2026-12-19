@@ -1093,13 +1093,38 @@ class TempVC(commands.Cog):
         """Admin Tool entrypoint. Opens dropdown + confirm flow instead of direct deletion."""
         await self.open_admin_teardown_panel(interaction)
 
+    def _current_hub(self, member: discord.Member, hub_id: int, category_id: int) -> discord.VoiceChannel | None:
+        # VoiceState is mutable. Compare against the entry IDs captured before waiting.
+        voice = member.voice
+        if self._unloading or not voice or not voice.channel or voice.channel.id != hub_id:
+            return None
+        hub = member.guild.get_channel(hub_id)
+        if (not _is_hub_channel(hub) or is_temp_vc_id(hub_id) or hub.category_id != category_id
+                or hub.category is None or hub.category.id != category_id):
+            return None
+        return hub
+
+    def _can_move_from_hub(
+        self, member: discord.Member, hub_id: int, category_id: int, room: discord.VoiceChannel | None,
+    ) -> bool:
+        if (not self._current_hub(member, hub_id, category_id)
+                or not isinstance(room, discord.VoiceChannel) or room.guild.id != member.guild.id
+                or room.category_id != category_id or _is_hub_channel(room)
+                or not is_temp_vc_id(room.id) or tempvc_storage.creator_id(room.id) != member.id):
+            return False
+        perms = room.permissions_for(member)
+        return perms.view_channel and perms.connect
+
     async def _create_temp_vc_for_member(
         self,
         member: discord.Member,
         source_channel: discord.VoiceChannel,
     ) -> Optional[discord.VoiceChannel]:
         guild = member.guild
+        hub_id = source_channel.id
         category = source_channel.category
+        if category is None:
+            return None
         vc_name = _next_temp_channel_name_in_category(category, guild)
         kwargs: Dict[str, object] = {"bitrate": guild.bitrate_limit}
 
@@ -1129,8 +1154,14 @@ class TempVC(commands.Cog):
         log.info("Created automatic temp VC: channel=%s member=%s hub=%s", ch.id, member.id, source_channel.id)
         await _try_order_temp_channels(guild, category.id if category else None)
 
+        # Creation and ordering both yield. Use the current destination, not a
+        # potentially stale object from the create response.
+        current_room = guild.get_channel(ch.id)
+        if not self._can_move_from_hub(member, hub_id, category.id, current_room):
+            await schedule_delete_if_empty(ch, force=False)
+            return ch
         try:
-            await member.move_to(ch, reason="Moved to newly auto-created temp VC")
+            await member.move_to(current_room, reason="Moved to newly auto-created temp VC")
         except discord.Forbidden:
             log.error("Missing permission to move member into temp VC: member=%s channel=%s", member.id, ch.id)
             await schedule_delete_if_empty(ch, force=False)
@@ -1227,35 +1258,44 @@ class TempVC(commands.Cog):
         if member.bot:
             return
 
+        channel = after.channel
+        category_id = channel.category_id if _is_hub_channel(channel) else None
+        hub_id = channel.id if category_id is not None and before.channel != channel else None
+
         if before.channel and is_temp_vc_id(before.channel.id):
             await schedule_delete_if_empty(before.channel, force=True)
 
-        if after.channel and is_temp_vc_id(after.channel.id):
-            cancel_delete_task(after.channel.id)
+        if channel and is_temp_vc_id(channel.id):
+            cancel_delete_task(channel.id)
 
-        if (
-            after.channel
-            and _is_hub_channel(after.channel)
-            and before.channel != after.channel
-            and member.id not in self._creating_for_members
-        ):
+        if hub_id is not None and category_id is not None and member.id not in self._creating_for_members:
             with claim_action("vc-create", member.guild.id, member.id) as claimed:
                 if not claimed:
                     return
                 self._creating_for_members.add(member.id)
                 try:
                     async with shared_async_lock("voice-create", member.guild.id):
-                        # A queued user may have left the hub while another room was created.
-                        if self._unloading:
+                        if not self._current_hub(member, hub_id, category_id):
                             return
-                        current = getattr(member, "voice", None)
-                        if current is None or current.channel != after.channel:
+                        try:
+                            room = await self._find_owned_room(member.guild, member.id)
+                        except discord.HTTPException:
+                            # An inconclusive lookup is not evidence that the old room is gone.
+                            log.warning("Could not verify existing temp VC for hub=%s", hub_id)
                             return
-                        room = await self._find_owned_room(member.guild, member.id)
                         if room is not None:
-                            await member.move_to(room, reason="Reuse existing small-team room")
+                            # Ownership is guild-wide. An existing room in another
+                            # game must neither move the member nor cause a second room.
+                            room = member.guild.get_channel(room.id) or room
+                            if self._can_move_from_hub(member, hub_id, category_id, room):
+                                await member.move_to(room, reason="Reuse existing small-team room")
                             return
-                        created = await self._create_temp_vc_for_member(member, after.channel)
+                        hub = self._current_hub(member, hub_id, category_id)
+                        # Only a confirmed 404 clears an old mapping. A channel
+                        # of another type still occupies the owner's room slot.
+                        if hub is None or tempvc_storage.owned_ids(member.guild.id, member.id):
+                            return
+                        created = await self._create_temp_vc_for_member(member, hub)
                     if created is None:
                         try:
                             await member.send("暫時開唔到語音房，請通知管理員檢查權限。")
