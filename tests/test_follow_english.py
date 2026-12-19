@@ -175,6 +175,95 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
         self.cog.translate_reviewed.assert_not_awaited()
         self.assertIn(item.excerpt,self.channel.send.call_args.args[0])
 
+    def december_recap(self):
+        # Use synthetic Discord snowflakes, including the upstream publication time.
+        when = datetime(2026, 12, 18, 4, 12, tzinfo=timezone.utc).timestamp()
+        self.enterContext(patch.object(fixtures, "NOW", when))
+        self.enterContext(patch(__name__ + ".NOW", when))
+        self.channel.id = DESTINATIONS[HMT]
+        recap = self.original("**Where Winds Meet｜Con9sole 繁中整理**\n16/12/2026 · 來源發布日期\n"
+                              "「陌上花正好」12月18日2.5版本內容一覽\n請遊俠查閱！\n\n"
+                              "官方來源：<https://www.wherewindsmeetgame.com/hmt/news/official/1218update.html>")
+        recap.created_at = datetime(2026, 12, 16, 13, 21, tzinfo=timezone.utc)
+        recap.author = NS(id=fixtures.BOT_ID)
+        recap.webhook_id = recap.reference = None
+        recap.id = 42
+        self.messages.append(recap)
+        return recap
+
+    draw = ("Across the wild the dragon flies\nNew Draw Set [Dragon's Vigil] will be available "
+            "after the Dec 25 update until Jan 25, 2027 (UTC+8)!")
+    console = ("Dear @PlayStation Wanderers,\nThe Jiangnan update will officially launch on December 25. "
+               "We will be rolling out a dedicated PlayStation patch in advance.\n"
+               "### Update Details\n> **Update Type:** Mandatory\n> Applies To: All PlayStation players\n"
+               "> Patch Size: Approximately 2.9 GB")
+
+    async def test_wwm_different_dated_recap_allows_each_follow_once(self):
+        self.december_recap()
+        for seq, body in enumerate((self.draw, self.console), 1):
+            msg = self.relay(body, sequence=seq)
+            await self.intake(msg)
+            await self.send()
+            self.assertEqual(self.channel.send.await_count, seq)
+            opts = self.channel.send.call_args.kwargs
+            self.assertTrue(opts["silent"])
+            self.assertFalse(opts["mention_author"])
+            self.assertEqual(opts["allowed_mentions"].to_dict(), {"parse": []})
+            self.assertEqual(opts["reference"].message_id, msg.id)
+            self.cog.automatic = self.store = AutomaticReceipts(self.path, NOW + 1)
+            await self.intake(msg)
+            await self.send()
+            self.assertEqual(self.channel.send.await_count, seq)
+            self.assertEqual(self.cog.translate_reviewed.await_count, seq)
+
+    async def test_wwm_different_date_needs_clear_topic_and_trusted_recap(self):
+        for fault in ("same", "conflict", "foreign", "mixed", "expired", "other recap",
+                      "reply", "thread", "overlap", "same article", "undated", "end only",
+                      "extra date", "missing link", "unknown platform", "invalid date"):
+            with self.subTest(fault=fault):
+                self.setUp()
+                recap = self.december_recap()
+                body = self.console
+                if fault == "same":
+                    body = body.replace("December 25", "December 18")
+                elif fault == "conflict":
+                    recap.content = recap.content.replace("1218update", "1219update")
+                elif fault == "foreign":
+                    recap.author.id = 999
+                elif fault == "mixed":
+                    body += "\nThe December 18 update has more fixes."
+                elif fault == "extra date":
+                    body += "\nThis includes the December 18 changes."
+                elif fault == "missing link":
+                    recap.content = recap.content.split("官方來源")[0]
+                elif fault == "unknown platform":
+                    body = body.replace("PlayStation", "console")
+                elif fault == "invalid date":
+                    body = body.replace("December 25", "December 32")
+                elif fault == "expired":
+                    body = body.replace("December 25", "December 12")
+                elif fault == "other recap":
+                    self.messages.append(NS(**{**vars(recap), "id": 17, "content": "Con9sole 繁中整理\n其他內容"}))
+                elif fault == "overlap":
+                    recap.content = recap.content.replace("請遊俠查閱", "PlayStation 專屬更新")
+                elif fault == "same article":
+                    body += "\nhttps://www.wherewindsmeetgame.com/hmt/news/official/1218update.html"
+                elif fault == "undated":
+                    body = "A dedicated PlayStation patch fixes performance issues."
+                elif fault == "end only":
+                    body = self.draw.replace("after the Dec 25 update", "after the update")
+                msg = self.relay(body, sequence=1)
+                if fault == "thread":
+                    msg.flags.has_thread = True
+                elif fault == "reply":
+                    self.messages.append(NS(**{**vars(recap), "id": 19, "type": discord.MessageType.reply,
+                                               "reference": NS(message_id=msg.id), "content": "已有翻譯"}))
+                await self.intake(msg)
+                await self.send()
+                self.assertEqual(self.rows("auto_news", "stage"), [("held",)])
+                self.channel.send.assert_not_awaited()
+                self.cog.translate_reviewed.assert_not_awaited()
+
     async def test_hmt_same_day_unidentified_fix_does_not_prove_same_regional_update(self):
         msg=self.relay('Important fixes are now live.\nAn issue with login has been resolved.')
         await self.intake(msg)
