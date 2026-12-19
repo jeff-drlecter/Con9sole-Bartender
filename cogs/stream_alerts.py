@@ -719,37 +719,82 @@ STREAM_SANDBOX_CHANNEL = 1564479766013149286
 DEMO_SECONDS = 20 * 60
 
 
+class DemoApplication(SafeModal, title="直播宣傳申請・沙盤 (Beta)"):
+    """Reuse only the field definitions, never the production submission flow."""
+    login = center.Application.login
+    games = center.Application.games
+    language = center.Application.language
+    bio = center.Application.bio
+
+    def __init__(self, uid):
+        super().__init__(timeout=300)
+        self.uid = uid
+
+    async def on_submit(self, i):
+        if i.user.id != self.uid or i.guild_id != config.GUILD_ID or i.channel_id != STREAM_SANDBOX_CHANNEL:
+            return await center.private(i, "此測試表格已失效。")
+        await center.private(i, "🧪 模擬完成，未儲存資料、提交申請、派發角色或通知任何人。")
+
+
 class DemoFollowButtons(stream_follows.FollowButtons):
     """These controls cannot dispatch to the permanent stream:follow:* handlers."""
 
-    def __init__(self, session, login):
+    def __init__(self, session, login, *, ended=False):
         super().__init__(timeout=DEMO_SECONDS)
+        self.ended = ended
+        # end_card clears the live entry after editing this exact message.
+        self.closed_mid = session.store.state['entries'][login]['message_id'] if ended else None
         self.session, self.login = session, login
         self.stream_id = session.streams[login]['id']
         prefix = f'stream:demo:{self.stream_id}'
         self.subscribe.custom_id = prefix + ':on'
         self.cancel.custom_id = prefix + ':off'
         self.status.custom_id = prefix + ':status'
+        self.apply.custom_id = prefix + (':ended:apply' if ended else ':live:apply')
+        if ended:
+            self.apply.style = center.BRAND
+            for item in (self.subscribe, self.cancel, self.status):
+                self.remove_item(item)
 
     @discord.ui.button(label='我的測試訂閱')
     async def status(self, i, button):
         await self.toggle(i, subscribe=None)
 
+    @discord.ui.button(label='自薦開台', emoji='📺')
+    async def apply(self, i, button):
+        expired = '無法核對這張測試卡，請使用有效的沙盤直播卡。'
+        if not self.valid(i, i.message):
+            return await center.private(i, expired)
+        try:
+            # Discord must receive a modal as the initial response.
+            async with asyncio.timeout(2):
+                source = Source(i.user.id, config.GUILD_ID, STREAM_SANDBOX_CHANNEL, i.message.id)
+                member, channel, message = await source.resolve(i)
+                async with self.session.lock:
+                    valid = (self.valid(i, message) and channel.id == STREAM_SANDBOX_CHANNEL
+                             and member.id == i.user.id and member.joined_at
+                             and member.joined_at == i.user.joined_at)
+        except (SourceUnavailable, discord.HTTPException, aiohttp.ClientError, OSError):
+            valid = False
+        if not valid:
+            return await center.private(i, expired)
+        await i.response.send_modal(DemoApplication(i.user.id))
+
     def valid(self, i, message):
         entry = self.session.store.state['entries'][self.login]
-        return (not self.session.ended and time.monotonic() < self.session.expires
+        return (self.ended == self.session.ended and time.monotonic() < self.session.expires
                 and i.guild_id == config.GUILD_ID and i.channel_id == STREAM_SANDBOX_CHANNEL
-                and entry['message_channel'] == STREAM_SANDBOX_CHANNEL
-                and entry['stream_id'] == self.stream_id
-                and message is not None and message.id == entry['message_id']
+                and (self.ended or (entry['message_channel'] == STREAM_SANDBOX_CHANNEL
+                                    and entry['stream_id'] == self.stream_id))
+                and message is not None and message.id == (self.closed_mid if self.ended else entry['message_id'])
                 and message.author.id == self.session.bot.user.id
-                and any(e.footer.text == stream_follows.card_footer(self.login, self.stream_id, ended=False, demo=True)
+                and any(e.footer.text == stream_follows.card_footer(self.login, self.stream_id, ended=self.ended, demo=True)
                         for e in message.embeds))
 
     async def toggle(self, i, *, subscribe):
         await i.response.defer(ephemeral=True, thinking=True)
         expired = '無法核對這張測試卡，請使用有效的沙盤直播卡。'
-        if not self.valid(i, i.message):
+        if self.ended or not self.valid(i, i.message):
             return await center.private(i, expired)
         uid = i.user.id
         try:
@@ -826,13 +871,12 @@ class StreamDemoSession(StreamAlerts):
         embed.set_footer(text=stream_follows.card_footer(login, stream["id"], ended=ended, demo=True))
         embed.title = ('【沙盤模擬・成員】' if self.store.state['entries'][login]['group'] == 'member'
                        else '【沙盤模擬・友台】') + '開台通知示範 (Beta)' + (' · 已收台' if ended else '')
-        if not ended:
-            controls = DemoFollowButtons(self, login)
-            for item in list(view.children):
-                if isinstance(item, discord.ui.Button) and item.url:
-                    view.remove_item(item)
-                    controls.add_item(item)
-            view = controls
+        controls = DemoFollowButtons(self, login, ended=ended)
+        for item in list(view.children):
+            if isinstance(item, discord.ui.Button) and item.url:
+                view.remove_item(item)
+                controls.add_item(item)
+        view = controls
         note = '測試訂閱已清除。' if ended else '訂閱只限本次測試，不會發送私訊。'
         embed.description = f'🧪 **模擬資料，{note}**\n' + embed.description
         embed.set_image(url=None)
