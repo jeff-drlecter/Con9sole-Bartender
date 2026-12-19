@@ -452,39 +452,182 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.tick(301)
         self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (26, 0))
 
-    async def queued_changes(self, initially_sharing, peer_deaf, events, *, settle=True, pending=False):
-        players = {m.id: m for m in self.channel.members}
+    def cached_changes(self, events):
+        # discord.py queues callbacks, mutating the cached after objects first.
         guild = self.guild
-        guild._voice_states = {}
-        guild.get_member = players.get
-        guild.get_channel = {room.id: room for room in guild.voice_channels}.get
+        if not hasattr(guild, '_voice_states'):
+            guild._voice_states = {}
+            guild.get_member = {m.id: m for m in self.channel.members}.get
+            guild.get_channel = {room.id: room for room in guild.voice_channels}.get
 
         def update(uid, channel_id=30, **flags):
             payload = dict(user_id=str(uid), session_id='test', **flags)
             return levels.discord.Guild._update_voice_state(guild, payload, channel_id)
 
-        _, _, self.a.voice = update(10, self_stream=initially_sharing)
-        _, _, self.b.voice = update(11, self_deaf=peer_deaf)
-        if 12 in players:
-            third = players[12]
-            _, _, third.voice = update(12, self_deaf=third.voice.self_deaf, suppress=third.voice.suppress)
+        queued = [update(uid, **flags) for uid, flags in events]
+        for room in guild.voice_channels:
+            room.members = levels.discord.VoiceChannel.members.fget(room)
+        for member, _, _ in queued:
+            member.voice = guild._voice_states.get(member.id)
+        return queued
+
+    async def queued_changes(self, initially_sharing, peer_deaf, events, *, settle=True, pending=False,
+                             peer_here=True):
+        if hasattr(self.guild, '_voice_states'):
+            self.guild._voice_states.clear()
+        self.b.voice = None
+        initial = [(10, dict(self_stream=initially_sharing))]
+        if peer_here:
+            initial.append((11, dict(self_deaf=peer_deaf)))
+        for third in self.channel.members:
+            if third.id == 12:
+                initial.append((12, dict(self_deaf=third.voice.self_deaf, suppress=third.voice.suppress)))
+        self.cached_changes(initial)
         self.cog.reset_voice_clocks()
         self.cog.reconcile_voice_members(self.channel, 0)
         if pending:
             self.cog.voice_clock[(30, 10)] = 240
             self.cog.pending_pair_tasks[(30, 10)] = 0
-        # discord.py queues callbacks, mutating the cached after objects first.
-        queued = [update(uid, **flags) for uid, flags in events]
-        for room in guild.voice_channels:
-            room.members = levels.discord.VoiceChannel.members.fget(room)
-        for uid, member in players.items():
-            member.voice = guild._voice_states.get(uid)
         with self.clock(299):
-            for event in queued:
+            for event in self.cached_changes(events):
                 await self.cog.on_voice_state_update(*event)
         if settle:
             await self.tick(300)
             await self.tick(300)
+
+    async def test_queued_joins_and_departures_match_ordered_eligibility(self):
+        for sharing, paired in ((True, False), (True, True), (False, True)):
+            for length in range(1, 5):
+                for order in itertools.product('AB', repeat=length):
+                    with self.subTest(sharing=sharing, paired=paired, order=order):
+                        stream, here = sharing, paired
+                        continuous = True
+                        events = []
+                        for actor in order:
+                            if actor == 'A':
+                                stream = not stream
+                                events.append((10, dict(self_stream=stream)))
+                            else:
+                                here = not here
+                                events.append((11, dict(channel_id=30 if here else None)))
+                            continuous = continuous and (stream or here)
+                        await self.queued_changes(sharing, False, events, settle=False, peer_here=paired)
+                        expected = 0 if continuous else (299 if stream or here else None)
+                        self.assertEqual(self.cog.voice_clock.get((30, 10)), expected)
+                        self.assertEqual(self.cog.voice_clock.get((30, 11)),
+                                         (0 if paired and 'B' not in order else 299) if here else None)
+                        await asyncio.sleep(0)
+                        self.assertFalse(self.cog.voice_edges)
+
+    async def test_peer_joins_after_solo_restart_breaks_voice(self):
+        await self.queued_changes(True, False, [(10, dict(self_stream=False)), (10, dict(self_stream=True)),
+                                                (11, {})], peer_here=False)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (0, 0))
+        await self.tick(599)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (26, 25))
+
+    async def test_peer_joins_before_solo_restart_keeps_voice_only(self):
+        await self.queued_changes(True, False, [(11, {}), (10, dict(self_stream=False)),
+                                                (10, dict(self_stream=True))], peer_here=False)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (25, 0))
+        self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'voice', 2_000_000_300), 0)
+
+    async def test_multiple_moves_and_return_cannot_restore_own_clock(self):
+        self.guild.voice_channels.extend([self.make_channel(31), self.make_channel(32)])
+        await self.queued_changes(True, False, [(10, dict(channel_id=31)), (11, dict(self_stream=True)),
+                                                (10, dict(channel_id=32)), (10, dict(self_stream=True))])
+        self.assertEqual(self.cog.voice_clock, {(30, 10): 299, (30, 11): 299})
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (0, 0))
+        self.assertEqual(self.cog.share_windows[(30, 10)].start, 299)
+
+    async def prepare_completed_shares(self, *, both=False):
+        self.cached_changes([(10, dict(self_stream=True)), (11, dict(self_stream=both))])
+        self.cog.reset_voice_clocks()
+        self.cog.reconcile_voice_members(self.channel, 1)
+        for second in range(30, 301, 30):
+            await self.tick(second)
+
+    async def test_departure_before_stop_preserves_completed_peer_share(self):
+        await self.prepare_completed_shares()
+        with self.clock(302):
+            for event in self.cached_changes([(11, dict(channel_id=None)), (10, dict(self_stream=False))]):
+                await self.cog.on_voice_state_update(*event)
+        await self.tick(330)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (1, 0))
+        self.assertFalse(self.cog.share_windows)
+
+    async def test_stop_before_departure_preserves_share_after_regular_voice_award(self):
+        self.cached_changes([(10, {}), (11, {})])
+        with self.clock(1):
+            await self.cog.on_voice_state_update(*self.cached_changes([(10, dict(self_stream=True))])[0])
+        for second in range(30, 301, 30):
+            await self.tick(second)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (25, 25))
+        with self.clock(302):
+            for event in self.cached_changes([(10, dict(self_stream=False)), (11, dict(channel_id=None))]):
+                await self.cog.on_voice_state_update(*event)
+        await self.tick(330)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (26, 25))
+
+    async def test_late_confirmation_cannot_extend_an_incomplete_share(self):
+        await self.prepare_completed_shares()
+        peer, stop = self.cached_changes([(11, dict(channel_id=None)), (10, dict(self_stream=False))])
+        with self.clock(300):
+            await self.cog.on_voice_state_update(*peer)
+        with self.clock(302):
+            await self.cog.on_voice_state_update(*stop)
+        self.assertEqual(self.voice_xp(10), 0)
+        self.assertFalse(self.cog.share_windows)
+
+    async def test_unconfirmed_share_cannot_survive_revocation_disconnect_or_deleted_room(self):
+        self.cog.cfg = self.cog.ledger.configure(1, mode='preview', excluded_roles=[99])
+        for reason in ('revoked', 'disconnect', 'deleted'):
+            with self.subTest(reason=reason):
+                self.a.roles = []
+                self.cog.gateway_confirmed = True
+                await self.prepare_completed_shares()
+                peer, stop = self.cached_changes([(11, dict(channel_id=None)), (10, dict(self_stream=False))])
+                with self.clock(302):
+                    await self.cog.on_voice_state_update(*peer)
+                    if reason == 'revoked':
+                        self.a.roles = [types.SimpleNamespace(id=99)]
+                    elif reason == 'disconnect':
+                        await self.cog.on_disconnect()
+                        self.cog.gateway_confirmed = True
+                    else:
+                        self.guild.voice_channels.clear()
+                        await self.tick(330)
+                    await self.cog.on_voice_state_update(*stop)
+                self.assertEqual(self.voice_xp(10), 0)
+                self.assertFalse(self.cog.share_windows)
+
+    async def test_both_departures_settle_once_when_callbacks_wait_for_database(self):
+        await self.prepare_completed_shares(both=True)
+        with self.clock(302):
+            for event in self.cached_changes([(10, dict(channel_id=None)), (11, dict(channel_id=None))]):
+                await self.cog.on_voice_state_update(*event)
+                await self.cog.on_voice_state_update(*event)
+        await self.tick(330)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (1, 1))
+        self.assertFalse(self.cog.share_windows)
+
+    async def test_reverse_departures_settle_once_with_concurrent_callbacks(self):
+        await self.prepare_completed_shares(both=True)
+        with self.clock(302):
+            events = self.cached_changes([(11, dict(channel_id=None)), (10, dict(channel_id=None))])
+            await asyncio.gather(*(self.cog.on_voice_state_update(*event) for event in events))
+        await self.tick(330)
+        self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (1, 1))
+
+    async def test_missing_owner_confirmation_does_not_pay_on_later_stop(self):
+        await self.prepare_completed_shares()
+        peer, stop = self.cached_changes([(11, dict(channel_id=None)), (10, dict(self_stream=False))])
+        with self.clock(302):
+            await self.cog.on_voice_state_update(*peer)
+        await self.tick(330)
+        with self.clock(331):
+            await self.cog.on_voice_state_update(*stop)
+        self.assertEqual(self.voice_xp(10), 0)
 
     async def test_queued_voice_clock_matches_ordered_eligibility(self):
         # All initially eligible A states and all 1–4 event interleavings.

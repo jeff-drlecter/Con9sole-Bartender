@@ -174,6 +174,7 @@ class ShareWindow:
     session: str
     member: discord.Member
     segments: int = 0
+    missing_since: float | None = None
 
 
 class LevelsPanel(discord.ui.View):
@@ -233,7 +234,8 @@ class CommunityLevels(commands.Cog):
         self.voice_clock={}
         self.paired_since = {}
         self.pending_pair_tasks = {}
-        self.voice_edges = {}
+        self.voice_edges = []
+        self.voice_starts = {}
         self.share_windows = {}
         self.share_due = {}
         self.cfg={}
@@ -622,11 +624,11 @@ class CommunityLevels(commands.Cog):
         self.voice_clock.clear()
         self.paired_since.clear()
         self.pending_pair_tasks.clear()
-        self.voice_edges.clear()
+        self.clear_voice_batch()
         self.share_windows.clear()
         self.share_due.clear()
 
-    def observe_shares(self, channel, members, now, *, ended=None):
+    def observe_shares(self, channel, members, now, *, ended=None, voice_event=None):
         """Freeze earned segments before any awaits, including a stop between ticks."""
         if not self.gateway_confirmed or not self.bot.is_ready() or self.cfg['mode'] == 'off':
             self.share_windows.clear()
@@ -637,14 +639,29 @@ class CommunityLevels(commands.Cog):
         for key, window in list(self.share_windows.items()):
             if key[0] != channel.id:
                 continue
-            if key in live or key == ended:
+            # A peer's callback can see the owner's queued stop before it runs.
+            # Freeze at first absence. Only the owner's matching before snapshot
+            # can settle this window; an ordinary tick drops it unconfirmed.
+            confirmed = False
+            if voice_event:
+                actor, before = voice_event
+                if (key[1] != actor.id and key not in live and channel.id != afk_id(channel.guild)
+                        and eligible(window.member, channel, self.cfg)):
+                    if window.missing_since is None:
+                        window.missing_since = now
+                    continue
+                confirmed = (key == ended and getattr(before.channel, 'id', None) == channel.id
+                             and channel.id != afk_id(channel.guild) and self.voice_flags(before) == (True, True)
+                             and eligible(actor, channel, self.cfg))
+            cutoff = now if window.missing_since is None else window.missing_since
+            if confirmed or (key in live and key != ended and window.missing_since is None):
                 # Use absolute boundaries so a late 30-second tick never shifts the next one.
-                while now - window.start >= (window.segments + 1) * SHARE_SECONDS:
+                while cutoff - window.start >= (window.segments + 1) * SHARE_SECONDS:
                     window.segments += 1
                     boundary = window.start + window.segments * SHARE_SECONDS
                     receipt = (*key, window.session, window.segments)
                     self.share_due[receipt] = (window.member, channel, time.time() - (now - boundary))
-            if key not in live or key == ended:
+            if key not in live or key == ended or window.missing_since is not None:
                 self.share_windows.pop(key)
         for key, member in live.items():
             if key not in self.share_windows:
@@ -673,43 +690,51 @@ class CommunityLevels(commands.Cog):
             if result and self.cfg['mode'] == 'active':
                 await self.apply_rewards(member, result)
 
-    def paired_continuity(self, channel, voice_event):
-        """Reconstruct overlapping in-room changes from immutable before states."""
-        cid = channel.id
-        if not voice_event:
-            self.voice_edges.pop(cid, None)
-            return {}
-        member, before, after = voice_event
-        uid = member.id
-        players = {m.id: m for m in channel.members if eligible(m, channel, self.cfg)}
-        # The cache may already omit a peer who left just after sharing began.
-        # Replay their before state only for the old room, never their clocks.
-        departed = (uid not in players and getattr(after.channel, 'id', None) != cid
-                    and eligible(member, channel, self.cfg))
-        if (not players or (uid not in players and not departed) or getattr(before.channel, 'id', None) != cid
-                or not all(hasattr(before, flag) for flag in ('self_deaf', 'deaf', 'afk', 'suppress'))
-                or not all(m.voice for m in players.values())):
-            self.voice_edges.pop(cid, None)
-            return {}
+    def clear_voice_batch(self):
+        self.voice_edges.clear()
+        self.voice_starts.clear()
 
-        def flags(state):
-            present = not (state.self_deaf or state.deaf or state.afk or state.suppress)
-            return present, is_sharing(state)
+    @staticmethod
+    def voice_flags(state):
+        present = not any(getattr(state, flag, True) for flag in ('self_deaf', 'deaf', 'afk', 'suppress'))
+        return present, is_sharing(state)
 
-        # discord.py can mutate both cached 'after' objects before either listener
-        # runs. Keep only this event-loop turn's clocks and flags. A tick, arrival,
-        # role change or reset discards the batch before it can affect later credit.
+    def remember_voice_edge(self, member, before):
+        # An arrival followed by a departure can have *both* channels None by
+        # dispatch time. Keep the immutable before state even for that callback.
         if not self.voice_edges:
-            asyncio.get_running_loop().call_soon(self.voice_edges.clear)
-        if cid not in self.voice_edges or self.voice_edges[cid][0].keys() != players.keys():
+            asyncio.get_running_loop().call_soon(self.clear_voice_batch)
+        room = before.channel
+        previous = self.voice_flags(before) if room and eligible(member, room, self.cfg) else (False, False)
+        self.voice_edges.append((member.id, getattr(room, 'id', None), previous))
+
+    def paired_continuity(self, channel, voice_event):
+        """Reconstruct this turn's room membership from immutable before states."""
+        if not voice_event:
+            self.clear_voice_batch()
+            return {}
+        cid = channel.id
+        players = {m.id: m for m in channel.members if eligible(m, channel, self.cfg)}
+        if not players or not all(m.voice for m in players.values()):
+            self.voice_starts.pop(cid, None)
+            return {}
+        if cid not in self.voice_starts or self.voice_starts[cid][0].keys() != players.keys():
+            # A changed cache starts a new snapshot even without a loop yield.
+            first = len(self.voice_edges) - 1 if cid in self.voice_starts else 0
             starts = {i: (self.voice_clock.get((cid, i)), self.paired_since.get((cid, i)),
                           self.pending_pair_tasks.get((cid, i))) for i in players}
-            self.voice_edges[cid] = (starts, [])
-        starts, edges = self.voice_edges[cid]
-        edges.append((uid, flags(before)))
-        if all(i == uid for i, _ in edges):
+            self.voice_starts[cid] = starts, first
+        starts, first = self.voice_starts[cid]
+        changes = self.voice_edges[first:]
+        # A player returning from another room was absent here before that
+        # event. Departed peers may explain past eligibility, never inherit XP.
+        actors = set(players)
+        actors.update(uid for uid, room, _ in changes if room == cid)
+        edges = [(uid, previous if room == cid else (False, False))
+                 for uid, room, previous in changes if uid in actors]
+        if len({uid for uid, _ in edges}) < 2:
             return {}
-        states = {i: flags(m.voice) for i, m in players.items()}
+        states = {i: self.voice_flags(m.voice) for i, m in players.items()}
         continuous = dict(starts)
         always_paired = True
         for actor, previous in reversed(edges):
@@ -764,7 +789,7 @@ class CommunityLevels(commands.Cog):
         for key, started in list(self.pending_pair_tasks.items()):
             if key[0] == channel.id and self.paired_since.get(key) != started:
                 self.pending_pair_tasks.pop(key)
-        self.observe_shares(channel, cohort, now, ended=ended)
+        self.observe_shares(channel, cohort, now, ended=ended, voice_event=voice_event)
         return cohort
 
     @commands.Cog.listener()
@@ -802,6 +827,7 @@ class CommunityLevels(commands.Cog):
         if (member.guild.id != config.GUILD_ID or not self.gateway_confirmed or
                 self.cfg.get('mode') == 'off'):
             return
+        self.remember_voice_edge(member, before)
         channels = {c.id: c for c in (before.channel, after.channel) if c}
         now = time.monotonic()
         # discord.py mutates the cached after object in place. A quick off/on
@@ -814,7 +840,7 @@ class CommunityLevels(commands.Cog):
             lost = blocked or any(getattr(state.channel, 'id', None) != cid for state in states)
             ended = (cid, member.id) if lost or not continuous else None
             self.reconcile_voice_members(channel, now, ended=ended, lost=lost,
-                                         voice_event=(member, before, after))
+                                         voice_event=(member, before))
         await self.settle_shares()
 
     @commands.Cog.listener()
@@ -933,7 +959,8 @@ class CommunityLevels(commands.Cog):
             # Reconcile current membership, preserving clocks listeners added during awaits.
             self.reconcile_voice_members(channel,time.monotonic())
         channel_ids={c.id for c in guild.voice_channels+guild.stage_channels}
-        for key in list(self.voice_clock):
+        # An unconfirmed share may outlive its voice clock until this tick.
+        for key in self.voice_clock.keys() | self.share_windows.keys():
             if key[0] not in channel_ids:
                 self.voice_clock.pop(key,None)
                 self.paired_since.pop(key, None)
