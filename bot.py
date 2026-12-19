@@ -15,6 +15,7 @@ from core.command_sync import CommandSync
 from core.config_validation import validate_config
 from core.logging_config import configure_logging
 from core.live_voice import LiveVoice
+from core.voice_recovery import VoiceRecovery
 from core.storage_paths import DATA_DIR
 from features.welcome_verification import VERIFY_BUTTON
 
@@ -58,12 +59,26 @@ class Bot(commands.Bot):
         self._reported_release_ready = False
         self._voice_monitor = None
         self._voice_probe = None
+        self._voice_recovery = None
+
+    async def connect(self, *, reconnect: bool = True) -> None:
+        if reconnect and self._voice_monitor is not None:
+            self._voice_recovery = VoiceRecovery()
+        try:
+            await super().connect(reconnect=reconnect)
+        finally:
+            self._voice_recovery = None
 
     def dispatch(self, event, /, *args, **kwargs):
         monitor = getattr(self, "_voice_monitor", None)
         if monitor is not None:
             try:
                 monitor.dispatch(event, *args)
+                recovery = self._voice_recovery
+                if recovery is not None and event == "resumed" and recovery.prepare(self, monitor):
+                    # Let the next READY run reconciliation once. Do not announce
+                    # a usable Gateway to cogs between replay and full sync.
+                    return
             except Exception:
                 monitor.invalidate()
         super().dispatch(event, *args, **kwargs)

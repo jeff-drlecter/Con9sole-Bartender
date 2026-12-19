@@ -1,0 +1,54 @@
+"""Recover a lost comparison baseline after Discord finishes event replay."""
+from collections import deque
+import logging
+import time
+
+import discord
+from discord.gateway import DiscordWebSocket, ReconnectWebSocket
+
+log = logging.getLogger(__name__)
+
+
+class VoiceRecovery:
+    def __init__(self):
+        self.attempted_sync = None
+        self.attempts = deque(maxlen=4)
+
+    def prepare(self, bot, monitor):
+        """Called synchronously by the pinned parser, never by a read-only probe."""
+        ws = bot.ws
+        if (discord.__version__ != "2.7.1" or type(ws) is not DiscordWebSocket
+                or bot.is_closed() or not ws.open or "poll_event" in vars(ws)
+                or monitor.gap != "resumed_without_full_sync"
+                or monitor.full_syncs == self.attempted_sync):
+            return False
+        now = time.monotonic()
+        if len(self.attempts) == self.attempts.maxlen and now - self.attempts[0] < 900:
+            log.warning("Voice full sync rate limited; coverage remains unknown")
+            return False
+
+        # Client.connect owns the socket. Run once at its next poll boundary,
+        # after replay and RESUMED parsing, without racing receive() in a task
+        # or replacing the SDK's backoff, identify hooks or error handling.
+        async def fresh_session():
+            del ws.poll_event
+            if (bot.ws is not ws or bot.is_closed() or not ws.open
+                    or bot._voice_monitor is not monitor or bot._voice_recovery is not self):
+                return await ws.poll_event()
+            self.attempted_sync = monitor.full_syncs
+            self.attempts.append(time.monotonic())
+            log.info("Requesting fresh Gateway sync after replay")
+            await ws.close(code=1000)
+            if bot.is_closed():
+                return
+            if ws.open:
+                log.warning("Gateway close incomplete; coverage remains unknown")
+                return
+            # Same re-identification signal as Discord's non-resumable
+            # INVALID_SESSION. No locally synthesized READY or guild state.
+            ws.session_id = ws.sequence = None
+            ws.gateway = ws.DEFAULT_GATEWAY
+            raise ReconnectWebSocket(ws.shard_id, resume=False)
+
+        ws.poll_event = fresh_session
+        return True

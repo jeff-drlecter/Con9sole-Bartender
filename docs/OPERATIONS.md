@@ -59,6 +59,22 @@ Accept at most one matching home without voice fields or obfuscation. A conflict
 ID, an unrecognised type, or a change to the home requires a fresh complete sync.
 Recheck this assumption before upgrading discord.py.
 
+With the production comparison probe installed, discord.py 2.7.1 first
+resumes normally and replays queued events. After RESUMED the Bot requests
+a fresh session on the same client at the next receive boundary. The SDK
+handles the non-resumable reconnect and its normal IDENTIFY delay (5 seconds
+plus connection and sync time). Interactions and events during that brief
+offline window can be missed. READY handlers reconcile once. No member
+is moved and no inspection triggers a reconnect.
+
+At most one recovery attempt is made until the next validated full guild
+snapshot, with a limit of four per rolling 15 minutes per connection loop.
+If throttled, the SDK changes, or full sync fails, coverage stays unknown.
+Wait for a fresh sync. A restart is never evidence of idle rooms.
+Revalidate the per-socket poll boundary, parser ordering
+and reconnect signal before any SDK upgrade. Rollback to the prior image
+restores the passive reader with no persistent data changes.
+
 1. Install the reader under the existing manual checks. An older runtime
    cannot answer. Keep private Admin `/levels voice_check` before merge and
    immediately before cutover, alongside all persistent and backup checks.
