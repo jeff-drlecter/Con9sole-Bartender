@@ -119,21 +119,37 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         await self.run_recovery((12, 102), (13, 103))
 
     async def test_disconnect_during_startup_cannot_publish_old_ready(self):
+        await self.startup_replay(slow=False)
+
+    async def test_disconnect_before_slow_resume_only_marks_fresh_ready(self):
+        await self.startup_replay(slow=True)
+
+    async def startup_replay(self, *, slow):
+        from cogs.member_entry import MemberEntryView
+        self.bot.add_view(MemberEntryView(welcome=True))
         self.bot._ready.clear()
         self.occupants = ()
         state = self.bot._connection
+        state.guild_ready_timeout = 0.01 if slow else 2
         published = []
+        on_ready = self.bot.on_ready
 
         async def ready():
             published.append((len(self.sockets), self.bot.ws.open))
+            await on_ready()
 
         def parse_ready(data):
             data.update(user=dict(id="10", username="fixture", bot=True,
                                   discriminator="0", avatar=None), guilds=[])
             state.parse_ready(data)
+            old_tasks.append(state._ready_task)
             self.set_guild()
 
         async def gateway(bot, **kwargs):
+            if slow and len(self.sockets) == 1:
+                await asyncio.sleep(0.05)
+                self.assertFalse(bot._reported_release_ready)
+                self.assertFalse(bot.is_ready())
             if len(self.sockets) == 2:
                 # At the SDK's IDENTIFY wait boundary the previous parser's
                 # delayed ready must already be retired, even on fast resume.
@@ -143,18 +159,18 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 state.guild_ready_timeout = 0.01
             ws = await self.gateway(bot, **kwargs)
             ws._discord_parsers["READY"] = parse_ready
-            if len(self.sockets) == 2:
-                old_tasks.append(state._ready_task)
             return ws
 
         old_tasks = []
         with (patch.object(DiscordWebSocket, "from_client", side_effect=gateway),
+              self.assertLogs("con9sole-bartender") as logs,
               patch.object(self.bot, "on_ready", ready)):
             with self.assertRaises(EndFixture):
                 await self.bot.connect()
             await asyncio.wait_for(self.bot.wait_until_ready(), 1)
             await asyncio.sleep(0)
         self.assertEqual(published, [(3, True)])
+        self.assertEqual(sum("Release ready commit=" in line for line in logs.output), 1)
 
     async def test_no_recovery_on_disabled_probe_or_reconnect(self):
         for enabled in (False, True):
@@ -180,7 +196,12 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(recovery.prepare(self.bot, self.monitor))
         self.monitor.full_syncs += 1
         self.assertFalse(recovery.prepare(self.bot, self.monitor))
+        pending = asyncio.create_task(asyncio.sleep(0))
+        with patch.object(self.bot._connection, "_ready_task", pending):
+            self.bot.dispatch("disconnect")
+            await pending  # Throttled clients keep the SDK's ready path.
         recovery.attempts[0] -= 901
+        self.monitor.gap = "resumed_without_full_sync"
         self.assertTrue(recovery.prepare(self.bot, self.monitor))
 
     async def test_shutdown_during_close_does_not_request_identify(self):

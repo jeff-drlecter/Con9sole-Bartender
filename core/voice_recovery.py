@@ -15,17 +15,27 @@ class VoiceRecovery:
         self.attempted_sync = None
         self.attempts = deque(maxlen=4)
 
+    def _eligible(self, bot, monitor):
+        ws = bot.ws
+        if (discord.__version__ != "2.7.1" or type(ws) is not DiscordWebSocket
+                or bot.is_closed() or "poll_event" in vars(ws)
+                or monitor.full_syncs == self.attempted_sync):
+            return False
+        return len(self.attempts) < self.attempts.maxlen or time.monotonic() - self.attempts[0] >= 900
+
+    def disconnected(self, bot, monitor):
+        # A slow reconnect can outlast _delay_ready before RESUMED arrives.
+        # Only retire the task when this client can request a fresh session.
+        if self._eligible(bot, monitor):
+            pending = bot._connection._ready_task
+            if pending is not None and not pending.done():
+                pending.cancel()
+
     def prepare(self, bot, monitor):
         """Called synchronously by the pinned parser, never by a read-only probe."""
         ws = bot.ws
-        if (discord.__version__ != "2.7.1" or type(ws) is not DiscordWebSocket
-                or bot.is_closed() or not ws.open or "poll_event" in vars(ws)
-                or monitor.gap != "resumed_without_full_sync"
-                or monitor.full_syncs == self.attempted_sync):
-            return False
-        now = time.monotonic()
-        if len(self.attempts) == self.attempts.maxlen and now - self.attempts[0] < 900:
-            log.warning("Voice full sync rate limited; coverage remains unknown")
+        if (not self._eligible(bot, monitor) or not ws.open
+                or monitor.gap != "resumed_without_full_sync"):
             return False
 
         # Client.connect owns the socket. Run once at its next poll boundary,

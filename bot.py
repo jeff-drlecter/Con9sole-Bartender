@@ -75,6 +75,8 @@ class Bot(commands.Bot):
             try:
                 monitor.dispatch(event, *args)
                 recovery = self._voice_recovery
+                if recovery is not None and event == "disconnect":
+                    recovery.disconnected(self, monitor)
                 if recovery is not None and event == "resumed" and recovery.prepare(self, monitor):
                     # Let the next READY run reconciliation once. Do not announce
                     # a usable Gateway to cogs between replay and full sync.
@@ -159,6 +161,8 @@ class Bot(commands.Bot):
                 log.warning("Voice comparison unavailable")
 
     async def on_ready(self) -> None:
+        if self._voice_recovery is not None and (not self.ws or not self.ws.open):
+            return
         log.info("✅ Logged in as %s (%s)", self.user, self.user and self.user.id)
         if self._reported_release_ready or not self.is_ready():
             return
