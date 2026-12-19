@@ -18,7 +18,7 @@ from discord.ext import commands, tasks
 
 import config
 from core.json_storage import atomic_write_json, load_json_object
-from core.permissions import is_admin_or_helper, is_server_admin
+from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
 from core.action_guard import shared_async_lock
 from core.storage_paths import DATA_DIR
 from core.safe_send import send_or_followup
@@ -635,7 +635,7 @@ class SquadCards(commands.Cog):
     def save(self):
         atomic_write_json(self.path, self.state)
 
-    async def community_room(self, interaction, key, expected, source, *, for_rank=False):
+    async def community_room(self, interaction, key, expected, source, *, for_rank=False, require_directory=False):
         """Recheck both the recruitment source and the current room-control actor."""
         from cogs.tempvc import user_can_admin_teardown
         from features import tempvc_storage
@@ -683,6 +683,9 @@ class SquadCards(commands.Cog):
                 or not (is_admin_or_helper(member) or (
                     voice is not None and voice.id == channel.id
                     and (member.id == owner or user_can_admin_teardown(member))))):
+            return None
+        # This member snapshot is newer than the picker's directory authorization.
+        if require_directory and not (is_admin_or_helper(member) or is_verified_member(member)):
             return None
         permissions = channel.permissions_for(member)
         destination_permissions = destination.permissions_for(member)
@@ -733,7 +736,7 @@ class SquadCards(commands.Cog):
 
         async def navigate(component, *, back=False):
             async with self.lock:
-                if not await self.community_room(component, key, expected, source):
+                if not await self.community_room(component, key, expected, source, require_directory=True):
                     await component.followup.send('場次或權限已變更，請重新開啟招募設定。', ephemeral=True)
                     return False
             if back:
@@ -742,7 +745,8 @@ class SquadCards(commands.Cog):
 
         async def selected(component, community_key):
             async with self.lock:
-                context = await self.community_room(component, key, expected, source)
+                context = await self.community_room(component, key, expected, source,
+                                                    require_directory=actor is not None)
                 if context is None:
                     await component.followup.send('場次、原頻道或房控權限已變更，未更新公會。', ephemeral=True)
                     return

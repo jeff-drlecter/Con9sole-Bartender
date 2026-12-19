@@ -592,6 +592,7 @@ class PrivateRecruitmentPickerTests(_RecruitmentFixture):
         cards = [dict(key=str(n), name=f'Team {n}', game='FC', archived=False) for n in range(26)]
         self.directory.directory = types.SimpleNamespace(cards=lambda: cards, get=lambda key: cards[int(key)])
         self.authorized = member(5, verified=True)
+        self.member.roles = list(self.authorized.roles)
         self.bot.fetch_guild = AsyncMock(return_value=types.SimpleNamespace(
             fetch_member=AsyncMock(side_effect=lambda uid: self.authorized)))
         self.enterContext(patch('cogs.squad_cards.interest_topic', return_value=None))
@@ -755,6 +756,32 @@ class PrivateRecruitmentPickerTests(_RecruitmentFixture):
         await self.click(picker, '返回招募設定', denied=self.interaction())
         self.squad.save.assert_not_called()
         self.squad.render.assert_not_awaited()
+
+    async def test_last_room_check_requires_current_directory_access(self):
+        picker = await self.click(self.settings)
+        # Directory access was granted, but the newer room lookup sees revocation.
+        self.member.roles = []
+        for view, action in ((self.settings, {}), (picker, {'label': '下一頁'}),
+                             (picker, {'label': '返回招募設定'}),
+                             (picker, {'key': '1'}), (picker, {'label': '不選公會／移除公會'})):
+            with self.subTest(action=action), patch.dict(self.session, {}):
+                before = dict(self.session)
+                await self.click(view, denied=self.interaction(), **action)
+                self.assertEqual(self.session, before)
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
+        self.destination.send.assert_not_awaited()
+
+    async def test_staff_can_still_navigate_without_verified(self):
+        from test_community_directory import member
+        for role in ('admin', 'helper'):
+            with self.subTest(role=role):
+                self.authorized = member(5, **{role: True})
+                self.member.roles = list(self.authorized.roles)
+                self.member.guild_permissions = self.authorized.guild_permissions
+                picker = await self.click(self.settings)
+                self.assertIsInstance(await self.click(picker, '返回招募設定'), RecruitmentChoices)
 
     async def test_first_page_rechecks_room_after_directory_authorization(self):
         fetch_member = self.bot.fetch_guild.return_value.fetch_member
