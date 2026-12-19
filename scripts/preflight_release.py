@@ -11,11 +11,11 @@ CHECKS = (
 )
 
 
-def command(directory, *, record_plans=False):
+def command(directory, *, record_plans=False, readiness_source=None):
     checks = [(name, (directory / f"{name}.py").read_text(), flags) for name, flags in CHECKS]
     if record_plans:
         name, source, flags = checks[0]
-        checks[0] = name, source, [*flags, '--record-plans']
+        checks[0] = name, readiness_source if readiness_source is not None else source, [*flags, '--record-plans']
     script = f"""import subprocess, sys, time
 for name, source, flags in {checks!r}:
     start = time.monotonic()

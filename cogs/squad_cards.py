@@ -18,9 +18,10 @@ from discord.ext import commands, tasks
 
 import config
 from core.json_storage import atomic_write_json, load_json_object
-from core.permissions import is_admin_or_helper, is_server_admin
+from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
 from core.action_guard import shared_async_lock
 from core.storage_paths import DATA_DIR
+from core.safe_send import send_or_followup
 from core.ui import SafeView
 from core.card_navigation import MainMenuButton, MainMenuView
 from features import game_id_reunion, squad_interest, squad_participants, voice_invites, voice_invite_trial as invite_trial
@@ -118,6 +119,22 @@ class ModePicker(discord.ui.Select):
         await interaction.followup.send("已更新遊戲模式。", ephemeral=True)
 
 
+STALE_RECRUITMENT = '召集卡已變更，請從最新的召集卡重新開啟招募設定。'
+
+
+def recruitment_source(session):
+    return (session.get('id'), session.get('destination'), session.get('message'),
+            session.get('community_key'), session.get('community_revision', 0))
+
+
+def current_card(interaction, session, message_id):
+    return (type(message_id) is int and message_id > 0 and message_id == session.get('message')
+            and not session.get('missing_card') and session.get('ended') is None
+            and getattr(interaction, 'guild_id', None) == config.GUILD_ID
+            and type(session.get('destination')) is int and session['destination'] > 0
+            and getattr(interaction, 'channel_id', None) == session['destination'])
+
+
 class GamePicker(discord.ui.Select):
     def __init__(self, cog, key, session, profile):
         self.cog, self.key, self.session = cog, key, session
@@ -134,6 +151,16 @@ class GamePicker(discord.ui.Select):
             if session is not self.session or session.get("ended") is not None or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
                 await interaction.followup.send(wording_text(getattr(interaction, "user", None), "呢場已結束，或者你冇修改權限。"), ephemeral=True)
                 return
+            actor = getattr(self.view, 'community_actor', None)
+            if actor is not None:
+                from features.squad_community import private_source
+                source = self.view.community_source
+                private_id = getattr(getattr(interaction, 'message', None), 'id', None)
+                if (not private_source(interaction, actor.id, private_id)
+                        or not current_card(interaction, session, source[2])
+                        or recruitment_source(session) != source):
+                    await interaction.followup.send(STALE_RECRUITMENT, ephemeral=True)
+                    return
             if squad_modes.category_game(channel):
                 await interaction.followup.send("遊戲分類已確定，請重新開啟招募設定。", ephemeral=True)
                 return
@@ -149,9 +176,16 @@ class GamePicker(discord.ui.Select):
             session["dirty"] = True
             self.cog.save()
             await self.cog.render(channel, session, manual_refresh=True)
+            stale = actor is not None and (
+                self.cog.state["sessions"].get(self.key) is not session
+                or not current_card(interaction, session, source[2]) or recruitment_source(session) != source)
+            choices = None if stale else RecruitmentChoices(self.cog, self.key, session, actor=actor)
+        if stale:
+            await interaction.edit_original_response(content=STALE_RECRUITMENT, view=None)
+            return
         await interaction.edit_original_response(
             content=wording_text(getattr(interaction, "user", None), "遊戲已更新，模式同人數都可以唔填。"),
-            view=wording_view(interaction.user, RecruitmentChoices(self.cog, self.key, session)))
+            view=wording_view(interaction.user, choices))
 
 
 class Details(discord.ui.Modal, title="組隊狀態"):
@@ -208,8 +242,8 @@ class RecruitmentChoices(discord.ui.View):
     def __init__(self, cog, key, session, *, actor=None):
         super().__init__(timeout=180)
         self.cog, self.key, self.session = cog, key, session
-        self.community_source = (session.get('id'), session.get('destination'), session.get('message'),
-                                 session.get('community_key'), session.get('community_revision', 0))
+        self.community_actor = actor
+        self.community_source = recruitment_source(session)
         profile = game_profile(cog.bot.get_channel(int(key)), session)
         if not squad_modes.category_game(cog.bot.get_channel(int(key))):
             self.add_item(GamePicker(cog, key, session, profile))
@@ -240,7 +274,11 @@ class RecruitmentChoices(discord.ui.View):
             self.add_item(button)
 
     async def community(self, interaction):
-        await self.cog.open_session_community(interaction, self.key, self.session, source=self.community_source)
+        if self.is_finished():
+            await send_or_followup(interaction, content='請重新開啟招募設定。', ephemeral=True)
+            return
+        await self.cog.open_session_community(interaction, self.key, self.session,
+                                              source=self.community_source, actor=self.community_actor)
 
     async def set_count(self, interaction, value):
         await interaction.response.defer(ephemeral=True)
@@ -555,6 +593,13 @@ class CardView(FootprintView):
         if session is not self.session or session.get("ended") is not None or not channel or (not is_admin_or_helper(interaction.user) and interaction.user not in humans(channel)):
             await interaction.response.send_message(wording_text(getattr(interaction, "user", None), "只限呢個 call 嘅在場成員、Admin 或 Helper 修改。"), ephemeral=True)
             return
+        # A view can be constructed before Discord assigns its public message ID.
+        # Bind to the card actually clicked, never a later session message.
+        message = getattr(interaction, 'message', None)
+        if (not current_card(interaction, session, getattr(message, 'id', None))
+                or getattr(getattr(message, 'flags', None), 'ephemeral', None) is not False):
+            await interaction.response.send_message(STALE_RECRUITMENT, ephemeral=True)
+            return
         await interaction.response.send_message(
             wording_text(getattr(interaction, "user", None), "揀遊戲模式或快捷人數；全部選填，唔填都歡迎加入。"),
             view=wording_view(interaction.user, RecruitmentChoices(self.cog, self.key, session, actor=interaction.user)), ephemeral=True)
@@ -590,7 +635,7 @@ class SquadCards(commands.Cog):
     def save(self):
         atomic_write_json(self.path, self.state)
 
-    async def community_room(self, interaction, key, expected, source, *, for_rank=False):
+    async def community_room(self, interaction, key, expected, source, *, for_rank=False, require_directory=False):
         """Recheck both the recruitment source and the current room-control actor."""
         from cogs.tempvc import user_can_admin_teardown
         from features import tempvc_storage
@@ -601,8 +646,7 @@ class SquadCards(commands.Cog):
             if isinstance(getattr(plans, 'book', None), PlanBook) and plans.book.for_voice(int(key)):
                 return False
             return (session is expected and session.get('ended') is None
-                    and (session.get('id'), session.get('destination'), session.get('message'),
-                         session.get('community_key'), session.get('community_revision', 0)) == source
+                    and not session.get('missing_card') and recruitment_source(session) == source
                     and not session.get('plan_id') and not session.get('voice_invite', {}).get('plan')
                     and interaction.guild_id == config.GUILD_ID
                     and interaction.channel_id == session.get('destination'))
@@ -640,6 +684,9 @@ class SquadCards(commands.Cog):
                     voice is not None and voice.id == channel.id
                     and (member.id == owner or user_can_admin_teardown(member))))):
             return None
+        # This member snapshot is newer than the picker's directory authorization.
+        if require_directory and not (is_admin_or_helper(member) or is_verified_member(member)):
+            return None
         permissions = channel.permissions_for(member)
         destination_permissions = destination.permissions_for(member)
         if (not permissions.view_channel or not permissions.connect
@@ -653,23 +700,53 @@ class SquadCards(commands.Cog):
                 return None
         return tempvc, channel, owner
 
-    async def open_session_community(self, interaction, key, expected, *, source=None):
-        from features.squad_community import active_community, choose_community
+    async def open_session_community(self, interaction, key, expected, *, source=None, actor=None):
+        from features.squad_community import active_community, choose_community, private_source
         from features.community_directory import DirectoryUnavailable
-        source = source or (expected.get('id'), expected.get('destination'), expected.get('message'),
-                            expected.get('community_key'), expected.get('community_revision', 0))
+        source = source or recruitment_source(expected)
         # The selector may perform REST authorization; acknowledge before locks/reads.
-        if not interaction.response.is_done():
-            await interaction.response.defer(ephemeral=True, thinking=True)
-        async with self.lock:
-            context = await self.community_room(interaction, key, expected, source)
-        if context is None:
-            await interaction.followup.send('只限原小隊房內的現行房主、獲授權房控管理者，或 Admin／Helper；約局請從原約局卡設定。', ephemeral=True)
-            return
+        if actor is not None:
+            message_id = getattr(getattr(interaction, 'message', None), 'id', None)
+            if interaction.response.is_done() or not private_source(interaction, actor.id, message_id):
+                await send_or_followup(interaction, content='請從自己的召集卡重新開啟招募設定。', ephemeral=True)
+                return
+            await interaction.response.defer()
+        else:
+            # The separate picker has no navigation callback to check the room.
+            if not interaction.response.is_done():
+                await interaction.response.defer(ephemeral=True, thinking=True)
+            async with self.lock:
+                context = await self.community_room(interaction, key, expected, source)
+            if context is None:
+                await interaction.followup.send('只限原小隊房內的現行房主、獲授權房控管理者，或 Admin／Helper；約局請從原約局卡設定。', ephemeral=True)
+                return
+
+        async def settings(component, content):
+            # Saving a community changes its revision, but never transfers ownership
+            # of this private panel to a replacement public message.
+            if (self.state['sessions'].get(key) is not expected
+                    or not current_card(component, expected, source[2])
+                    or recruitment_source(expected)[:3] != source[:3]):
+                await component.edit_original_response(content=STALE_RECRUITMENT, embed=None,
+                    view=None, allowed_mentions=discord.AllowedMentions.none())
+                return
+            view = RecruitmentChoices(self, key, expected, actor=component.user)
+            await component.edit_original_response(content=content, embed=None,
+                view=wording_view(component.user, view), allowed_mentions=discord.AllowedMentions.none())
+
+        async def navigate(component, *, back=False):
+            async with self.lock:
+                if not await self.community_room(component, key, expected, source, require_directory=True):
+                    await component.followup.send('場次或權限已變更，請重新開啟招募設定。', ephemeral=True)
+                    return False
+            if back:
+                await settings(component, wording_text(component.user, '揀遊戲模式或快捷人數；全部選填，唔填都歡迎加入。'))
+            return True
 
         async def selected(component, community_key):
             async with self.lock:
-                context = await self.community_room(component, key, expected, source)
+                context = await self.community_room(component, key, expected, source,
+                                                    require_directory=actor is not None)
                 if context is None:
                     await component.followup.send('場次、原頻道或房控權限已變更，未更新公會。', ephemeral=True)
                     return
@@ -696,9 +773,15 @@ class SquadCards(commands.Cog):
                     return
                 await self.sync_community_room(channel, expected)
                 await self.render(channel, expected, manual_refresh=True)
-            await component.edit_original_response(content='已儲存公會設定；房名會按節流更新。', view=None)
+            if actor is None:
+                await component.edit_original_response(content='已儲存公會設定；房名會按節流更新。', view=None)
+                return
+            from cogs.community_directory import safe_text
+            result = f"已選擇公會「{safe_text(card['name'])}」。" if card else '已移除公會。'
+            await settings(component, result + '房名可能稍後才會更新。')
 
-        await choose_community(interaction, self.bot, selected, current_key=expected.get('community_key'))
+        await choose_community(interaction, self.bot, selected, current_key=expected.get('community_key'),
+                               on_navigate=navigate if actor is not None else None)
 
     async def sync_community_room(self, channel, session, *, clear=False):
         """Journal optional naming work without gating cards, notices or session end."""
