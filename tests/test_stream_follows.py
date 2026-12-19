@@ -89,6 +89,27 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         with patch('core.stream_subscriptions.time.time', return_value=1700000000):
             self.db.follow(GUILD, tid, uid, login)
 
+    async def test_cross_login_identity_conflict_aborts_before_reclassifying_or_sending(self):
+        import time
+        self.entries['alice'].update(group='partner', twitch_id='42', identity_check=time.time())
+        self.cog.store.save()
+        self.cog.api = TwitchAPI(None, 'client', 'secret')
+        first = dict(live(), user_name='家用夠の Alice')
+        for tid, sid in [('42', '101'), ('42', '102'), ('43', '101')]:
+            with self.subTest(tid=tid, sid=sid):
+                self.cog.api.get = AsyncMock(side_effect=[
+                    {'data': [first], 'pagination': {'cursor': 'next'}},
+                    {'data': [dict(live('bob', tid, sid), user_name='Bob')]}])
+                with patch('cogs.stream_alerts.asyncio.sleep', new_callable=AsyncMock):
+                    await self.cog.poll.coro(self.cog)
+                self.assertEqual(self.cog.api.get.await_count, 2)
+                self.assertIn('RuntimeError', self.cog.last_error)
+                self.channel.send.assert_not_awaited()
+                self.assertEqual(self.entries['alice']['group'], 'partner')
+        self.restart()
+        self.assertEqual(self.entries['alice']['group'], 'partner')
+        self.assertFalse(any(entry.get('message_id') for entry in self.entries.values()))
+
     async def test_conflicting_daily_profile_and_stream_never_redirect_a_new_card(self):
         partner = MagicMock(spec=discord.TextChannel)
         partner.guild, partner.id = self.guild, 113

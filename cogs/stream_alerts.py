@@ -149,6 +149,11 @@ class TwitchAPI:
                 streams[name] = stream
             cursor = result.get('pagination', {}).get('cursor')
             if not result['data'] or not cursor:
+                # A renamed account can appear under two logins across pages. Reject
+                # ambiguous snapshots before any card, classification or offline transition.
+                for key in ('user_id', 'id'):
+                    if len({item[key] for item in streams.values()}) != len(streams):
+                        raise RuntimeError('Conflicting Twitch stream owners')
                 return streams
             if cursor in seen:
                 raise RuntimeError('Repeated Twitch pagination cursor')
