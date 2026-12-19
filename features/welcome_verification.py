@@ -14,7 +14,7 @@ import config
 from core.card_navigation import open_card_menu
 from core.sqlite_storage import connect_sqlite
 from core.ui import SafeView
-from features.first_72h import first_game_steps, in_first_72h
+from features.first_72h import FIRST_GAME_LABEL, first_game_steps, in_first_72h
 from features.language_preferences import language
 from features.notification_words import text
 from features.welcome_game_id import offer_riot_id
@@ -175,7 +175,7 @@ class VerifiedSteps(SafeView):
             return
         await plans.tonight_entry(i)
 
-    @discord.ui.button(label='首局指南', emoji='🌱', row=1)
+    @discord.ui.button(label=FIRST_GAME_LABEL, emoji='🌱', row=1)
     async def first_game(self, i, button):
         from features.club_hub import first_game
         await first_game(i)

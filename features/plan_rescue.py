@@ -5,6 +5,8 @@ import math
 from features.language_preferences import language
 from features.squad_plans import confirmed, deadline, tonight_end
 
+RESCUE_LABEL = '救場建議 (Beta)'
+
 
 def rescue_reason(plan, actor_id, now):
     """Classify a local snapshot. Callers must separately authorize the source."""
@@ -64,4 +66,4 @@ class Rescue:
         if self.until:
             lines.append('「同遊戲配對」要你確認先會登記，唔會自動邀人。' if hk else
                          '「同遊戲配對」由你確認後才登記，不會自動邀請玩家。')
-        return '\n'.join(lines)
+        return f'**{RESCUE_LABEL}**\n' + '\n'.join(lines)

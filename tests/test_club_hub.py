@@ -95,11 +95,13 @@ class ClubTests(unittest.IsolatedAsyncioTestCase):
         view = await self.hub()
         body = self.i.edit_original_response.await_args.kwargs['content']
         self.assertIn('首 72 小時', body)
-        self.assertLess(body.index('首局指南'), body.index('只報名'))
+        self.assertLess(body.index('按「首局指南 (Beta)」'), body.index('只報名'))
         self.assertLess(body.index('只報名'), body.index('今晚有空'))
         self.assertIn('「全部風格」查看其他約局', body)
         self.assertIn('「今晚有空」查看同好配對，同意後才會登記', body)
         self.assertIn('先揪人，時間再夾', body)
+        self.assertEqual(view.starter.label, '首局指南 (Beta)')
+        self.assertLessEqual(len(view.starter.label), 80)
         self.assertEqual(view.starter.style, discord.ButtonStyle.primary)
         self.assertFalse(await view.interaction_check(self.click(11)))
         click = self.click()
@@ -123,7 +125,7 @@ class ClubTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(result['view'].guided, result['view'].children)
             self.assertIn(result['view'].starter, result['view'].children)
             if joined == now:
-                self.assertIn('撳「首局指南」', result['content'])
+                self.assertIn('撳「首局指南 (Beta)」', result['content'])
                 self.assertIn('同意先會登記', result['content'])
                 self.assertIn('遊戲組隊頻道確認', result['content'])
             else:

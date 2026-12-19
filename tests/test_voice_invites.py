@@ -336,7 +336,7 @@ class VoiceShareTests(unittest.IsolatedAsyncioTestCase):
     async def test_old_room_controls_remain_and_share_is_private(self):
         view=TempVCControlView(N(bot=self.bot),channel_id=10,user_id=7)
         labels={b.label for b in view.children}
-        self.assertTrue({'改名','改人數上限','刪除小隊 call','返回吧枱','加入語音房','招人入隊'} <= labels)
+        self.assertTrue({'改名','改人數上限','刪除小隊 call','返回吧枱','加入語音房','招人入隊 (Beta)'} <= labels)
         inter=self.interaction(); await self.cog.share_voice(inter,10)
         self.assertTrue(inter.response.defer.call_args.kwargs['ephemeral'])
         self.assertTrue(inter.followup.send.call_args.kwargs['ephemeral'])

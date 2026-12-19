@@ -267,7 +267,7 @@ class RecruitmentChoices(discord.ui.View):
             add_button(self, actor)
         from features.squad_card_fc import enabled, open_intent
         if enabled(cog.bot.get_channel(int(key)), session):
-            button = discord.ui.Button(label='球會招募偏好', row=3)
+            button = discord.ui.Button(label='球會招募偏好 (Beta)', row=3)
             async def preferences(interaction):
                 await open_intent(cog, key, session, interaction)
             button.callback = preferences

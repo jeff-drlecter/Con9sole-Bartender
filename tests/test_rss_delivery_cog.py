@@ -147,6 +147,7 @@ async def main():
         i=SimpleNamespace(user=SimpleNamespace(id=1),guild_id=config.GUILD_ID,channel_id=123,
             response=SimpleNamespace(send_message=AsyncMock(),defer=AsyncMock()),followup=SimpleNamespace(send=AsyncMock()))
         assert await cog.personal_access(i)
+        assert cog.personal_panel_text().splitlines()[0] == '🧪 個人情報測試區 (Beta)'
         panel=PersonalPanel(cog)
         assert panel.is_persistent()
         assert len(panel.children)==5
@@ -159,6 +160,12 @@ async def main():
         assert all(len(c.description)<=1500 for c in cards)
         view=PreferencesView(cog,1,DEFAULT)
         assert len(view.children)==8
+        from core.rss_personal_ui import IntelligenceSettings
+        settings = IntelligenceSettings(cog, i.user.id, i.user)
+        guide = cog.personal_panel_text().splitlines()[1]
+        assert guide.startswith(f'按「{panel.preferences.label}」→「{settings.filters.label}」')
+        assert guide.endswith(f'再按「{view.news.label}」。')
+        settings.stop()
         assert await view.interaction_check(i)
         i.user.id=2
         assert not await view.interaction_check(i)

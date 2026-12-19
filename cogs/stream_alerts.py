@@ -824,7 +824,7 @@ class StreamDemoSession(StreamAlerts):
     def card(self, login, stream, *, ended=False, vod=None):
         embed, view = super().card(login, stream, ended=ended, vod=vod)
         embed.title = ('【沙盤模擬・成員】' if self.store.state['entries'][login]['group'] == 'member'
-                       else '【沙盤模擬・友台】') + ('已收台' if ended else '開台通知')
+                       else '【沙盤模擬・友台】') + '開台通知示範 (Beta)' + (' · 已收台' if ended else '')
         if not ended:
             controls = DemoFollowButtons(self, login)
             for item in list(view.children):
@@ -861,7 +861,7 @@ class StreamDemoSession(StreamAlerts):
                          for i, mid in enumerate(self.sent_ids, 1))
         guidance = ('本次測試訂閱已清除。' if self.ended else
                     '可在兩張卡分別訂閱、取消或查看自己的測試訂閱。只顯示私人結果，不會發送通知。')
-        return ('🧪 **直播通知沙盤示範**\n'
+        return ('🧪 **直播通知沙盤示範 (Beta)**\n'
                 f"狀態：{'已收台（原卡已更新）' if self.ended else '模擬直播中'}｜直播卡 {len(self.sent_ids)} 張｜檢查 {self.checks} 輪\n"
                 f'{guidance}\n'
                 '「重複檢查」應保持原有卡數；「模擬收台」會改原卡，唔另發收台通知。\n'
