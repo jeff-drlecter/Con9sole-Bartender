@@ -136,11 +136,12 @@ class OrderUI(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(panel['ephemeral'])
             self.assertIn('吧枱' if code == 'hk' else '吧台', panel['content'])
             first = panel['view']
+            original = first.game
             wrong, retry = await self.press(self.answer(first, False))
-            self.assertEqual(first.game, retry.game)
+            self.assertEqual(original, retry.game)
             self.assertIn('再試一次', wrong)
             success, done = await self.press(self.answer(retry))
-            self.assertIn(first.game.reason, success)
+            self.assertIn(original.reason, success)
             self.assertFalse(any(b.label in ('A', 'B', 'C') for b in done.children))
             again, _ = await self.press(done.practice)
             self.assertIn('三杯練習', again)
@@ -148,11 +149,12 @@ class OrderUI(unittest.IsolatedAsyncioTestCase):
 
     async def test_daily_retry_reopen_solved_and_lazy_reset(self):
         first, challenge = await self.press((await self.practice()).challenge)
+        original = challenge.game
         _, retry = await self.press(self.answer(challenge, False))
         self.cog.store = CheckinStore(self.store.path)
         reopened, other = await self.press((await self.practice()).challenge)
         self.assertEqual(first, reopened)
-        self.assertEqual(challenge.game, retry.game)
+        self.assertEqual(original, retry.game)
         done, solved = await self.press(self.answer(retry))
         self.assertIn('01/01 00:00', done)
         self.assertEqual(done, (await self.press(self.answer(other, False)))[0])
@@ -228,6 +230,35 @@ class OrderUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(i.edit_original_response.await_count for i in clicks), 1)
         self.assertEqual(before, self.rows())
         self.assertEqual(len(before), 1)
+
+    async def test_twenty_replays_keep_one_view_and_retire_old_answers(self):
+        from discord.ui.view import ViewStore
+        from core.card_navigation import MAIN_MENU_ID
+        store = ViewStore(MagicMock())
+        view = await self.practice()
+        self.addCleanup(view.stop)
+        store.add_view(view, 500)
+        old = self.answer(view)
+        for _ in range(20):
+            _, next_view = await self.press(view.practice)
+            self.assertIs(next_view, view)
+            store.add_view(next_view, 500)
+            await asyncio.sleep(0)
+            registered = store._views[500]
+            self.assertEqual(len(registered), 6)
+            self.assertIn((discord.ComponentType.button.value, MAIN_MENU_ID), registered)
+            self.assertTrue(all(item.view is view for item in registered.values()))
+        self.assertNotIn((discord.ComponentType.button.value, old.custom_id), registered)
+        stale = self.click()
+        await old.callback(stale)
+        stale.edit_original_response.assert_not_called()
+        _, daily = await self.press(view.challenge)
+        store.add_view(daily, 500)
+        self.assertEqual(len(store._views[500]), 5)
+        _, finished = await self.press(self.answer(daily))
+        store.add_view(finished, 500)
+        self.assertEqual(len(store._views[500]), 2)
+        self.assertIn((discord.ComponentType.button.value, MAIN_MENU_ID), store._views[500])
 
     async def test_search_does_not_open_daily(self):
         search = MenuSearchModal(self.menu)

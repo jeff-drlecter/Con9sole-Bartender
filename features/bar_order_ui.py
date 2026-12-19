@@ -1,6 +1,7 @@
 """Private, free puzzle. No wallet, XP, public receipt, or scheduled reset."""
 import asyncio
 from datetime import timedelta
+from functools import partial
 import secrets
 import sqlite3
 
@@ -14,7 +15,7 @@ from features.club_games_ui import can_play, deny
 from features.language_preferences import language
 
 
-def panel(owner, path, *, daily=None, practice=None, solved=False, note=''):
+def question(owner, *, daily=None, practice=None, solved=False, note=''):
     hk = language(owner) == 'hk'
     title = '吧枱排單' if hk else '吧台排單'
     if daily is None:
@@ -39,35 +40,43 @@ def panel(owner, path, *, daily=None, practice=None, solved=False, note=''):
         lines.extend(f'**{letter}**　' + ' → '.join(option)
                      for letter, option in zip('ABC', game.choices))
         lines.append('答錯可以再試，同一題不限次數。' if daily else '免費遊玩，不扣幣、不派獎勵。')
-    return dict(content='\n'.join(lines), view=OrderView(owner.id, path, game, daily, solved),
-                allowed_mentions=discord.AllowedMentions.none())
+    return '\n'.join(lines), game, daily, solved
 
 
 async def open_practice(inter, path):
     if not can_play(inter):
         await deny(inter)
         return
-    await inter.response.send_message(ephemeral=True, **panel(inter.user, path))
+    view = OrderView(inter.user.id, path)
+    await inter.response.send_message(ephemeral=True, **view.render(inter.user))
 
 
 class OrderView(SafeView):
-    def __init__(self, owner, path, game, daily, solved):
+    def __init__(self, owner, path):
         super().__init__(timeout=900)
-        self.owner, self.path, self.game, self.daily = owner, path, game, daily
+        self.owner, self.path = owner, path
         self.busy = False
+
+    def render(self, user, **options):
+        # Re-register this same View so discord.py retires the previous IDs
+        # and resets one timeout. Never bind an old answer to a new question.
+        content, self.game, self.daily, solved = question(user, **options)
+        self.clear_items()
         if not solved:
             for index, letter in enumerate('ABC'):
                 button = discord.ui.Button(label=letter, style=discord.ButtonStyle.primary, row=0)
-
-                async def choose(inter, answer=index):
-                    await self.play(inter, answer)
-
-                button.callback = choose
+                button.callback = partial(self.play, button=button, answer=index)
                 self.add_item(button)
-        if daily:
-            self.remove_item(self.challenge)
-            self.practice.label = '三杯練習'
+        self.practice = discord.ui.Button(label='三杯練習' if self.daily else '再練三杯', row=1)
+        self.practice.callback = partial(self.play, button=self.practice)
+        self.add_item(self.practice)
+        self.challenge = None
+        if not self.daily:
+            self.challenge = discord.ui.Button(label='每日四杯 · 免費', emoji='🍹', row=1)
+            self.challenge.callback = partial(self.play, button=self.challenge, start=True)
+            self.add_item(self.challenge)
         self.add_item(MainMenuButton(row=2))
+        return dict(content=content, view=self, allowed_mentions=discord.AllowedMentions.none())
 
     async def interaction_check(self, inter):
         # Include the shared Home button while a storage callback is in flight.
@@ -76,27 +85,18 @@ class OrderView(SafeView):
             return False
         return True
 
-    @discord.ui.button(label='再練三杯', row=1)
-    async def practice(self, inter, button):
-        await self.play(inter)
-
-    @discord.ui.button(label='每日四杯 · 免費', emoji='🍹', row=1)
-    async def challenge(self, inter, button):
-        await self.play(inter, start=True)
-
-    async def play(self, inter, answer=None, *, start=False):
+    async def play(self, inter, *, button, answer=None, start=False):
         if (inter.user.id != self.owner or not can_play(inter) or inter.message is None
                 or inter.message.flags.ephemeral is not True):
             await deny(inter)
             return
-        if self.busy:
+        if self.busy or button not in self.children:
             await inter.response.defer()
             return
         self.busy = True
         try:
             await inter.response.defer()
             if not can_play(inter) or inter.user.id != self.owner:
-                self.busy = False
                 await inter.followup.send('請重新確認會員資格及頻道權限。', ephemeral=True,
                                           allowed_mentions=discord.AllowedMentions.none())
                 return
@@ -118,11 +118,19 @@ class OrderView(SafeView):
                 if not correct and 'note' not in options:
                     hint = self.game.hints[answer]
                     options['note'] = f'再試一次！留意「{hint}」這條線索。'
-            await inter.edit_original_response(**panel(inter.user, self.path, **options))
+            previous = self.children, self.game, self.daily, self.practice, self.challenge
+            try:
+                await inter.edit_original_response(**self.render(inter.user, **options))
+            except BaseException:
+                # Keep a locally retryable card on a failed response. Reopening
+                # the menu also restores the committed daily puzzle.
+                items, self.game, self.daily, self.practice, self.challenge = previous
+                self.clear_items()
+                for item in items:
+                    self.add_item(item)
+                raise
         except (sqlite3.Error, ValueError):
-            self.busy = False
             await inter.followup.send('暫時無法讀取今日挑戰，請稍後再試。', ephemeral=True,
                                       allowed_mentions=discord.AllowedMentions.none())
-        except BaseException:
+        finally:
             self.busy = False
-            raise
