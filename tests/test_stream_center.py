@@ -30,7 +30,7 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         self.guild = N(id=config.GUILD_ID, get_member=lambda uid: self.user(uid), default_role=object(),
                        get_channel=lambda cid: N(permissions_for=lambda u: N(view_channel=True)))
         self.staff = N(guild=self.guild, send=AsyncMock(), permissions_for=lambda r: N(view_channel=False))
-        self.bot = N(get_cog=lambda name: self.cog, get_channel=lambda cid: self.staff)
+        self.bot = N(user=N(id=99), get_cog=lambda name: self.cog, get_channel=lambda cid: self.staff)
         self.cog = StreamAlerts(self.bot)
         self.cog.store = AlertStore(self.path)
         self.cog.store.state["enabled"] = True
@@ -69,7 +69,7 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         i = await self.press(SectionMenuView(None, "social"), "直播中心")
         panel = result(i).kwargs["view"]
         self.assertTrue(panel.is_persistent())
-        i = await self.press(panel, "申請加入")
+        i = await self.press(panel, "自薦開台")
         form = i.response.send_modal.call_args.args[0]
         form.login._value = "https://www.twitch.tv/Apollo/"
         form.language._value = "廣東話"
@@ -77,6 +77,8 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         preview = self.inter()
         await form.on_submit(preview)
         self.assertNotIn("@everyone", result(preview).args[0])
+        self.assertIn("首次批准後會加入「主播」身份組", result(preview).args[0])
+        self.assertEqual(button(panel, "自薦開台").custom_id, "stream:center:apply")
         self.assertNotIn("applications", self.state())
         return result(preview).kwargs["view"]
 
@@ -90,7 +92,11 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.staff.send.call_args.kwargs["silent"])
         self.assertNotIn("apollo", self.staff.send.call_args.args[0])
         self.assertEqual(self.state()["applications"]["1"]["status"], "pending")
-        return result(await self.press(StreamAdmin(self.cog), "審核申請", 7)).kwargs["view"]
+        self.cog.store = AlertStore(self.path)
+        self.assertEqual(self.cog.store.state["applications"]["1"]["streamer_role_notice"], "v1")
+        review = result(await self.press(StreamAdmin(self.cog), "審核申請", 7))
+        self.assertIn("加入「主播」身份組", review.args[0])
+        return review.kwargs["view"]
 
     async def test_stream_rules_and_admin_panel_direct_viewers_to_twitch_for_reminders(self):
         i = await self.press(ui.CenterPanel(), "宣傳規則")
@@ -98,13 +104,25 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
             self.assertIn("開台提醒請在 Twitch 開啟", notice)
             self.assertIn("靜音", notice)
 
-    async def test_apply_review_and_initial_baseline(self):
+    @patch.object(ui, "grant_streamer_role")
+    async def test_apply_review_and_initial_baseline(self, grant):
+        async def after_commit(guild, uid, bot_id):
+            self.assertEqual(self.state()["applications"]["1"]["status"], "approved")
+            return "已加入「主播」身份組。"
+
+        grant.side_effect = after_commit
         review = await self.apply()
         self.assertFalse(self.state()["entries"])
         await self.press(review, "批准友台", 8)
         self.assertFalse(self.state()["entries"])
-        await self.press(review, "批准友台", 7)
+        grant.assert_not_awaited()
+        approved = await self.press(review, "批准友台", 7)
+        feedback = approved.followup.send.await_args_list[0]
+        self.assertIn("已加入「主播」身份組", feedback.args[0])
+        self.assertTrue(feedback.kwargs["ephemeral"])
+        self.assertEqual(feedback.kwargs["allowed_mentions"], ui.NONE)
         await self.press(review, "批准成員直播", 7)
+        grant.assert_awaited_once_with(self.guild, 1, 99)
         self.assertEqual(self.state()["entries"]["apollo"]["group"], "partner")
         self.cog.api.streams.return_value = {"apollo": {"id":"z","user_id":"32","started_at":"now"}}
         self.cog.send_live = AsyncMock()
@@ -114,7 +132,44 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         await self.cog.on_member_remove(self.user(1))
         self.assertFalse(self.state()["entries"]["apollo"]["enabled"])
 
-    async def test_revoked_admin_and_twitch_reassignment_fail_closed(self):
+    @patch.object(ui, "grant_streamer_role")
+    async def test_legacy_pending_without_public_notice_survives_upgrade_without_grant(self, grant):
+        ui.change(self.cog, ui.apps.submit, 1, "apollo", "星", "", "廣東話", "", "32")
+        self.cog.store = AlertStore(self.path)
+        review = result(await self.press(StreamAdmin(self.cog), "審核申請", 7))
+        self.assertIn("不會自動加", review.args[0])
+        await self.press(review.kwargs["view"], "批准成員直播", 7)
+        self.assertEqual(self.state()["applications"]["1"]["status"], "approved")
+        grant.assert_not_awaited()
+
+    async def test_member_approval_survives_role_failure_without_retry(self):
+        review = await self.apply()
+        self.guild.fetch_member = AsyncMock(side_effect=OSError("unavailable"))
+        approved = await self.press(review, "批准成員直播", 7)
+        feedback = approved.followup.send.await_args_list[0]
+        self.assertIn("已批准", feedback.args[0])
+        self.assertIn("手動核對", feedback.args[0])
+        self.assertTrue(feedback.kwargs["ephemeral"])
+        self.assertEqual(feedback.kwargs["allowed_mentions"], ui.NONE)
+        await self.press(review, "批准成員直播", 7)
+        self.guild.fetch_member.assert_awaited_once_with(99)
+        self.staff.send.assert_awaited_once()
+        self.assertEqual(self.state()["entries"]["apollo"]["group"], "member")
+        self.assertEqual(self.state()["applications"]["1"]["status"], "approved")
+
+    @patch.object(ui, "grant_streamer_role")
+    async def test_failed_commit_rejection_and_stale_approval_grant_nothing(self, grant):
+        review = await self.apply()
+        with patch.object(self.cog.store, "commit", side_effect=OSError):
+            await self.press(review, "批准成員直播", 7)
+        self.assertEqual(self.state()["applications"]["1"]["status"], "pending")
+        await self.press(review, "拒絕", 7)
+        await self.press(review, "批准成員直播", 7)
+        self.assertEqual(self.state()["applications"]["1"]["status"], "rejected")
+        grant.assert_not_awaited()
+
+    @patch.object(ui, "grant_streamer_role")
+    async def test_revoked_admin_and_twitch_reassignment_fail_closed(self, grant):
         review = await self.apply()
         with patch.object(ui, "member", AsyncMock(return_value=self.user(6))):
             await self.press(review, "批准友台", 7)
@@ -123,6 +178,7 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         await self.press(review, "批准友台", 7)
         self.assertFalse(self.state()["entries"])
         await self.press(review, "請補充資料", 7)
+        grant.assert_not_awaited()
         self.assertEqual(self.state()["applications"]["1"]["status"], "changes")
         i = await self.press(ui.CenterPanel(), "我的宣傳")
         form = await self.press(result(i).kwargs["view"], "補充資料")
@@ -165,7 +221,8 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         self.assertIn("apollo", self.state()["entries"])
         self.staff.send.assert_not_called()
 
-    async def test_change_stays_partner_even_if_previously_paused(self):
+    @patch.object(ui, "grant_streamer_role")
+    async def test_change_stays_partner_even_if_previously_paused(self, grant):
         await self.pair()
         self.cog.store.state["entries"]["apollo"]["enabled"] = False
         own = result(await self.press(ui.CenterPanel(), "我的宣傳")).kwargs["view"]
@@ -178,6 +235,9 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(self.state()["entries"]), ["apollo"])
         i = await self.press(StreamAdmin(self.cog), "審核申請", 7)
         await self.press(result(i).kwargs["view"], "批准更換，保留原類別", 7)
+        grant.assert_not_awaited()
+        self.assertNotIn("加入「主播」身份組", result(preview).args[0])
+        self.assertNotIn("加入「主播」身份組", result(i).args[0])
         self.assertEqual(list(self.state()["entries"]), ["newstream"])
         e = self.state()["entries"]["newstream"]
         self.assertEqual(e["group"], "partner")

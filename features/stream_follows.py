@@ -20,17 +20,34 @@ log = logging.getLogger(__name__)
 OPENING_DMS_ENABLED = False
 OPENING_DM_NOTICE = '開台提醒請在 Twitch 開啟。Discord 直播區會照常顯示直播卡。'
 
-LIVE_HINT = '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入'
+LEGACY_HINT = '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入'
+
+PROMO_HINT = '💡 也有 Twitch 頻道？按「自薦開台」申請宣傳。'
+ZONE_LIVE_HINT = '💡 想自薦開台？在直播專區的開台卡按「我也想開台」。'
+ZONE_ENDED_HINT = '💡 想自薦開台？在直播專區的收台卡按「申請加入」。'
 
 
-def card_footer(login, stream_id, *, ended):
-    marker = f'Twitch • {login} • stream:{stream_id}'
-    return marker if ended else f'{LIVE_HINT}\n{marker}'
+def _marker(login, stream_id):
+    return f'Twitch • {login} • stream:{stream_id}'
+
+
+def card_footer(login, stream_id, *, ended, demo=False):
+    # Keep the hint visible without making an ended card pass live-only checks.
+    suffix = ' • 已收台' if ended else ''
+    hint = '🧪 沙盤示範不受理直播自薦。' if demo else PROMO_HINT
+    return f'{hint}\n{_marker(login, stream_id)}{suffix}'
+
+
+def live_footers(login, stream_id):
+    marker = _marker(login, stream_id)
+    return tuple(f'{hint}\n{marker}' for hint in (LEGACY_HINT, ZONE_LIVE_HINT, PROMO_HINT))
 
 
 def matches(message, author, login, stream_id):
-    # Older live cards and ended cards both use the marker alone.
-    footers = (card_footer(login, stream_id, ended=True), card_footer(login, stream_id, ended=False))
+    # Receipt recovery accepts exact historic formats. Live actions are stricter.
+    marker = _marker(login, stream_id)
+    footers = (marker, *live_footers(login, stream_id),
+               *(f'{hint}\n{marker} • 已收台' for hint in (LEGACY_HINT, ZONE_ENDED_HINT, PROMO_HINT)))
     return message.author.id == author and any(e.footer.text in footers for e in message.embeds)
 
 
@@ -86,7 +103,7 @@ def status_source(state, login, tid):
 def live_card(i, cog, message, binding, channel_id, mid):
     tid, login, sid = binding
     return (message and message.id == mid and message.author.id == i.client.user.id
-            and any(e.footer.text == card_footer(login, sid, ended=False) for e in message.embeds)
+            and any(e.footer.text in live_footers(login, sid) for e in message.embeds)
             and cog.store.follows.card(i.guild_id, channel_id, mid) == binding
             and status_source(cog.store.state, login, tid) == (channel_id, mid, sid))
 
@@ -121,7 +138,7 @@ async def apply_from_card(i, cog):
         async with asyncio.timeout(2):
             await current_card(i, cog)
     except TimeoutError:
-        raise ValueError('暫時無法核對直播卡，請到直播中心按「申請加入」。') from None
+        raise ValueError('暫時無法核對直播卡，請在直播專區重新開啟最新的直播卡。') from None
     await center.start(i, cog)
 
 
@@ -160,11 +177,19 @@ class StreamButtons(FollowButtons):
         if ended:
             self.remove_item(self.apply)
             self.remove_item(self.plans)
+        else:
+            # CenterPanel registers this ID once for restarts and older workers.
+            self.remove_item(self.apply_at_center)
+
+    @discord.ui.button(label='自薦開台', emoji='📺', custom_id='stream:center:apply', style=center.BRAND)
+    async def apply_at_center(self, i, button):
+        # This starts the viewer's own application. Never reopen a live action.
+        await center.guarded(i, center.start)
 
     async def toggle(self, i, *, subscribe):
         await center.guarded(i, lambda event, cog: change(event, cog, subscribe=subscribe))
 
-    @discord.ui.button(label='我也想開台', custom_id='stream:live:apply')
+    @discord.ui.button(label='自薦開台', emoji='📺', custom_id='stream:live:apply')
     async def apply(self, i, button):
         await center.guarded(i, apply_from_card)
 

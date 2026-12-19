@@ -97,20 +97,22 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.channel.send.await_count, 2)
         for call in self.channel.send.await_args_list:
             self.assertEqual(call.kwargs['embed'].footer.text.splitlines()[0],
-                             '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入')
+                             '💡 也有 Twitch 頻道？按「自薦開台」申請宣傳。')
             self.assertTrue(call.kwargs['silent'])
             self.assertEqual(call.kwargs['content'], '')
             self.assertEqual(call.kwargs['allowed_mentions'].to_dict()['parse'], [])
             self.assertEqual([x.label for x in call.kwargs['view'].children],
-                             ['訂閱開台私訊', '取消訂閱', '我也想開台', '同遊戲約局', '觀看直播'])
+                             ['訂閱開台私訊', '取消訂閱', '自薦開台', '同遊戲約局', '觀看直播'])
         await self.tick(*streams)
         self.restart()
         self.assertFalse(self.cog.store.state['member_ping'])
         await self.tick(*streams)
         await self.tick()
         for msg in self.messages.values():
-            self.assertNotIn('自薦', msg.edit.await_args.kwargs['embed'].footer.text)
-            self.assertEqual(len(msg.edit.await_args.kwargs['view'].children), 3)
+            footer = msg.edit.await_args.kwargs['embed'].footer.text
+            self.assertEqual(footer.splitlines()[0], ui.PROMO_HINT)
+            self.assertTrue(footer.endswith(' • 已收台'))
+            self.assertEqual(len(msg.edit.await_args.kwargs['view'].children), 4)
         await self.tick(*streams)
         self.assertEqual(self.channel.send.await_count, 2)
         for uid, login in ((1, 'alice'), (2, 'bob')):
@@ -137,7 +139,7 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         for call in self.channel.send.await_args_list[1:]:
             self.assertTrue(call.kwargs['silent'])
             self.assertEqual([button.label for button in call.kwargs['view'].children],
-                             ['我也想開台', '同遊戲約局', '觀看直播'])
+                             ['自薦開台', '同遊戲約局', '觀看直播'])
         for member in self.people.values():
             member.send.assert_not_awaited()
         self.assertEqual(self.db.card(GUILD, self.channel.id, 1001), ('42', 'alice', '103'))
@@ -154,12 +156,48 @@ class Follows(unittest.IsolatedAsyncioTestCase):
             yield message
         self.channel.history = history
         for footer, valid in [(message.embeds[0].footer.text, True), (marker, True),
+                              (ui.card_footer('alice', '101', ended=True), True),
+                              (ui.card_footer('alice', '102', ended=True), False),
+                              (ui.card_footer('bob', '101', ended=True), False),
+                              (marker + ' • 已收台', False),
                               (marker + '1', False), ('unrelated\n' + marker, False), (None, False)]:
             with self.subTest(footer=footer):
                 message.embeds[0].set_footer(text=footer)
                 self.assertEqual(ui.matches(message, self.bot.user.id, 'alice', '101'), valid)
                 recovered = await self.cog.recover_pending(self.channel, 'alice', pending)
                 self.assertIs(recovered, message if valid else None)
+
+    async def test_restart_recovers_missing_receipts_for_both_zone_and_legacy_cards(self):
+        formats = ((None, False), (ui.LEGACY_HINT, False), (ui.ZONE_LIVE_HINT, False),
+                   (ui.LEGACY_HINT, True), (ui.ZONE_ENDED_HINT, True),
+                   (ui.PROMO_HINT, False), (ui.PROMO_HINT, True))
+        for n, (hint, ended) in enumerate(formats):
+            sid = str(200 + n)
+            stream = live(sid=sid)
+            marker = f'Twitch • alice • stream:{sid}'
+            footer = f'{hint}\n{marker}' if hint else marker
+            if ended:
+                footer += ' • 已收台'
+            with self.subTest(footer=footer):
+                self.entries['alice']['pending'] = dict(channel=112, stream=stream, reserved_at=1)
+                self.cog.store.save()
+                self.restart()
+                self.assertIsNone(self.db.previous(GUILD, stream))
+                async def history(**kwargs):
+                    for author, text in ((12, footer), (900, footer.replace('alice', 'bob')),
+                                         (900, footer.replace(sid, sid + '1')), (900, 'extra\n' + footer),
+                                         (900, footer)):
+                        yield N(id=2000 + n if author == 900 and text == footer else 99,
+                                author=N(id=author), embeds=[discord.Embed().set_footer(text=text)])
+                self.channel.history = history
+                await self.cog.send_live('alice', self.entries['alice'], stream)
+                self.restart()
+                self.assertEqual(self.entries['alice']['message_id'], 2000 + n)
+                self.assertIsNone(self.entries['alice']['pending'])
+                self.assertEqual(self.db.previous(GUILD, stream), (112, 2000 + n, 'alice'))
+                self.channel.send.assert_not_awaited()
+        for member in self.people.values():
+            member.send.assert_not_awaited()
 
     async def test_card_consent_idempotent_private_and_not_retroactive(self):
         await self.tick(live())
@@ -320,6 +358,61 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.tick(live())
         self.channel.send.assert_awaited_once()
         self.people[1].send.assert_awaited_once()
+
+    async def test_zone_ended_card_direct_application_survives_restart_without_live_actions(self):
+        self.dm_policy.stop()
+        streams = [live(), live('bob', '43', '102')]
+        await self.tick(*streams)
+        self.assertEqual(len(self.messages), 2)
+        for mid, sent in zip(self.messages, self.channel.send.await_args_list, strict=True):
+            control = sent.kwargs['view'].children[0]
+            self.assertEqual((control.label, control.custom_id), ('自薦開台', 'stream:live:apply'))
+            self.assertIn('按「自薦開台」申請宣傳', sent.kwargs['embed'].footer.text)
+            i = self.click(uid=2, mid=mid)
+            await control.callback(i)
+            self.assertEqual(i.response.send_modal.await_args.args[0].uid, 2)
+            self.messages[mid].edit.assert_not_awaited()
+        await self.tick()
+        self.restart()
+        panel = CenterPanel()
+        self.assertTrue(panel.is_persistent())
+        self.assertNotIn(panel.apply.custom_id, [b.custom_id for b in ui.StreamButtons().children])
+        for mid, message in self.messages.items():
+            updated = message.edit.await_args.kwargs
+            self.assertNotIn('社群資訊', str(updated['embed'].to_dict()))
+            self.assertIn('按「自薦開台」申請宣傳', updated['embed'].footer.text)
+            message.embeds = [updated['embed']]
+            children = updated['view'].children
+            self.assertEqual([b.label for b in children], ['自薦開台', '前往頻道'])
+            self.assertEqual(children[0].custom_id, panel.apply.custom_id)
+            for button in (children[0], panel.apply):
+                i = self.click(uid=2, mid=mid)
+                await button.callback(i)
+                modal = i.response.send_modal.await_args.args[0]
+                self.assertIsInstance(modal, ui.center.Application)
+                self.assertEqual(modal.uid, 2)
+                i.response.send_message.assert_not_awaited()
+            message.edit.assert_awaited_once()
+        self.assertNotIn('applications', self.cog.store.state)
+        self.assertEqual(self.channel.send.await_count, 2)
+        for person in self.people.values():
+            person.send.assert_not_awaited()
+        await self.tick(*streams)
+        self.assertEqual(self.channel.send.await_count, 2)
+        for message in self.messages.values():
+            self.assertEqual(message.edit.await_count, 2)
+            self.assertIn('自薦開台', message.edit.await_args.kwargs['embed'].footer.text)
+
+    async def test_legacy_live_card_still_opens_private_application_but_ended_does_not(self):
+        await self.tick(live())
+        self.restart()
+        embed = self.messages[1000].embeds[0]
+        old = '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入\nTwitch • alice • stream:101'
+        for footer in (old, old + ' • 已收台', 'Twitch • alice • stream:101'):
+            embed.set_footer(text=footer)
+            i = self.click()
+            await ui.StreamButtons().apply.callback(i)
+            self.assertEqual(i.response.send_modal.await_count, int(footer == old))
 
     async def test_apply_opens_own_existing_review_flow_and_pending_is_not_resubmitted(self):
         await self.tick(live())
