@@ -15,7 +15,9 @@ _REVISION = re.compile(r'[0-9a-f]{24}')
 
 
 def classify(display: object) -> str | None:
-    if not isinstance(display, str) or not display.strip() or not display.isprintable():
+    if not isinstance(display, str) or not 1 <= len(display) <= 100:
+        return None
+    if display != display.lstrip() or not display.replace('\u3000', ' ').isprintable():
         return None
     return 'member' if display.startswith(_PREFIX) else 'partner'
 
@@ -31,8 +33,10 @@ def _identity_values(row: dict) -> tuple:
 
 
 def _verified_entry_id(entries: dict, login: str) -> str | None:
+    if not isinstance(login, str) or not _LOGIN.fullmatch(login):
+        return None
     row = entries.get(login)
-    if not isinstance(login, str) or not _LOGIN.fullmatch(login) or not isinstance(row, dict):
+    if not isinstance(row, dict):
         return None
     if row.get('identity_issue') or row.get('group') not in _GROUPS:
         return None
@@ -125,7 +129,7 @@ def preview(state: dict, fetch_users) -> Preview:
     profiles = _fixture_profiles(tuple(sorted({tid for tid in entry_ids.values() if tid})), fetch_users)
     unchanged = upgraded = downgraded = pending = 0
     changes = []
-    for login in sorted(entries):
+    for login in sorted(entries, key=str):
         twitch_id = entry_ids[login]
         group = _profile_group(login, twitch_id, profiles.get(twitch_id))
         if group is None:
