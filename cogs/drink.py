@@ -56,6 +56,7 @@ from features.drink_result import (
     report_social_delivery_failure,
     send_social_result,
 )
+from features.self_drink import SelfDrinkConfirm, SelfOrder
 from features.drink_views import (
     DrinkCollectionView,
     DrinkResultView,
@@ -145,6 +146,8 @@ class Drink(commands.Cog):
         self,
         interaction: discord.Interaction,
         to: discord.Member | discord.User | None = None,
+        *,
+        quote: SelfDrinkConfirm | None = None,
     ) -> bool:
         with claim_action("drink", interaction.user.id) as claimed:
             if not claimed:
@@ -184,29 +187,40 @@ class Drink(commands.Cog):
                     return False
             else:
                 to = None
-            recent = set(self.user_recent_draws[interaction.user.id])
-            drink = pick_weighted_drink(rarity=pick_rarity(), recent_drink_names=recent)
-            meta = RARITY_STYLE[drink.rarity]
-            result_embed = discord.Embed(
-                title=f"🍹 {drink.eng} · {drink.zh}",
-                description=f"{self._build_header_line(interaction, to, drink)}\n\n{build_tasting_note(drink)}",
-                color=meta["color"],
-            )
-            result_embed.set_footer(
-                text=f"{meta['emoji']} {meta['label']} · {drink.typ}"
-            )
-            await add_member_hint(self.bot, interaction, result_embed, context='drink')
+            order = None if is_gift else SelfOrder(self, interaction, quote)
+            if order and not await order.reserve():
+                return False
+            delivered = False
+            failure = None
             try:
+                recent = set(self.user_recent_draws[interaction.user.id])
+                drink = pick_weighted_drink(rarity=pick_rarity(), recent_drink_names=recent)
+                meta = RARITY_STYLE[drink.rarity]
+                result_embed = discord.Embed(
+                    title=f"🍹 {drink.eng} · {drink.zh}",
+                    description=f"{self._build_header_line(interaction, to, drink)}\n\n{build_tasting_note(drink)}",
+                    color=meta["color"],
+                )
+                result_embed.set_footer(
+                    text=f"{meta['emoji']} {meta['label']} · {drink.typ}"
+                )
+                await add_member_hint(self.bot, interaction, result_embed, context='drink')
                 result_message = await send_social_result(
                     interaction,
                     embed=result_embed,
                     view=DrinkResultView(),
                     recipient=to,
                 )
+                delivered = True
             except PUBLIC_DELIVERY_ERRORS as error:
+                failure = error
                 log.exception("Drink result delivery failed: interaction=%s", interaction.id)
-                # Never award or automatically resend an unconfirmed result.
-                await report_social_delivery_failure(interaction, error, result="送酒")
+            finally:
+                settled = not order or await order.finish(delivered)
+            if not settled:
+                return False
+            if failure is not None:
+                await report_social_delivery_failure(interaction, failure, result="送酒")
                 return False
             usage_feature = "drink_gift" if is_gift else "drink"
             if is_gift:
@@ -229,7 +243,7 @@ class Drink(commands.Cog):
             xp_hint = None
             if recorded:
                 xp_hint = await credit_success(self.bot, interaction, 'drink')
-            await acknowledge_social_result(interaction)
+            await acknowledge_social_result(interaction, content=order.receipt if order else None)
             if recorded is False:
                 await interaction.followup.send(
                     "飲品已送出，但收藏紀錄暫時保存唔到；請通知管理員，唔使重複叫酒。",
@@ -339,7 +353,7 @@ class Drink(commands.Cog):
 
     @app_commands.guilds(discord.Object(id=GUILD_ID))
     @app_commands.command(
-        name="drink", description="由酒保為你或指定成員調一杯特選飲品"
+        name="drink", description="自飲每日首杯免費，之後每杯 5 俱樂部幣。賜酒免費不限杯數"
     )
     @app_commands.describe(to="收酒嘅人；留空即係自己叫酒")
     async def drink(

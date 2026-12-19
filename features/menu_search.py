@@ -18,7 +18,7 @@ ALIASES = {
     "tempvc": ("語音房", "開咪", "voice"),
     "guild_cards": ("公會卡", "球會", "guild"),
     "daily_bar": ("每日任務", "每日小任務", "daily_bar"),
-    "bar_order": ("排單", "三杯", "四杯", "解謎"),
+    "bar_order": ("排單", "四杯", "解謎"),
     "blackjack": ("廿一點", "二十一點", "21點", "bj", "牌桌示範"),
     "club_games": ("骰寶", "買大小", "骰子"),
     "dice_duel": ("玩家對戰", "鬥骰", "比點數"),
