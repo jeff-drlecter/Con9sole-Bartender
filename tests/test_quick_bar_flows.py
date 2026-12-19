@@ -163,6 +163,21 @@ class DrinkDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.cog.do_drink(self.click()))
         self.assertEqual(self.store.balance(1, 10), 10)
 
+    async def test_cooldown_after_quote_closes_card_without_misleading_wait_or_charge(self):
+        view = await self.free_then_quote()
+        self.cooldown.return_value = 12
+        click = self.click()
+        await view.confirm.callback(click)
+        closed = click.response.edit_message.await_args.kwargs
+        self.assertIsNone(closed["view"])
+        self.assertIn("私人回覆", closed["content"])
+        self.assertNotIn("正在", closed["content"])
+        self.assertTrue(click.followup.send.await_args.kwargs["ephemeral"])
+        self.assertIn("12.0 秒", click.followup.send.await_args.kwargs["content"])
+        click.channel.send.assert_not_awaited()
+        self.assertEqual(self.store.balance(1, 10), 10)
+        self.record.assert_called_once()
+
     async def test_confirm_rechecks_funds_after_another_order(self):
         first = await self.free_then_quote()
         second = await self.quote()

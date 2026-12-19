@@ -49,7 +49,7 @@ class SelfDrinkConfirm(SafeView):
         self.stop()  # claim before awaiting Discord, including concurrent cancel/confirm
         expired = monotonic() >= self.deadline or local_day(now()) != self.day
         proceed = confirm and not expired
-        message = "已確認，正在核對訂單。" if proceed else "已取消，沒有扣幣。"
+        message = "已收到確認。扣幣及送出結果以私人回覆為準。" if proceed else "已取消，沒有扣幣。"
         if expired:
             message = "訂單已過期，沒有扣幣。請重新點單。"
         await interaction.response.edit_message(content=message, view=None, allowed_mentions=QUIET)
