@@ -159,6 +159,34 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await self.monitor.read_count())
         self.assertEqual(captured.output, ['WARNING:core.live_voice:Voice coverage unknown at http_id'])
 
+    async def test_server_home_is_not_a_voice_room(self):
+        raw_home = dict(id='404', type=20, flags=0)
+        for occupants, expected in [((), 0), (((12, 102),), 1), (((12, 101), (13, 103)), 2)]:
+            self.guild = fixture(*occupants)
+            await self.baseline(channels=self.raw(1) + [raw_home])
+            self.fetch.side_effect = lambda gid: [raw_home | dict(guild_id=str(gid))] + self.raw(gid)
+            self.assertEqual(await self.monitor.read_count(), expected)
+        await self.event('CHANNEL_UPDATE', raw_home | dict(guild_id='1', type=0))
+        self.assertIsNone(await self.monitor.read_count())
+
+    async def test_unconfirmed_home_or_other_unknown_types_never_count_as_empty(self):
+        home = dict(id=404, type=20, guild_id=1, flags=0)
+        for bad in ([], [home, home], [home, home | dict(id=405)],
+                    [home | dict(id=405)], [home | dict(id=101)], [home | dict(type=21)],
+                    [home | dict(flags=1 << 17)], [home | dict(guild_id=2)],
+                    [home | dict(user_limit=2)], [home | dict(bitrate=64000)]):
+            for initial, http in ((bad, [home]), ([home], bad), (bad, bad)):
+                if initial == http and (not bad or bad == [home | dict(id=405)]):
+                    continue
+                await self.connect()
+                await self.baseline(channels=self.raw(1) + initial)
+                self.fetch.side_effect = lambda gid: self.raw(gid) + http
+                self.assertIsNone(await self.monitor.read_count(), (initial, http))
+        await self.connect()
+        await self.baseline(channels=self.raw(1) + [home])
+        self.fetch.side_effect = lambda gid: self.raw(gid) + [dict(id=404, type=20)]
+        self.assertIsNone(await self.monitor.read_count())
+
     async def test_lost_then_restored_permission_needs_sync(self):
         for name in ('CHANNEL_UPDATE', 'GUILD_MEMBER_UPDATE', 'GUILD_ROLE_UPDATE'):
             with patch.object(discord.StageChannel, 'permissions_for', return_value=discord.Permissions.none()):

@@ -53,6 +53,12 @@ worker, polling, storage, permission, network listener or schema change.
 Only coverage and human count are reported. A successful inspection can show
 busy rooms. It is never permission to merge or deploy.
 
+The pinned SDK drops [Server Home (type 20)](https://github.com/Rapptz/discord.py/pull/10553)
+from its cache. Compare the raw Gateway guild sync and scoped HTTP channel list.
+Accept at most one matching home without voice fields or obfuscation. A conflicting
+ID, an unrecognised type, or a change to the home requires a fresh complete sync.
+Recheck this assumption before upgrading discord.py.
+
 1. Install the reader under the existing manual checks. An older runtime
    cannot answer. Keep private Admin `/levels voice_check` before merge and
    immediately before cutover, alongside all persistent and backup checks.

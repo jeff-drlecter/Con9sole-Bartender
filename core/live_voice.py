@@ -45,19 +45,47 @@ def _channel_id(value):
     return value
 
 
-def _http_inventory(raw, guild):
+_ROOM_TYPES = (0, 2, 4, 5, 13, 15, 16)
+_SERVER_HOME = 20  # https://github.com/Rapptz/discord.py/pull/10553
+
+
+def _server_home(channels, guild):
+    # 2.7.1 drops Server Home from the guild cache. Only recognise a single
+    # non-voice home with the same identity in the two raw inventories.
+    home = None
+    seen = set()
+    for row in channels:
+        cid = _channel_id(row.get("id"))
+        kind = row.get("type")
+        if cid in seen or type(kind) is not int or kind not in (*_ROOM_TYPES, _SERVER_HOME):
+            raise _InventoryError("unsupported_inventory")
+        seen.add(cid)
+        if kind != _SERVER_HOME:
+            continue
+        if (home is not None or guild.get_channel(cid) is not None
+                or _channel_id(row.get("guild_id", guild.id)) != guild.id
+                or type(row.get("flags", 0)) is not int or row.get("flags", 0) & (1 << 17)
+                or any(k in row for k in ("bitrate", "user_limit", "rtc_region", "video_quality_mode",
+                                          "voice_states", "members", "stage_instance_id"))):
+            raise _InventoryError("home_ambiguous")
+        home = cid
+    return home
+
+
+def _http_inventory(raw, guild, home):
     # Same endpoint as Guild.fetch_channels, check flags before the SDK
     # converts the response and discards the obfuscated bit.
     rooms = []
-    seen = set()
     if type(raw) is not list:
         raise ValueError
+    if _server_home(raw, guild) != home:
+        raise _InventoryError('home_mismatch')
     for row in raw:
         cid = _channel_id(row.get('id'))
-        if cid in seen:
-            raise _InventoryError('http_duplicate')
-        if type(row.get("type")) is not int or row["type"] not in (0, 2, 4, 5, 13, 15, 16):
-            raise _InventoryError('http_type')
+        if cid == home:
+            if _channel_id(row.get("guild_id")) != guild.id:
+                raise _InventoryError('http_guild')
+            continue
         # GET /guilds/{id}/channels is scoped to the current guild. For
         # omitted guild_id require a second, exact Gateway object binding.
         # A present but invalid/foreign value must never use this fallback.
@@ -71,7 +99,6 @@ def _http_inventory(raw, guild):
                 raise _InventoryError('http_unbound')
         if _hidden(row):
             raise _InventoryError('http_hidden')
-        seen.add(cid)
         if row['type'] in (2, 13):
             cls = discord.VoiceChannel if row["type"] == 2 else discord.StageChannel
             try:
@@ -107,6 +134,7 @@ class LiveVoice:
             self.pending[1].set_result(False)
         self.socket = None
         self.sequence = None
+        self.home = None
         self.baseline = None
 
     def dispatch(self, event, *args):
@@ -178,9 +206,11 @@ class LiveVoice:
             if name.startswith(("CHANNEL_", "GUILD_ROLE_", "GUILD_MEMBER_")) or name == "GUILD_UPDATE":
                 if int(data.get("guild_id", data.get("id", 0))) != self.guild_id:
                     return
-                if name.startswith("CHANNEL_") and _hidden(data):
-                    self.gap = "obfuscated_update"
-                    self.baseline = None
+                if name.startswith("CHANNEL_"):
+                    if (_hidden(data) or data["type"] not in _ROOM_TYPES
+                            or (self.home is not None and _channel_id(data.get("id")) == self.home)):
+                        self.gap = "inventory_changed"
+                        self.baseline = None
                 if name.startswith("GUILD_MEMBER_") and int(data['user']['id']) != self.bot.user.id:
                     return
                 if self.baseline is not None:
@@ -205,6 +235,7 @@ class LiveVoice:
             if int(data["id"]) != self.guild_id:
                 return
             self.baseline = None
+            self.home = None
             self.gap = "guild_unavailable"
             if name == "GUILD_DELETE" or data.get("unavailable"):
                 return
@@ -219,6 +250,7 @@ class LiveVoice:
             self.gap = stage = "initial_inventory"
             if type(data["channels"]) is not list:
                 return
+            self.home = _server_home(data["channels"], guild)
             if any(map(_hidden, data["channels"])):
                 self.gap = "obfuscated_inventory"
                 return
@@ -277,7 +309,7 @@ class LiveVoice:
                     return None
                 try:
                     stage = "http_inventory"
-                    inventory = _http_inventory(raw, guild)
+                    inventory = _http_inventory(raw, guild, self.home)
                     stage = "inventory_mismatch"
                     if inventory != _inventory(guild.voice_channels + guild.stage_channels, guild):
                         raise ValueError
