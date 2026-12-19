@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone, timedelta
 
@@ -25,6 +26,34 @@ from core.ui import SafeView, SafeModal
 
 log = logging.getLogger(__name__)
 NONE = discord.AllowedMentions.none()
+
+
+def same_session_vod(entry, response):
+    """Require a matching Twitch archive and the existing start-time sanity check."""
+    stream = entry['stream']
+    broadcaster = identity(stream)
+    sid = entry.get('stream_id')
+    videos = response.get('data') if isinstance(response, dict) else None
+    if (not broadcaster or entry.get('twitch_id') not in (None, '', broadcaster)
+            or not isinstance(sid, str) or not re.fullmatch(r'[1-9][0-9]{0,24}', sid)
+            or stream.get('id') != sid or not isinstance(videos, list) or len(videos) != 1):
+        return None
+    video = videos[0]
+    if (not isinstance(video, dict) or video.get('type') != 'archive'
+            or video.get('stream_id') != sid or video.get('user_id') != broadcaster):
+        return None
+    vid = video.get('id')
+    if (not isinstance(vid, str) or not re.fullmatch(r'[1-9][0-9]{0,24}', vid)
+            or video.get('url') != 'https://www.twitch.tv/videos/' + vid):
+        return None
+    try:
+        created = datetime.fromisoformat(video['created_at'].replace('Z', '+00:00'))
+        started = datetime.fromisoformat(entry['started_at'].replace('Z', '+00:00'))
+    except (ValueError, AttributeError, KeyError, TypeError):
+        return None
+    if created.tzinfo and started.tzinfo and abs((created - started).total_seconds()) <= 1800:
+        return video['url']
+    return None
 
 
 class TwitchAPI:
@@ -506,12 +535,7 @@ class StreamAlerts(commands.Cog):
             vod = None
             try:
                 data = await self.api.get('videos', [('user_id', e['stream']['user_id']), ('type', 'archive'), ('first', '1')])
-                video = next(iter(data['data']), None)
-                if video:
-                    created = datetime.fromisoformat(video['created_at'].replace('Z', '+00:00'))
-                    started = datetime.fromisoformat(e['started_at'].replace('Z', '+00:00'))
-                    if abs((created - started).total_seconds()) <= 1800 and video['url'].startswith('https://www.twitch.tv/videos/'):
-                        vod = video['url']
+                vod = same_session_vod(e, data)
             except (RuntimeError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError):
                 pass  # Optional VOD must not prevent closing the card.
             embed, view = self.card(login, e['stream'], ended=True, vod=vod)

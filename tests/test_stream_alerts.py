@@ -180,6 +180,40 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             embed, _ = self.cog.card('alice', dict(stream, title=title, game_name=game), ended=True)
             self.assertEqual(embed.title, expected)
 
+    async def test_only_same_broadcast_can_supply_archive_on_original_message(self):
+        import discord
+        channel = unittest.mock.MagicMock(spec=discord.TextChannel)
+        channel.guild = SimpleNamespace(id=__import__('config').GUILD_ID)
+        self.cog.bot = SimpleNamespace(get_channel=lambda _: channel)
+        channel.send = AsyncMock()
+        stream = dict(STREAM, id='101')
+        video = dict(id='555', user_id='42', stream_id='101', type='archive',
+                     created_at='2026-11-11T18:00:05Z', url='https://www.twitch.tv/videos/555')
+        for change, valid in [({'stream_id': '100'}, False), ({}, True), ({'stream_id': None}, False),
+                              ({'user_id': '43'}, False), ({'type': 'highlight'}, False),
+                              ({'created_at': '2026-11-11T18:30:01Z'}, False),
+                              ({'url': video['url'] + '/unrelated'}, False), ({'id': '556'}, False),
+                              ({'created_at': None}, False), ('empty', False), ('timeout', False)]:
+            with self.subTest(change=change):
+                message = SimpleNamespace(edit=AsyncMock())
+                channel.fetch_message = AsyncMock(return_value=message)
+                self.cog.api.get = (AsyncMock(side_effect=asyncio.TimeoutError) if change == 'timeout'
+                                    else AsyncMock(return_value={'data': [] if change == 'empty'
+                                                                else [dict(video, **change)]}))
+                entry = self.cog.store.state['entries']['alice']
+                entry.update(stream=stream, started_at=stream['started_at'], stream_id='101',
+                             message_id=456, message_channel=123)
+                await self.cog.end_card('alice', entry)
+                self.cog.api.get.assert_awaited_once()
+                channel.fetch_message.assert_awaited_once_with(456)
+                message.edit.assert_awaited_once()
+                channel.send.assert_not_awaited()
+                kwargs = message.edit.await_args.kwargs
+                self.assertEqual(kwargs['allowed_mentions'].to_dict(), {'parse': []})
+                self.assertEqual([b.url for b in kwargs['view'].children if b.url],
+                                 [video['url'] if valid else 'https://www.twitch.tv/alice'])
+                self.assertEqual(kwargs['embed'].title, stream['title'])
+
     async def test_offline_card_has_no_live_image_or_inferred_end_time(self):
         embed, view = self.cog.card('alice', STREAM, ended=True)
         self.assertFalse(embed.image.url)
