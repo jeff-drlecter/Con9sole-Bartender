@@ -1,4 +1,5 @@
 """Offline native-Follow intake, shared queue, history checks and real sender."""
+import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
@@ -173,6 +174,125 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
         self.channel.send.assert_awaited_once()
         self.cog.translate_reviewed.assert_not_awaited()
         self.assertIn(item.excerpt,self.channel.send.call_args.args[0])
+
+    def december_recap(self):
+        # Use synthetic Discord snowflakes, including the upstream publication time.
+        when = datetime(2026, 12, 18, 4, 12, tzinfo=timezone.utc).timestamp()
+        self.enterContext(patch.object(fixtures, "NOW", when))
+        self.enterContext(patch(__name__ + ".NOW", when))
+        self.channel.id = DESTINATIONS[HMT]
+        recap = self.original("**Where Winds Meet｜Con9sole 繁中整理**\n16/12/2026 · 來源發布日期\n"
+                              "「陌上花正好」12月18日2.5版本內容一覽\n請遊俠查閱！\n\n"
+                              "官方來源：<https://www.wherewindsmeetgame.com/hmt/news/official/1218update.html>")
+        recap.created_at = datetime(2026, 12, 16, 13, 21, tzinfo=timezone.utc)
+        recap.author = NS(id=fixtures.BOT_ID)
+        recap.webhook_id = recap.reference = None
+        recap.id = 42
+        self.messages.append(recap)
+        return recap
+
+    draw = ("Across the wild the dragon flies\nNew Draw Set [Dragon's Vigil] will be available "
+            "after the Dec 25 update until Jan 25, 2027 (UTC+8)!")
+    console = ("Dear @PlayStation Wanderers,\nThe Jiangnan update will officially launch on December 25. "
+               "We will be rolling out a dedicated PlayStation patch in advance.\n"
+               "### Update Details\n> **Update Type:** Mandatory\n> Applies To: All PlayStation players\n"
+               "> Patch Size: Approximately 2.9 GB")
+
+    async def test_wwm_different_dated_recap_allows_each_follow_once(self):
+        self.december_recap()
+        for seq, body in enumerate((self.draw, self.console), 1):
+            msg = self.relay(body, sequence=seq)
+            await self.intake(msg)
+            await self.send()
+            self.assertEqual(self.channel.send.await_count, seq)
+            opts = self.channel.send.call_args.kwargs
+            self.assertTrue(opts["silent"])
+            self.assertFalse(opts["mention_author"])
+            self.assertEqual(opts["allowed_mentions"].to_dict(), {"parse": []})
+            self.assertEqual(opts["reference"].message_id, msg.id)
+            self.cog.automatic = self.store = AutomaticReceipts(self.path, NOW + 1)
+            await self.intake(msg)
+            await self.send()
+            self.assertEqual(self.channel.send.await_count, seq)
+            self.assertEqual(self.cog.translate_reviewed.await_count, seq)
+
+    async def test_wwm_different_date_needs_clear_topic_and_trusted_recap(self):
+        for fault in ("same", "conflict", "foreign", "mixed", "expired", "other recap",
+                      "reply", "thread", "overlap", "same article", "undated", "end only",
+                      "extra date", "missing link", "unknown platform", "invalid date"):
+            with self.subTest(fault=fault):
+                self.setUp()
+                recap = self.december_recap()
+                body = self.console
+                if fault == "same":
+                    body = body.replace("December 25", "December 18")
+                elif fault == "conflict":
+                    recap.content = recap.content.replace("1218update", "1219update")
+                elif fault == "foreign":
+                    recap.author.id = 999
+                elif fault == "mixed":
+                    body += "\nThe December 18 update has more fixes."
+                elif fault == "extra date":
+                    body += "\nThis includes the December 18 changes."
+                elif fault == "missing link":
+                    recap.content = recap.content.split("官方來源")[0]
+                elif fault == "unknown platform":
+                    body = body.replace("PlayStation", "console")
+                elif fault == "invalid date":
+                    body = body.replace("December 25", "December 32")
+                elif fault == "expired":
+                    body = body.replace("December 25", "December 12")
+                elif fault == "other recap":
+                    self.messages.append(NS(**{**vars(recap), "id": 17, "content": "Con9sole 繁中整理\n其他內容"}))
+                elif fault == "overlap":
+                    recap.content = recap.content.replace("請遊俠查閱", "PlayStation 專屬更新")
+                elif fault == "same article":
+                    body += "\nhttps://www.wherewindsmeetgame.com/hmt/news/official/1218update.html"
+                elif fault == "undated":
+                    body = "A dedicated PlayStation patch fixes performance issues."
+                elif fault == "end only":
+                    body = self.draw.replace("after the Dec 25 update", "after the update")
+                msg = self.relay(body, sequence=1)
+                if fault == "thread":
+                    msg.flags.has_thread = True
+                elif fault == "reply":
+                    self.messages.append(NS(**{**vars(recap), "id": 19, "type": discord.MessageType.reply,
+                                               "reference": NS(message_id=msg.id), "content": "已有翻譯"}))
+                await self.intake(msg)
+                await self.send()
+                self.assertEqual(self.rows("auto_news", "stage"), [("held",)])
+                self.channel.send.assert_not_awaited()
+                self.cog.translate_reviewed.assert_not_awaited()
+
+    async def test_wwm_later_launch_does_not_disambiguate_a_mixed_announcement(self):
+        for body, extra in (
+            (self.console.replace("Jiangnan", "Xbox"), ""),
+            (self.console.replace("Jiangnan", "PC and mobile"), ""),
+            (self.console.replace("Jiangnan", "Steam"), ""),
+            (self.console.replace("Jiangnan", "maintenance"), ""),
+            (self.draw.replace("Dragon's Vigil", "PlayStation"), ""),
+            (self.draw.replace("Dragon's Vigil", "December 18"), ""),
+            (self.console, "This patch also includes the changes from 18 December."),
+            (self.console, "This also applies to the Dec. 18 patch."),
+            (self.console, "Includes the changes from 18th Dec."),
+            (self.console, "Includes changes from 12.18."),
+            (self.console, "Version 2.5 is also included."),
+            (self.console, "Also applies to Xbox players."),
+            (self.console, "Also applies to PC players."),
+            (self.console, "New Draw Set available now."),
+            (self.draw, "Issues with logins have been fixed."),
+            (self.draw, "Performance fixed."),
+            (self.draw, "Additional downtime planned."),
+            (self.draw, "Also available on PlayStation."),
+        ):
+            with self.subTest(body=body, extra=extra):
+                self.setUp()
+                self.december_recap()
+                await self.intake(self.relay(body + "\n" + extra, sequence=1))
+                await self.send()
+                self.assertEqual(self.rows("auto_news", "stage"), [("held",)])
+                self.channel.send.assert_not_awaited()
+                self.cog.translate_reviewed.assert_not_awaited()
 
     async def test_hmt_same_day_unidentified_fix_does_not_prove_same_regional_update(self):
         msg=self.relay('Important fixes are now live.\nAn issue with login has been resolved.')
@@ -454,3 +574,161 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
         self.cog.translate_reviewed.assert_awaited_once_with(source_text(english),channel_id=english.channel.id)
         self.channel.send.assert_awaited_once()
         self.assertEqual(self.channel.send.call_args.kwargs['reference'].message_id,english.id)
+
+    async def preview(self, before, after, seconds=5):
+        self.messages[:] = [after]
+        with patch('cogs.gta_translation.time.time', return_value=NOW + seconds):
+            await self.cog.on_message_edit(before, after)
+
+    async def test_wwm_late_link_and_video_previews_reach_original_once(self):
+        for i, (text, kind, url) in enumerate((
+            ("", "link", "https://www.wherewindsmeetgame.com/hmt/news/official/1203patchnotes.html"),
+            ("Watch our new trailer!\n", "video", "https://example.invalid/trailer"),
+        ), 1):
+            with self.subTest(kind=kind):
+                before = self.relay(text + url, sequence=i)
+                await self.intake(before)
+                embed = discord.Embed(type=kind, title="New adventures await", description="Explore the valley.", url=url)
+                after = NS(**(vars(before) | {"embeds": [embed]}))
+                await self.preview(before, after)
+                await self.preview(before, after)
+                with patch('cogs.gta_translation.time.time', return_value=NOW + 300):
+                    await self.cog.publish_notices.coro(self.cog)
+                self.channel.send.assert_not_awaited()
+                await self.send()
+                self.cog.translate_reviewed.assert_awaited_once_with(source_text(after), channel_id=DESTINATIONS[HMT])
+                self.channel.send.assert_awaited_once()
+                options = self.channel.send.call_args.kwargs
+                self.assertEqual(options['reference'].message_id, before.id)
+                self.assertEqual(options['reference'].channel_id, DESTINATIONS[HMT])
+                self.assertTrue(options['silent'] and options['suppress_embeds'])
+                self.assertFalse(options['mention_author'])
+                self.assertEqual(options['allowed_mentions'].to_dict(), {'parse': []})
+                self.cog.automatic = AutomaticReceipts(self.path, NOW + 5000)
+                await self.preview(before, after)
+                await self.intake(before)
+                await self.send()
+                self.channel.send.assert_awaited_once()
+                self.channel.send.reset_mock()
+                self.cog.translate_reviewed.reset_mock()
+                self.messages.clear()
+
+    async def test_wwm_preview_does_not_promote_unverified_edits_or_old_links(self):
+        url = "https://example.invalid/announcement"
+        before = self.relay(url)
+        await self.intake(before)
+        embed = discord.Embed(type="link", title="Explore the valley", url=url)
+        after = NS(**(vars(before) | {"embeds": [embed]}))
+        for change in (
+            {"id": before.id + 1}, {"reference": NS(message_id=before.id + 1)},
+            {"content": "Edited message\n" + url}, {"webhook_id": None}, {"guild": NS(id=1)},
+            {"channel": NS(id=DESTINATIONS['GTA'])}, {"edited_at": before.created_at},
+            {"flags": NS(is_crossposted=True, has_thread=True)},
+            {"embeds": [discord.Embed(type="link", title="Other site", url=url + "2")]},
+            {"embeds": [discord.Embed(title="New rich embed", url=url)]},
+            {"embeds": [discord.Embed(type="link", title="官方更新公告", url=url)]},
+        ):
+            await self.preview(before, NS(**(vars(after) | change)))
+        await self.preview(before, after, seconds=601)
+        self.assertEqual(self.rows('auto_news', 'stage'), [('linked',)])
+        await self.send()
+        self.channel.send.assert_not_awaited()
+        self.cog.translate_reviewed.assert_not_awaited()
+
+    async def test_wwm_preview_preserves_hold_and_does_not_translate_changed_text(self):
+        url = "https://example.invalid/announcement"
+        before = self.relay("Read our latest changes.\n" + url)
+        await self.intake(before)
+        embed = discord.Embed(type="link", title="Explore the valley", url=url)
+        after = NS(**(vars(before) | {"embeds": [embed]}))
+        await self.preview(before, NS(**(vars(after) | {"content": "Rewritten release.\n" + url})))
+        await self.send()
+        await self.preview(before, after)
+        await self.send()
+        self.assertEqual(self.rows('auto_news', 'stage'), [('held',)])
+        self.channel.send.assert_not_awaited()
+        self.cog.translate_reviewed.assert_not_awaited()
+
+    async def test_wwm_preview_respects_other_owner_and_existing_translation_claim(self):
+        for i, prefix in enumerate(("", "See the new features.\n"), 1):
+            url = f"https://example.invalid/story/{i}"
+            before = self.relay(prefix + url, sequence=i)
+            await self.intake(before)
+            if not prefix:
+                with connect_sqlite(self.path) as db:
+                    db.execute("UPDATE fc27_delivery_owner SET owner='manual' WHERE version=?",
+                               ("follow:" + str(before.reference.message_id),))
+            else:
+                key, item, parent, _ = self.store.next(NOW + 610)
+                self.assertIsNotNone(self.store.follow_job(key, item, parent, NOW + 610))
+            original = self.rows('auto_news', 'stage,packet,available')
+            embed = discord.Embed(type="link", title="Explore the valley", url=url)
+            await self.preview(before, NS(**(vars(before) | {"embeds": [embed]})))
+            self.assertEqual(self.rows('auto_news', 'stage,packet,available'), original)
+        self.assertIn(('manual',), self.rows('fc27_delivery_owner', 'owner'))
+        self.channel.send.assert_not_awaited()
+        self.cog.translate_reviewed.assert_not_awaited()
+
+    async def test_wwm_preview_keeps_history_checks_for_reply_and_thread(self):
+        for i in (1, 2):
+            url = f"https://example.invalid/article/{i}"
+            before = self.relay(url, sequence=i)
+            await self.intake(before)
+            embed = discord.Embed(type="article", title="Explore the valley", url=url)
+            after = NS(**(vars(before) | {"embeds": [embed]}))
+            await self.preview(before, after)
+            if i == 1:
+                reply = self.original("繁體中文翻譯已經發佈。")
+                reply.id = 123
+                reply.webhook_id = None
+                reply.type = discord.MessageType.reply
+                reply.reference.message_id = before.id
+                self.messages.append(reply)
+            else:
+                after.flags.has_thread = True
+            await self.send()
+        self.assertEqual(self.rows('auto_news', 'stage'), [('held',), ('held',)])
+        self.channel.send.assert_not_awaited()
+        self.cog.translate_reviewed.assert_not_awaited()
+
+    async def test_wwm_preview_requires_english_preview_and_eligible_original(self):
+        for i, (text, title) in enumerate((
+            ("Read the full release announcement.", "官方更新公告"),
+            ("Read the full release announcement.", "123456"),
+            ("123456", "Explore the valley"),
+        ), 1):
+            url = f"https://example.invalid/updates/{i}"
+            before = self.relay(text + "\n" + url, sequence=i)
+            await self.intake(before)
+            embed = discord.Embed(type="link", title=title, url=url)
+            await self.preview(before, NS(**(vars(before) | {"embeds": [embed]})))
+            await self.send()
+        self.assertEqual(self.rows('auto_news', 'stage'), [('held',), ('held',), ('linked',)])
+        self.cog.translate_reviewed.assert_not_awaited()
+        self.channel.send.assert_not_awaited()
+
+    async def test_wwm_preview_during_create_waits_for_first_receipt(self):
+        url = "https://example.invalid/announcement"
+        before = self.relay(url)
+        embed = discord.Embed(type="link", title="Explore the valley", url=url)
+        after = NS(**(vars(before) | {"embeds": [embed]}))
+        started, release = asyncio.Event(), asyncio.Event()
+        to_thread = asyncio.to_thread
+
+        async def slow_write(func, *args, **kwargs):
+            if func == self.store.observe:
+                started.set()
+                await release.wait()
+            return await to_thread(func, *args, **kwargs)
+
+        with patch('asyncio.to_thread', new=slow_write), patch.object(pilot.time, 'time', return_value=NOW):
+            create = asyncio.create_task(self.cog.on_message(before))
+            await asyncio.wait_for(started.wait(), timeout=2)
+            edit = asyncio.create_task(self.cog.on_message_edit(before, after))
+            await asyncio.sleep(0)
+            release.set()
+            await asyncio.gather(create, edit)
+        self.messages.append(after)
+        await self.send()
+        self.cog.translate_reviewed.assert_awaited_once_with(source_text(after), channel_id=DESTINATIONS[HMT])
+        self.channel.send.assert_awaited_once()

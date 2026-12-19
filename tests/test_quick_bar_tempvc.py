@@ -239,6 +239,152 @@ class TempVCFlowTests(unittest.IsolatedAsyncioTestCase):
         i.edit_original_response.side_effect = reply
         return i, new_room, usage, cleanup
 
+    def enter_hub(self, i):
+        hub = MagicMock(spec=discord.VoiceChannel)
+        hub.id, hub.name, hub.guild = 99, "開一個小隊 call", i.guild
+        hub.category, hub.category_id = i.channel.category, i.channel.category.id
+        lookup = i.guild.get_channel.side_effect
+        i.guild.get_channel.side_effect = lambda cid: hub if cid == hub.id else lookup(cid)
+        i.user.voice = SimpleNamespace(channel=hub)
+        return self.cog.on_voice_state_update(i.user, SimpleNamespace(channel=None), i.user.voice)
+
+    async def test_hub_does_not_move_to_owned_room_in_other_game(self):
+        i, new_room, _, cleanup = self.room_creation_fixture()
+        mh = new_room(81)
+        mh.category_id = 30
+        utils.track_temp_vc(mh.id, guild_id=i.guild_id, creator_id=i.user.id)
+        await self.enter_hub(i)
+        i.user.move_to.assert_not_awaited()
+        i.user.send.assert_not_awaited()
+        i.guild.create_voice_channel.assert_not_awaited()
+        cleanup.assert_not_awaited()
+        self.assertEqual(tempvc_storage.owned_ids(i.guild_id, i.user.id), [mh.id])
+
+    async def test_mh_hub_reuses_same_game_room_after_cache_miss(self):
+        i, new_room, _, _ = self.room_creation_fixture()
+        i.channel.category.id = 30
+        room = new_room(81)
+        utils.track_temp_vc(room.id, guild_id=i.guild_id, creator_id=i.user.id)
+        i.guild.get_channel.side_effect = lambda cid: None
+        await self.enter_hub(i)
+        i.guild.fetch_channel.assert_awaited_once_with(room.id)
+        i.user.move_to.assert_awaited_once_with(room, reason="Reuse existing small-team room")
+        i.guild.create_voice_channel.assert_not_awaited()
+
+    async def test_hub_keeps_unresolved_non_voice_record_without_creating_or_moving(self):
+        for cached in (True, False):
+            with self.subTest(cached=cached):
+                i, _, _, _ = self.room_creation_fixture()
+                stage = MagicMock(spec=discord.StageChannel)
+                stage.id, stage.guild, stage.category_id = 81, i.guild, 30
+                utils.track_temp_vc(stage.id, guild_id=i.guild_id, creator_id=i.user.id)
+                lookup = i.guild.get_channel.side_effect
+                i.guild.get_channel.side_effect = lambda cid: stage if cached and cid == stage.id else lookup(cid)
+                i.guild.fetch_channel = AsyncMock(return_value=stage)
+                await self.enter_hub(i)
+                self.assertEqual(i.guild.fetch_channel.await_count, int(not cached))
+                i.guild.create_voice_channel.assert_not_awaited()
+                i.user.move_to.assert_not_awaited()
+                i.user.send.assert_not_awaited()
+                self.assertEqual(tempvc_storage.owned_ids(i.guild_id, i.user.id), [81])
+
+    async def test_hub_unknown_or_denied_mapping_is_not_replaced(self):
+        i, _, _, _ = self.room_creation_fixture()
+        utils.track_temp_vc(81, guild_id=i.guild_id, creator_id=i.user.id)
+        i.guild.fetch_channel.side_effect = discord.Forbidden(MagicMock(status=403), "denied")
+        with self.assertLogs("con9sole-bartender.tempvc", level="WARNING"):
+            await self.enter_hub(i)
+        i.user.move_to.assert_not_awaited()
+        i.guild.create_voice_channel.assert_not_awaited()
+        self.assertEqual(tempvc_storage.owned_ids(i.guild_id, i.user.id), [81])
+
+    async def test_hub_not_retargeted_when_voice_changes_during_lookup(self):
+        i, _, _, _ = self.room_creation_fixture()
+        utils.track_temp_vc(81, guild_id=i.guild_id, creator_id=i.user.id)
+
+        async def gone(cid):
+            i.user.voice.channel = SimpleNamespace(id=90, category_id=30)
+            raise discord.NotFound(MagicMock(status=404), "gone")
+
+        i.guild.fetch_channel.side_effect = gone
+        await self.enter_hub(i)
+        i.user.move_to.assert_not_awaited()
+        i.guild.create_voice_channel.assert_not_awaited()
+        self.assertEqual(tempvc_storage.owned_ids(i.guild_id, i.user.id), [])
+
+    async def test_unknown_hub_category_does_not_route(self):
+        i, _, _, _ = self.room_creation_fixture()
+        i.channel.category.id = None
+        await self.enter_hub(i)
+        i.user.move_to.assert_not_awaited()
+        i.guild.create_voice_channel.assert_not_awaited()
+
+    async def test_hub_deleted_old_room_creates_only_in_current_game(self):
+        i, _, _, _ = self.room_creation_fixture()
+        utils.track_temp_vc(81, guild_id=i.guild_id, creator_id=i.user.id)
+        i.guild.fetch_channel.side_effect = discord.NotFound(MagicMock(status=404), "gone")
+        await self.enter_hub(i)
+        i.guild.create_voice_channel.assert_awaited_once()
+        self.assertIs(i.guild.create_voice_channel.await_args.kwargs["category"], i.channel.category)
+        self.assertEqual(tempvc_storage.owned_ids(i.guild_id, i.user.id), [123])
+        i.user.move_to.assert_awaited_once()
+        self.assertEqual(i.user.move_to.await_args.args[0].id, 123)
+
+    async def test_hub_does_not_move_after_lookup_invalidates_route(self):
+        for change in ("leave", "switch", "untrack", "owner", "deny", "guild", "hub", "unknown"):
+            with self.subTest(change=change):
+                i, new_room, _, _ = self.room_creation_fixture()
+                room = new_room(81)
+                utils.track_temp_vc(room.id, guild_id=i.guild_id, creator_id=i.user.id)
+                i.guild.get_channel.side_effect = lambda cid: None
+
+                async def fetch(cid):
+                    if change == "leave":
+                        i.user.voice = None
+                    elif change == "switch":
+                        # discord.py can mutate the same VoiceState passed as after.
+                        i.user.voice.channel = SimpleNamespace(id=90, category_id=30)
+                    elif change == "untrack":
+                        utils.untrack_temp_vc(cid)
+                    elif change == "owner":
+                        tempvc_storage.remember(cid, i.guild_id, 77)
+                    elif change == "deny":
+                        room.permissions_for.return_value = discord.Permissions.none()
+                    elif change == "guild":
+                        room.guild = SimpleNamespace(id=2)
+                    elif change == "hub":
+                        room.name = "開一個小隊 call"
+                    elif change == "unknown":
+                        room.category_id = None
+                    return room
+
+                i.guild.fetch_channel.side_effect = fetch
+                await self.enter_hub(i)
+                i.user.move_to.assert_not_awaited()
+                i.guild.create_voice_channel.assert_not_awaited()
+                utils.untrack_temp_vc(room.id)
+
+    async def test_hub_cancelled_new_move_keeps_empty_room_cleanup(self):
+        for change in ("switch", "room_replaced", "hub_reassigned"):
+            with self.subTest(change=change):
+                i, new_room, _, cleanup = self.room_creation_fixture()
+
+                async def reorder(*args):
+                    if change == "switch":
+                        i.user.voice.channel = SimpleNamespace(id=90, category_id=30)
+                    elif change == "room_replaced":
+                        new_room(123).category_id = 30
+                    else:
+                        i.user.voice.channel.category_id = 30
+
+                with patch("cogs.tempvc._try_order_temp_channels", side_effect=reorder):
+                    await self.enter_hub(i)
+                utils.untrack_temp_vc(123)
+                i.user.move_to.assert_not_awaited()
+                i.user.send.assert_not_awaited()
+                cleanup.assert_awaited_once()
+                self.assertEqual(cleanup.await_args.args[0].id, 123)
+
     async def assert_plan_creation_race(self, *, plan_first, entry):
         i, new_room, usage, cleanup = self.room_creation_fixture()
         plan_i = interaction(user=i.user, guild=i.guild, channel=i.channel)
@@ -274,11 +420,7 @@ class TempVCFlowTests(unittest.IsolatedAsyncioTestCase):
         elif entry == "menu":
             other = self.cog.menu_entry(i)
         else:
-            hub = MagicMock(spec=discord.VoiceChannel)
-            hub.id, hub.name, hub.category = 99, "開一個小隊 call", i.channel.category
-            i.user.voice = MagicMock(channel=hub)
-            self.enterContext(patch("cogs.tempvc.get_hub_channel_name", return_value=hub.name))
-            other = self.cog.on_voice_state_update(i.user, MagicMock(channel=None), i.user.voice)
+            other = self.enter_hub(i)
         plan = self.cog.room_for_plan(plan_i, before_create=attempt)
         first, second = (plan, other) if plan_first else (other, plan)
         tasks = []

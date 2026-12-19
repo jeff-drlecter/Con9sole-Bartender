@@ -162,6 +162,8 @@ class CommunityDirectory(commands.Cog):
             member = await interaction.guild.fetch_member(card['pic_id'])
             if member.bot:
                 pic += '\n此聯絡人為 Bot，請管理員或 Helper 協助交接。'
+            elif not card['archived'] and card['status'] == 'open' and member.id == card['pic_id']:
+                pic += '\n可向上方聯絡人詢問入會條件和適合新手的場次，報名約局只限該場，不等於入會。'
         except discord.NotFound:
             pic += '\n此聯絡人已離開伺服器，請管理員或 Helper 協助交接。'
         except discord.HTTPException:

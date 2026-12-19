@@ -5,6 +5,9 @@ from types import SimpleNamespace as N
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
+import config
+import discord
+
 from cogs.squad_cards import (CardView, Details, GamePicker, ModePicker,
                               RecruitmentChoices, game_profile, interest_topic)
 from cogs.squad_plans import game_hint
@@ -15,7 +18,7 @@ class VoiceCategoryModes(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.user = N(id=7, bot=False, roles=[])
         self.channel = N(id=10, category=N(name='聯盟戰棋 TFT'), members=[self.user])
-        self.session = dict(id='s1', mode='', missing=None)
+        self.session = dict(id='s1', mode='', missing=None, message=99, destination=30)
         self.tempvc = N(queue_mode_name=Mock())
         self.cog = N(state={'sessions': {'10': self.session}}, lock=asyncio.Lock(),
                      save=Mock(), render=AsyncMock(),
@@ -25,13 +28,15 @@ class VoiceCategoryModes(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch('features.squad_notify_confirm.requires_confirmation', return_value=False))
 
     def interaction(self):
-        return N(user=self.user,
+        return N(user=self.user, guild_id=config.GUILD_ID, channel_id=30, type=discord.InteractionType.component,
+                 message=N(id=501, flags=N(ephemeral=True)),
                  response=N(send_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock()),
                  followup=N(send=AsyncMock()), edit_original_response=AsyncMock())
 
     async def open_settings(self):
         card = CardView(self.cog, '10', self.session)
         i = self.interaction()
+        i.message.id, i.message.flags.ephemeral = 99, False
         await next(b for b in card.children if b.custom_id == 'squad:s1').callback(i)
         self.assertTrue(i.response.send_message.call_args.kwargs['ephemeral'])
         return i.response.send_message.call_args.kwargs['view']

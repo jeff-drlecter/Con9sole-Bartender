@@ -241,6 +241,66 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('<@200>', notes)
             self.assertEqual(self.path.read_bytes(), before)
 
+    async def test_open_card_guidance_is_private_once_and_preserves_full_notes(self):
+        await self.create()
+        self.actor = member(verified=True)
+        for notes in ('', '**🎮**' * 140):
+            with self.subTest(length=len(notes)):
+                self.cog.directory.save('team-a', notes=notes)
+                before = self.path.read_bytes()
+                panel = self.interaction()
+                await self.cog.menu_entry(panel)
+                listing = panel.followup.send.await_args.kwargs
+                self.assertNotIn('入會條件', str(listing['embed'].to_dict()))
+                select = listing['view'].children[0]
+                select._values = ['team-a']
+                opened = self.interaction()
+                self.fresh_guild.fetch_member.reset_mock()
+                await select.callback(opened)
+                opened.guild.fetch_member.assert_awaited_once_with(self.contact.id)
+                self.assertEqual(self.fresh_guild.fetch_member.await_count, 2)
+                reply = opened.followup.send.await_args.kwargs
+                self.assertTrue(reply['ephemeral'])
+                self.assertEqual(reply['allowed_mentions'].to_dict(), {'parse': []})
+                description = reply['embed'].description
+                overview, rendered = description.split('**公開簡介**\n')
+                self.assertEqual(overview.splitlines()[:2], ['🎮 Example · **招募中**', '**聯絡 PIC**　<@200>'])
+                self.assertEqual(description.count('入會條件'), 1)
+                self.assertIn('詢問入會條件和適合新手的場次', overview.splitlines()[2])
+                self.assertIn('報名約局只限該場，不等於入會', overview.splitlines()[2])
+                self.assertEqual(rendered, discord.utils.escape_markdown(notes) or '尚未填寫公開簡介。')
+                self.assertLessEqual(len(description.encode('utf-16-le')) // 2, 4096)
+                self.assertEqual(self.path.read_bytes(), before)
+
+    async def test_no_join_guidance_without_active_recruitment_or_confirmed_contact(self):
+        await self.create()
+        self.actor = member(verified=True)
+        for lookup in (member(200, bot=True), member(999), http_error(discord.NotFound), http_error()):
+            inter = self.interaction()
+            inter.guild.fetch_member.side_effect = [lookup]
+            await self.call('show', inter, key='team-a')
+            self.assertNotIn('入會條件', inter.followup.send.await_args.kwargs['embed'].description)
+        self.actor = member(admin=True)
+        self.cog.directory.save('team-a', archived=True)
+        archived = await self.call('show', key='team-a')
+        self.assertNotIn('入會條件', archived.followup.send.await_args.kwargs['embed'].description)
+
+    async def test_revocation_during_contact_lookup_hides_entire_card(self):
+        await self.create()
+        self.fresh_guild.fetch_member.side_effect = [member(verified=True), member()]
+        inter = await self.call('show', key='team-a')
+        inter.guild.fetch_member.assert_awaited_once_with(self.contact.id)
+        self.assertNotIn('embed', inter.followup.send.await_args.kwargs)
+        inter.edit_original_response.assert_not_awaited()
+
+    async def test_empty_directory_still_offers_only_return_for_verified_member(self):
+        self.actor = member(verified=True)
+        panel = await self.call('list_cards')
+        reply = panel.followup.send.await_args.kwargs
+        self.assertIn('目前沒有公會', reply['embed'].description)
+        self.assertEqual([item.label for item in reply['view'].children], ['返回主選單'])
+        panel.guild.fetch_member.assert_not_awaited()
+
     async def test_member_entry_prioritizes_game_recruitment_and_pic_before_long_notes(self):
         notes = ('**PC**／🎮' * 88)[:700]
         await self.create(notes=notes, status='closed')
@@ -261,6 +321,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         embed = opened.followup.send.call_args.kwargs['embed']
         overview, rendered_notes = embed.description.split('**公開簡介**\n')
         self.assertIn('Example · **暫停招募**', overview.splitlines()[0])
+        self.assertNotIn('入會條件', overview)
         self.assertIn('聯絡 PIC**　<@200>', overview.splitlines()[1])
         self.assertEqual(rendered_notes, discord.utils.escape_markdown(notes))
         self.assertGreater(len(rendered_notes), 1024)

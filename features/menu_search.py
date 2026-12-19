@@ -7,6 +7,7 @@ import discord
 from core.card_navigation import MainMenuButton
 from core.ui import SafeModal
 from data.menu_registry import MenuItem, QUICK_MENU_ITEMS, SECTION_MENU_ITEMS
+from features.channel_locator import channel_links
 from features.language_preferences import language, localize_menu, menu_text
 
 # Only labels/aliases affect matching. Never use admin, retired or member-specific data.
@@ -88,7 +89,7 @@ def find_paths(text, code):
 
 
 class MenuSearchModal(SafeModal, title="搜尋功能"):
-    query = discord.ui.TextInput(label="想找哪個功能？", placeholder="例如：21 點、今晚有空、簽到", max_length=80)
+    query = discord.ui.TextInput(label="搜尋功能或遊戲頻道 (Beta)", placeholder="例如 21 點、簽到、TFT 攻略", max_length=80)
 
     def __init__(self, cog):
         super().__init__()
@@ -100,6 +101,8 @@ class MenuSearchModal(SafeModal, title="搜尋功能"):
         if matches:
             heading = "喺主選單可以咁搵：" if code == "hk" else "你可以在這些位置找到功能："
             message = heading + "\n" + "\n".join(f"• {match.path}" for match in matches)
+        elif links := channel_links(interaction, self.query.value, code):
+            message = links
         elif code == "hk":
             message = "未搵到對應功能。試下「21 點」、「約局」或「簽到」。"
         else:

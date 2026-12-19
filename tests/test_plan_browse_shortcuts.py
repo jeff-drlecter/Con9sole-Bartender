@@ -4,14 +4,14 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace as N
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import config
 import discord
 from cogs.squad_plans import PlanMenu
 from features.plan_browse_ui import browse, tonight_end, tonight_pick
-from features.plan_services import AccessError
-from features.squad_plans import HK, PlanBook
+from features.plan_services import AccessError, query
+from features.squad_plans import HK, PLAY_STYLES, PlanBook
 
 
 class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
@@ -33,9 +33,11 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
                  response=N(is_done=lambda: False, defer=AsyncMock(), send_message=AsyncMock(),
                             send_modal=AsyncMock()), edit_original_response=AsyncMock())
 
-    def plan(self, *, game='FC', capacity=3, status='open', mode='PC', start=10100):
+    def plan(self, *, game='FC', capacity=3, status='open', mode='PC', start=10100,
+             play_style=None, team_context=None):
         p = self.book.create(guild=self.guild.id, channel=30, owner=100+len(self.book.all()),
-                             game=game, mode=mode, start=start, party=1, capacity=capacity)
+                             game=game, mode=mode, start=start, party=1, capacity=capacity,
+                             play_style=play_style, team_context=team_context)
         self.book.publish(p['id'], 900+len(self.book.all()))
         self.book.state['plans'][p['id']]['status'] = status
         return p['id']
@@ -78,6 +80,141 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         field = (await self.show(tonight=True))['embed'].fields[0]
         self.assertIn('🌱 新手友善', field.value)
         self.assertFalse(self.book.get(key)['members'])
+
+    async def test_private_tonight_mic_per_card_with_member_permissions_and_refresh(self):
+        from cogs.squad_plans import SquadPlans
+        from features.menu_views import QuickBarView
+
+        self.source_patch.stop()  # Keep real source, can_read and role checks. Stub only Discord transport.
+        role = N(id=config.VERIFIED_ROLE_ID, name='Member', managed=False, permissions=discord.Permissions.none())
+        self.user = Mock(spec=discord.Member, id=2, bot=False, roles=[role], guild_permissions=discord.Permissions.none())
+        self.cog.bot.user = N(id=9)
+        perms = discord.Permissions(view_channel=True, read_message_history=True)
+        channel = Mock(spec=discord.TextChannel, guild=self.guild, id=30)
+        channel.permissions_for.return_value = perms
+        channel.fetch_message = AsyncMock(return_value=N(author=self.cog.bot.user))
+        self.guild.fetch_member = AsyncMock(return_value=self.user)
+        self.guild.fetch_roles = AsyncMock(return_value=[role])
+        self.guild.fetch_channel = AsyncMock(return_value=channel)
+        self.cog.tonight_entry = SquadPlans.tonight_entry.__get__(self.cog)
+        button = next(b for b in QuickBarView(N()).children if b.custom_id == 'bartender:quick:tonight')
+        self.plan(play_style='beginner', team_context={'tags': ['text']})
+        mic = self.plan(start=10200, play_style='beginner', team_context={'tags': ['mic']})
+        self.book.act(mic, 887766554433, 'join')
+        before = self.book.path.read_bytes(), self.book.all()
+        i = self.interaction()
+        i.channel = channel
+        i.client = N(get_cog={'SquadPlans': self.cog}.get)
+        i.response.is_done = lambda: bool(i.response.defer.await_count)
+        await button.callback(i)
+        i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        result = i.edit_original_response.await_args.kwargs
+
+        async def press(label):
+            i = self.interaction()
+            await self.button(result, label).callback(i)
+            i.response.defer.assert_awaited_once_with(ephemeral=True)
+            return i.edit_original_response.await_args.kwargs
+
+        for action in (None, '🌱 新手友善', '刷新'):
+            if action:
+                result = await press(action)
+                self.assertTrue(result['view'].beginner)
+            first, second = result['embed'].fields
+            self.assertNotIn('可不開麥', first.value)
+            self.assertIn('🌱 新手友善 · 可不開麥', second.value)
+            self.assertTrue(second.value.endswith(f'[前往原卡報名](https://discord.com/channels/{self.guild.id}/30/902)'))
+            self.assertNotIn('887766554433', str(result['embed'].to_dict()))
+            self.assertFalse(result['allowed_mentions'].users)
+        other = self.interaction(owner=3)
+        await self.button(result, '刷新').callback(other)
+        self.assertTrue(other.response.send_message.await_args.kwargs['ephemeral'])
+        other.edit_original_response.assert_not_awaited()
+        self.assertEqual(channel.fetch_message.await_count, 6)
+        self.assertEqual((self.book.path.read_bytes(), self.book.all()), before)
+
+        for permission in ('view_channel', 'read_message_history'):
+            setattr(perms, permission, False)
+            result = await press('刷新')
+            self.assertFalse(result['embed'].fields)
+            setattr(perms, permission, True)
+        channel.fetch_message.side_effect = discord.NotFound(N(status=404, reason='gone'), '')
+        result = await press('刷新')
+        self.assertFalse(result['embed'].fields)
+        channel.fetch_message.side_effect = TimeoutError()
+        result = await press('刷新')
+        self.assertIn('暫時無法核對', result['embed'].description)
+        self.assertFalse(result['embed'].fields)
+        channel.fetch_message.side_effect = None
+        result = await press('刷新')
+        self.assertIn('可不開麥', result['embed'].fields[1].value)
+
+    async def test_tonight_projects_only_explicit_mic_and_leaves_other_lists_and_pick_unchanged(self):
+        self.plan()
+        self.plan(team_context={'tags': ['text']})
+        self.plan(team_context={'tags': ['welcome']}, play_style='beginner')
+        self.plan(play_style='beginner')
+        mic = self.plan(team_context={'tags': ['mic'], 'server': 'HiddenServer', 'detail': 'HiddenDetail'})
+        regular = await query(self.cog, self.guild, 2)
+        tonight = await query(self.cog, self.guild, 2, tonight=True)
+        self.assertEqual(len(tonight), 5)
+        for row, normal in zip(tonight, regular):
+            self.assertIs(row['mic_optional'], row['id'] == mic)
+            self.assertEqual(row, dict(normal, channel=30, mic_optional=row['id'] == mic))
+            self.assertNotIn('mic_optional', normal)
+            self.assertNotIn('team_context', row)
+        result = await self.show(tonight=True)
+        values = '\n'.join(f.value for f in result['embed'].fields)
+        self.assertEqual(values.count('可不開麥'), 1)
+        self.assertIn('\n可不開麥\n', values)
+        self.assertNotIn('Hidden', values)
+        i = self.interaction()
+        with patch('random.choice', side_effect=lambda choices: next(r for r in choices if r['id'] == mic)):
+            await self.button(result, '🎲 隨機挑一局').callback(i)
+        self.assertNotIn('可不開麥', i.edit_original_response.await_args.kwargs['embed'].description)
+        self.book.state['plans'][mic]['owner'] = 2
+        for mine in (True, False):
+            fields = (await self.show(mine=mine))['embed'].fields
+            self.assertTrue(fields)
+            self.assertNotIn('可不開麥', '\n'.join(f.value for f in fields))
+
+    async def test_tonight_refresh_uses_final_tags_and_drops_replaced_card(self):
+        first = self.plan(team_context={'tags': ['mic']})
+        second = self.plan(start=10200, team_context={'tags': ['text']})
+        result = await self.show(tonight=True)
+        self.assertIn('可不開麥', result['embed'].fields[0].value)
+
+        async def edit_during_lookup(cog, guild, actor, plan):
+            if plan['id'] == second:
+                self.book.state['plans'][first]['message'] = 999
+                self.book.state['plans'][second]['team_context']['tags'] = ['mic']
+
+        self.source.side_effect = edit_during_lookup
+        i = self.interaction()
+        await self.button(result, '刷新').callback(i)
+        fields = i.edit_original_response.await_args.kwargs['embed'].fields
+        self.assertEqual(len(fields), 1)
+        self.assertIn('可不開麥', fields[0].value)
+        self.assertTrue(fields[0].value.endswith('/30/902)'))
+
+    async def test_tonight_ten_long_modes_leave_room_for_badges_status_and_complete_links(self):
+        for n in range(10):
+            self.plan(game='FC' * 100, mode='@here **' * 300, start=10100+n, status='gathering',
+                      play_style='beginner', team_context={'tags': ['mic']})
+        # Stress the reserved space with a longer label than the current translation.
+        style = '新手友善' * 50
+        with patch.dict(PLAY_STYLES, beginner=style):
+            result = await self.show(tonight=True, game='FC' * 40, beginner=True, space=True)
+        embed = result['embed']
+        self.assertEqual(len(embed.fields), 10)
+        self.assertLessEqual(len(embed), 6000)
+        for n, field in enumerate(embed.fields):
+            self.assertLessEqual(len(field.name), 120)
+            self.assertLessEqual(len(field.value), 440)
+            self.assertIn(f'<t:{10100+n}:f>', field.value)
+            self.assertIn('尚有 2 個名額', field.value)
+            self.assertIn(f'… · 集合中\n{style} · 可不開麥\n', field.value)
+            self.assertTrue(field.value.endswith(f'[前往原卡報名](https://discord.com/channels/{self.guild.id}/30/{901+n})'))
 
     async def test_existing_menu_then_one_click_space_checks_latest_cards(self):
         available = self.plan(game='有位')
@@ -285,7 +422,6 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({r['game'] for r in pick.call_args.args[0]}, {'可加入一', '可加入二'})
 
     async def test_plan_styles_are_visible_in_private_browse_and_random_pick(self):
-        from features.squad_plans import PLAY_STYLES
         for index, style in enumerate(PLAY_STYLES):
             plan = self.book.create(guild=self.guild.id, channel=30, owner=100+index,
                                     game='FC', mode='PC', start=10100, party=1, capacity=3, play_style=style)
