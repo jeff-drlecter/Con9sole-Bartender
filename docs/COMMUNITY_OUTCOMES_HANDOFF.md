@@ -68,7 +68,7 @@ python scripts/inventory_outcomes.py --data-dir /path/to/consistent-backup
 | `FootprintView.toggle` joined 時 dispatch 唯一 `interest:{scope}:{user}:{interaction}`；`Ledger.award` 以新 event 收據＋共用 engagement CD 計 activity。測試在隔 61 秒的新事件可再獲 XP；預設 activity_daily_cap=0 | 訂閱偏好應考慮不再作重複可得分互動，或按遊戲／期間一次性；這是可刷機制證據，**非已發生濫用的證據** |
 | `features/daily_bar.py` 的 team 任務以成功建立卡片完成，`cogs/squad_plans.py` 發布後 complete_task；不要求開局／到場 | 任務完成只當招募行為，不當成功組隊。日後可評估以觀測成局或有效雙人參與作另一類成果，先處理取消、斷線與未知，勿追溯扣分 |
 | Ledger 活動與文字共用 CD；活動可設每日 cap；每日任務 reward_task 使用 HK day + user 唯一收據，+5 每日一次 | 保留現有防重／冷卻作基線；不因操作數高就加倍率。酒吧互動重複經新 interaction 過 CD 可入帳，尚無真實濫用比例 |
-| `voice_members` 排除 Bot／AFK／耳聾／舞台 suppress；voice_tick 要至少兩位有效真人及計分週期，預設 300 秒／25 XP | 現有語音資格比卡片開局嚴格。保留此區分，不以一人 live 或剛進房就派成果獎勵 |
+| `voice_members` 排除 Bot、AFK、關閉接收語音及舞台聽眾。一般語音計時需要兩位合資格玩家，單人分享畫面期間也可計時，預設每 300 秒 25 XP | 單人分享只影響語音計分資格，不能作為共同參與或達成隊友任務的證據 |
 
 以上是 main 程式預設及離線測試；**未讀正式 settings，不宣稱正式目前倍率／上限與預設相同**。
 
