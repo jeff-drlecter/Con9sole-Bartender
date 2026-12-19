@@ -266,6 +266,12 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_wwm_later_launch_does_not_disambiguate_a_mixed_announcement(self):
         for body, extra in (
+            (self.console.replace("Jiangnan", "Xbox"), ""),
+            (self.console.replace("Jiangnan", "PC and mobile"), ""),
+            (self.console.replace("Jiangnan", "Steam"), ""),
+            (self.console.replace("Jiangnan", "maintenance"), ""),
+            (self.draw.replace("Dragon's Vigil", "PlayStation"), ""),
+            (self.draw.replace("Dragon's Vigil", "December 18"), ""),
             (self.console, "This patch also includes the changes from 18 December."),
             (self.console, "This also applies to the Dec. 18 patch."),
             (self.console, "Includes the changes from 18th Dec."),
@@ -279,7 +285,7 @@ class EnglishFollowTests(unittest.IsolatedAsyncioTestCase):
             (self.draw, "Additional downtime planned."),
             (self.draw, "Also available on PlayStation."),
         ):
-            with self.subTest(extra=extra):
+            with self.subTest(body=body, extra=extra):
                 self.setUp()
                 self.december_recap()
                 await self.intake(self.relay(body + "\n" + extra, sequence=1))

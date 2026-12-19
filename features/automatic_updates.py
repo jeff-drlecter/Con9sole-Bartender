@@ -205,9 +205,9 @@ def distinct_hmt_notice(item, recap, article):
     # Only a launch/start clause counts. An expiry, generic patch or mixed notice
     # cannot resolve the ambiguity. Keep the ordinary hold across year boundaries.
     body = re.sub(r"(?im)^[# >]*Update (?:Details[ \t]*$|Type:)", "", item.body.replace("*", ""))
-    when = r"([A-Za-z]{3,9} \d{1,2})"
-    draw = re.search(r"\bNew Draw Set \[[^]\n]+\] will be available after the " + when + r" update\b", body, re.I)
-    console = re.search(r"\bThe [A-Za-z ]{1,40} update will officially launch on " + when + r"\.", body, re.I)
+    when = r"(?P<date>[A-Za-z]{3,9} \d{1,2})"
+    draw = re.search(r"\bNew Draw Set \[(?P<subject>[^]\n]+)\] will be available after the " + when + r" update\b", body, re.I)
+    console = re.search(r"\bThe (?P<subject>[A-Za-z ]{1,40}) update will officially launch on " + when + r"\.", body, re.I)
     launch_clause = draw or console
     if not launch_clause or len(re.findall(r"\bupdate\b", body, re.I)) != 1:
         return False
@@ -216,7 +216,9 @@ def distinct_hmt_notice(item, recap, article):
     suffix = body[launch_clause.end():]
     if draw:
         suffix = re.sub(r"^ until [A-Za-z]{3,9} \d{1,2}(?:, \d{4})?", "", suffix, flags=re.I)
-    rest = body[:launch_clause.start()] + suffix
+    # The variable topic inside the launch clause can itself name another
+    # platform or maintenance. Only discard the fixed wording and date.
+    rest = " ".join((body[:launch_clause.start()], launch_clause["subject"], suffix))
     # Strip only the expected platform/size labels. Any remaining release
     # signal or date could refer back to the edition already covered.
     if console:
@@ -235,8 +237,9 @@ def distinct_hmt_notice(item, recap, article):
     published = datetime.fromtimestamp(item.published, HONG_KONG).date()
     try:
         edition = published.replace(month=month, day=day)
-        date_format = "%b %d %Y" if len(launch_clause[1].split()[0]) == 3 else "%B %d %Y"
-        launch = datetime.strptime(f"{launch_clause[1]} {published.year}", date_format).date()
+        date_text = launch_clause["date"]
+        date_format = "%b %d %Y" if len(date_text.split()[0]) == 3 else "%B %d %Y"
+        launch = datetime.strptime(f"{date_text} {published.year}", date_format).date()
         posted = datetime.strptime(lines[1][:10], "%d/%m/%Y").date()
     except ValueError:
         return False
