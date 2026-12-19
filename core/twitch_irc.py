@@ -4,8 +4,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import aiohttp
 from twitchio import HTTPException
@@ -27,6 +28,7 @@ _MAX_RETRY = 60.0
 # at most 20 channels per 10 seconds. Keep the budget across reconnects.
 _SEND_INTERVAL = 1.6
 _JOIN_INTERVAL = 0.55
+_JOIN_WAITS = (10, 20, 40)
 
 
 class _AuthRejected(Exception):
@@ -52,6 +54,7 @@ class ChatMessage:
     display_name: str
     content: str
     message_id: str
+    received_at: float = field(default_factory=lambda: time.monotonic(), compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +120,8 @@ class TwitchIRC:
         self._task: asyncio.Task | None = None
         self._socket: aiohttp.ClientWebSocketResponse | None = None
         self._joined: set[str] = set()
+        self._refused: set[str] = set()
+        self._stopping = False
         self._send_lock = asyncio.Lock()
         self._pending = 0
         self._next_send = 0.0
@@ -127,6 +132,8 @@ class TwitchIRC:
             self._task = asyncio.create_task(self._run(), name="twitch-irc")
 
     async def close(self) -> None:
+        # A concurrent TaskGroup child failure can consume cancellation on 3.11.
+        self._stopping = True
         self._socket = None
         task = self._task
         if task is not None:
@@ -160,11 +167,13 @@ class TwitchIRC:
     async def _reconnect(self, session: aiohttp.ClientSession, oauth: OAuth) -> None:
         loop = asyncio.get_running_loop()
         delay = _MIN_RETRY
-        while True:
+        while not self._stopping:
             start = loop.time()
             rate_limited = False
             try:
                 login = await self._validate(oauth)
+                if self._stopping:
+                    return
                 await self._serve(session, oauth, login)
             except _AuthRejected:
                 log.error("Twitch relay authentication rejected")
@@ -174,6 +183,8 @@ class TwitchIRC:
                 log.warning("Twitch relay request failed (HTTP %s)", error.status)
             except (aiohttp.ClientError, OSError, _ProtocolError):
                 log.warning("Twitch relay connection interrupted")
+            if self._stopping:
+                return
             if loop.time() - start >= 30:
                 delay = _MIN_RETRY
             if rate_limited:
@@ -210,13 +221,16 @@ class TwitchIRC:
             authenticated = asyncio.Event()
             try:
                 async with asyncio.TaskGroup() as tasks:
-                    upkeep = tasks.create_task(self._upkeep(socket, oauth, login, authenticated))
+                    upkeep = tasks.create_task(self._upkeep(oauth, login, authenticated))
+                    joins = tasks.create_task(self._join_channels(socket, authenticated))
                     try:
                         await self._receive(socket, login, authenticated)
                     finally:
                         self._socket = None
                         self._joined.clear()
+                        self._refused.clear()
                         upkeep.cancel()
+                        joins.cancel()
             except ExceptionGroup as errors:
                 # Report one bounded, sanitized connection outcome to the retry loop.
                 for error in errors.exceptions:
@@ -224,19 +238,31 @@ class TwitchIRC:
                         raise error from None
                 raise _ProtocolError from None
 
-    async def _upkeep(self, socket, oauth, login: str, authenticated: asyncio.Event) -> None:
+    async def _join_channels(self, socket, authenticated: asyncio.Event) -> None:
         await authenticated.wait()
         loop = asyncio.get_running_loop()
-        revalidate_at = loop.time() + _REVALIDATE_INTERVAL
-        for channel in sorted(self._channels):
-            await asyncio.sleep(max(0, self._next_join - loop.time()))
-            self._next_join = loop.time() + _JOIN_INTERVAL
-            await self._write(socket, f"JOIN #{channel}")
+        for wait in _JOIN_WAITS:
+            pending = self._channels - self._joined - self._refused
+            if not pending:
+                return
+            for channel in sorted(pending):
+                await asyncio.sleep(max(0, self._next_join - loop.time()))
+                if self._stopping or self._socket is not socket:
+                    return
+                if channel in self._joined or channel in self._refused:
+                    continue
+                self._next_join = loop.time() + _JOIN_INTERVAL
+                await self._write(socket, f"JOIN #{channel}")
+            await asyncio.sleep(wait)
+        if self._channels - self._joined - self._refused:
+            log.warning("Twitch relay JOIN unconfirmed after retries")
+
+    async def _upkeep(self, oauth, login: str, authenticated: asyncio.Event) -> None:
+        await authenticated.wait()
         while True:
-            await asyncio.sleep(max(0, revalidate_at - loop.time()))
+            await asyncio.sleep(_REVALIDATE_INTERVAL)
             if await self._validate(oauth) != login:
                 raise _AuthRejected
-            revalidate_at = loop.time() + _REVALIDATE_INTERVAL
 
     async def _receive(self, socket, login: str, authenticated: asyncio.Event) -> None:
         async with asyncio.timeout(_IO_TIMEOUT) as login_timeout:
@@ -277,15 +303,21 @@ class TwitchIRC:
         if not target.startswith("#"):
             return
         channel = normalize_login(target[1:])
-        if channel not in self._channels:
+        if channel not in self._channels or channel in self._refused:
             return
 
         if line.command == "ROOMSTATE" or (line.command == "JOIN" and line.user == login):
             self._joined.add(channel)
-        elif line.command == "PART" and line.user == login:
+        elif (
+            (line.command == "PART" and line.user == login)
+            or (line.command == "KICK" and line.params[1:] == (login,))
+            or (line.command == "NOTICE" and line.tags.get("msg-id") in {
+                "msg_banned", "msg_channel_suspended", "msg_room_not_found", "no_permission",
+            })
+        ):
+            self._refused.add(channel)
             self._joined.discard(channel)
-        elif line.command == "KICK" and line.params[1:] == (login,):
-            self._joined.discard(channel)
+            log.warning("Twitch relay route unavailable for this session")
         elif line.command == "PRIVMSG" and channel in self._joined and line.user and line.user != login:
             message = ChatMessage(
                 channel=channel,

@@ -395,6 +395,110 @@ class TwitchIRCTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(get_channel.await_count, 2)
         destination.send.assert_awaited_once()
 
+    async def test_join_retry_is_bounded_and_only_for_unconfirmed_channels(self):
+        socket = FakeSocket()
+        fake = FakeSession([socket], [token_payload()])
+        client = TwitchIRC("fixture", ["ok", "late", "lost", "denied"], AsyncMock())
+
+        async def respond(line):
+            if line.startswith("JOIN #ok"):
+                socket.feed(":tmi.twitch.tv ROOMSTATE #ok")
+            elif line.startswith("JOIN #denied"):
+                socket.feed("@msg-id=msg_banned :tmi.twitch.tv NOTICE #denied :Rejected")
+            elif line.startswith("JOIN #late") and socket.sent.count(line) == 2:
+                socket.feed(":bartender!bot@host JOIN #late")
+
+        socket.on_send = respond
+        with (
+            patch.object(twitch_irc.aiohttp, "ClientSession", side_effect=fake.factory),
+            patch.object(twitch_irc, "_JOIN_INTERVAL", 0),
+            patch.object(twitch_irc, "_JOIN_WAITS", (0.01, 0.02, 0.04)),
+            self.assertLogs("twitch-relay", level="WARNING") as logs,
+        ):
+            client.start()
+            try:
+                socket.feed(_LOGIN)
+                await until(lambda: any("unconfirmed" in line for line in logs.output))
+                self.assertEqual(client._joined, {"ok", "late"})
+                self.assertEqual(socket.sent.count("JOIN #ok\r\n"), 1)
+                self.assertEqual(socket.sent.count("JOIN #denied\r\n"), 1)
+                self.assertEqual(socket.sent.count("JOIN #late\r\n"), 2)
+                self.assertEqual(socket.sent.count("JOIN #lost\r\n"), 3)
+                self.assertFalse(await client.send("lost", ["ignored"]))
+                self.assertFalse(await client.send("denied", ["ignored"]))
+                self.assertTrue(await client.send("late", ["sent"]))
+                self.assertEqual(len(fake.upgrades), 1)
+            finally:
+                await client.close()
+
+    async def test_close_during_join_failure_cannot_redial(self):
+        first, second = FakeSocket(), FakeSocket()
+        fake = FakeSession([first, second], [token_payload(), token_payload()])
+        client = TwitchIRC("fixture", ["stream"], AsyncMock())
+        closing = None
+
+        async def fail_join(line):
+            nonlocal closing
+            if line.startswith("JOIN "):
+                closing = asyncio.create_task(client.close())
+                raise ConnectionResetError
+
+        first.on_send = fail_join
+        with (
+            patch.object(twitch_irc.aiohttp, "ClientSession", side_effect=fake.factory),
+            patch.object(twitch_irc, "_MIN_RETRY", 0.001),
+        ):
+            client.start()
+            try:
+                first.feed(_LOGIN)
+                await until(lambda: closing is not None)
+                await asyncio.wait_for(closing, 1)
+                self.assertEqual(len(fake.requests), 1)
+                self.assertEqual(len(fake.upgrades), 1)
+                self.assertEqual(second.sent, [])
+                self.assertEqual(fake.active, 0)
+                self.assertTrue(fake.closed)
+            finally:
+                await client.close()
+
+    async def test_slow_partial_send_does_not_replay_a_queued_duplicate(self):
+        socket = FakeSocket()
+        fake = FakeSession([socket], [token_payload()])
+        clock = Mock()
+        clock.monotonic.return_value = 100.0
+        attempts = []
+
+        async def slow_send(text, **kwargs):
+            attempts.append(text)
+            if len(attempts) == 2:
+                clock.monotonic.return_value += 9
+                raise TimeoutError
+            if text.endswith(": middle"):
+                clock.monotonic.return_value += 9
+
+        destination = SimpleNamespace(send=slow_send)
+        with (
+            patch.object(twitch_relay, "RELAY_CONFIG", _CONFIG),
+            patch.object(twitch_relay, "BOT_OAUTH", "fixture"),
+            patch.object(twitch_relay, "time", clock),
+            patch.object(twitch_irc, "time", clock),
+            patch.object(twitch_relay, "_safe_get_messageable_channel", AsyncMock(return_value=destination)),
+            patch.object(twitch_irc.aiohttp, "ClientSession", side_effect=fake.factory),
+            patch.dict(twitch_relay._recent_td, {}, clear=True),
+            patch.dict(twitch_relay._recent_tw_ids, {}, clear=True),
+            self.assertLogs("twitch-relay", level="ERROR"),
+        ):
+            relay = twitch_relay.TwitchRelay(object())
+            await relay.cog_load()
+            try:
+                line = "@id=one :viewer!viewer@host PRIVMSG #stream :" + "🎮" * 480
+                socket.feed(_LOGIN, _ROOM, line, ":viewer!viewer@host PRIVMSG #stream :middle", line, "@id=two :viewer!viewer@host PRIVMSG #stream :next")
+                await until(lambda: attempts and attempts[-1].endswith(": next"))
+                self.assertEqual(len(attempts), 4)
+                self.assertEqual("".join(attempts[:2]), "[Twitch] viewer: " + "🎮" * 480)
+            finally:
+                await relay.cog_unload()
+
     async def test_discord_unicode_chunking_keeps_prefix_and_full_text(self):
         with patch.object(twitch_relay, "RELAY_CONFIG", _CONFIG):
             relay = twitch_relay.TwitchRelay(object())

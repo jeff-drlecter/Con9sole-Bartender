@@ -54,14 +54,14 @@ def _norm_text(text: str) -> str:
     return " ".join(part for part in text.replace("\u3000", " ").strip().split(" ") if part)
 
 
-def _seen_recent(cache: dict, key, ttl: float) -> bool:
-    now = time.monotonic()
+def _seen_recent(cache: dict, key, ttl: float, received_at: float) -> bool:
+    # The FIFO may spend longer than the dedup window in a single Discord send.
     for previous, expiry in list(cache.items()):
-        if expiry <= now:
+        if expiry <= received_at:
             cache.pop(previous)
     if key in cache:
         return True
-    cache[key] = now + ttl
+    cache[key] = received_at + ttl
     return False
 
 
@@ -118,7 +118,7 @@ class TwitchRelay(commands.Cog):
             return
 
         event = message.message_id or f"{message.channel}:{message.login}:{text}"
-        if _seen_recent(_recent_tw_ids, event, DEDUP_TW_TTL):
+        if _seen_recent(_recent_tw_ids, event, DEDUP_TW_TTL, message.received_at):
             return
         destination = await _safe_get_messageable_channel(self.bot, discord_id)
         if destination is None:
@@ -127,13 +127,17 @@ class TwitchRelay(commands.Cog):
             return
 
         content = f"{TAG_TWITCH} {message.display_name}: {text}"
-        if _seen_recent(_recent_td, (discord_id, content), DEDUP_TD_TTL):
+        if _seen_recent(_recent_td, (discord_id, content), DEDUP_TD_TTL, message.received_at):
             return
 
         # A failed request can have been accepted by Discord. Keep dedup
         # records so a repeated Twitch event cannot replay a partial send.
-        for chunk in split_payload(content, 1800):
-            await destination.send(chunk, allowed_mentions=discord.AllowedMentions.none())
+        try:
+            for chunk in split_payload(content, 1800):
+                await destination.send(chunk, allowed_mentions=discord.AllowedMentions.none())
+        finally:
+            if message.message_id:
+                _recent_tw_ids[event] = time.monotonic() + DEDUP_TW_TTL
 
     @commands.Cog.listener("on_message")
     async def _discord_to_twitch(self, message: discord.Message) -> None:

@@ -47,6 +47,8 @@ class RelayCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(twitch_irc, "_SEND_INTERVAL", 0),
                 patch.object(aiohttp.ClientSession, "request", return_value=response),
                 patch.object(aiohttp.ClientSession, "ws_connect", return_value=connection),
+                patch.object(bot._connection, "user", SimpleNamespace(id=42)),
+                patch.object(bot, "on_error", new_callable=AsyncMock) as dispatch_error,
                 patch.object(bot, "get_channel", side_effect=destinations.get),
             ):
                 await twitch_relay.setup(bot)
@@ -65,7 +67,8 @@ class RelayCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(channel.send.await_args.args, (f"[Twitch] viewer: 你好 {room}",))
                         self.assertEqual(channel.send.await_args.kwargs["allowed_mentions"].to_dict(), {"parse": []})
                         bot.dispatch("message", SimpleNamespace(
-                            author=SimpleNamespace(name="Player", bot=False), guild=object(),
+                            author=SimpleNamespace(id=71, name="Player", bot=False),
+                            guild=object(), _state=bot._connection,
                             channel=channel, content=f"收到 {channel_id}", id=channel_id + 10,
                         ))
                     await until(lambda: sum(line.startswith("PRIVMSG ") for line in socket.sent) >= 2)
@@ -75,4 +78,5 @@ class RelayCompatibilityTests(unittest.IsolatedAsyncioTestCase):
                     ])
                 finally:
                     await bot.remove_cog("TwitchRelay")
+                dispatch_error.assert_not_awaited()
                 connection.__aexit__.assert_awaited_once()
