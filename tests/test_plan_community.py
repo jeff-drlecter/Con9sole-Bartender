@@ -60,6 +60,43 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         self.book.publish(plan['id'], 222)
         return self.book.get(plan['id'])
 
+    async def test_private_picker_through_to_confirmed_public_card(self):
+        from cogs.community_directory import CommunityDirectory
+        from test_community_directory import member
+        from test_squad_community_selection import SquadCommunityTests
+
+        actor = member(42, verified=True)
+        guild = N(fetch_member=AsyncMock(return_value=actor))
+        self.cog.bot.fetch_guild = AsyncMock(return_value=guild)
+        directory = CommunityDirectory(self.cog.bot)
+        directory.directory = self.directory
+        self.modules['CommunityDirectory'] = directory
+        self.directory.save('other', create=True, name='燕雲會', game='燕雲十六聲',
+                            pic_id=123, notes='', status='open')
+        fixture = SquadCommunityTests()
+        self.channel.category = N(name='共用區')
+        for game, key in (('FC27', 'team-a'), ('WWM', 'other'), ('TFT', None), ('other', None)):
+            with self.subTest(game=game):
+                draft = Draft(self.cog, self.channel, self.member, dict(self.data, game=game))
+                inter = fixture.interaction(uid=42, source_owner=42)
+                inter.guild = self.guild
+                await next(b for b in draft.children if b.label == '選擇公會（選填）').callback(inter)
+                ui = fixture.result(inter)['view']
+                keys = [op.value for item in ui.children if isinstance(item, discord.ui.Select)
+                        for op in item.options]
+                self.assertEqual(keys, [key] if key else [])
+                click = fixture.interaction(uid=42, source_owner=42)
+                click.guild = self.guild
+                await fixture.click(ui, key=key, label=None if key else '不選公會／移除公會', interaction=click)
+                self.assertEqual(draft.data.get('community_key'), key)
+                await draft.publish.callback(self.click())
+                self.channel.send.assert_awaited_once()
+                self.assertEqual(self.channel.send.await_args.kwargs['allowed_mentions'].to_dict(), {'parse': []})
+                self.channel.send.reset_mock()
+                plan = next(p for p in self.book.all() if p['game'] == game)
+                self.assertEqual(plan.get('community_key'), key)
+                self.book.act(plan['id'], 42, 'cancel')  # Respect the existing per-host open plan limit.
+
     async def test_select_and_publish_on_both_drafts(self):
         for draft in (InstantDraft(self.cog, self.channel, 42, dict(game='FC', mode='Clubs 球會', party=1, missing=2), self.member),
                       Draft(self.cog, self.channel, self.member, self.data)):
