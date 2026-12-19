@@ -463,6 +463,9 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
 
         _, _, self.a.voice = update(10, self_stream=initially_sharing)
         _, _, self.b.voice = update(11, self_deaf=peer_deaf)
+        if 12 in players:
+            third = players[12]
+            _, _, third.voice = update(12, self_deaf=third.voice.self_deaf, suppress=third.voice.suppress)
         self.cog.reset_voice_clocks()
         self.cog.reconcile_voice_members(self.channel, 0)
         # discord.py queues callbacks, mutating the cached after objects first.
@@ -517,6 +520,36 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.queued_changes(True, True, [(11, dict(self_deaf=False)), (10, dict(self_stream=False)),
                                                (10, dict(self_stream=True))])
         self.assertEqual(self.voice_xp(10), 25)
+
+    async def test_inactive_third_listener_neither_breaks_nor_supplies_pair(self):
+        third = self.make_member(12)
+        third.voice.self_deaf = True
+        self.channel.members.append(third)
+        await self.queued_changes(False, False, [(10, dict(self_stream=True)), (11, dict(self_deaf=True))])
+        self.assertEqual(self.voice_xp(10), 25)
+        self.assertEqual(self.voice_xp(12), 0)
+
+    async def test_solo_gap_with_stage_listener_still_resets_clock(self):
+        third = self.make_member(12)
+        third.voice.suppress = True
+        self.channel.members.append(third)
+        await self.queued_changes(True, True, [(10, dict(self_stream=False)), (10, dict(self_stream=True)),
+                                               (11, dict(self_deaf=False))])
+        self.assertEqual((self.voice_xp(10), self.voice_xp(12)), (0, 0))
+
+    async def test_continuous_third_player_preserves_pair_through_switches(self):
+        self.channel.members.append(self.make_member(12))
+        await self.queued_changes(True, True, [(10, dict(self_stream=False)), (10, dict(self_stream=True)),
+                                               (11, dict(self_deaf=False))])
+        self.assertEqual((self.voice_xp(10), self.voice_xp(12)), (25, 25))
+        self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'voice', 2_000_000_300), 1)
+
+    async def test_overlapping_absences_preserve_stream_but_reset_teammate_task(self):
+        self.channel.members.append(self.make_member(12))
+        await self.queued_changes(True, False, [(11, dict(self_deaf=True)), (12, dict(self_deaf=True)),
+                                                (11, dict(self_deaf=False)), (12, dict(self_deaf=False))])
+        self.assertEqual(self.voice_xp(10), 26)
+        self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'voice', 2_000_000_300), 0)
 
     async def rapid_toggle(self, member, initial, interrupted):
         # Replay discord.py updating the same cached VoiceState twice before

@@ -674,14 +674,14 @@ class CommunityLevels(commands.Cog):
                 await self.apply_rewards(member, result)
 
     def paired_continuity(self, channel, voice_event):
-        """Reconstruct a burst of two players' in-room changes from immutable before states."""
+        """Reconstruct overlapping in-room changes from immutable before states."""
         cid = channel.id
         if not voice_event:
             self.voice_edges.pop(cid, None)
             return {}
         uid, before = voice_event
         players = {m.id: m for m in channel.members if eligible(m, channel, self.cfg)}
-        if (len(players) != 2 or uid not in players or getattr(before.channel, 'id', None) != cid
+        if (len(players) < 2 or uid not in players or getattr(before.channel, 'id', None) != cid
                 or not all(hasattr(before, flag) for flag in ('self_deaf', 'deaf', 'afk', 'suppress'))
                 or not all(m.voice for m in players.values())):
             self.voice_edges.pop(cid, None)
@@ -705,13 +705,15 @@ class CommunityLevels(commands.Cog):
             return {}
         states = {i: flags(m.voice) for i, m in players.items()}
         continuous = {i: start for i, start in starts.items() if start is not None}
+        always_paired = True
         for actor, previous in reversed(edges):
             states[actor] = previous
-            paired = all(present for present, _ in states.values())
+            paired = sum(present for present, _ in states.values()) >= 2
+            always_paired = always_paired and paired
             for i, (present, streaming) in states.items():
                 if not present or not (paired or streaming):
                     continuous.pop(i, None)
-        return {(cid, i): continuous.get(i) for i in players}
+        return {(cid, i): (continuous.get(i), always_paired) for i in players}
 
     def reconcile_voice_members(self, channel, now, *, ended=None, lost=False, voice_event=None):
         cohort = voice_cohort(channel, self.cfg)
@@ -735,8 +737,10 @@ class CommunityLevels(commands.Cog):
                 self.paired_since.pop(key, None)
         for key in valid:
             if key in continuity:
-                start = continuity[key]
+                start, always_paired = continuity[key]
                 self.voice_clock[key] = now if start is None else start
+                if start is None or not always_paired:
+                    self.paired_since.pop(key, None)
             else:
                 self.voice_clock.setdefault(key, now)
             if len(cohort) >= 2:
