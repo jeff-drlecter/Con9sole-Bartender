@@ -469,7 +469,7 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.tick(dict(live(), game_name='Original'))
         await self.tick(dict(live(), game_name='Latest'))
         self.restart()
-        self.messages[1000].embeds[0].set_field_at(0, name='遊戲', value='Forged')
+        self.messages[1000].embeds[0].description = 'Forged'
         plans, i = AsyncMock(), self.click()
         with patch.dict('sys.modules', {'features.stream_plans': N(show_game_plans=plans)}):
             await ui.StreamButtons().plans.callback(i)

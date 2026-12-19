@@ -159,10 +159,32 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         inter.response.send_message.assert_awaited_once()
         self.assertTrue(inter.response.send_message.await_args.kwargs['ephemeral'])
 
-    async def test_offline_card_has_no_live_image_and_reports_detection_time(self):
+    async def test_three_card_states_keep_title_and_exactly_one_destination(self):
+        stream = dict(STREAM, title='同場夜波', game_name='EA SPORTS FC')
+        vod = 'https://www.twitch.tv/videos/555'
+        for ended, archive, label in ((False, None, '觀看直播'), (True, vod, '重溫 VOD'), (True, None, '前往頻道')):
+            embed, view = self.cog.card('alice', stream, ended=ended, vod=archive)
+            self.assertIn('Alice', embed.author.name)
+            self.assertIn('已收台' if ended else '直播中', embed.author.name)
+            self.assertEqual(embed.title, '同場夜波')
+            self.assertFalse(embed.url)
+            self.assertIn('EA SPORTS FC', embed.description)
+            self.assertIn('<t:', embed.description)
+            self.assertNotIn('https://', embed.description)
+            self.assertEqual(bool(embed.image.url), not ended)
+            self.assertEqual('暫未確認同場重溫' in embed.description, ended and not archive)
+            links = [(b.label, b.url) for b in view.children if b.url]
+            self.assertEqual(links, [(label, archive or 'https://www.twitch.tv/alice')])
+            self.assertEqual([b.label for b in view.children].count('自薦開台'), 1)
+        for title, game, expected in [('', '遊戲', '遊戲'), (None, '  ', 'Alice'), ('夜' * 300, '', '夜' * 256)]:
+            embed, _ = self.cog.card('alice', dict(stream, title=title, game_name=game), ended=True)
+            self.assertEqual(embed.title, expected)
+
+    async def test_offline_card_has_no_live_image_or_inferred_end_time(self):
         embed, view = self.cog.card('alice', STREAM, ended=True)
         self.assertFalse(embed.image.url)
-        self.assertIn('非精確結束時間', str(embed.to_dict()))
+        self.assertIsNone(embed.timestamp)
+        self.assertIn('暫未確認同場重溫', embed.description)
         self.assertEqual([item.label for item in view.children], ['自薦開台', '前往頻道'])
 
     async def test_restart_recovers_existing_card_without_second_send(self):

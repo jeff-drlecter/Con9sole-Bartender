@@ -392,18 +392,27 @@ class StreamAlerts(commands.Cog):
         return channel
 
     def card(self, login, stream, *, ended=False, vod=None):
-        display = discord.utils.escape_markdown(stream.get('user_name', login))
+        def label(field, limit):
+            value = stream.get(field)
+            if not isinstance(value, str):
+                return ''
+            plain = ' '.join(value.split())
+            return discord.utils.escape_mentions(discord.utils.escape_markdown(plain, ignore_links=False))[:limit]
+
+        display = label('user_name', 100) or login
+        game = label('game_name', 256)
+        title = label('title', 256)
         url = 'https://www.twitch.tv/' + login
-        embed = discord.Embed(title=(f'{display} 已收台' if ended else (stream.get('title') or '直播中'))[:256],
-            url=url, color=0x95a5a6 if ended else 0x9146ff,
-            description=(f'📺 [重溫 VOD]({vod})' if vod else '直播已結束；VOD 暫未提供。') if ended else
-                        f'**{display} 開台啦！**\n🎥 [觀看直播]({url})', timestamp=datetime.now(timezone.utc))
         started = int(datetime.fromisoformat(stream['started_at'].replace('Z', '+00:00')).timestamp())
-        embed.add_field(name='遊戲', value=(stream.get('game_name') or '未知')[:1024], inline=True)
-        embed.add_field(name='開始時間', value=f'<t:{started}:f>', inline=True)
-        if ended:
-            embed.add_field(name='收台狀態', value='於今次檢查確認收台；非精確結束時間。', inline=False)
-        else:
+        detail = f'<t:{started}:f> 開始'
+        if game and title:
+            detail = f'{game}　·　{detail}'
+        if ended and not vod:
+            detail += '\n暫未確認同場重溫。'
+        embed = discord.Embed(title=title or game or display, description=detail,
+                              color=0x536b86 if ended else 0x9146ff)
+        embed.set_author(name=('已收台' if ended else '直播中') + '　·　' + display)
+        if not ended:
             embed.set_image(url=f'https://static-cdn.jtvnw.net/previews-ttv/live_user_{login}-640x360.jpg')
         embed.set_footer(text=stream_follows.card_footer(login, stream['id'], ended=ended))
         # Register the stable IDs once in cog_load, not one permanent view per post.
