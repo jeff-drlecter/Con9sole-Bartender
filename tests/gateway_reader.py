@@ -22,12 +22,17 @@ def _rooms(inventory):
     return expected
 
 
-def _snapshot(guild, expected_guild_id, inventory):
+def cache_snapshot(guild, expected_guild_id, inventory):
+    """Internal comparison only. Callers must treat any cache exception as unknown."""
     if discord.__version__ != '2.7.1':
         return None  # Revalidate private projections before changing this pin.
     expected = _rooms(inventory)
     if (not expected or not _snowflake(expected_guild_id) or not _snowflake(guild.id)
             or guild.id != expected_guild_id or guild.unavailable is not False):
+        return None
+    # afk_channel alone collapses an unresolved reference into "not configured".
+    afk = guild._afk_channel_id
+    if afk is not None and (not _snowflake(afk) or expected.get(afk) != 'voice'):
         return None
     me = guild.me
     if (me.guild is not guild or me.bot is not True or not _snowflake(me.id)
@@ -37,10 +42,12 @@ def _snapshot(guild, expected_guild_id, inventory):
     # discord.py 2.7.1 has no public guild-wide map. Room views silently
     # omit unresolved channels. Never substitute those views for this map.
     states = guild._voice_states
-    if type(states) is not dict or not all(map(_snowflake, states)):
+    if (type(states) is not dict or not all(map(_snowflake, states))
+            or len({id(state) for state in states.values()}) != len(states)):
         return None
     seen = set()
     humans = 0
+    occupancy = []
     for kind, channel_type, rooms in (
         ('voice', discord.ChannelType.voice, guild.voice_channels),
         ('stage', discord.ChannelType.stage_voice, guild.stage_channels),
@@ -57,6 +64,7 @@ def _snapshot(guild, expected_guild_id, inventory):
             if (type(members) is not list or type(local) is not dict
                     or len(members) != len(local) or not all(map(_snowflake, local))):
                 return None
+            occupancy.append((id(room), len(local)))
             for member in members:
                 uid = member.id
                 if (not _snowflake(uid) or uid in seen or member.guild is not guild
@@ -71,7 +79,9 @@ def _snapshot(guild, expected_guild_id, inventory):
 
     if expected or seen != states.keys():
         return None
-    return humans
+    # Object addresses only detect observed cache replacement. They may be
+    # reused and cannot prove continuity. Retain no member or voice objects.
+    return (id(guild), id(states), afk, tuple(occupancy)), humans
 
 
 def human_count(guild, expected_guild_id: int, inventory: tuple[tuple[str, int], ...]) -> int | None:
@@ -82,7 +92,8 @@ def human_count(guild, expected_guild_id: int, inventory: tuple[tuple[str, int],
     AFK, suppressed and other non-EXP humans count just like everyone else.
     """
     try:
-        return _snapshot(guild, expected_guild_id, inventory)
+        snapshot = cache_snapshot(guild, expected_guild_id, inventory)
+        return None if snapshot is None else snapshot[1]
     except Exception:
         # A failed lookup, unsupported cache shape or permission error is unknown.
         return None

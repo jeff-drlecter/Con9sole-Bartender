@@ -97,6 +97,19 @@ class GatewayReaderTests(unittest.TestCase):
             guild._members.pop(missing)
             self.assertIsNone(human_count(guild, 1, ROOMS))
 
+    def test_afk_must_resolve_to_a_known_voice_room_or_be_unset(self):
+        guild = fixture()
+        for value in (102, 999, 103.0, False):
+            guild._afk_channel_id = value
+            self.assertIsNone(human_count(guild, 1, ROOMS))
+        guild._afk_channel_id = None
+        self.assertEqual(human_count(guild, 1, ROOMS), 0)
+
+    def test_two_members_cannot_share_one_state_even_if_both_appear_to_be_bots(self):
+        guild = fixture((10, 101), (11, 101))
+        guild._voice_states[11] = guild._voice_states[10]
+        self.assertIsNone(human_count(guild, 1, ROOMS))
+
     def test_guild_wide_orphans_cannot_look_empty(self):
         guild = fixture((12, 999))
         self.assertTrue(all(not room.voice_states for room in guild.voice_channels + guild.stage_channels))

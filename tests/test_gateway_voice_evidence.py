@@ -25,9 +25,9 @@ class Boundary:
                         (self.ready, self.available, self.synchronized, self.complete))
                 and type(self.inventory) is tuple and bool(self.inventory)
                 and all(type(slot) is tuple and len(slot) == 2
-                        and slot[0] in ('voice', 'stage') and type(slot[1]) is int
+                        and type(slot[0]) is str and slot[0] in ('voice', 'stage') and type(slot[1]) is int
                         and slot[1] >= 0 for slot in self.inventory)
-                and len(set(self.inventory)) == len(self.inventory))
+                and len({slot[1] for slot in self.inventory}) == len(self.inventory))
 
 
 @dataclass(frozen=True)
@@ -87,7 +87,7 @@ class ObservationTests(unittest.TestCase):
                      (voice, (('voice', 1), False)), (voice, (('stage', True), False)),
                      (voice, (stage[0], None)), (voice, (stage[0], 0))):
             self.assertEqual(self.observe(rows), 'unknown')
-        for slots in ((), None, (voice[0], voice[0]), (('other', 1),)):
+        for slots in ((), None, (voice[0], voice[0]), (('voice', 1), ('stage', 1)), (('other', 1),)):
             self.assertEqual(self.observe(tuple((s, False) for s in slots or ()),
                                           base=replace(self.base, inventory=slots)), 'unknown')
 

@@ -101,6 +101,36 @@ class ObservationTests(unittest.TestCase):
             setattr(self.bot, attr, value)
             self.assertIs(self.take(trial), UNKNOWN)
 
+    def test_silent_cache_replacement_with_identical_counts_invalidates_sample(self):
+        trial = self.start()
+        self.bot.guild = fixture()
+        self.assertIs(self.take(trial), UNKNOWN)
+        trial = self.start()
+        self.bot.guild._voice_states = {}
+        self.assertIs(self.take(trial), UNKNOWN)
+
+    def test_bot_join_without_revision_change_is_inconsistent_even_at_zero_humans(self):
+        trial = self.start()
+        guild = self.bot.guild
+        guild._update_voice_state(dict(user_id=11, channel_id=101), 101)
+        self.assertIs(self.take(trial), UNKNOWN)
+        trial = self.start()
+        guild._update_voice_state(dict(user_id=11, channel_id=102), 102)
+        self.assertIs(self.take(trial), UNKNOWN)
+        trial = self.start()
+        guild._afk_channel_id = 101
+        self.assertIs(self.take(trial), UNKNOWN)
+
+    def test_disconnect_during_second_snapshot_without_invalidation(self):
+        trial = self.start()
+
+        def disconnect(key):
+            self.bot.is_ready = lambda: False
+            return self.bot.guild
+
+        self.bot.get_guild = disconnect
+        self.assertIs(self.take(trial), UNKNOWN)
+
     def test_deadline_includes_initial_sync_and_clock_failure(self):
         trial = Observation(self.key, clock=lambda: 1/0)
         trial.sample(self.bot, self.key, **self.proof)

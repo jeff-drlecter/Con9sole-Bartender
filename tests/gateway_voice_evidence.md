@@ -6,7 +6,7 @@
 
 - bot.py 已啟用 guilds、members 和 voice_states。cogs/community_levels.py 的私人 /levels voice_check 經 guard 及權限檢查，再用 _voice_rooms 比對每間可見房的語音狀態與成員快取。總數包含沒有 EXP 的真人和舞台聽眾。這是有範圍的查詢，沒有全服完整性的證明。不要匯出指令明細。
 - on_disconnect 會撤銷 gateway_confirmed，但 on_ready、on_resumed 將它設回 True 時，仍缺全量覆蓋及事件連續性的證明。Ready、心跳或剛剛讀過快取都不能單獨證明資料新鮮。
-- scripts/inspect_round_readiness.py 明確區分已保存場次與即時資料。Fly 工作流在獨立程序核對持久狀態，不能直接讀取現有 Bot 的記憶體。緊急例外草稿 #350 只處理已保存場次，亦須獨立核對即時語音。
+- scripts/inspect_round_readiness.py 明確區分已保存場次與即時資料。Fly 工作流在獨立程序核對持久狀態，不能直接讀取現有 Bot 的記憶體。一般發布遇到已保存的活躍場次仍會停止。#350 的緊急流程（Beta）須另行授權及透過受保護環境逐次審批，只有已核實的持久活躍場次可改為警告，仍須獨立核對即時語音。相關條件見 [發布手冊](../docs/OPERATIONS.md#emergency-voice-release-beta-manual-only)，本模型不會啟用該流程。
 
 ## 供另案審查的最小設計
 
@@ -18,13 +18,14 @@
 
 ## 離線接合點
 
-- gateway_reader 以 discord.py 2.7.1 的 Guild 讀取當前快取。公開房間投影可能遺漏無法解析的語音狀態，因此也比對私有的 Guild._voice_states。版本改變、缺少此欄或內容矛盾時須保持未知。只在同步函式內短暫比對成員，不留存、輸出或記錄成員資料。
+- gateway_reader 以 discord.py 2.7.1 的 Guild 讀取當前快取。公開房間投影可能遺漏無法解析的語音狀態或 AFK 房間，因此也比對私有的 Guild._voice_states 和 Guild._afk_channel_id。版本改變、缺少欄位、不同成員共用同一語音狀態或 AFK 指向未知房間或舞台時均判未知。只在同步函式內短暫比對成員，不留存、輸出或記錄成員資料。
 - gateway_observation 以一次性物件模擬一次已授權核對。從發起前的同步基準計時，三秒是離線測試值。前後兩次讀取須使用同一 Bot、實例、版本、嘗試、階段、連線世代與事件版本。呼叫方須在失去連續性、重新連線、收到語音或範圍變動時立即呼叫 invalidate。僅有空房快取並不足夠。
+- 兩次讀取之間若發現伺服器、語音狀態表或房間物件更換、AFK 指向或各房連線數變動，一律作廢。比對只在程序內進行，物件位址可以重用，前後人數相同也可能有人進出，故仍需事件連續性的獨立證明。
 - 仍缺獨立清單、可信同步時間、已清空事件佇列的證明、可持續撤銷的事件來源及跨程序切換保障。測試自行提供這些條件。原先的合成模型僅用於私人指令對照及反例，真正快取形狀由 reader 和 observation 測試覆蓋。所有程式只存在於測試目錄，沒有接駁監聽器或實際部署。
 
 ## 可重播範圍
 
 Python 3.11 在隔離測試環境執行
-`PYTHONPATH=tests python -m unittest test_gateway_reader test_gateway_observation test_gateway_voice_evidence test_level_voice_check test_round_readiness test_quiet_instant_release test_release_checks`。
+`PYTHONPATH=tests python -m unittest test_gateway_reader test_gateway_observation test_gateway_voice_evidence test_level_voice_check test_round_readiness test_quiet_instant_release test_release_checks test_emergency_voice_release`。
 
 測試以模擬的授權查詢者呼叫原私人指令 callback，驗證可見範圍與全服狀態之差。模型中的物件代表已獨立核實的上下文，完整性、同步、世代和事件版本均為合成輸入。模型並不提供這些證明，亦不驗證正式授權、傳輸、備份或原子切換。任何真實連接須另行批准、設計及獨立驗收，目前不能用來取代 Discord 即時查核。

@@ -4,7 +4,7 @@ import re
 import time
 import weakref
 
-from gateway_reader import human_count
+from gateway_reader import cache_snapshot
 
 # Exercise both sides of a strict deadline. Not a production policy.
 WINDOW_NS = 3_000_000_000
@@ -42,6 +42,12 @@ class Result:
 UNKNOWN = Result()
 
 
+def _ready(bot):
+    return (bot.is_ready() is True and bot.is_closed() is False
+            and all(getattr(bot.intents, flag) is True for flag in
+                    ('guilds', 'members', 'voice_states')))
+
+
 class Observation:
     """One already-authorized attempt. Read locally twice, never return a permit.
 
@@ -73,20 +79,22 @@ class Observation:
                 or type(sequence) is not int or sequence != binding.sequence
                 or type(as_of) is not int or type(self._started) is not int
                 or not 0 <= as_of <= self._started
-                or bot.is_ready() is not True or bot.is_closed() is not False
-                or any(getattr(bot.intents, flag) is not True for flag in
-                       ('guilds', 'members', 'voice_states'))):
+                or not _ready(bot)):
             return None
         guild = bot.get_guild(binding.guild_id)
         if guild is None or guild.unavailable is not False:
             return None
-        count = human_count(guild, binding.guild_id, inventory)
+        snapshot = cache_snapshot(guild, binding.guild_id, inventory)
+        if (snapshot is None or bot.get_guild(binding.guild_id) is not guild
+                or guild.unavailable is not False or not _ready(bot)):
+            return None
+        cache, count = snapshot
         now = self._clock()
         if (self._closed or type(count) is not int or count < 0 or type(now) is not int
                 or not self._started <= now < as_of + WINDOW_NS):
             return None
         # Do not retain the bot, guild, voice objects or members.
-        return (inventory, epoch, sequence, as_of, count), now
+        return (inventory, epoch, sequence, as_of, cache, count), now
 
     def sample(self, bot, binding, **proof):
         if self._closed or self._sample is not None:
