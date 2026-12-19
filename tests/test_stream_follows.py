@@ -97,7 +97,7 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.channel.send.await_count, 2)
         for call in self.channel.send.await_args_list:
             self.assertEqual(call.kwargs['embed'].footer.text.splitlines()[0],
-                             '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入')
+                             '💡 想自薦開台？在直播專區的開台卡按「我也想開台」。')
             self.assertTrue(call.kwargs['silent'])
             self.assertEqual(call.kwargs['content'], '')
             self.assertEqual(call.kwargs['allowed_mentions'].to_dict()['parse'], [])
@@ -110,9 +110,9 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.tick()
         for msg in self.messages.values():
             footer = msg.edit.await_args.kwargs['embed'].footer.text
-            self.assertEqual(footer.splitlines()[0], ui.LIVE_HINT)
+            self.assertEqual(footer.splitlines()[0], ui.ZONE_ENDED_HINT)
             self.assertTrue(footer.endswith(' • 已收台'))
-            self.assertEqual(len(msg.edit.await_args.kwargs['view'].children), 3)
+            self.assertEqual(len(msg.edit.await_args.kwargs['view'].children), 4)
         await self.tick(*streams)
         self.assertEqual(self.channel.send.await_count, 2)
         for uid, login in ((1, 'alice'), (2, 'bob')):
@@ -355,6 +355,52 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.tick(live())
         self.channel.send.assert_awaited_once()
         self.people[1].send.assert_awaited_once()
+
+    async def test_zone_ended_card_direct_application_survives_restart_without_live_actions(self):
+        self.dm_policy.stop()
+        streams = [live(), live('bob', '43', '102')]
+        await self.tick(*streams)
+        await self.tick()
+        self.restart()
+        panel = CenterPanel()
+        self.assertTrue(panel.is_persistent())
+        self.assertNotIn(panel.apply.custom_id, [b.custom_id for b in ui.StreamButtons().children])
+        for mid, message in self.messages.items():
+            updated = message.edit.await_args.kwargs
+            self.assertNotIn('社群資訊', str(updated['embed'].to_dict()))
+            self.assertIn('直播專區的收台卡按「申請加入」', updated['embed'].footer.text)
+            message.embeds = [updated['embed']]
+            children = updated['view'].children
+            self.assertEqual([b.label for b in children], ['申請加入', '前往頻道'])
+            self.assertEqual(children[0].custom_id, panel.apply.custom_id)
+            for button in (children[0], panel.apply):
+                i = self.click(uid=2, mid=mid)
+                await button.callback(i)
+                modal = i.response.send_modal.await_args.args[0]
+                self.assertIsInstance(modal, ui.center.Application)
+                self.assertEqual(modal.uid, 2)
+                i.response.send_message.assert_not_awaited()
+            message.edit.assert_awaited_once()
+        self.assertNotIn('applications', self.cog.store.state)
+        self.assertEqual(self.channel.send.await_count, 2)
+        for person in self.people.values():
+            person.send.assert_not_awaited()
+        await self.tick(*streams)
+        self.assertEqual(self.channel.send.await_count, 2)
+        for message in self.messages.values():
+            self.assertEqual(message.edit.await_count, 2)
+            self.assertIn('我也想開台', message.edit.await_args.kwargs['embed'].footer.text)
+
+    async def test_legacy_live_card_still_opens_private_application_but_ended_does_not(self):
+        await self.tick(live())
+        self.restart()
+        embed = self.messages[1000].embeds[0]
+        old = '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入\nTwitch • alice • stream:101'
+        for footer in (old, old + ' • 已收台', 'Twitch • alice • stream:101'):
+            embed.set_footer(text=footer)
+            i = self.click()
+            await ui.StreamButtons().apply.callback(i)
+            self.assertEqual(i.response.send_modal.await_count, int(footer == old))
 
     async def test_apply_opens_own_existing_review_flow_and_pending_is_not_resubmitted(self):
         await self.tick(live())

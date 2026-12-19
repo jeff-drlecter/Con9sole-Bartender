@@ -24,7 +24,6 @@ LEGACY_HINT = '💡 想自薦開台？/menu → 社群資訊 → 直播中心 �
 
 ZONE_LIVE_HINT = '💡 想自薦開台？在直播專區的開台卡按「我也想開台」。'
 ZONE_ENDED_HINT = '💡 想自薦開台？在直播專區的收台卡按「申請加入」。'
-LIVE_HINT = LEGACY_HINT
 
 
 def _marker(login, stream_id):
@@ -34,7 +33,8 @@ def _marker(login, stream_id):
 def card_footer(login, stream_id, *, ended):
     # Keep the hint visible without making an ended card pass live-only checks.
     suffix = ' • 已收台' if ended else ''
-    return f'{LIVE_HINT}\n{_marker(login, stream_id)}{suffix}'
+    hint = ZONE_ENDED_HINT if ended else ZONE_LIVE_HINT
+    return f'{hint}\n{_marker(login, stream_id)}{suffix}'
 
 
 def live_footers(login, stream_id):
@@ -137,7 +137,7 @@ async def apply_from_card(i, cog):
         async with asyncio.timeout(2):
             await current_card(i, cog)
     except TimeoutError:
-        raise ValueError('暫時無法核對直播卡，請到直播中心按「申請加入」。') from None
+        raise ValueError('暫時無法核對直播卡，請在直播專區重新開啟最新的直播卡。') from None
     await center.start(i, cog)
 
 
@@ -176,6 +176,14 @@ class StreamButtons(FollowButtons):
         if ended:
             self.remove_item(self.apply)
             self.remove_item(self.plans)
+        else:
+            # CenterPanel registers this ID once for restarts and older workers.
+            self.remove_item(self.apply_at_center)
+
+    @discord.ui.button(label='申請加入', emoji='📺', custom_id='stream:center:apply', style=center.BRAND)
+    async def apply_at_center(self, i, button):
+        # This starts the viewer's own application. Never reopen a live action.
+        await center.guarded(i, center.start)
 
     async def toggle(self, i, *, subscribe):
         await center.guarded(i, lambda event, cog: change(event, cog, subscribe=subscribe))
