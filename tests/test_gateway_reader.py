@@ -6,7 +6,7 @@ from unittest.mock import PropertyMock, patch
 
 import discord
 
-from gateway_reader import human_count
+from core.gateway_reader import human_count
 
 
 ROOMS = (('voice', 101), ('stage', 102), ('voice', 103))

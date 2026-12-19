@@ -14,6 +14,7 @@ from core.app_command_errors import handle_app_command_error
 from core.command_sync import CommandSync
 from core.config_validation import validate_config
 from core.logging_config import configure_logging
+from core.live_voice import LiveVoice
 from core.storage_paths import DATA_DIR
 from features.welcome_verification import VERIFY_BUTTON
 
@@ -55,6 +56,28 @@ class Bot(commands.Bot):
         )
         self.command_sync = CommandSync(self.tree, DATA_DIR)
         self._reported_release_ready = False
+        self._voice_monitor = None
+        self._voice_probe = None
+
+    def dispatch(self, event, /, *args, **kwargs):
+        monitor = getattr(self, "_voice_monitor", None)
+        if monitor is not None:
+            try:
+                monitor.dispatch(event, *args)
+            except Exception:
+                monitor.invalidate()
+        super().dispatch(event, *args, **kwargs)
+
+    async def close(self):
+        if self._voice_probe is not None:
+            server, self._voice_probe = self._voice_probe, None
+            self._voice_monitor.invalidate()
+            self._voice_monitor = None
+            try:
+                await server.close()
+            except Exception:
+                log.warning("Voice comparison shutdown incomplete")
+        await super().close()
 
     async def setup_hook(self) -> None:
         for warning in validate_config():
@@ -107,6 +130,18 @@ class Bot(commands.Bot):
                 await self.command_sync.sync(guild=guild, force=force_sync)
             except Exception:
                 log.exception("App command sync failed scope=%s", guild.id if guild else "global")
+
+        if os.getenv("FLY_APP_NAME") == "con9sole-bartender" and self._voice_probe is None:
+            try:
+                from core.voice_probe_ipc import start_probe
+                monitor = LiveVoice(self, config.GUILD_ID)
+                self._voice_probe = await start_probe(
+                    monitor.read_count, running=os.environ["APP_COMMIT"],
+                    machine=os.environ["FLY_MACHINE_ID"], guild_id=config.GUILD_ID,
+                )
+                self._voice_monitor = monitor
+            except Exception:
+                log.warning("Voice comparison unavailable")
 
     async def on_ready(self) -> None:
         log.info("✅ Logged in as %s (%s)", self.user, self.user and self.user.id)
