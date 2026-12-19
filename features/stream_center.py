@@ -17,6 +17,7 @@ from core.private_source import SourceUnavailable, fresh_member
 from core.twitch_alerts import normalize_login
 from core.ui import SafeModal, SafeView
 from features.card_art import banner_file
+from features.streamer_role import grant_streamer_role
 
 NONE = discord.AllowedMentions.none()
 ADMIN_CHANNEL = 1425054477597016084
@@ -223,9 +224,10 @@ class Application(SafeModal, title="直播宣傳申請"):
             await inter.response.send_modal(form)
         view.add("修改", edit)
         view.add("返回我的宣傳", mine)
+        role_notice = "" if old else "\n首次批准後會加入「主播」身份組，其他會員可看到這個身份。"
         await private(i, "**申請預覽 · 尚未提交**\n" + app_text(draft) +
                       "\n申請資料只供本人及管理員查看。批准後 Twitch 頻道會公開宣傳，會員卡另行選擇展示。"
-                      "\nTwitch 查詢只確認頻道存在，管理員會另行確認歸屬。", view=view)
+                      + role_notice + "\nTwitch 查詢只確認頻道存在，管理員會另行確認歸屬。", view=view)
 
 
 async def start(i, cog):
@@ -286,7 +288,7 @@ async def mine(i, cog):
     if app:
         lines.append(STATUS[app["status"]] + (" · " + link(app["login"]) if pending else ""))
     if app.get("status") != "pending":
-        view.add("補充資料" if pending else "更改 Twitch ID" if login else "申請加入", start, BRAND)
+        view.add("補充資料" if pending else "更改 Twitch ID" if login else "自薦開台", start, BRAND)
     if pending:
         view.add("撤回申請", cancel_action(False))
     view.add("重新整理", mine)
@@ -325,7 +327,7 @@ class CenterPanel(SafeView):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="申請加入", emoji="📺", custom_id="stream:center:apply", style=BRAND)
+    @discord.ui.button(label="自薦開台", emoji="📺", custom_id="stream:center:apply", style=BRAND)
     async def apply(self, i, button):
         await guarded(i, start)
 
@@ -406,7 +408,11 @@ async def queue(i, cog, page=0):
                 if not is_server_admin(actor) or current(event, admin=True) is not active:
                     raise ValueError(STALE)
                 result = change(active, apps.review, uid, a["id"], decision)
-            await private(event, "已處理申請 · " + STATUS[result["status"]])
+                notice = "已處理申請 · " + STATUS[result["status"]]
+                if approve and not a["old"] and result["status"] == "approved":
+                    bot_id = getattr(getattr(event.client, "user", None), "id", None)
+                    notice += "\n" + await grant_streamer_role(event.guild, uid, bot_id)
+            await private(event, notice)
             await queue(event, active)
         return handle
 
@@ -435,6 +441,8 @@ async def queue(i, cog, page=0):
     if cog.store.state.get("applications", {}).get(str(uid)) != a:
         raise ValueError(STALE)
     note = "請由另一位管理員處理自己的申請。" if uid == i.user.id else "請先核實申請人擁有該 Twitch 頻道。"
+    if uid != i.user.id and not a["old"]:
+        note += "批准後會為申請人加入「主播」身份組。"
     await private(i, f"**待審申請 · {page % len(rows)+1}/{len(rows)}**\n{name}（Discord ID {uid}）{since}\n"
                   + app_text(a) + "\n" + note, view=view)
 
