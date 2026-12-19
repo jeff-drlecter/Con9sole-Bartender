@@ -61,8 +61,8 @@ def room_game(channel, session):
     category = squad_modes.category_voice_game(channel, session)
     label = getattr(getattr(channel, 'category', None), 'name', None)
     # Treat a server's decorative prefix separately from its exact game label.
-    exact = canonical_game(re.split('[｜|]', label)[-1]) if isinstance(label, str) else None
-    if category and exact and not same_game(category, exact):
+    exact = canonical_game(re.sub(r'^[^\w]+', '', label)) if isinstance(label, str) else None
+    if category and not same_game(category, exact):
         return ''  # The existing category hint can be broader than an exact title (e.g. GTA VI).
     game = session.get('game')
     if category and game and not same_game(category, game):
@@ -1185,26 +1185,30 @@ class SquadCards(commands.Cog):
             if ended:
                 session["interest_topic"] = value
             await checked(run_stats(squad_interest.remember, value))
-        if ended:
-            view = FootprintView(self, value)
-        elif plan:
-            from cogs.squad_plans import PlanView, card
-            from features.squad_community import matching_community
-            community = matching_community(self.bot, plan.get('community_key'), plan['game'])
-            embed = card(plan, destination.guild, community=community)
-            view = PlanView(plans, plan, show_community=community is not None)
-        else:
+        def current_card_payload():
+            # The directory may change while fetching a message or reserving a post.
+            # Resolve the optional link once, directly before its Discord write.
+            if ended:
+                return dict(embed=embed, view=FootprintView(self, value))
             from features.squad_community import matching_community, add_community_field
+            if plan:
+                from cogs.squad_plans import PlanView, card
+                community = matching_community(self.bot, plan.get('community_key'), plan['game'])
+                return dict(embed=card(plan, destination.guild, community=community),
+                            view=PlanView(plans, plan, show_community=community is not None))
             community = (matching_community(self.bot, session['community_key'], room_game(channel, session))
                          if session.get('community_key') else None)
-            add_community_field(embed, community)
-            view = CardView(self, str(channel.id), session, show_community=community is not None)
-        kwargs = dict(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+            result = embed.copy() if community else embed
+            add_community_field(result, community)
+            return dict(embed=result, view=CardView(self, str(channel.id), session,
+                                                    show_community=community is not None))
+
+        kwargs = dict(allowed_mentions=discord.AllowedMentions.none())
         if session.get("message"):
             try:
                 message = await checked(destination.fetch_message(session["message"]))
                 if ended and session.get('id'):
-                    await checked(self.finish_footprint(destination, message, session, embed, view, value,
+                    await checked(self.finish_footprint(destination, message, session, embed, FootprintView(self, value), value,
                                                         game_label=game_label))
                     if plan:
                         closed = plans.book.sync_session(plan['id'], plan['voice'], session['id'],
@@ -1216,7 +1220,14 @@ class SquadCards(commands.Cog):
                 content = None if ended else message.content
                 if session.get('voice_invite'):
                     content = voice_invites.content(content, session, ended=ended)
-                await checked(message.edit(content=content, **kwargs))
+                if plan and not ended:
+                    latest = plans.book.get(plan['id'])
+                    if not latest or latest.get('revision') != plan.get('revision'):
+                        if latest:
+                            async with plans.lock:
+                                await checked(plans.refresh_card(plans.book.get(plan['id'])))
+                        return True
+                await checked(message.edit(content=content, **current_card_payload(), **kwargs))
                 if plan and not ended:
                     # A roster or room edit may have finished during the Discord requests.
                     latest = plans.book.get(plan['id'])
@@ -1271,6 +1282,7 @@ class SquadCards(commands.Cog):
             ready_to_send = not callable(ready) or ready()
             if ready_to_send:
                 check()
+                kwargs.update(current_card_payload())
         except BaseException:
             # The send has not started: all failures here (including scope drift)
             # are definite non-sends, not uncertain network outcomes.

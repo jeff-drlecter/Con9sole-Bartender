@@ -268,6 +268,34 @@ class RecruitmentCommunityTests(_RecruitmentFixture):
                 self.squad.save.assert_not_called()
                 self.assertEqual(tempvc_storage.community_names(1), {})
 
+    async def test_directory_changes_while_loading_existing_message_or_reserving_replacement(self):
+        self.session['community_key'] = 'team'
+        message = types.SimpleNamespace(id=99, author=self.bot.user, content='', edit=AsyncMock())
+
+        async def fetch(_):
+            self.directory.directory.get.return_value['game'] = 'TFT'
+            return message
+
+        async def reserve(operation, *args, **kwargs):
+            if operation.__name__ == 'begin_card_post':
+                self.directory.directory.get.return_value['game'] = 'TFT'
+                return 123
+
+        self.destination.fetch_message.side_effect = fetch
+        self.destination.send = AsyncMock(return_value=message)
+        with patch('cogs.squad_cards.interest_topic', return_value=None), patch('cogs.squad_cards.run_stats', reserve):
+            for action in (message.edit, self.destination.send):
+                self.directory.directory.get.return_value['game'] = 'FC'
+                if action is self.destination.send:
+                    self.destination.fetch_message.side_effect = discord.NotFound(types.SimpleNamespace(
+                        status=404, reason='Missing'), 'Missing')
+                await SquadCards.render(self.squad, self.channel, self.session)
+                action.assert_awaited_once()
+                kwargs = action.await_args.kwargs
+                self.assertNotIn('公會', [f.name for f in kwargs['embed'].fields])
+                self.assertNotIn('squad-community:s', [c.custom_id for c in kwargs['view'].children])
+                self.assertEqual(kwargs['allowed_mentions'].to_dict(), {'parse': []})
+
     async def test_public_card_only_name_private_button_and_no_footprint_metadata(self):
         callback = await self.callback()
         await callback(self.interaction(), 'team')
@@ -736,7 +764,8 @@ class PrivateRecruitmentPickerTests(_RecruitmentFixture):
     async def test_unknown_or_conflicting_room_never_uses_its_name_for_game(self):
         self.channel.name = 'FC'
         for game, category in (('', None), ('FC', 'Monster Hunter'), ('未識別', None),
-                               ('', 'GTA VI'), ('', '💰｜GTA VI')):
+                               ('', 'GTA VI'), ('', '💰｜GTA VI'), ('', '💰 GTA VI'),
+                               ('', 'FC / WWM'), ('', 'FC 28')):
             with self.subTest(game=game):
                 self.directory.directory.get('0')['game'] = 'GTA' if 'GTA' in (category or '') else 'FC'
                 self.session['game'] = game
