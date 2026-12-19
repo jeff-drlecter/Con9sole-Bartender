@@ -179,7 +179,7 @@ class _RecruitmentFixture(_RoomFixture):
         self.channel.guild.fetch_roles = AsyncMock(return_value=[])
         self.channel.category = None
         self.directory = types.SimpleNamespace(directory=types.SimpleNamespace(get=Mock(return_value={
-            'key': 'team', 'name': '合成公會', 'game': '其他遊戲', 'archived': False,
+            'key': 'team', 'name': '合成公會', 'game': 'FC', 'archived': False,
             'pic_id': 99, 'notes': '不可在召集卡顯示', 'status': 'open'})))
         self.bot.get_cog.side_effect = lambda name: {'TempVC': self.cog, 'CommunityDirectory': self.directory}.get(name)
         self.bot.get_channel.side_effect = lambda cid: self.channel if cid == 42 else self.destination
@@ -188,7 +188,7 @@ class _RecruitmentFixture(_RoomFixture):
         self.destination.permissions_for.return_value = types.SimpleNamespace(view_channel=True, read_message_history=True)
         self.destination.fetch_message = AsyncMock(return_value=types.SimpleNamespace(id=99, author=self.bot.user))
         self.channel.guild.fetch_channel.side_effect = lambda cid: self.channel if cid == 42 else self.destination
-        self.session = dict(id='s', started=1, game='', mode='', destination=30, message=99, participants={})
+        self.session = dict(id='s', started=1, game='EA SPORTS FC', mode='', destination=30, message=99, participants={})
         self.squad = SquadCards.__new__(SquadCards)
         self.squad.bot, self.squad.state, self.squad.lock = self.bot, {'sessions': {'42': self.session}}, asyncio.Lock()
         self.squad.save, self.squad.render = Mock(), AsyncMock()
@@ -218,6 +218,17 @@ class _RecruitmentFixture(_RoomFixture):
 
 
 class RecruitmentCommunityTests(_RecruitmentFixture):
+    async def test_old_selection_checks_live_session_and_directory_again_under_lock(self):
+        callback = await self.callback()
+        self.directory.directory.get.return_value['game'] = 'Monster Hunter'
+        await callback(self.interaction(), 'team')
+        self.session['game'] = 'Monster Hunter'
+        await callback(self.interaction(), 'team')
+        self.assertNotIn('community_key', self.session)
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
+
     async def test_normal_entry_select_replace_clear_and_mode_bridge(self):
         callback = await self.callback()
         await callback(self.interaction(), 'team')
@@ -270,6 +281,12 @@ class RecruitmentCommunityTests(_RecruitmentFixture):
             self.assertEqual([(f.name, f.value) for f in kwargs['embed'].fields], [('公會', '合成公會')])
             self.assertIn('squad-community:s', [c.custom_id for c in kwargs['view'].children])
             self.assertEqual(kwargs['allowed_mentions'].to_dict(), discord.AllowedMentions.none().to_dict())
+            self.directory.directory.get.return_value['game'] = 'TFT'
+            await SquadCards.render(self.squad, self.channel, self.session)
+            kwargs = message.edit.await_args.kwargs
+            self.assertNotIn('公會', [f.name for f in kwargs['embed'].fields])
+            self.assertNotIn('squad-community:s', [c.custom_id for c in kwargs['view'].children])
+            self.assertEqual(self.session['community_key'], 'team')
             self.squad.finish_footprint = AsyncMock()
             self.session['ended'] = 100
             await SquadCards.render(self.squad, self.channel, self.session, ended=True)
@@ -430,7 +447,7 @@ class RecruitmentCommunityTests(_RecruitmentFixture):
         self.assertNotIn('community_key', self.session)
         self.assertEqual(tempvc_storage.community_names(1), {})
 
-    async def test_live_mode_callbacks_custom_clear_and_game_reset_keep_community(self):
+    async def test_mode_edits_keep_community_and_cross_game_change_requires_removal(self):
         self.member.id = 6  # An ordinary participant may edit mode, but cannot choose the community.
         self.session.update(community_key='team', community_owner=5, profile='fc')
         self.directory.directory.get.return_value['name'] = 'Entry Level'
@@ -447,7 +464,7 @@ class RecruitmentCommunityTests(_RecruitmentFixture):
             self.assertEqual(self.session['community_owner'], 5)
             self.assertEqual(self.session['community_key'], 'team')
             custom = Details(self.squad, '42', self.session)
-            custom.game._value, custom.mode._value, custom.missing._value = '合成遊戲', ' 自訂 模式． ', '2'
+            custom.game._value, custom.mode._value, custom.missing._value = 'FC27', ' 自訂 模式． ', '2'
             await custom.on_submit(self.interaction())
             await self.drain()
             self.assertEqual(self.channel.name, '自訂 模式．Entry Level')
@@ -460,11 +477,21 @@ class RecruitmentCommunityTests(_RecruitmentFixture):
             picker._values = ['Clubs 球會']
             await picker.callback(self.interaction())
             await self.drain()
+            previous = dict(self.session)
+            custom = Details(self.squad, '42', self.session)
+            custom.game._value = 'Monster Hunter'
+            denied = self.interaction()
+            await custom.on_submit(denied)
+            self.assertIn('移除公會', denied.followup.send.await_args.args[0])
+            self.assertEqual(self.session, previous)
             game = GamePicker(self.squad, '42', self.session, 'fc')
             game._values = ['other']
-            await game.callback(self.interaction())
+            denied = self.interaction()
+            await game.callback(denied)
             await self.drain()
-            self.assertEqual(self.channel.name, 'Entry Level')
+            self.assertIn('移除公會', denied.followup.send.await_args.args[0])
+            self.assertEqual(self.session, previous)
+            self.assertEqual(self.channel.name, 'Clubs 球會．Entry Level')
             self.assertEqual(self.session['community_key'], 'team')
 
     async def test_mode_retry_uses_persisted_latest_mode_and_never_takes_new_plan_source(self):
@@ -677,7 +704,7 @@ class PrivateRecruitmentPickerTests(_RecruitmentFixture):
         self.squad.render.side_effect = replace
         for change in ('game', 'community'):
             with self.subTest(change=change):
-                self.session['message'] = 99
+                self.session.update(message=99, game='EA SPORTS FC')
                 i = self.interaction()
                 if change == 'game':
                     item = next(c for c in self.settings.children if isinstance(c, GamePicker))
@@ -693,6 +720,43 @@ class PrivateRecruitmentPickerTests(_RecruitmentFixture):
                 i.followup.send.assert_not_awaited()
         self.squad.notify_interested.assert_not_awaited()
         await self.drain()
+
+    async def test_category_only_picker_fails_closed_when_room_game_changes(self):
+        self.session.pop('game')
+        self.channel.category = types.SimpleNamespace(name='⚽ EA SPORTS FC 27')
+        picker = await self.click(self.settings)
+        self.assertEqual(len(picker.children[0].options), 25)
+        self.channel.category.name = 'Monster Hunter'
+        await self.click(picker, '下一頁', denied=self.interaction())
+        await self.click(picker, key='0', denied=self.interaction())
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
+
+    async def test_unknown_or_conflicting_room_never_uses_its_name_for_game(self):
+        self.channel.name = 'FC'
+        for game, category in (('', None), ('FC', 'Monster Hunter'), ('未識別', None), ('', 'GTA VI')):
+            with self.subTest(game=game):
+                self.directory.directory.get('0')['game'] = 'GTA' if category == 'GTA VI' else 'FC'
+                self.session['game'] = game
+                self.channel.category = types.SimpleNamespace(name=category) if category else None
+                picker = await self.click(self.settings)
+                self.assertFalse(any(isinstance(c, discord.ui.Select) for c in picker.children))
+                self.assertIsInstance(await self.click(picker, '返回招募設定'), RecruitmentChoices)
+        self.squad.save.assert_not_called()
+        self.squad.notify_interested.assert_not_awaited()
+
+    async def test_directory_game_changed_during_room_check_does_not_write(self):
+        picker = await self.click(self.settings)
+        async def change():
+            self.directory.directory.get('1')['game'] = 'TFT'
+            return []
+        self.channel.guild.fetch_roles.side_effect = change
+        await self.click(picker, key='1', denied=self.interaction())
+        self.assertNotIn('community_key', self.session)
+        self.squad.save.assert_not_called()
+        self.squad.render.assert_not_awaited()
+        self.squad.notify_interested.assert_not_awaited()
 
     async def test_original_settings_select_change_clear_page_and_back(self):
         picker = await self.click(self.settings)
@@ -717,6 +781,29 @@ class PrivateRecruitmentPickerTests(_RecruitmentFixture):
         self.squad.notify_interested.assert_not_awaited()
         self.destination.send.assert_not_awaited()
         await self.drain()
+
+    async def test_owner_can_remove_then_switch_game_without_reusing_old_settings(self):
+        settings = await self.click(await self.click(self.settings), key='0')
+        await self.drain()
+        self.assertEqual(self.channel.name, 'Team 0')
+        game = next(c for c in settings.children if isinstance(c, GamePicker))
+        game._values = ['tft']
+        denied = self.interaction()
+        await game.callback(denied)
+        self.assertIn('移除公會', denied.followup.send.await_args.args[0])
+        self.assertEqual(self.session['game'], 'EA SPORTS FC')
+        settings = await self.click(await self.click(settings), '不選公會／移除公會')
+        await self.drain()
+        self.assertEqual(self.channel.name, '原有完整房名')
+        game = next(c for c in settings.children if isinstance(c, GamePicker))
+        game._values = ['tft']
+        changed = self.interaction()
+        await game.callback(changed)
+        picker = await self.click(changed.edit_original_response.await_args.kwargs['view'])
+        self.assertFalse(any(isinstance(c, discord.ui.Select) for c in picker.children))
+        self.assertIsNone(self.session['community_key'])
+        self.squad.notify_interested.assert_not_awaited()
+        self.destination.send.assert_not_awaited()
 
     async def test_public_wrong_owner_and_different_message_never_replaced(self):
         picker = await self.click(self.settings)

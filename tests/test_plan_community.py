@@ -12,7 +12,7 @@ import discord
 import config
 from cogs.squad_plans import CommunityManageView, ManageView, PlanView, prepare_plan_voice, update_room_panels
 from features.community_directory import Directory
-from features.plan_browse_ui import InstantDraft
+from features.plan_browse_ui import InstantDraft, draft_form
 from features.plan_community import sync_community_rooms
 from features.plan_delivery_ui import Draft
 from features.plan_services import fresh_source as real_fresh_source
@@ -64,7 +64,9 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         for draft in (InstantDraft(self.cog, self.channel, 42, dict(game='FC', mode='Clubs 球會', party=1, missing=2), self.member),
                       Draft(self.cog, self.channel, self.member, self.data)):
             with self.subTest(type=type(draft).__name__):
-                async def choose(interaction, bot, selected, *, current_key):
+                async def choose(interaction, bot, selected, *, game, current_key, is_current):
+                    self.assertTrue(is_current())
+                    self.assertEqual(game, 'FC')
                     self.assertIsNone(current_key)
                     await selected(self.click(), 'team-a')
 
@@ -83,6 +85,57 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         reopened = PlanBook(self.book.path).all()
         self.assertEqual([p['community_key'] for p in reopened], ['team-a', 'team-a'])
         self.assertEqual({p['instant'] for p in reopened}, {False, True})
+
+    async def test_edit_instant_draft_preserves_alias_and_drops_cross_game_or_unknown_selection(self):
+        self.channel.category = None
+        seed = dict(game='FC', mode='', party=1, missing=2, community_key='team-a')
+        for game, key in [('EA SPORTS FC 27', 'team-a'), ('Monster Hunter', None), ('未知', None)]:
+            with self.subTest(game=game):
+                form = draft_form(self.cog, self.channel, 42, seed)
+                form.game._value = game
+                click = self.click()
+                await form.on_submit(click)
+                updated = click.response.send_message.await_args.kwargs['view']
+                self.assertEqual(updated.seed.get('community_key'), key)
+                self.assertEqual('Entry Level' in updated.summary(), bool(key))
+        self.channel.send.assert_not_awaited()
+
+    async def test_stale_draft_selection_and_directory_change_before_publish_cannot_post(self):
+        for draft in (InstantDraft(self.cog, self.channel, 42, dict(game='FC', mode='', party=1, missing=2), self.member),
+                      Draft(self.cog, self.channel, self.member, self.data)):
+            with self.subTest(draft=type(draft).__name__):
+                data = draft.seed if isinstance(draft, InstantDraft) else draft.data
+                self.directory.save('team-a', game='FC')
+                with patch('features.plan_community.choose_community', AsyncMock()) as picker:
+                    await next(b for b in draft.children if b.label == '選擇公會（選填）').callback(self.click())
+                selected = picker.await_args.args[2]
+                data['game'] = 'Monster Hunter'
+                self.assertFalse(picker.await_args.kwargs['is_current']())
+                await selected(self.click(), 'team-a')
+                self.assertNotIn('community_key', data)
+                data['game'] = 'FC'
+                self.directory.save('team-a', game='Monster Hunter')
+                await selected(self.click(), 'team-a')
+                self.assertNotIn('community_key', data)
+                self.directory.save('team-a', game='FC')
+                await selected(self.click(), 'team-a')
+                self.assertEqual(data['community_key'], 'team-a')
+                self.directory.save('team-a', game='Monster Hunter')
+                click = self.click()
+                await draft.publish.callback(click)
+                self.assertIn('遊戲不符', click.followup.send.await_args.args[0])
+                self.channel.send.assert_not_awaited()
+                self.assertEqual(self.book.all(), [])
+
+    async def test_unknown_game_can_publish_and_open_room_without_a_community(self):
+        self.channel.category = None
+        draft = Draft(self.cog, self.channel, self.member, dict(self.data, game='尚未登錄的遊戲'))
+        await draft.publish.callback(self.click())
+        self.channel.send.assert_awaited_once()
+        plan, = self.book.all()
+        self.assertNotIn('community_key', plan)
+        self.assertIn('加入語音', await prepare_plan_voice(self.cog, self.click(), plan))
+        self.temp.set_community_name.assert_not_awaited()
 
     async def test_open_room_apply_once_and_recover_after_reboot(self):
         p = self.create()
@@ -137,12 +190,14 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         picker.assert_not_awaited()
         click.followup.send.assert_awaited_once()
 
-    async def test_change_game_releases_only_the_previous_binding(self):
+    async def test_change_game_releases_previous_room_and_unrelated_community(self):
         p = self.create()
+        p = self.book.act(p['id'], 42, 'edit', changes=dict(self.data, game='FC27'))
+        self.assertEqual(p['community_key'], 'team-a')
         self.book.link_voice(p['id'], 42, 300)
         edited = self.book.act(p['id'], 42, 'edit', changes=dict(self.data, game='GTA'))
         self.assertNotIn('voice', edited)
-        self.assertEqual(edited['community_key'], 'team-a')
+        self.assertNotIn('community_key', edited)
         await sync_community_rooms(self.cog, edited)
         self.temp.set_community_name.assert_awaited_once_with(self.room, None, owner_id=42, source=f"plan:{p['id']}", mode='')
 
@@ -188,7 +243,49 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(panel.community.disabled)
             await panel.community.callback(action)
             picker.assert_awaited_once()
+            self.assertEqual(picker.await_args.kwargs['game'], plan['game'])
         return panel, picker.call_args.args[2], click
+
+    async def test_original_plan_picker_rechecks_plan_and_directory_game_before_writing(self):
+        p = self.create(key=None)
+        with patch('features.plan_community.choose_community', AsyncMock()) as picker:
+            await ManageView(self.cog, p['id'], True, False).community.callback(self.click())
+        selected = picker.await_args.args[2]
+        self.directory.save('team-a', game='Monster Hunter')
+        await selected(self.click(), 'team-a')
+        self.assertNotIn('community_key', self.book.get(p['id']))
+        self.book.act(p['id'], 42, 'edit', changes=dict(self.data, game='Monster Hunter'))
+        self.assertFalse(picker.await_args.kwargs['is_current']())
+        await selected(self.click(), 'team-a')
+        self.assertNotIn('community_key', self.book.get(p['id']))
+        self.cog.refresh.assert_not_awaited()
+
+    async def test_linked_plan_room_rejects_directory_change_after_picker_opens(self):
+        p = self.create(key=None)
+        self.book.link_voice(p['id'], 42, 300)
+        helper = self.staff()
+        self.staff_transport(helper)
+        _, selected, _ = await self.staff_picker(p, helper)
+        self.directory.save('team-a', game='TFT')
+        await selected(self.staff_click(helper), 'team-a')
+        self.assertNotIn('community_key', self.cog.book.get(p['id']))
+        self.temp.set_community_name.assert_not_awaited()
+        self.cog.refresh_card.assert_not_awaited()
+
+    async def test_directory_game_changed_before_room_open_skips_name_without_editing_old_plan(self):
+        from cogs.squad_plans import SquadPlans
+        p = self.create()
+        self.directory.save('team-a', game='TFT')
+        self.assertIn('加入語音', await prepare_plan_voice(self.cog, self.click(), p))
+        self.temp.set_community_name.assert_awaited_once_with(
+            self.room, None, owner_id=42, source=f"plan:{p['id']}", mode='')
+        self.assertEqual(self.book.get(p['id'])['community_key'], 'team-a')
+        message = self.channel.fetch_message.return_value
+        message.edit = AsyncMock()
+        self.assertTrue(await SquadPlans.refresh_card(self.cog, self.book.get(p['id'])))
+        rendered = message.edit.await_args.kwargs
+        self.assertNotIn('Entry Level', str(rendered['embed'].to_dict()))
+        self.assertNotIn('查看公會', [b.label for b in rendered['view'].children])
 
     async def test_old_card_staff_outside_room_select_replace_remove_and_restart(self):
         p = self.create(key=None)

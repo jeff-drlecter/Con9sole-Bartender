@@ -26,6 +26,7 @@ from core.ui import SafeView
 from core.card_navigation import MainMenuButton, MainMenuView
 from features import game_id_reunion, squad_interest, squad_participants, voice_invites, voice_invite_trial as invite_trial
 from features.card_art import banner_file
+from features.community_game import canonical_game, same_game
 from features.menu_stats import run_stats
 
 log = logging.getLogger(__name__)
@@ -53,6 +54,27 @@ MODE_PRESETS = squad_modes.MODE_PRESETS
 
 def game_profile(channel, session):
     return squad_modes.voice_profile(channel, session)
+
+
+def room_game(channel, session):
+    """Room category or explicit recruitment choice only. Never infer from a room name."""
+    category = squad_modes.category_voice_game(channel, session)
+    exact = canonical_game(getattr(getattr(channel, 'category', None), 'name', None))
+    if category and exact and not same_game(category, exact):
+        return ''  # The existing category hint can be broader than an exact title (e.g. GTA VI).
+    game = session.get('game')
+    if category and game and not same_game(category, game):
+        return ''  # Conflicting sources must be resolved before selecting a community.
+    return category or game or GAME_LABELS.get(session.get('profile'), '')
+
+
+def conflicts_with_community(channel, session, game):
+    # Ordinary participants may edit the game but cannot remove the owner's link.
+    previous = session.get('game') or room_game(channel, session)
+    return session.get('community_key') and previous != game and not same_game(previous, game)
+
+
+REMOVE_BEFORE_SWITCH = '本局已連結公會，請先由房主或有權限的管理員移除公會，再切換遊戲。'
 
 
 class ModePicker(discord.ui.Select):
@@ -99,6 +121,9 @@ class ModePicker(discord.ui.Select):
             # Preserve this session's established notification scope before saving
             # a category-derived display name; never migrate subscriptions.
             if squad_modes.category_game(channel):
+                if conflicts_with_community(channel, session, squad_modes.category_voice_game(channel, session)):
+                    await interaction.followup.send(REMOVE_BEFORE_SWITCH, ephemeral=True)
+                    return
                 topic = interest_topic(channel, session)
                 if topic:
                     session.setdefault("interest_topic", topic)
@@ -165,6 +190,9 @@ class GamePicker(discord.ui.Select):
                 await interaction.followup.send("遊戲分類已確定，請重新開啟招募設定。", ephemeral=True)
                 return
             profile = self.values[0]
+            if conflicts_with_community(channel, session, GAME_LABELS.get(profile, "")):
+                await interaction.followup.send(REMOVE_BEFORE_SWITCH, ephemeral=True)
+                return
             session.pop("recruit_rank", None)
             if profile == "other":
                 session["profile"] = "other"
@@ -222,6 +250,9 @@ class Details(discord.ui.Modal, title="組隊狀態"):
                 return
             game = (squad_modes.category_voice_game(channel, session) if self.category_game
                     else str(self.game.value).strip())
+            if game != session.get("game", "") and conflicts_with_community(channel, session, game):
+                await interaction.followup.send(REMOVE_BEFORE_SWITCH, ephemeral=True)
+                return
             if self.category_game:
                 topic = interest_topic(channel, session)
                 if topic:
@@ -548,7 +579,7 @@ class FootprintView(SafeView):
 
 
 class CardView(FootprintView):
-    def __init__(self, cog, key, session):
+    def __init__(self, cog, key, session, *, show_community=None):
         value = interest_topic(cog.bot.get_channel(int(key)), session)
         # A room category normally supplies the game; unknown games still get
         # join/settings controls without creating a notification subscription.
@@ -582,7 +613,11 @@ class CardView(FootprintView):
                 await open_confirmation(cog, key, session, interaction)
             notify.callback = preview
             self.add_item(notify)
-        if session.get('community_key'):
+        if session.get('community_key') and show_community is None:
+            from features.squad_community import matching_community
+            game = room_game(cog.bot.get_channel(int(key)), session)
+            show_community = matching_community(cog.bot, session['community_key'], game)
+        if session.get('community_key') and show_community:
             from features.squad_community import add_community_details
             add_community_details(self, cog.bot, session['community_key'],
                                   custom_id=f"squad-community:{session['id']}", row=2)
@@ -623,7 +658,8 @@ class SquadCards(commands.Cog):
         self.last_error = None
         for key, session in self.state["sessions"].items():
             if session.get("message") and not session.get('plan_id'):
-                bot.add_view(CardView(self, key, session), message_id=session["message"])
+                # Register existing button IDs without requiring the live room cache during startup.
+                bot.add_view(CardView(self, key, session, show_community=True), message_id=session["message"])
         fallback = FootprintView(self, None, legacy_menu=True)
         if self.state.get('game_id_reunions'):
             fallback.add_game_ids()  # Also handles topicless footprints after restart.
@@ -701,9 +737,15 @@ class SquadCards(commands.Cog):
         return tempvc, channel, owner
 
     async def open_session_community(self, interaction, key, expected, *, source=None, actor=None):
-        from features.squad_community import active_community, choose_community, private_source
+        from features.squad_community import choose_community, matching_community, private_source
         from features.community_directory import DirectoryUnavailable
         source = source or recruitment_source(expected)
+        game = room_game(self.bot.get_channel(int(key)), expected)
+
+        def current():
+            return (self.state['sessions'].get(key) is expected and recruitment_source(expected) == source
+                    and room_game(self.bot.get_channel(int(key)), expected) == game)
+
         # The selector may perform REST authorization; acknowledge before locks/reads.
         if actor is not None:
             message_id = getattr(getattr(interaction, 'message', None), 'id', None)
@@ -717,7 +759,7 @@ class SquadCards(commands.Cog):
                 await interaction.response.defer(ephemeral=True, thinking=True)
             async with self.lock:
                 context = await self.community_room(interaction, key, expected, source)
-            if context is None:
+            if context is None or room_game(context[1], expected) != game:
                 await interaction.followup.send('只限原小隊房內的現行房主、獲授權房控管理者，或 Admin／Helper；約局請從原約局卡設定。', ephemeral=True)
                 return
 
@@ -736,7 +778,8 @@ class SquadCards(commands.Cog):
 
         async def navigate(component, *, back=False):
             async with self.lock:
-                if not await self.community_room(component, key, expected, source, require_directory=True):
+                context = await self.community_room(component, key, expected, source, require_directory=True)
+                if context is None or room_game(context[1], expected) != game:
                     await component.followup.send('場次或權限已變更，請重新開啟招募設定。', ephemeral=True)
                     return False
             if back:
@@ -747,11 +790,11 @@ class SquadCards(commands.Cog):
             async with self.lock:
                 context = await self.community_room(component, key, expected, source,
                                                     require_directory=actor is not None)
-                if context is None:
+                if context is None or not current() or room_game(context[1], expected) != game:
                     await component.followup.send('場次、原頻道或房控權限已變更，未更新公會。', ephemeral=True)
                     return
                 try:
-                    card = active_community(self.bot, community_key, strict=True) if community_key else None
+                    card = matching_community(self.bot, community_key, game, strict=True)
                 except DirectoryUnavailable:
                     await component.followup.send('公會目錄暫時無法讀取，未更改設定。', ephemeral=True)
                     return
@@ -780,8 +823,8 @@ class SquadCards(commands.Cog):
             result = f"已選擇公會「{safe_text(card['name'])}」。" if card else '已移除公會。'
             await settings(component, result + '房名可能稍後才會更新。')
 
-        await choose_community(interaction, self.bot, selected, current_key=expected.get('community_key'),
-                               on_navigate=navigate if actor is not None else None)
+        await choose_community(interaction, self.bot, selected, game=game, current_key=expected.get('community_key'),
+                               is_current=current, on_navigate=navigate if actor is not None else None)
 
     async def sync_community_room(self, channel, session, *, clear=False):
         """Journal optional naming work without gating cards, notices or session end."""
@@ -813,7 +856,7 @@ class SquadCards(commands.Cog):
             return
         from features import tempvc_storage
         from features.community_directory import DirectoryUnavailable
-        from features.squad_community import active_community
+        from features.squad_community import matching_community
         from features.squad_plans import PlanBook
         retries = getattr(self, '_community_retry_after', None)
         if retries is None:
@@ -846,7 +889,8 @@ class SquadCards(commands.Cog):
                                   and not session.get('voice_invite', {}).get('plan') and not linked
                                   and session.get('community_owner') == update['owner']
                                   and session.get('community_key') == update['key'])
-                        card = active_community(self.bot, update['key'], strict=True) if active and update['key'] else None
+                        card = (matching_community(self.bot, update['key'], room_game(channel, session), strict=True)
+                                if active and update['key'] else None)
                         if pending.get(source) is not update:
                             continue
                         if not await tempvc.set_community_name(channel, card['name'] if card else None,
@@ -1131,9 +1175,6 @@ class SquadCards(commands.Cog):
         if not ended and session.get('recruit_rank'):
             from features.voice_rank import add_field
             add_field(embed, channel, session)
-        if not ended and session.get('community_key'):
-            from features.squad_community import active_community, add_community_field
-            add_community_field(embed, active_community(self.bot, session['community_key']))
         if ended:
             embed.set_footer(text='曾到場不代表同時遊玩；時長為房間場次時間。')
         value = interest_topic(channel, session)
@@ -1142,15 +1183,20 @@ class SquadCards(commands.Cog):
             if ended:
                 session["interest_topic"] = value
             await checked(run_stats(squad_interest.remember, value))
-        view = FootprintView(self, value) if ended else CardView(self, str(channel.id), session)
-        if plan and not ended:
+        if ended:
+            view = FootprintView(self, value)
+        elif plan:
             from cogs.squad_plans import PlanView, card
-            if plan.get('community_key'):
-                from features.squad_community import active_community
-                embed = card(plan, destination.guild, community=active_community(self.bot, plan['community_key']))
-            else:
-                embed = card(plan, destination.guild)
-            view = PlanView(plans, plan)
+            from features.squad_community import matching_community
+            community = matching_community(self.bot, plan.get('community_key'), plan['game'])
+            embed = card(plan, destination.guild, community=community)
+            view = PlanView(plans, plan, show_community=community is not None)
+        else:
+            from features.squad_community import matching_community, add_community_field
+            community = (matching_community(self.bot, session['community_key'], room_game(channel, session))
+                         if session.get('community_key') else None)
+            add_community_field(embed, community)
+            view = CardView(self, str(channel.id), session, show_community=community is not None)
         kwargs = dict(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
         if session.get("message"):
             try:
