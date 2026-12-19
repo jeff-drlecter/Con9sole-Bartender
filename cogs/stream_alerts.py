@@ -18,6 +18,7 @@ from discord.ext import commands, tasks
 import config
 from features import stream_center as center, stream_follows
 from core.stream_subscriptions import identity
+from core.stream_classification import classify, refresh_group
 from core.permissions import is_server_admin
 from core.private_source import Source, SourceUnavailable
 from core.storage_paths import DATA_DIR
@@ -142,7 +143,10 @@ class TwitchAPI:
                 if not identity(stream) or (name in streams and
                         (stream['id'], stream['user_id']) != (streams[name]['id'], streams[name]['user_id'])):
                     raise RuntimeError('Inconsistent Twitch stream identity')
-                streams[name] = stream  # Live rankings can repeat a stream between pages.
+                # A stream can repeat between pages. Do not classify conflicting display names.
+                if name in streams and streams[name].get('user_name') != stream.get('user_name'):
+                    stream = dict(stream, user_name=None)
+                streams[name] = stream
             cursor = result.get('pagination', {}).get('cursor')
             if not result['data'] or not cursor:
                 return streams
@@ -181,7 +185,6 @@ class StreamSelect(discord.ui.Select):
 
 class AddStream(SafeModal, title='新增 Twitch 直播主'):
     login = discord.ui.TextInput(label='Twitch 帳號或網址', max_length=80)
-    group = discord.ui.TextInput(label='類別：成員／友台', default='友台', max_length=8)
 
     def __init__(self, cog):
         super().__init__()
@@ -193,19 +196,20 @@ class AddStream(SafeModal, title='新增 Twitch 直播主'):
         await inter.response.defer(ephemeral=True)
         try:
             login = normalize_login(str(self.login))
-            group = {'成員': 'member', '友台': 'partner'}.get(str(self.group).strip())
-            if not group:
-                raise ValueError('類別請填 成員 或 友台。')
             if not self.cog.api:
                 raise ValueError('Twitch 憑證未準備好。')
             async with self.cog.lock:
-                tid, _ = await center.lookup(self.cog, login)
+                tid, display = await center.lookup(self.cog, login)
+                group = classify(display)
+                if not group:
+                    raise ValueError('無法核對 Twitch 顯示名稱，未新增帳號。')
                 self.cog.store.add(login, group, twitch_id=tid)
         except (ValueError, RuntimeError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
             text = str(exc) if isinstance(exc, ValueError) else '暫時無法核對 Twitch，未新增帳號。'
             await inter.followup.send(text, ephemeral=True, allowed_mentions=NONE)
             return
-        await inter.followup.send(f'已新增 **{login}**；首次檢查只建立基準，唔補發現有直播。', ephemeral=True)
+        kind = '成員台' if group == 'member' else '友台'
+        await inter.followup.send(f'已新增 **{login}**（{kind}）。首次檢查唔補發現有直播。', ephemeral=True, allowed_mentions=NONE)
         await self.cog.show(inter, login)
 
 
@@ -582,6 +586,11 @@ class StreamAlerts(commands.Cog):
                         continue
                     e.setdefault('observed_since', now)
                     if stream:
+                        # Use the existing stream response. Pending and delivered cards retain
+                        # their original destinations, even when the next broadcast changes group.
+                        refresh_group(self.store.state, login, {
+                            'id': stream.get('user_id'), 'login': stream.get('user_login'),
+                            'display_name': stream.get('user_name')})
                         e['last_live'] = now
                     action = transition(e, stream)
                     # A delivery failure also advances last_check. Do not certify the old
@@ -650,6 +659,7 @@ class StreamAlerts(commands.Cog):
         lines = [f"狀態：{'運行中' if s['enabled'] else '已暫停'}｜Twitch：{'已設定' if self.api else '未設定'}",
                  f"名單：{member} 位成員／{len(rows) - member} 位友台",
                  f"成員每 5 分鐘｜友台每 {s['partner_minutes']} 分鐘",
+                 "Twitch 顯示名稱以「家用夠の」開頭屬成員台。手動切換只維持至下次成功核對名稱。",
                  "兩類直播卡均靜音。開台提醒請在 Twitch 開啟。",
                  f"成員：<#{s['member_channel']}>｜友台：<#{s['partner_channel']}>",
                  '每場一張卡；收台更新原卡，刪除咗嘅卡唔補發。',

@@ -89,6 +89,49 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         with patch('core.stream_subscriptions.time.time', return_value=1700000000):
             self.db.follow(GUILD, tid, uid, login)
 
+    async def test_poll_reclassifies_without_moving_current_card_or_notifying_twice(self):
+        import time
+        other = MagicMock(spec=discord.TextChannel)
+        other.id, other.guild = 113, self.guild
+        other.send = AsyncMock(side_effect=self.post)
+        other.fetch_message = AsyncMock(side_effect=self.messages.__getitem__)
+        other.permissions_for.return_value = N(view_channel=True, read_message_history=True)
+        self.guild.fetch_channel.side_effect = {112: self.channel, 113: other}.__getitem__
+        self.bot.get_channel = self.guild.fetch_channel.side_effect
+        self.entries['alice'].update(twitch_id='42', identity_check=time.time())
+        self.follow()
+        self.cog.channel = lambda group: self.channel if group == 'member' else other
+        stream = dict(live(), user_name='家用夠の 小晴')
+        await self.tick(stream)
+        self.channel.send.assert_awaited_once()
+        self.people[1].send.assert_awaited_once()
+        await self.tick(dict(stream, user_name='小晴'))
+        self.assertEqual(self.entries['alice']['group'], 'partner')
+        self.assertEqual(self.entries['alice']['message_channel'], self.channel.id)
+        self.assertEqual(self.entries['alice']['message_id'], 1000)
+        self.cog.api.get.assert_not_awaited()
+        self.restart()
+        self.cog.channel = lambda group: self.channel if group == 'member' else other
+        await self.tick(dict(stream, user_name=''))
+        await self.tick(dict(stream, user_name='小晴'))
+        self.assertEqual(self.entries['alice']['group'], 'partner')
+        self.channel.send.assert_awaited_once()
+        other.send.assert_not_awaited()
+        self.messages[1000].edit.assert_not_awaited()
+        self.people[1].send.assert_awaited_once()
+        await self.tick()
+        self.messages[1000].edit.assert_awaited_once()
+        self.cog.api.get.assert_awaited_once()  # Existing optional VOD request only.
+        await self.tick(dict(stream, user_name='小晴', id='102'))
+        other.send.assert_awaited_once()
+        self.assertTrue(other.send.await_args.kwargs['silent'])
+        self.assertEqual(self.entries['alice']['message_channel'], other.id)
+        await self.tick(dict(stream, id='102'))
+        self.assertEqual(self.entries['alice']['group'], 'member')
+        self.assertEqual(self.entries['alice']['message_channel'], other.id)
+        self.assertEqual(self.people[1].send.await_count, 2)
+        self.people[2].send.assert_not_awaited()
+
     async def test_silent_cards_old_flag_never_pings_and_only_right_subscribers_get_one_dm(self):
         self.follow()
         self.follow(2, '43', 'bob')
