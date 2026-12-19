@@ -118,6 +118,44 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_new_humans_in_stage_and_afk_are_not_idle(self):
         await self.run_recovery((12, 102), (13, 103))
 
+    async def test_disconnect_during_startup_cannot_publish_old_ready(self):
+        self.bot._ready.clear()
+        self.occupants = ()
+        state = self.bot._connection
+        published = []
+
+        async def ready():
+            published.append((len(self.sockets), self.bot.ws.open))
+
+        def parse_ready(data):
+            data.update(user=dict(id="10", username="fixture", bot=True,
+                                  discriminator="0", avatar=None), guilds=[])
+            state.parse_ready(data)
+            self.set_guild()
+
+        async def gateway(bot, **kwargs):
+            if len(self.sockets) == 2:
+                # At the SDK's IDENTIFY wait boundary the previous parser's
+                # delayed ready must already be retired, even on fast resume.
+                self.assertTrue(old_tasks[0].done())
+                self.assertFalse(bot.is_ready())
+                self.assertFalse(published)
+                state.guild_ready_timeout = 0.01
+            ws = await self.gateway(bot, **kwargs)
+            ws._discord_parsers["READY"] = parse_ready
+            if len(self.sockets) == 2:
+                old_tasks.append(state._ready_task)
+            return ws
+
+        old_tasks = []
+        with (patch.object(DiscordWebSocket, "from_client", side_effect=gateway),
+              patch.object(self.bot, "on_ready", ready)):
+            with self.assertRaises(EndFixture):
+                await self.bot.connect()
+            await asyncio.wait_for(self.bot.wait_until_ready(), 1)
+            await asyncio.sleep(0)
+        self.assertEqual(published, [(3, True)])
+
     async def test_no_recovery_on_disabled_probe_or_reconnect(self):
         for enabled in (False, True):
             self.sockets.clear()

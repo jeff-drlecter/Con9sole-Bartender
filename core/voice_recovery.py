@@ -1,4 +1,5 @@
 """Recover a lost comparison baseline after Discord finishes event replay."""
+import asyncio
 from collections import deque
 import logging
 import time
@@ -37,6 +38,14 @@ class VoiceRecovery:
                 return await ws.poll_event()
             self.attempted_sync = monitor.full_syncs
             self.attempts.append(time.monotonic())
+            # A fast resume can beat the old READY's delayed guild queue.
+            # Retire it before closing, as parse_ready would do on replacement.
+            pending = bot._connection._ready_task
+            if pending is not None and not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+                if bot.is_closed() or bot.ws is not ws or not ws.open:
+                    return
             log.info("Requesting fresh Gateway sync after replay")
             await ws.close(code=1000)
             if bot.is_closed():
