@@ -452,7 +452,7 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
         await self.tick(301)
         self.assertEqual((self.voice_xp(10), self.voice_xp(11)), (26, 0))
 
-    async def queued_changes(self, initially_sharing, peer_deaf, events, *, settle=True):
+    async def queued_changes(self, initially_sharing, peer_deaf, events, *, settle=True, pending=False):
         players = {m.id: m for m in self.channel.members}
         guild = types.SimpleNamespace(_voice_states={}, get_channel=lambda _: self.channel,
                                       get_member=players.get)
@@ -468,6 +468,9 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
             _, _, third.voice = update(12, self_deaf=third.voice.self_deaf, suppress=third.voice.suppress)
         self.cog.reset_voice_clocks()
         self.cog.reconcile_voice_members(self.channel, 0)
+        if pending:
+            self.cog.voice_clock[(30, 10)] = 240
+            self.cog.pending_pair_tasks[(30, 10)] = 0
         # discord.py queues callbacks, mutating the cached after objects first.
         queued = [update(uid, **flags) for uid, flags in events]
         with self.clock(299):
@@ -550,6 +553,18 @@ class VoiceRaceTests(unittest.IsolatedAsyncioTestCase):
                                                 (11, dict(self_deaf=False)), (12, dict(self_deaf=False))])
         self.assertEqual(self.voice_xp(10), 26)
         self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'voice', 2_000_000_300), 0)
+
+    async def test_alternating_peers_preserve_earned_and_pending_pair_progress(self):
+        third = self.make_member(12)
+        self.channel.members.append(third)
+        events = [(11, dict(self_deaf=True)), (11, dict(self_deaf=False)), (12, dict(self_deaf=True))]
+        await self.queued_changes(True, False, events)
+        self.assertEqual(self.cog.ledger.daily_task_count(1, 10, 'voice', 2_000_000_300), 1)
+        third.voice.self_deaf = False
+        await self.queued_changes(True, False, events, settle=False, pending=True)
+        self.assertEqual(self.cog.voice_clock[(30, 10)], 240)
+        self.assertEqual(self.cog.paired_since[(30, 10)], 0)
+        self.assertEqual(self.cog.pending_pair_tasks[(30, 10)], 0)
 
     async def rapid_toggle(self, member, initial, interrupted):
         # Replay discord.py updating the same cached VoiceState twice before

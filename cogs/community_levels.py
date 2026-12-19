@@ -692,19 +692,20 @@ class CommunityLevels(commands.Cog):
             return present, is_sharing(state)
 
         # discord.py can mutate both cached 'after' objects before either listener
-        # runs. Keep only this event-loop turn's booleans. A tick, move, role
+        # runs. Keep only this event-loop turn's clocks and flags. A tick, move, role
         # change or reset discards the batch before it can affect later credit.
         if not self.voice_edges:
             asyncio.get_running_loop().call_soon(self.voice_edges.clear)
         if cid not in self.voice_edges or self.voice_edges[cid][0].keys() != players.keys():
-            starts = {i: self.voice_clock.get((cid, i)) for i in players}
+            starts = {i: (self.voice_clock.get((cid, i)), self.paired_since.get((cid, i)),
+                          self.pending_pair_tasks.get((cid, i))) for i in players}
             self.voice_edges[cid] = (starts, [])
         starts, edges = self.voice_edges[cid]
         edges.append((uid, flags(before)))
         if all(i == uid for i, _ in edges):
             return {}
         states = {i: flags(m.voice) for i, m in players.items()}
-        continuous = {i: start for i, start in starts.items() if start is not None}
+        continuous = dict(starts)
         always_paired = True
         for actor, previous in reversed(edges):
             states[actor] = previous
@@ -713,7 +714,11 @@ class CommunityLevels(commands.Cog):
             for i, (present, streaming) in states.items():
                 if not present or not (paired or streaming):
                     continuous.pop(i, None)
-        return {(cid, i): (continuous.get(i), always_paired) for i in players}
+        result = {}
+        for i in players:
+            start, pair, pending = continuous.get(i, (None, None, None))
+            result[cid, i] = (start, pair if always_paired else None, pending)
+        return result
 
     def reconcile_voice_members(self, channel, now, *, ended=None, lost=False, voice_event=None):
         cohort = voice_cohort(channel, self.cfg)
@@ -737,10 +742,14 @@ class CommunityLevels(commands.Cog):
                 self.paired_since.pop(key, None)
         for key in valid:
             if key in continuity:
-                start, always_paired = continuity[key]
+                start, pair, pending = continuity[key]
                 self.voice_clock[key] = now if start is None else start
-                if start is None or not always_paired:
+                if pair is None:
                     self.paired_since.pop(key, None)
+                elif len(cohort) >= 2:
+                    self.paired_since[key] = pair
+                    if pending == pair:
+                        self.pending_pair_tasks[key] = pair
             else:
                 self.voice_clock.setdefault(key, now)
             if len(cohort) >= 2:
