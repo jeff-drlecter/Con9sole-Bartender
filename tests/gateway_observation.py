@@ -51,14 +51,14 @@ class Observation:
     """
     def __init__(self, binding, *, clock=time.monotonic_ns):
         self._clock = clock
-        self._binding = binding
+        self._binding = binding if type(binding) is Binding and binding.valid() else None
         try:
             self._started = clock()
         except Exception:
             self._started = None
         self._source = None
         self._sample = None
-        self._closed = False
+        self._closed = self._binding is None
 
     def invalidate(self):
         # Any intervening dispatch, disconnect/resume, coverage or permission

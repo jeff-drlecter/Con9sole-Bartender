@@ -36,6 +36,10 @@ def fixture(*occupants):
 
 
 class GatewayReaderTests(unittest.TestCase):
+    def test_unverified_private_projection_is_unknown(self):
+        with patch.object(discord, '__version__', '2.8.0'):
+            self.assertIsNone(human_count(fixture(), 1, ROOMS))
+
     def test_counts_non_exp_stage_and_afk_but_never_bots(self):
         for occupants, count in (
             ((), 0), (((10, 101), (11, 102)), 0),

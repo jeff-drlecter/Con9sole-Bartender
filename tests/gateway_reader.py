@@ -23,6 +23,8 @@ def _rooms(inventory):
 
 
 def _snapshot(guild, expected_guild_id, inventory):
+    if discord.__version__ != '2.7.1':
+        return None  # Revalidate private projections before changing this pin.
     expected = _rooms(inventory)
     if (not expected or not _snowflake(expected_guild_id) or not _snowflake(guild.id)
             or guild.id != expected_guild_id or guild.unavailable is not False):

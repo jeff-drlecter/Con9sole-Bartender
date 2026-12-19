@@ -61,6 +61,14 @@ class ObservationTests(unittest.TestCase):
         trial = self.start()
         self.assertIs(trial.consume(Client(), self.key, **self.proof), UNKNOWN)
 
+    def test_initial_scope_cannot_be_normalized_by_numeric_equality(self):
+        for field, value in dict(attempt=True, guild_id=True, sequence=9.0, epoch=2.0).items():
+            malformed = replace(self.key, **{field: value})
+            self.assertEqual(malformed, self.key)
+            trial = Observation(malformed, clock=lambda: self.now)
+            trial.sample(self.bot, self.key, **self.proof)
+            self.assertIs(self.take(trial), UNKNOWN)
+
     def test_partial_coverage_stale_epoch_join_then_exit_and_missing_inputs(self):
         for changes in [dict(sequence=11), dict(epoch=3), dict(inventory=ROOMS[:2]),
                         dict(complete=1), dict(drained=False), dict(as_of=101),
