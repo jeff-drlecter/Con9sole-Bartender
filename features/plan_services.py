@@ -236,6 +236,9 @@ async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, toni
                    1 if plan['status'] in {'open', 'due'} else 2,
                    url=f"https://discord.com/channels/{guild.id}/{source_channel_id}/{message_id}"
                    if availability == 'available' else None)
+        if end is not None and row['url']:
+            tags = (plan.get('team_context') or {}).get('tags')
+            row['mic_optional'] = isinstance(tags, list) and 'mic' in tags
         rows.append(row)
     for message_id, source_channel_id, old in legacy:
         if (teams.states.get(message_id) is not old or old.channel_id != source_channel_id
