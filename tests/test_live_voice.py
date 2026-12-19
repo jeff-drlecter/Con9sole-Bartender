@@ -74,9 +74,20 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
         return await self.monitor.read_count()
 
     async def test_disconnect_resume_and_new_identify(self):
+        waiting = asyncio.Event()
+
+        async def wait_for_disconnect(gid, **kwargs):
+            waiting.set()
+
+        self.query.side_effect = wait_for_disconnect
+        old_read = asyncio.create_task(self.monitor.read_count())
+        await asyncio.wait_for(waiting.wait(), 1)
         self.monitor.dispatch("disconnect")
+        self.assertIsNone(await asyncio.wait_for(old_read, 1))
+        self.query.side_effect = self.answer
         self.assertIsNone(await self.monitor.read_count())
         await self.event('RESUMED')
+        await self.baseline()
         self.assertIsNone(await self.monitor.read_count())
         await self.connect()
         self.assertEqual(await self.monitor.read_count(), 0)

@@ -126,6 +126,7 @@ class LiveVoice:
         self.guild_id = guild_id
         self.revision = 0
         self.pending = None
+        self.full_syncs = 0
         self.gap = "waiting_ready"
         self.invalidate()
 
@@ -274,6 +275,7 @@ class LiveVoice:
                 _inventory(guild.voice_channels + guild.stage_channels, guild)
                 self.gap = "not_current"
                 self.baseline = guild
+                self.full_syncs += 1
         except Exception:
             self.gap = stage
             self.invalidate()
