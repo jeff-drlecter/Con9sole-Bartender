@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 import time
 
 import discord
@@ -29,6 +30,26 @@ def _inventory(channels, guild):
     return tuple(sorted(rooms))
 
 
+def _http_inventory(raw, guild):
+    # Same endpoint as Guild.fetch_channels, check flags before the SDK
+    # converts the response and discards the obfuscated bit.
+    rooms = []
+    seen = set()
+    if type(raw) is not list:
+        raise ValueError
+    for row in raw:
+        cid = int(row["id"])
+        if (cid in seen or int(row["guild_id"]) != guild.id or _hidden(row)
+                or type(row["type"]) is not int):
+            raise ValueError
+        discord.ChannelType(row["type"])  # Reject unsupported types.
+        seen.add(cid)
+        if row['type'] in (2, 13):
+            cls = discord.VoiceChannel if row["type"] == 2 else discord.StageChannel
+            rooms.append(cls(guild=guild, state=guild._state, data=row))
+    return _inventory(rooms, guild)
+
+
 class LiveVoice:
     """Track continuity without retaining dispatch payloads or member IDs.
 
@@ -42,10 +63,13 @@ class LiveVoice:
         self.bot = bot
         self.guild_id = guild_id
         self.revision = 0
+        self.pending = None
         self.invalidate()
 
     def invalidate(self):
         self.revision += 1
+        if self.pending is not None and not self.pending[1].done():
+            self.pending[1].set_result(False)
         self.socket = None
         self.sequence = None
         self.baseline = None
@@ -75,7 +99,10 @@ class LiveVoice:
         ):
             self.revision += 1
         if name in ("READY", "GUILD_CREATE", "GUILD_DELETE", "VOICE_STATE_UPDATE",
-                    "CHANNEL_CREATE", "CHANNEL_UPDATE", "CHANNEL_DELETE"):
+                    "CHANNEL_CREATE", "CHANNEL_UPDATE", "CHANNEL_DELETE", "GUILD_UPDATE",
+                    "GUILD_MEMBER_UPDATE", "GUILD_MEMBER_REMOVE", "GUILD_MEMBER_ADD",
+                    "GUILD_ROLE_UPDATE", "GUILD_ROLE_DELETE", "GUILD_ROLE_CREATE",
+                    "GUILD_MEMBERS_CHUNK"):
             # Resolve to None, never the raw event. No asynchronous event
             # handler can run between this callback and the library parser.
             ws.wait_for(name, lambda _: True, lambda data: self._parsed(ws, name, data))
@@ -91,9 +118,27 @@ class LiveVoice:
             if ws.sequence != self.sequence:
                 self.invalidate()
                 return
-            if name.startswith("CHANNEL_"):
-                if int(data.get("guild_id", 0)) == self.guild_id and _hidden(data):
-                    self.invalidate()
+            if name == "GUILD_MEMBERS_CHUNK":
+                if self.pending is not None and data.get('nonce') == self.pending[0]:
+                    future = self.pending[1]
+                    if not future.done():
+                        members = data.get('members', [])
+                        future.set_result(
+                            int(data['guild_id']) == self.guild_id and data.get('chunk_index') == 0
+                            and data.get('chunk_count') == 1 and len(members) == 1
+                            and int(members[0]['user']['id']) == self.bot.user.id
+                            and members[0]['user'].get('bot') is True
+                        )
+                return
+            if name.startswith(("CHANNEL_", "GUILD_ROLE_", "GUILD_MEMBER_")) or name == "GUILD_UPDATE":
+                if int(data.get("guild_id", data.get("id", 0))) != self.guild_id:
+                    return
+                if name.startswith("CHANNEL_") and _hidden(data):
+                    self.baseline = None
+                if name.startswith("GUILD_MEMBER_") and int(data['user']['id']) != self.bot.user.id:
+                    return
+                if self.baseline is not None:
+                    _inventory(self.baseline.voice_channels + self.baseline.stage_channels, self.baseline)
                 return
             if name == "VOICE_STATE_UPDATE":
                 if int(data["guild_id"]) != self.guild_id:
@@ -123,6 +168,7 @@ class LiveVoice:
                 return
             raw = sorted((int(ch["id"]), ch["type"]) for ch in data["channels"] if ch["type"] in (2, 13))
             if raw == sorted((c.id, c.type.value) for c in guild.voice_channels + guild.stage_channels):
+                _inventory(guild.voice_channels + guild.stage_channels, guild)
                 self.baseline = guild
         except Exception:
             self.invalidate()
@@ -140,6 +186,22 @@ class LiveVoice:
             and guild.me.id == bot.user.id and not ws.is_ratelimited()
         )
 
+    async def _round_trip(self):
+        # Own this nonce explicitly. Cancelling Guild.query_members before
+        # the SDK's 30 s timeout leaves an orphaned ChunkRequest.
+        if self.pending is not None:
+            return False
+        nonce = secrets.token_hex(16)
+        future = asyncio.get_running_loop().create_future()
+        self.pending = (nonce, future)
+        try:
+            await self.socket.request_chunks(self.guild_id, limit=1, user_ids=[self.bot.user.id],
+                                             presences=False, nonce=nonce)
+            return await future
+        finally:
+            self.pending = None
+            future.cancel()
+
     async def read_count(self) -> int | None:
         """Compare fresh HTTP inventory and two Gateway samples around a nonce round trip."""
         revision, guild = self.revision, self.baseline
@@ -148,17 +210,24 @@ class LiveVoice:
             async with asyncio.timeout(3):
                 if not self._current(guild, revision):
                     return None
-                inventory = _inventory(await guild.fetch_channels(), guild)
+                raw = await guild._state.http.get_all_guild_channels(guild.id)
+                if guild is not self.baseline:
+                    return None
+                try:
+                    inventory = _http_inventory(raw, guild)
+                    if inventory != _inventory(guild.voice_channels + guild.stage_channels, guild):
+                        raise ValueError
+                except Exception:
+                    self.baseline = None
+                    return None
                 if not self._current(guild, revision):
                     return None
                 first = cache_snapshot(guild, self.guild_id, inventory)
                 if first is None:
                     return None
-                # Request only our own Bot on the same Gateway. discord.py
-                # matches the reply nonce. Never enumerate guild members.
+                # Request only our own Bot on the same Gateway.
                 before = self.sequence
-                own = await guild.query_members(user_ids=[self.bot.user.id], cache=False, presences=False)
-                if len(own) != 1 or own[0].id != self.bot.user.id or own[0].bot is not True:
+                if not await self._round_trip():
                     return None
                 await asyncio.sleep(0)
                 if not self._current(guild, revision) or self.sequence <= before:

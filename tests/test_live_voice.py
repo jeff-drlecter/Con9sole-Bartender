@@ -26,35 +26,40 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
             is_closed=lambda: False, get_guild=lambda i: self.guild if i == 1 else None,
         )
         self.monitor = LiveVoice(self.client, 1)
-        self.fetch = AsyncMock(side_effect=lambda: self.guild.channels)
+        self.fetch = AsyncMock(side_effect=self.raw)
         self.query = AsyncMock(side_effect=self.answer)
-        for name, mock in (("fetch_channels", self.fetch), ("query_members", self.query)):
-            self.enterContext(patch.object(discord.Guild, name, mock))
         await self.connect()
+
+    def raw(self, guild_id):
+        return [dict(id=c.id, type=c.type.value, guild_id=guild_id, name='fixture',
+                     position=0, bitrate=64000, user_limit=0) for c in self.guild.channels]
 
     async def connect(self):
         ws = DiscordWebSocket(SimpleNamespace(closed=False), loop=asyncio.get_running_loop())
         ws.shard_id = None
         ws._discord_parsers = {}
+        ws.request_chunks = self.query
         ws._dispatch = self.monitor.dispatch
         self.client.ws = ws
         await self.event('READY', dict(session_id='fixture', resume_gateway_url='wss://invalid.invalid'))
         await self.baseline()
 
     async def baseline(self, **override):
+        self.guild._state.http = SimpleNamespace(get_all_guild_channels=self.fetch)
         data = dict(
             id=1, channels=[dict(type=c.type.value, id=c.id) for c in self.guild.channels],
             voice_states=[dict(user_id=i, channel_id=v.channel.id) for i, v in self.guild._voice_states.items()],
         )
         await self.event('GUILD_CREATE', data | override)
 
-    async def answer(self, **kwargs):
-        await self.event('GUILD_MEMBERS_CHUNK')
-        return [self.guild.me]
+    async def answer(self, gid, **kwargs):
+        await self.event('GUILD_MEMBERS_CHUNK', dict(guild_id=gid, nonce=kwargs['nonce'],
+                         chunk_index=0, chunk_count=1, members=[dict(user=dict(id=10, bot=True))]))
 
     async def test_idle_counts_and_only_ask_for_bot(self):
         self.assertEqual(await self.monitor.read_count(), 0)
-        self.query.assert_awaited_once_with(user_ids=[10], presences=False, cache=False)
+        self.query.assert_awaited_once_with(1, user_ids=[10], presences=False, limit=1,
+                                            nonce=self.query.await_args.kwargs['nonce'])
         self.fetch.assert_awaited_once()
         self.assertFalse(self.client.ws._dispatch_listeners)
 
@@ -80,10 +85,32 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
         await self.baseline(channels=[dict(id=101, type=2)])
         self.assertIsNone(await self.monitor.read_count())
         await self.baseline()
-        self.fetch.side_effect = lambda: self.guild.voice_channels
+        self.fetch.side_effect = lambda gid: [r for r in self.raw(gid) if r['type'] == 2]
         self.assertIsNone(await self.monitor.read_count())
+        self.fetch.side_effect = self.raw
+        self.assertIsNone(await self.monitor.read_count())
+        await self.baseline()
         self.fetch.side_effect = TimeoutError
         self.assertIsNone(await self.monitor.read_count())
+
+    async def test_http_hidden_or_unknown_needs_full_sync(self):
+        for extra in ({'flags': 1 << 17}, {'type': 200}, {'guild_id': 2}):
+            def masked(gid):
+                return [r | extra if r['type'] == 13 else r for r in self.raw(gid)]
+            self.fetch.side_effect = masked
+            self.assertIsNone(await self.monitor.read_count())
+            self.fetch.side_effect = self.raw
+            self.assertIsNone(await self.monitor.read_count())
+            await self.baseline()
+            self.assertEqual(await self.monitor.read_count(), 0)
+
+    async def test_lost_then_restored_permission_needs_sync(self):
+        for name in ('CHANNEL_UPDATE', 'GUILD_MEMBER_UPDATE', 'GUILD_ROLE_UPDATE'):
+            with patch.object(discord.StageChannel, 'permissions_for', return_value=discord.Permissions.none()):
+                await self.event(name, dict(guild_id=1, user={'id': 10}, type=13))
+            self.assertIsNone(await self.monitor.read_count())
+            await self.connect()
+            self.assertEqual(await self.monitor.read_count(), 0)
 
     async def test_obfuscated_stage_and_unresolved_state(self):
         await self.baseline(channels=[dict(type=c.type.value, id=c.id, flags=1<<17) for c in self.guild.channels])
@@ -99,9 +126,9 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.monitor.read_count())
         await self.connect()
 
-        async def missing(**kwargs):
+        async def missing(gid, **kwargs):
             await self.event('GUILD_MEMBERS_CHUNK', step=2)
-            return [self.guild.me]
+            await self.answer(gid, **kwargs)
 
         self.query.side_effect = missing
         self.assertIsNone(await self.monitor.read_count())
@@ -112,15 +139,15 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_changed_during_sample_even_if_final_count_same(self):
         for kind in ('GUILD_ROLE_UPDATE', 'CHANNEL_CREATE', 'CHANNEL_DELETE', 'GUILD_MEMBER_UPDATE',
                      'GUILD_UPDATE', 'VOICE_STATE_UPDATE', 'STAGE_INSTANCE_CREATE'):
-            async def change(**kwargs):
+            async def change(gid, **kwargs):
                 if kind == 'VOICE_STATE_UPDATE':
                     self.guild._voice_states.update(fixture((12, 101))._voice_states)
                     await self.event(kind, dict(guild_id=1, user_id=12, channel_id=101))
                     self.guild._voice_states.clear()
                     await self.event(kind, dict(guild_id=1, user_id=12, channel_id=None))
                 else:
-                    await self.event(kind, dict(guild_id=1, id=1, type=2))
-                return await self.answer()
+                    await self.event(kind, dict(guild_id=1, id=1, type=2, user={'id': 12}))
+                await self.answer(gid, **kwargs)
 
             self.query.side_effect = change
             self.assertIsNone(await self.monitor.read_count(), kind)
@@ -128,12 +155,32 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.monitor.read_count(), 0)
 
     async def test_stale_wrong_or_missing_response(self):
-        self.query.side_effect = None
-        for answer in ([], [self.guild.me], [self.guild.get_member(12)]):
-            self.query.return_value = answer
+        for uid in (10, 12):
+            async def wrong(gid, **kwargs):
+                await self.event('GUILD_MEMBERS_CHUNK', dict(guild_id=gid, nonce=kwargs['nonce'],
+                                 chunk_index=0, chunk_count=1, members=[dict(user=dict(id=uid, bot=False))]))
+            self.query.side_effect = wrong
             self.assertIsNone(await self.monitor.read_count())
         self.query.side_effect = self.answer
         with patch("core.live_voice.time", SimpleNamespace(monotonic=iter([0, 3]).__next__)):
             self.assertIsNone(await self.monitor.read_count())
         self.client.ws.socket.closed = True
         self.assertIsNone(await self.monitor.read_count())
+
+    async def test_late_nonce_and_cancel_do_not_leak_or_satisfy_another_request(self):
+        waiting = asyncio.Event()
+
+        async def late(gid, **kwargs):
+            await self.answer(gid, nonce='previous')
+            waiting.set()
+
+        self.query.side_effect = late
+        task = asyncio.create_task(self.monitor.read_count())
+        await asyncio.wait_for(waiting.wait(), 1)
+        self.assertFalse(task.done())
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertIsNone(self.monitor.pending)
+        self.query.side_effect = self.answer
+        self.assertEqual(await self.monitor.read_count(), 0)
