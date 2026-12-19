@@ -14,6 +14,7 @@ from core import stream_applications as apps
 from core.card_navigation import MainMenuButton
 from core.permissions import is_server_admin
 from core.private_source import SourceUnavailable, fresh_member
+from core.stream_classification import classify, refresh_group
 from core.twitch_alerts import normalize_login
 from core.ui import SafeModal, SafeView
 from features.card_art import banner_file
@@ -30,6 +31,19 @@ RULES = ("請只申請自己管理的 Twitch 頻道，並遵守社群規則。�
          "「我的宣傳」可撤回申請、取消宣傳或申請更換帳號。取消不會刪除過往通知。")
 STATUS = {"pending": "等待管理員審核", "changes": "請補充資料後重新提交", "rejected": "未獲批准",
           "approved": "已批准", "cancelled": "已取消"}
+
+
+def group_text(state, group):
+    if group == "member":
+        return "成員台（每 5 分鐘檢查）"
+    if group == "partner":
+        return f"友台（每 {state['partner_minutes']} 分鐘檢查）"
+    return "待核對 Twitch 顯示名稱"
+
+
+def classification_rules(state):
+    return (f"Twitch 顯示名稱以「家用夠の」開頭，例如「家用夠の小明」，歸入{group_text(state, 'member')}；"
+            f"其他名稱歸入{group_text(state, 'partner')}。")
 
 
 def clean(value):
@@ -89,10 +103,24 @@ async def lookup(cog, login):
     if not cog.api:
         raise ValueError("Twitch 暫時無法使用，請稍後再試。")
     result = await cog.api.get("users", [("login", login)])
-    for user in result["data"]:
-        if user.get("login", "").lower() == login and str(user.get("id", "")).isdigit():
-            return str(user["id"]), (user.get("display_name") or login)[:100]
-    raise ValueError("找不到這個 Twitch 頻道，請檢查帳號或網址。")
+    if len(result["data"]) != 1 or not isinstance(result["data"][0], dict):
+        raise ValueError("未能確認唯一的 Twitch 頻道，請檢查帳號或網址。")
+    user = result["data"][0]
+    tid, display = str(user.get("id", "")), user.get("display_name")
+    if user.get("login") != login or not tid.isascii() or not tid.isdigit() or not tid.strip("0"):
+        raise ValueError("未能核對 Twitch 頻道，請稍後再試。")
+    if not classify(display) or len(display) > 100:
+        raise ValueError("未能核對 Twitch 顯示名稱，請稍後再試。")
+    return tid, display
+
+
+def limit_lookup(cog, uid):
+    now = time.monotonic()
+    if now - cog.preview_times.get(uid, -100) < 15:
+        raise ValueError("請等 15 秒再核對 Twitch 帳號。")
+    if len(cog.preview_times) > 100:
+        cog.preview_times = {k: t for k, t in cog.preview_times.items() if now - t < 15}
+    cog.preview_times[uid] = now
 
 
 def change(cog, fn, *args, **kwargs):
@@ -191,12 +219,7 @@ class Application(SafeModal, title="直播宣傳申請"):
     async def preview(self, i, cog):
         await i.response.defer(ephemeral=True, thinking=True)
         login = normalize_login(str(self.login))
-        now = time.monotonic()
-        if now - cog.preview_times.get(self.uid, -100) < 15:
-            raise ValueError("請等 15 秒再核對 Twitch 帳號。")
-        if len(cog.preview_times) > 100:
-            cog.preview_times = {k: t for k, t in cog.preview_times.items() if now - t < 15}
-        cog.preview_times[self.uid] = now
+        limit_lookup(cog, self.uid)
         tid, display = await lookup(cog, login)
         fields = (self.uid, login, display, str(self.games), str(self.language), str(self.bio), tid)
         old = self.expected[0]
@@ -229,6 +252,8 @@ class Application(SafeModal, title="直播宣傳申請"):
         view.add("返回我的宣傳", mine)
         role_notice = "" if old else "\n首次批准後會加入「主播」身份組，其他會員可看到這個身份。"
         await private(i, "**申請預覽 · 尚未提交**\n" + app_text(draft) +
+                      f"\n預計分類　{group_text(cog.store.state, classify(display))}。以批准時的顯示名稱為準。\n" +
+                      classification_rules(cog.store.state) +
                       "\n申請資料只供本人及管理員查看。批准後 Twitch 頻道會公開宣傳，會員卡另行選擇展示。"
                       + role_notice + "\nTwitch 查詢只確認頻道存在，管理員會另行確認歸屬。", view=view)
 
@@ -268,7 +293,7 @@ async def mine(i, cog):
         return ask
 
     if e:
-        group = "成員" if e["group"] == "member" else "友台"
+        group = group_text(s, e["group"])
         lines.append(f"{link(login)} · {group} · " + ("啟用中" if e["enabled"] and s["enabled"] else "已暫停"))
         visible = bool(e.get("show_on_card"))
         consent = e.get("card_revision", 0)
@@ -285,6 +310,38 @@ async def mine(i, cog):
             await mine(inter, active)
 
         view.add("從會員卡隱藏" if visible else "在會員卡公開 Twitch", showcase, row=1)
+        if binding and e.get("twitch_id") and not e.get("identity_issue"):
+            expected, tid = version(e), e["twitch_id"]
+
+            def check_binding(state):
+                row = state["entries"].get(login)
+                if (version(row) != expected or row.get("owner_id") != uid or
+                        row.get("twitch_id") != tid or row.get("identity_issue")):
+                    raise ValueError(STALE)
+
+            async def recheck(inter, active):
+                await inter.response.defer(ephemeral=True, thinking=True)
+                async with active.lock:
+                    check_binding(active.store.state)
+                    limit_lookup(active, uid)
+                    actual, display = await lookup(active, login)
+                    await member(inter.guild, uid)
+                    if actual != tid or current(inter, owner=uid) is not active:
+                        raise ValueError(STALE)
+                    check_binding(active.store.state)
+
+                    def update(state):
+                        group = refresh_group(state, login, dict(id=actual, login=login, display_name=display))
+                        if not group:
+                            raise ValueError(STALE)
+                        return group
+
+                    updated = change(active, update)
+                await private(inter, f"已核對 {clean(display)} · {group_text(active.store.state, updated)}。"
+                              "本場直播卡及宣傳開關維持不變。")
+
+            view.add("重新核對名稱", recheck, row=1)
+            lines.append("改名後可按「重新核對名稱」更新分類。")
         view.add("取消宣傳", cancel_action(True), RED, row=1)
     else:
         lines.append("沒有已配對的宣傳。如已在名單，請由管理員配對 Discord 帳號。")
@@ -300,14 +357,21 @@ async def mine(i, cog):
 
 
 async def rules(i, cog):
-    await private(i, RULES)
+    await private(i, RULES + "\n" + classification_rules(cog.store.state))
 
 
 async def directory(i, cog, *, partners=False, page=0):
     s = cog.store.state
     rows = []
     for login, e in sorted(s["entries"].items()):
-        channel = i.guild.get_channel(s[e["group"] + "_channel"])
+        # Reclassification does not move an existing card or a reserved send.
+        if e.get("message_id") or e.get("message_channel"):
+            source = e.get("message_channel")
+        elif e.get("pending"):
+            source = e["pending"].get("channel")
+        else:
+            source = s[e["group"] + "_channel"]
+        channel = i.guild.get_channel(source) if source else None
         if not channel or not channel.permissions_for(i.user).view_channel or not e["enabled"]:
             continue
         if (partners and e["group"] == "partner") or (not partners and s["enabled"] and live(e)):
@@ -398,40 +462,49 @@ async def queue(i, cog, page=0):
     rows = pending(cog.store.state)
     if not rows:
         return await private(i, "目前沒有待審申請。")
-    uid, a = rows[page % len(rows)]
+    uid, a = copy.deepcopy(rows[page % len(rows)])
     view = Actions(i.user.id, admin=True)
 
-    def decide(decision):
+    def decide(decision, *, confirmed_until=None):
         async def handle(event, active):
             await event.response.defer(ephemeral=True, thinking=True)
-            approve = decision in ("member", "partner")
+            approve = decision == "approve"
+            outcome = decision
             if approve:
-                tid, _ = await lookup(active, a["login"])
+                tid, display = await lookup(active, a["login"])
                 if tid != a["twitch_id"]:
                     raise ValueError("Twitch 帳號已變更，請退回申請重新核對。")
+                outcome = classify(display)
             async with active.lock:
-                if approve:
+                if approve or confirmed_until is not None:
                     await member(event.guild, uid)
-                actor = await member(event.guild, event.user.id)
-                if not is_server_admin(actor) or current(event, admin=True) is not active:
-                    raise ValueError(STALE)
+                await require_admin(event, active)
                 if active.store.state.get("applications", {}).get(str(uid)) != a:
                     raise ValueError(STALE)
-                result = change(active, apps.review, uid, a["id"], decision)
+                if confirmed_until is not None and time.monotonic() >= confirmed_until:
+                    raise ValueError(STALE)
+                if approve and outcome != classify(a["display"]):
+                    # No second Twitch request. Confirm this exact, short-lived result only.
+                    check = Actions(event.user.id, admin=True)
+                    check.timeout = 60
+                    check.add("確認新分類並批准", decide(outcome, confirmed_until=time.monotonic() + 60), BRAND)
+                    check.add("返回審核", lambda inter, service: queue(inter, service, page))
+                    return await private(event, f"{link(a['login'])} 的顯示名稱已改為 {clean(display)}，"
+                                         f"將歸入{group_text(active.store.state, outcome)}。"
+                                         "請在 60 秒內確認。", view=check)
+                result = change(active, apps.review, uid, a["id"], outcome)
                 notice = "已處理申請 · " + STATUS[result["status"]]
-                if approve and role_disclosed(a) and result["status"] == "approved":
-                    bot_id = getattr(getattr(event.client, "user", None), "id", None)
-                    notice += "\n" + await grant_streamer_role(event.guild, uid, bot_id)
+                if result["status"] == "approved":
+                    notice += " · " + group_text(active.store.state, outcome)
+                    if role_disclosed(a):
+                        bot_id = getattr(getattr(event.client, "user", None), "id", None)
+                        notice += "\n" + await grant_streamer_role(event.guild, uid, bot_id)
             await private(event, notice)
             await queue(event, active)
         return handle
 
     if uid != i.user.id:
-        if a["old"]:
-            view.add("批准更換，保留原類別", decide("partner"), BRAND)
-        else:
-            view.add("批准成員直播", decide("member"), BRAND)
-            view.add("批准友台", decide("partner"), BRAND)
+        view.add("確認歸屬並更換" if a["old"] else "確認歸屬並批准", decide("approve"), BRAND)
         view.add("請補充資料", decide("changes"))
         view.add("拒絕", decide("rejected"), RED)
     if len(rows) > 1:
@@ -455,7 +528,8 @@ async def queue(i, cog, page=0):
         note += ("批准後會為申請人加入「主播」身份組。" if role_disclosed(a) else
                  "舊申請未確認公開身份，批准後不會自動加「主播」。")
     await private(i, f"**待審申請 · {page % len(rows)+1}/{len(rows)}**\n{name}（Discord ID {uid}）{since}\n"
-                  + app_text(a) + "\n" + note, view=view)
+                  + app_text(a) + f"\n預計分類　{group_text(cog.store.state, classify(a['display']))}。"
+                  "批准時重新核對 Twitch 顯示名稱。\n" + note, view=view)
 
 
 class PairMember(discord.ui.UserSelect):
@@ -609,8 +683,8 @@ async def check_accounts(cog, due, now):
         if any(not isinstance(u, dict) or u.get("login") not in check or not str(u.get("id", "")).isdigit()
                for u in data):
             raise RuntimeError("Incomplete Twitch profile check")
-        ids = {u["login"]: str(u["id"]) for u in data}
-        if len(ids) != len(data):
+        profiles = {u["login"]: u for u in data}
+        if len(profiles) != len(data) or len({str(u["id"]) for u in data}) != len(data):
             raise RuntimeError("Duplicate Twitch profile")
     except (RuntimeError, aiohttp.ClientError, asyncio.TimeoutError):
         # A failed optional check must not suppress unrelated streams.
@@ -621,10 +695,12 @@ async def check_accounts(cog, due, now):
     for k in check:
         e = entries[k]
         e["identity_check"] = now
-        if ids.get(k) != e["twitch_id"]:
+        profile = profiles.get(k)
+        if not profile or str(profile["id"]) != e["twitch_id"]:
             invalid.append(k)
         else:
             e.pop("identity_issue", None)
+            refresh_group(cog.store.state, k, profile)
     if invalid:
         await suspend(cog, invalid)
     return [k for k in due if k not in invalid]

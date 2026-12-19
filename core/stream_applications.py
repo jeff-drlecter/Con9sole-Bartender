@@ -72,8 +72,9 @@ def submit(s, uid, login, display, games, language, bio, twitch_id, *, old='') -
     fields = (display, games, language, bio)
     if not all(isinstance(v, str) for v in fields):
         raise ValueError('請核對直播資料。')
-    display, games, language, bio = (v.strip() for v in fields)
-    if not display or not language or len(display) > 100 or len(games) > 80 or len(language) > 40 or len(bio) > 100:
+    # Keep the exact Twitch display name for the prefix check at review.
+    games, language, bio = (v.strip() for v in (games, language, bio))
+    if not display.strip() or not language or len(display) > 100 or len(games) > 80 or len(language) > 40 or len(bio) > 100:
         raise ValueError('請核對直播資料及字數，顯示名稱和語言必須填寫。')
     app = dict(id=token_hex(12), login=login, display=display, games=games,
                language=language, bio=bio, old=old, status='pending', twitch_id=twitch_id)
@@ -99,7 +100,8 @@ def review(s, uid, app_id, decision) -> dict:
         if old and prior['binding_id'] != app.get('old_binding_id'):
             raise ValueError(_STALE)
         # Never transfer a pending send, old card or live session to a new login.
-        row = dict(group=prior.get('group', decision), enabled=prior.get('enabled', True),
+        # The caller classifies the newly verified account, even for a switch.
+        row = dict(group=decision, enabled=prior.get('enabled', True),
                    owner_id=uid, binding_id=token_hex(12), show_on_card=False, twitch_id=app['twitch_id'],
                    self_applied=prior.get('self_applied', not old), initialized=False, last_check=0,
                    stream_id=None, started_at=None, message_id=None, message_channel=None, pending=None)

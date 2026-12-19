@@ -78,6 +78,9 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         await form.on_submit(preview)
         self.assertNotIn("@everyone", result(preview).args[0])
         self.assertIn("首次批准後會加入「主播」身份組", result(preview).args[0])
+        self.assertIn("家用夠の小明", result(preview).args[0])
+        self.assertIn("成員台（每 5 分鐘檢查）", result(preview).args[0])
+        self.assertIn(f"友台（每 {self.cog.store.state['partner_minutes']} 分鐘檢查）", result(preview).args[0])
         self.assertEqual(button(panel, "自薦開台").custom_id, "stream:center:apply")
         self.assertNotIn("applications", self.state())
         return result(preview).kwargs["view"]
@@ -113,15 +116,15 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         grant.side_effect = after_commit
         review = await self.apply()
         self.assertFalse(self.state()["entries"])
-        await self.press(review, "批准友台", 8)
+        await self.press(review, "確認歸屬並批准", 8)
         self.assertFalse(self.state()["entries"])
         grant.assert_not_awaited()
-        approved = await self.press(review, "批准友台", 7)
+        approved = await self.press(review, "確認歸屬並批准", 7)
         feedback = approved.followup.send.await_args_list[0]
         self.assertIn("已加入「主播」身份組", feedback.args[0])
         self.assertTrue(feedback.kwargs["ephemeral"])
         self.assertEqual(feedback.kwargs["allowed_mentions"], ui.NONE)
-        await self.press(review, "批准成員直播", 7)
+        await self.press(review, "確認歸屬並批准", 7)
         grant.assert_awaited_once_with(self.guild, 1, 99)
         self.assertEqual(self.state()["entries"]["apollo"]["group"], "partner")
         self.cog.api.streams.return_value = {"apollo": {"id":"z","user_id":"32","started_at":"now"}}
@@ -138,20 +141,21 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         self.cog.store = AlertStore(self.path)
         review = result(await self.press(StreamAdmin(self.cog), "審核申請", 7))
         self.assertIn("不會自動加", review.args[0])
-        await self.press(review.kwargs["view"], "批准成員直播", 7)
+        await self.press(review.kwargs["view"], "確認歸屬並批准", 7)
         self.assertEqual(self.state()["applications"]["1"]["status"], "approved")
         grant.assert_not_awaited()
 
     async def test_member_approval_survives_role_failure_without_retry(self):
+        self.cog.api.get.return_value["data"][0]["display_name"] = "家用夠の小明"
         review = await self.apply()
         self.guild.fetch_member = AsyncMock(side_effect=OSError("unavailable"))
-        approved = await self.press(review, "批准成員直播", 7)
+        approved = await self.press(review, "確認歸屬並批准", 7)
         feedback = approved.followup.send.await_args_list[0]
         self.assertIn("已批准", feedback.args[0])
         self.assertIn("手動核對", feedback.args[0])
         self.assertTrue(feedback.kwargs["ephemeral"])
         self.assertEqual(feedback.kwargs["allowed_mentions"], ui.NONE)
-        await self.press(review, "批准成員直播", 7)
+        await self.press(review, "確認歸屬並批准", 7)
         self.guild.fetch_member.assert_awaited_once_with(99)
         self.staff.send.assert_awaited_once()
         self.assertEqual(self.state()["entries"]["apollo"]["group"], "member")
@@ -161,10 +165,10 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
     async def test_failed_commit_rejection_and_stale_approval_grant_nothing(self, grant):
         review = await self.apply()
         with patch.object(self.cog.store, "commit", side_effect=OSError):
-            await self.press(review, "批准成員直播", 7)
+            await self.press(review, "確認歸屬並批准", 7)
         self.assertEqual(self.state()["applications"]["1"]["status"], "pending")
         await self.press(review, "拒絕", 7)
-        await self.press(review, "批准成員直播", 7)
+        await self.press(review, "確認歸屬並批准", 7)
         self.assertEqual(self.state()["applications"]["1"]["status"], "rejected")
         grant.assert_not_awaited()
 
@@ -172,10 +176,10 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
     async def test_revoked_admin_and_twitch_reassignment_fail_closed(self, grant):
         review = await self.apply()
         with patch.object(ui, "member", AsyncMock(return_value=self.user(6))):
-            await self.press(review, "批准友台", 7)
+            await self.press(review, "確認歸屬並批准", 7)
         self.assertFalse(self.state()["entries"])
         self.cog.api.get.return_value["data"][0]["id"] = "33"
-        await self.press(review, "批准友台", 7)
+        await self.press(review, "確認歸屬並批准", 7)
         self.assertFalse(self.state()["entries"])
         await self.press(review, "請補充資料", 7)
         grant.assert_not_awaited()
@@ -222,26 +226,163 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         self.staff.send.assert_not_called()
 
     @patch.object(ui, "grant_streamer_role")
-    async def test_change_stays_partner_even_if_previously_paused(self, grant):
+    async def test_change_reclassifies_new_account_preserving_pause_and_no_role(self, grant):
         await self.pair()
         self.cog.store.state["entries"]["apollo"]["enabled"] = False
         own = result(await self.press(ui.CenterPanel(), "我的宣傳")).kwargs["view"]
         form = (await self.press(own, "更改 Twitch ID")).response.send_modal.call_args.args[0]
         form.login._value, form.language._value = "newstream", "國語"
-        self.cog.api.get.return_value = {"data":[{"login":"newstream","id":"99"}]}
+        self.cog.api.get.return_value = {"data":[{"login":"newstream","id":"99","display_name":"家用夠の小明"}]}
         preview = self.inter()
         await form.on_submit(preview)
         await self.press(result(preview).kwargs["view"], "確認申請")
         self.assertEqual(list(self.state()["entries"]), ["apollo"])
         i = await self.press(StreamAdmin(self.cog), "審核申請", 7)
-        await self.press(result(i).kwargs["view"], "批准更換，保留原類別", 7)
+        await self.press(result(i).kwargs["view"], "確認歸屬並更換", 7)
         grant.assert_not_awaited()
         self.assertNotIn("加入「主播」身份組", result(preview).args[0])
         self.assertNotIn("加入「主播」身份組", result(i).args[0])
         self.assertEqual(list(self.state()["entries"]), ["newstream"])
         e = self.state()["entries"]["newstream"]
-        self.assertEqual(e["group"], "partner")
+        self.assertEqual(e["group"], "member")
         self.assertFalse(e["enabled"] or e["initialized"] or e["show_on_card"])
+
+    @patch.object(ui, "grant_streamer_role", return_value="已加入")
+    async def test_approval_rechecks_latest_name_and_confirms_changed_group_once(self, grant):
+        self.cog.store.state["partner_minutes"] = 120
+        self.cog.api.get.return_value["data"][0]["display_name"] = "家用狗の小明"
+        review = await self.apply()
+        self.cog.api.get.reset_mock()
+        self.cog.api.get.return_value["data"][0]["display_name"] = "家用夠の小明"
+        changed = result(await self.press(review, "確認歸屬並批准", 7))
+        self.assertIn("將歸入成員台（每 5 分鐘檢查）", changed.args[0])
+        confirm = changed.kwargs["view"]
+        await self.press(confirm, "確認新分類並批准", 1)
+        with patch.object(ui, "member", AsyncMock(return_value=self.user(4))):
+            await self.press(confirm, "確認新分類並批准", 7)
+        self.assertFalse(self.state()["entries"])
+        grant.assert_not_awaited()
+        await self.press(confirm, "確認新分類並批准", 7)
+        await self.press(confirm, "確認新分類並批准", 7)
+        self.cog.api.get.assert_awaited_once_with("users", [("login", "apollo")])
+        self.assertEqual(self.state()["entries"]["apollo"]["group"], "member")
+        grant.assert_awaited_once_with(self.guild, 1, 99)
+
+    @patch.object(ui, "grant_streamer_role")
+    async def test_changed_group_approval_expires(self, grant):
+        review = await self.apply()
+        self.cog.api.get.return_value["data"][0]["display_name"] = "家用夠の小明"
+        changed = result(await self.press(review, "確認歸屬並批准", 7))
+        with patch.object(ui, "time", N(monotonic=lambda: time.monotonic() + 61)):
+            await self.press(changed.kwargs["view"], "確認新分類並批准", 7)
+        grant.assert_not_awaited()
+        self.assertFalse(self.state()["entries"])
+        self.assertEqual(self.state()["applications"]["1"]["status"], "pending")
+
+    @patch.object(ui, "grant_streamer_role")
+    async def test_missing_or_ambiguous_profile_never_approves_or_uses_login(self, grant):
+        review = await self.apply()
+        user = {"login": "apollo", "id": "32"}
+        for data in ([user], [dict(user, display_name="  ")], [user, dict(user, display_name="星")],
+                     [dict(user, login="another", display_name="家用夠の小明")]):
+            self.cog.api.get.return_value = {"data": data}
+            await self.press(review, "確認歸屬並批准", 7)
+            self.assertFalse(self.state()["entries"])
+            self.assertEqual(self.state()["applications"]["1"]["status"], "pending")
+        grant.assert_not_awaited()
+
+    async def test_owner_recheck_changes_only_group_even_when_paused(self):
+        await self.pair()
+        entry = self.cog.store.state["entries"]["apollo"]
+        entry.update(enabled=False, initialized=True, last_check=42, show_on_card=True,
+                     card_revision=7, stream_id="live", message_id=12, message_channel=35,
+                     stream={"id": "live", "user_id": "32"},
+                     pending={"channel": 35, "stream": {"id": "live", "user_id": "32"}})
+        before = copy.deepcopy(self.cog.store.state)
+        self.cog.api.get.reset_mock()
+        self.cog.api.get.return_value["data"][0]["display_name"] = "家用夠の小明"
+        me = result(await self.press(ui.CenterPanel(), "我的宣傳")).kwargs["view"]
+        other = result(await self.press(ui.CenterPanel(), "我的宣傳", 2)).kwargs["view"]
+        self.assertNotIn("重新核對名稱", [b.label for b in other.children])
+        await self.press(me, "重新核對名稱", 2)
+        self.cog.api.get.assert_not_awaited()
+        reply = result(await self.press(me, "重新核對名稱"))
+        self.assertIn("成員台", reply.args[0])
+        await self.press(me, "重新核對名稱")
+        self.cog.api.get.assert_awaited_once_with("users", [("login", "apollo")])
+        before["entries"]["apollo"]["group"] = "member"
+        self.assertEqual(self.state(), before)
+        self.staff.send.assert_not_called()
+
+    async def test_owner_recheck_stale_binding_or_permission_fails_closed(self):
+        await self.pair()
+        entry = self.cog.store.state["entries"]["apollo"]
+        me = result(await self.press(ui.CenterPanel(), "我的宣傳")).kwargs["view"]
+        self.cog.api.get.reset_mock()
+        for field, changed in (("owner_id", 2), ("binding_id", "rebound"), ("revision", "new"),
+                               ("identity_issue", True), ("twitch_id", "91")):
+            with patch.dict(entry, {field: changed}):
+                await self.press(me, "重新核對名稱")
+        self.cog.api.get.assert_not_awaited()
+        profile = self.cog.api.get.return_value["data"][0]
+        profile.update(id="77", display_name="家用夠の小明")
+        await self.press(me, "重新核對名稱")
+        self.cog.preview_times.clear()
+        profile.update(id="32")
+        with patch.object(ui, "fresh_member", side_effect=ui.SourceUnavailable):
+            await self.press(me, "重新核對名稱")
+        self.cog.preview_times.clear()
+
+        async def rebound(*args):
+            entry["binding_id"] = "rebound"
+            return {"data": [profile]}
+
+        self.cog.api.get.side_effect = rebound
+        await self.press(me, "重新核對名稱")
+        self.assertEqual(self.cog.store.state["entries"]["apollo"]["group"], "partner")
+        self.assertEqual(self.state()["entries"]["apollo"]["group"], "partner")
+        self.staff.send.assert_not_called()
+
+    async def test_daily_batch_reclassifies_only_matching_unambiguous_profiles(self):
+        await self.pair()
+        self.cog.store.add("second", "member", twitch_id="52")
+        profiles = [{"login": "apollo", "id": "32", "display_name": "家用夠の星"},
+                    {"login": "second", "id": "52", "display_name": "家用狗の星"}]
+        due, now = ["apollo", "second"], time.time()
+        entries = self.cog.store.state["entries"]
+        self.cog.api.get.reset_mock()
+        for batch in (profiles * 2, [profiles[0], dict(profiles[1], id="32")],
+                      [dict(profile, display_name=None) for profile in profiles]):
+            self.cog.api.get.return_value = {"data": batch}
+            self.assertEqual(await ui.check_accounts(self.cog, due, now), due)
+            self.assertEqual([entries[k]["group"] for k in due], ["partner", "member"])
+            now += 86401
+        self.cog.api.get.return_value = {"data": profiles}
+        self.assertEqual(await ui.check_accounts(self.cog, due, now), due)
+        self.assertEqual([entries[k]["group"] for k in due], ["member", "partner"])
+        await ui.check_accounts(self.cog, due, now + 10)
+        self.assertEqual(self.cog.api.get.await_count, 4)
+        self.cog.api.get.assert_awaited_with("users", [("login", name) for name in due])
+        self.staff.send.assert_not_called()
+
+    async def test_directory_checks_original_card_channel_after_reclassification(self):
+        await self.pair()
+        s = self.cog.store.state
+        entry = s["entries"]["apollo"]
+        entry.update(initialized=True, stream_id="live", last_check=time.time(),
+                     message_id=88, message_channel=s["member_channel"])
+        allowed = s["partner_channel"]
+        self.guild.get_channel = lambda cid: N(permissions_for=lambda u: N(view_channel=cid == allowed))
+        for label in ("正在直播", "合作友台"):
+            hidden = result(await self.press(ui.CenterPanel(), label)).kwargs["embed"]
+            self.assertNotIn("apollo", hidden.description)
+        allowed = s["member_channel"]
+        shown = result(await self.press(ui.CenterPanel(), "正在直播")).kwargs["embed"]
+        self.assertIn("apollo", shown.description)
+        entry["message_channel"] = None
+        allowed = s["partner_channel"]
+        hidden = result(await self.press(ui.CenterPanel(), "正在直播")).kwargs["embed"]
+        self.assertNotIn("apollo", hidden.description)
 
     async def test_invalid_identity_and_api_failure(self):
         await self.pair()
