@@ -202,14 +202,16 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                      is_admin_or_helper=lambda u: u.kind in ('admin', 'helper'),
                      Details=lambda *args: object(), RecruitmentChoices=lambda *args, actor=None: object())
         scope.update(wording_text=__import__("features.wording", fromlist=["text"]).text, wording_view=__import__("features.wording", fromlist=["view_copy"]).view_copy)
-        exec(compile(ast.Module(body=[edit, submit], type_ignores=[]), str(source), 'exec'), scope)
+        scope['config'] = namespace['config']
+        current_card = next(n for n in parsed.body if isinstance(n, ast.FunctionDef) and n.name == 'current_card')
+        exec(compile(ast.Module(body=[current_card, edit, submit], type_ignores=[]), str(source), 'exec'), scope)
         for kind, in_call, active, allowed in [
                 ('admin', False, True, True), ('helper', False, True, True),
                 ('player', True, True, True), ('player', False, True, False),
                 ('admin', False, False, False), ('helper', False, False, False)]:
             with self.subTest(kind=kind, active=active, in_call=in_call):
                 user = types.SimpleNamespace(kind=kind, bot=False)
-                session = {}
+                session = {'destination': 20, 'message': 99}
                 channel = types.SimpleNamespace(members=[user] if in_call else [])
                 cog = types.SimpleNamespace(
                     state={'sessions': {'10': session} if active else {}},
@@ -218,7 +220,8 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
                 view = types.SimpleNamespace(cog=cog, key='10', session=session,
                     context=squad_modes.recruitment_context(channel, session), category_game='',
                     game=types.SimpleNamespace(value='Game'), mode=types.SimpleNamespace(value='Custom mode'), missing=types.SimpleNamespace(value='2'))
-                inter = types.SimpleNamespace(user=user,
+                inter = types.SimpleNamespace(user=user, guild_id=1, channel_id=20,
+                    message=types.SimpleNamespace(id=99, flags=types.SimpleNamespace(ephemeral=False)),
                     response=types.SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock(),
                                                    defer=AsyncMock()),
                     followup=types.SimpleNamespace(send=AsyncMock()))
@@ -304,7 +307,7 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         except ImportError:
             self.skipTest('discord.py is installed by CI')
         parsed = ast.parse(source.read_text())
-        names = {'game_profile', 'ModePicker', 'GamePicker', 'RecruitmentChoices'}
+        names = {'game_profile', 'recruitment_source', 'ModePicker', 'GamePicker', 'RecruitmentChoices'}
         nodes = [n for n in parsed.body if
                  isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in names or
                  isinstance(n, ast.Assign) and any(isinstance(a, ast.Name) and a.id in
