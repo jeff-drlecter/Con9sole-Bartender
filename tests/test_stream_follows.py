@@ -168,12 +168,15 @@ class Follows(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(recovered, message if valid else None)
 
     async def test_restart_recovers_missing_receipts_for_both_zone_and_legacy_cards(self):
-        for n, hint in enumerate((None, ui.LEGACY_HINT, ui.ZONE_LIVE_HINT, ui.LEGACY_HINT, ui.ZONE_ENDED_HINT)):
+        formats = ((None, False), (ui.LEGACY_HINT, False), (ui.ZONE_LIVE_HINT, False),
+                   (ui.LEGACY_HINT, True), (ui.ZONE_ENDED_HINT, True),
+                   (ui.PROMO_HINT, False), (ui.PROMO_HINT, True))
+        for n, (hint, ended) in enumerate(formats):
             sid = str(200 + n)
             stream = live(sid=sid)
             marker = f'Twitch • alice • stream:{sid}'
             footer = f'{hint}\n{marker}' if hint else marker
-            if n >= 3:
+            if ended:
                 footer += ' • 已收台'
             with self.subTest(footer=footer):
                 self.entries['alice']['pending'] = dict(channel=112, stream=stream, reserved_at=1)

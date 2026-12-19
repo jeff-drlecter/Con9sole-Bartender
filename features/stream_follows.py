@@ -22,6 +22,7 @@ OPENING_DM_NOTICE = '開台提醒請在 Twitch 開啟。Discord 直播區會照�
 
 LEGACY_HINT = '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入'
 
+PROMO_HINT = '💡 也有 Twitch 頻道？按「自薦開台」申請宣傳。'
 ZONE_LIVE_HINT = '💡 想自薦開台？在直播專區的開台卡按「我也想開台」。'
 ZONE_ENDED_HINT = '💡 想自薦開台？在直播專區的收台卡按「申請加入」。'
 
@@ -39,14 +40,14 @@ def card_footer(login, stream_id, *, ended):
 
 def live_footers(login, stream_id):
     marker = _marker(login, stream_id)
-    return (f'{LEGACY_HINT}\n{marker}', f'{ZONE_LIVE_HINT}\n{marker}')
+    return tuple(f'{hint}\n{marker}' for hint in (LEGACY_HINT, ZONE_LIVE_HINT, PROMO_HINT))
 
 
 def matches(message, author, login, stream_id):
     # Receipt recovery accepts exact historic formats. Live actions are stricter.
     marker = _marker(login, stream_id)
     footers = (marker, *live_footers(login, stream_id),
-               f'{LEGACY_HINT}\n{marker} • 已收台', f'{ZONE_ENDED_HINT}\n{marker} • 已收台')
+               *(f'{hint}\n{marker} • 已收台' for hint in (LEGACY_HINT, ZONE_ENDED_HINT, PROMO_HINT)))
     return message.author.id == author and any(e.footer.text in footers for e in message.embeds)
 
 
