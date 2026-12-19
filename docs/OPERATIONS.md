@@ -227,3 +227,18 @@ After deployment, open `/menu` → Admin Tool → Update Publisher as an Admin o
 ## Dependency updates
 
 Dependabot opens weekly pull requests for Python and GitHub Actions dependencies. These pull requests must pass the normal checks and must not be auto-merged. Review release notes for Discord, Twitch, database, and deployment behavior changes before merging.
+
+### Twitch chat relay
+
+[TwitchIO 3](https://twitchio.dev/en/latest/getting-started/migrating.html) removed the old IRC bot. The relay uses TwitchIO to validate the existing user token and one encrypted [Twitch IRC](https://dev.twitch.tv/docs/chat/irc/) connection for the configured chats. Stream alerts and subscriptions are separate.
+
+- Keep `TWITCH_BOT_OAUTH` and `TWITCH_RELAY_CONFIG` unchanged. The validated login and existing `chat:read` and `chat:edit` scopes are required. An authentication rejection stops the relay. Do not paste tokens, configuration or chat text into diagnostics.
+- Each Twitch login must map to one Discord channel ID and vice versa. Invalid or conflicting routes are skipped. Confirm the bot joined the intended chat before assessing delivery. An outbound write alone cannot confirm Twitch displayed the message.
+- Queues are bounded. Messages can be dropped during disconnects or overload. Never replay an uncertain or partial delivery manually. Do not post test messages to public chats.
+- Offline check with the locked dependencies installed and no production settings loaded:
+
+  ```sh
+  PYTHONPATH=tests python -m unittest test_twitch_compatibility test_twitch_irc test_twitch_lifecycle test_review_regressions
+  ```
+
+  This covers synthetic traffic only. For rollback, restore the previous image with its matching dependency lock and relay code together. No database conversion is required.
