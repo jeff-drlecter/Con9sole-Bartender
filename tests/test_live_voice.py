@@ -1,0 +1,139 @@
+"""Offline comparison through the same websocket dispatch as the deployed SDK."""
+import asyncio
+import json
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import discord
+from discord.gateway import DiscordWebSocket
+
+from core.live_voice import LiveVoice
+from test_gateway_reader import fixture
+
+
+class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
+    async def event(self, kind, data=None, step=1):
+        ws = self.client.ws
+        await ws.received_message(json.dumps({
+            "t": kind, "op": 0, "s": (ws.sequence or 0) + step, "d": data or {},
+        }))
+
+    async def asyncSetUp(self):
+        self.guild = fixture()
+        self.client = SimpleNamespace(
+            intents=discord.Intents.all(), user=self.guild.me, is_ready=lambda: True,
+            is_closed=lambda: False, get_guild=lambda i: self.guild if i == 1 else None,
+        )
+        self.monitor = LiveVoice(self.client, 1)
+        self.fetch = AsyncMock(side_effect=lambda: self.guild.channels)
+        self.query = AsyncMock(side_effect=self.answer)
+        for name, mock in (("fetch_channels", self.fetch), ("query_members", self.query)):
+            self.enterContext(patch.object(discord.Guild, name, mock))
+        await self.connect()
+
+    async def connect(self):
+        ws = DiscordWebSocket(SimpleNamespace(closed=False), loop=asyncio.get_running_loop())
+        ws.shard_id = None
+        ws._discord_parsers = {}
+        ws._dispatch = self.monitor.dispatch
+        self.client.ws = ws
+        await self.event('READY', dict(session_id='fixture', resume_gateway_url='wss://invalid.invalid'))
+        await self.baseline()
+
+    async def baseline(self, **override):
+        data = dict(
+            id=1, channels=[dict(type=c.type.value, id=c.id) for c in self.guild.channels],
+            voice_states=[dict(user_id=i, channel_id=v.channel.id) for i, v in self.guild._voice_states.items()],
+        )
+        await self.event('GUILD_CREATE', data | override)
+
+    async def answer(self, **kwargs):
+        await self.event('GUILD_MEMBERS_CHUNK')
+        return [self.guild.me]
+
+    async def test_idle_counts_and_only_ask_for_bot(self):
+        self.assertEqual(await self.monitor.read_count(), 0)
+        self.query.assert_awaited_once_with(user_ids=[10], presences=False, cache=False)
+        self.fetch.assert_awaited_once()
+        self.assertFalse(self.client.ws._dispatch_listeners)
+
+    async def test_afk_stage_deaf_and_bots(self):
+        self.guild = fixture((11, 101), (12, 101), (13, 102), (14, 103))
+        await self.baseline()
+        self.assertEqual(await self.monitor.read_count(), 3)
+        self.assertIsNone(await self.invalid_after('GUILD_DELETE', {'id':1}))
+
+    async def invalid_after(self, event, payload):
+        await self.event(event, payload)
+        return await self.monitor.read_count()
+
+    async def test_disconnect_resume_and_new_identify(self):
+        self.monitor.dispatch("disconnect")
+        self.assertIsNone(await self.monitor.read_count())
+        await self.event('RESUMED')
+        self.assertIsNone(await self.monitor.read_count())
+        await self.connect()
+        self.assertEqual(await self.monitor.read_count(), 0)
+
+    async def test_partial_inventory_is_not_idle(self):
+        await self.baseline(channels=[dict(id=101, type=2)])
+        self.assertIsNone(await self.monitor.read_count())
+        await self.baseline()
+        self.fetch.side_effect = lambda: self.guild.voice_channels
+        self.assertIsNone(await self.monitor.read_count())
+        self.fetch.side_effect = TimeoutError
+        self.assertIsNone(await self.monitor.read_count())
+
+    async def test_obfuscated_stage_and_unresolved_state(self):
+        await self.baseline(channels=[dict(type=c.type.value, id=c.id, flags=1<<17) for c in self.guild.channels])
+        self.assertIsNone(await self.monitor.read_count())
+        await self.connect()
+        self.assertIsNone(await self.invalid_after("VOICE_STATE_UPDATE",
+                                                  dict(guild_id=1, user_id=12, channel_id=404)))
+        await self.connect()
+        self.assertIsNone(await self.invalid_after('CHANNEL_UPDATE', dict(guild_id=1, type=13, flags=1<<17)))
+
+    async def test_gateway_gap_at_or_before_response(self):
+        await self.event('PRESENCE_UPDATE', step=2)
+        self.assertIsNone(await self.monitor.read_count())
+        await self.connect()
+
+        async def missing(**kwargs):
+            await self.event('GUILD_MEMBERS_CHUNK', step=2)
+            return [self.guild.me]
+
+        self.query.side_effect = missing
+        self.assertIsNone(await self.monitor.read_count())
+        self.query.side_effect = self.answer
+        await self.event('PRESENCE_UPDATE')
+        self.assertIsNone(await self.monitor.read_count())
+
+    async def test_changed_during_sample_even_if_final_count_same(self):
+        for kind in ('GUILD_ROLE_UPDATE', 'CHANNEL_CREATE', 'CHANNEL_DELETE', 'GUILD_MEMBER_UPDATE',
+                     'GUILD_UPDATE', 'VOICE_STATE_UPDATE', 'STAGE_INSTANCE_CREATE'):
+            async def change(**kwargs):
+                if kind == 'VOICE_STATE_UPDATE':
+                    self.guild._voice_states.update(fixture((12, 101))._voice_states)
+                    await self.event(kind, dict(guild_id=1, user_id=12, channel_id=101))
+                    self.guild._voice_states.clear()
+                    await self.event(kind, dict(guild_id=1, user_id=12, channel_id=None))
+                else:
+                    await self.event(kind, dict(guild_id=1, id=1, type=2))
+                return await self.answer()
+
+            self.query.side_effect = change
+            self.assertIsNone(await self.monitor.read_count(), kind)
+            self.query.side_effect = self.answer
+            self.assertEqual(await self.monitor.read_count(), 0)
+
+    async def test_stale_wrong_or_missing_response(self):
+        self.query.side_effect = None
+        for answer in ([], [self.guild.me], [self.guild.get_member(12)]):
+            self.query.return_value = answer
+            self.assertIsNone(await self.monitor.read_count())
+        self.query.side_effect = self.answer
+        with patch("core.live_voice.time", SimpleNamespace(monotonic=iter([0, 3]).__next__)):
+            self.assertIsNone(await self.monitor.read_count())
+        self.client.ws.socket.closed = True
+        self.assertIsNone(await self.monitor.read_count())
