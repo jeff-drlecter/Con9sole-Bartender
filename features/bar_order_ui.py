@@ -75,25 +75,33 @@ class OrderView(SafeView):
             self.challenge = discord.ui.Button(label='每日四杯 · 免費', emoji='🍹', row=1)
             self.challenge.callback = partial(self.play, button=self.challenge, start=True)
             self.add_item(self.challenge)
-        self.add_item(MainMenuButton(row=2))
+        home = MainMenuButton(row=2)
+        home.callback = partial(self.play, button=home)
+        self.add_item(home)
         return dict(content=content, view=self, allowed_mentions=discord.AllowedMentions.none())
-
-    async def interaction_check(self, inter):
-        # Include the shared Home button while a storage callback is in flight.
-        if self.busy:
-            await inter.response.defer()
-            return False
-        return True
 
     async def play(self, inter, *, button, answer=None, start=False):
         if (inter.user.id != self.owner or not can_play(inter) or inter.message is None
                 or inter.message.flags.ephemeral is not True):
             await deny(inter)
             return
-        if self.busy or button not in self.children:
+        if self.busy or self.is_finished() or button not in self.children:
             await inter.response.defer()
             return
         self.busy = True
+        try:
+            if isinstance(button, MainMenuButton):
+                # Close this game only after Discord confirms in-place navigation.
+                # Queued puzzle clicks must never overwrite the new private menu.
+                await MainMenuButton.callback(button, inter)
+                if inter.response.type == discord.InteractionResponseType.message_update:
+                    self.stop()
+                return
+            await self.advance(inter, answer, start)
+        finally:
+            self.busy = False
+
+    async def advance(self, inter, answer, start):
         try:
             await inter.response.defer()
             if not can_play(inter) or inter.user.id != self.owner:
@@ -132,5 +140,3 @@ class OrderView(SafeView):
         except (sqlite3.Error, ValueError):
             await inter.followup.send('暫時無法讀取今日挑戰，請稍後再試。', ephemeral=True,
                                       allowed_mentions=discord.AllowedMentions.none())
-        finally:
-            self.busy = False

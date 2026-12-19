@@ -260,6 +260,41 @@ class OrderUI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(store._views[500]), 2)
         self.assertIn((discord.ComponentType.button.value, MAIN_MENU_ID), store._views[500])
 
+    async def test_return_home_blocks_late_daily_but_failed_navigation_can_retry(self):
+        from discord.ui.view import ViewStore
+        from core.card_navigation import MAIN_MENU_ID
+        store = ViewStore(MagicMock())
+        view = await self.practice()
+        store.add_view(view, 500)
+        challenge = view.challenge
+        home = next(b for b in view.children if b.custom_id == MAIN_MENU_ID)
+        failed = self.click()
+        failed.client.get_cog = lambda _: None
+        await home.callback(failed)
+        self.assertFalse(view.is_finished())
+        self.assertFalse(view.busy)
+        nav = self.click()
+        nav.type = discord.InteractionType.component
+        nav.channel.permissions_for.return_value = nav.permissions
+
+        async def replace_card(**kwargs):
+            while_busy = self.click()
+            await challenge.callback(while_busy)
+            while_busy.edit_original_response.assert_not_called()
+            store.remove_message_tracking(500)
+            store.add_view(kwargs['view'], 500)
+            nav.response.type = discord.InteractionResponseType.message_update
+
+        nav.response.edit_message.side_effect = replace_card
+        await home.callback(nav)
+        self.assertTrue(view.is_finished())
+        self.assertTrue(store._views[500])
+        self.assertFalse(any(item.view is view for item in store._views[500].values()))
+        late = self.click()
+        await challenge.callback(late)
+        late.edit_original_response.assert_not_called()
+        self.assertEqual(self.rows(), [])
+
     async def test_search_does_not_open_daily(self):
         search = MenuSearchModal(self.menu)
         search.query._value = '解謎'
