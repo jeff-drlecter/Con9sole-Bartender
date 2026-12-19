@@ -20,7 +20,11 @@ log = logging.getLogger(__name__)
 OPENING_DMS_ENABLED = False
 OPENING_DM_NOTICE = '開台提醒請在 Twitch 開啟。Discord 直播區會照常顯示直播卡。'
 
-LIVE_HINT = '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入'
+LEGACY_HINT = '💡 想自薦開台？/menu → 社群資訊 → 直播中心 → 申請加入'
+
+ZONE_LIVE_HINT = '💡 想自薦開台？在直播專區的開台卡按「我也想開台」。'
+ZONE_ENDED_HINT = '💡 想自薦開台？在直播專區的收台卡按「申請加入」。'
+LIVE_HINT = LEGACY_HINT
 
 
 def _marker(login, stream_id):
@@ -33,10 +37,16 @@ def card_footer(login, stream_id, *, ended):
     return f'{LIVE_HINT}\n{_marker(login, stream_id)}{suffix}'
 
 
+def live_footers(login, stream_id):
+    marker = _marker(login, stream_id)
+    return (f'{LEGACY_HINT}\n{marker}', f'{ZONE_LIVE_HINT}\n{marker}')
+
+
 def matches(message, author, login, stream_id):
-    # Older live and ended cards can have just the marker.
-    footers = (_marker(login, stream_id), card_footer(login, stream_id, ended=True),
-               card_footer(login, stream_id, ended=False))
+    # Receipt recovery accepts exact historic formats. Live actions are stricter.
+    marker = _marker(login, stream_id)
+    footers = (marker, *live_footers(login, stream_id),
+               f'{LEGACY_HINT}\n{marker} • 已收台', f'{ZONE_ENDED_HINT}\n{marker} • 已收台')
     return message.author.id == author and any(e.footer.text in footers for e in message.embeds)
 
 
@@ -92,7 +102,7 @@ def status_source(state, login, tid):
 def live_card(i, cog, message, binding, channel_id, mid):
     tid, login, sid = binding
     return (message and message.id == mid and message.author.id == i.client.user.id
-            and any(e.footer.text == card_footer(login, sid, ended=False) for e in message.embeds)
+            and any(e.footer.text in live_footers(login, sid) for e in message.embeds)
             and cog.store.follows.card(i.guild_id, channel_id, mid) == binding
             and status_source(cog.store.state, login, tid) == (channel_id, mid, sid))
 

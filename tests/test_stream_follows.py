@@ -167,6 +167,35 @@ class Follows(unittest.IsolatedAsyncioTestCase):
                 recovered = await self.cog.recover_pending(self.channel, 'alice', pending)
                 self.assertIs(recovered, message if valid else None)
 
+    async def test_restart_recovers_missing_receipts_for_both_zone_and_legacy_cards(self):
+        for n, hint in enumerate((None, ui.LEGACY_HINT, ui.ZONE_LIVE_HINT, ui.LEGACY_HINT, ui.ZONE_ENDED_HINT)):
+            sid = str(200 + n)
+            stream = live(sid=sid)
+            marker = f'Twitch • alice • stream:{sid}'
+            footer = f'{hint}\n{marker}' if hint else marker
+            if n >= 3:
+                footer += ' • 已收台'
+            with self.subTest(footer=footer):
+                self.entries['alice']['pending'] = dict(channel=112, stream=stream, reserved_at=1)
+                self.cog.store.save()
+                self.restart()
+                self.assertIsNone(self.db.previous(GUILD, stream))
+                async def history(**kwargs):
+                    for author, text in ((12, footer), (900, footer.replace('alice', 'bob')),
+                                         (900, footer.replace(sid, sid + '1')), (900, 'extra\n' + footer),
+                                         (900, footer)):
+                        yield N(id=2000 + n if author == 900 and text == footer else 99,
+                                author=N(id=author), embeds=[discord.Embed().set_footer(text=text)])
+                self.channel.history = history
+                await self.cog.send_live('alice', self.entries['alice'], stream)
+                self.restart()
+                self.assertEqual(self.entries['alice']['message_id'], 2000 + n)
+                self.assertIsNone(self.entries['alice']['pending'])
+                self.assertEqual(self.db.previous(GUILD, stream), (112, 2000 + n, 'alice'))
+                self.channel.send.assert_not_awaited()
+        for member in self.people.values():
+            member.send.assert_not_awaited()
+
     async def test_card_consent_idempotent_private_and_not_retroactive(self):
         await self.tick(live())
         self.assertIn('已訂閱', await self.toggle())
