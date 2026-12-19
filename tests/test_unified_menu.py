@@ -141,7 +141,7 @@ class UnifiedMenuTests(unittest.IsolatedAsyncioTestCase):
         menu = MagicMock()
         entertainment = SectionMenuView(menu, 'entertainment')
         self.assertEqual([(b.item.id, b.row) for b in entertainment.children], [
-            ('daily_bar', 0), ('club_games', 1), ('blackjack', 1), ('dice_duel', 1), ('drink', 2), ('drink_gift', 2),
+            ('daily_bar', 0), ('bar_order', 0), ('club_games', 1), ('blackjack', 1), ('dice_duel', 1), ('drink', 2), ('drink_gift', 2),
             ('cheers', 3), ('cheers_target', 3), ('confession', 4), ('quick_bar', 4),
         ])
         self.assertEqual({b.item.id for b in SectionMenuView(menu, 'records').children}, {

@@ -30,6 +30,8 @@
 
 `features/channel_locator.py` 沿用既有聊天與更新頻道 ID，按遊戲版本指定攻略論壇並核對攻略庫清單。提交時以同服快取核對頻道 ID、名稱、類型，以及提交者和目前會員的有效查看權限。無法確認的項目不顯示，沒有可見結果時沿用一般搜尋提示。此功能不讀取訊息、不發通知，也不額外向 Discord 查詢。入口及權限測試見 `tests/test_member_menu_search.py`、`tests/test_channel_locator.py` 及 `tests/test_channel_locator_ui.py`。
 
+「俱樂部娛樂」內的「吧枱排單 (Beta)」只開私人練習卡。三杯練習不限次，不寫入紀錄。按「每日四杯」才按香港日期取得當日挑戰，答錯或重新開啟保留原題。過關顯示解法及下一次開放時間。每服每人只在現有 daily_checkin.sqlite3 的 bar_order_daily 表保存一筆當日資料，包括日期、題目種子和完成狀態。次日首次開題覆蓋前一筆，不排程、不扣幣、不發獎勵、不發通知。回退舊版可忽略新表，毋須刪除紀錄。以 `PYTHONPATH=tests python -m unittest test_bar_order test_bar_order_store test_unified_menu` 重播。修改題庫時要保留當日種子的選項次序。
+
 21 點的私人操作卡及指定頻道旁觀卡使用 `features/club_table.py` 離線繪製牌桌，只傳入已公開的手牌、明牌點數與暗牌標記。缺少附加檔案權限或繪圖失敗時保留文字，更新原訊息時清除舊圖。只有明確拒絕上載才改用純文字重試，回應不明時不補發。「牌桌示範」使用固定牌序，可試要牌、停牌及重試，不開局、不扣幣、不建立旁觀卡。繪圖同時最多兩張，忙碌時即時保留文字及按鈕。「規則提示」只回覆持牌者，不執行牌局動作。用 `python scripts/verify.py growth` 驗證。
 
 買大細及 21 點結算後的「再玩一局」會重新開啟該遊戲，讓玩家自行選擇下一局注碼。鬥大點數由 `features/club_duel_ui.py` 處理邀請及應邀權限，`features/club_duels.py` 保存邀請與兩名玩家共用的結算收據。兩人各擲一顆六面骰，贏家從另一人取得約定注碼，平手維持原餘額。以 `python scripts/verify.py growth` 驗證重複點擊、逾期及錢包一致性。
