@@ -63,6 +63,7 @@ def _server_home(channels, guild):
         if kind != _SERVER_HOME:
             continue
         if (home is not None or guild.get_channel(cid) is not None
+                or any(s.channel_id == cid for s in guild.stage_instances)
                 or _channel_id(row.get("guild_id", guild.id)) != guild.id
                 or type(row.get("flags", 0)) is not int or row.get("flags", 0) & (1 << 17)
                 or any(k in row for k in ("bitrate", "user_limit", "rtc_region", "video_quality_mode",
@@ -172,6 +173,7 @@ class LiveVoice:
                     "CHANNEL_CREATE", "CHANNEL_UPDATE", "CHANNEL_DELETE", "GUILD_UPDATE",
                     "GUILD_MEMBER_UPDATE", "GUILD_MEMBER_REMOVE", "GUILD_MEMBER_ADD",
                     "GUILD_ROLE_UPDATE", "GUILD_ROLE_DELETE", "GUILD_ROLE_CREATE",
+                    "STAGE_INSTANCE_CREATE", "STAGE_INSTANCE_UPDATE", "STAGE_INSTANCE_DELETE",
                     "GUILD_MEMBERS_CHUNK"):
             # Resolve to None, never the raw event. No asynchronous event
             # handler can run between this callback and the library parser.
@@ -203,12 +205,19 @@ class LiveVoice:
                             and members[0]['user'].get('bot') is True
                         )
                 return
+            if self.home is not None and name.startswith(("CHANNEL_", "STAGE_INSTANCE_")):
+                key = "channel_id" if name.startswith("STAGE_INSTANCE_") else "id"
+                if _channel_id(data.get(key)) == self.home:
+                    self.gap = "home_changed"
+                    self.baseline = None
+                    return
+            if name.startswith("STAGE_INSTANCE_"):
+                return
             if name.startswith(("CHANNEL_", "GUILD_ROLE_", "GUILD_MEMBER_")) or name == "GUILD_UPDATE":
                 if int(data.get("guild_id", data.get("id", 0))) != self.guild_id:
                     return
                 if name.startswith("CHANNEL_"):
-                    if (_hidden(data) or data["type"] not in _ROOM_TYPES
-                            or (self.home is not None and _channel_id(data.get("id")) == self.home)):
+                    if _hidden(data) or data["type"] not in _ROOM_TYPES:
                         self.gap = "inventory_changed"
                         self.baseline = None
                 if name.startswith("GUILD_MEMBER_") and int(data['user']['id']) != self.bot.user.id:
@@ -251,6 +260,11 @@ class LiveVoice:
             if type(data["channels"]) is not list:
                 return
             self.home = _server_home(data["channels"], guild)
+            if self.home is not None and any(
+                _channel_id(stage_row["channel_id"]) == self.home for stage_row in data.get("stage_instances", [])
+            ):
+                self.gap = "home_ambiguous"
+                return
             if any(map(_hidden, data["channels"])):
                 self.gap = "obfuscated_inventory"
                 return

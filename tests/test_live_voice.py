@@ -187,6 +187,22 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.fetch.side_effect = lambda gid: self.raw(gid) + [dict(id=404, type=20)]
         self.assertIsNone(await self.monitor.read_count())
 
+    async def test_home_changes_even_when_event_omits_or_conflicts_with_guild(self):
+        home = dict(id=404, type=20, guild_id=1, flags=0)
+        channel_rows = self.raw(1) + [home]
+        self.fetch.side_effect = lambda gid: channel_rows
+        for event, change in [('CHANNEL_UPDATE', dict(id='404', type=20)),
+                              ('CHANNEL_UPDATE', dict(id='404', type=21)),
+                              ('CHANNEL_DELETE', dict(id=404, type=20)),
+                              ('CHANNEL_DELETE', dict(id=404, type=20, guild_id=2)),
+                              ('STAGE_INSTANCE_CREATE', dict(channel_id='404', guild_id=1)),
+                              ('STAGE_INSTANCE_UPDATE', dict(channel_id=404))]:
+            await self.baseline(channels=channel_rows)
+            self.assertEqual(await self.monitor.read_count(), 0)
+            self.assertIsNone(await self.invalid_after(event, change))
+        await self.baseline(channels=channel_rows, stage_instances=[dict(channel_id='404')])
+        self.assertIsNone(await self.monitor.read_count())
+
     async def test_lost_then_restored_permission_needs_sync(self):
         for name in ('CHANNEL_UPDATE', 'GUILD_MEMBER_UPDATE', 'GUILD_ROLE_UPDATE'):
             with patch.object(discord.StageChannel, 'permissions_for', return_value=discord.Permissions.none()):
