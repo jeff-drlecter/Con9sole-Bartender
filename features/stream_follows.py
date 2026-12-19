@@ -34,7 +34,7 @@ def _marker(login, stream_id):
 def card_footer(login, stream_id, *, ended, demo=False):
     # Keep the hint visible without making an ended card pass live-only checks.
     suffix = ' • 已收台' if ended else ''
-    hint = '🧪 沙盤示範不受理直播自薦。' if demo else PROMO_HINT
+    hint = '🧪 按「自薦開台」試開私人表格，不會提交正式申請。' if demo else PROMO_HINT
     return f'{hint}\n{_marker(login, stream_id)}{suffix}'
 
 
