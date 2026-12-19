@@ -31,10 +31,11 @@ def _marker(login, stream_id):
     return f'Twitch • {login} • stream:{stream_id}'
 
 
-def card_footer(login, stream_id, *, ended):
+def card_footer(login, stream_id, *, ended, demo=False):
     # Keep the hint visible without making an ended card pass live-only checks.
     suffix = ' • 已收台' if ended else ''
-    return f'{PROMO_HINT}\n{_marker(login, stream_id)}{suffix}'
+    hint = '🧪 沙盤示範不受理直播自薦。' if demo else PROMO_HINT
+    return f'{hint}\n{_marker(login, stream_id)}{suffix}'
 
 
 def live_footers(login, stream_id):

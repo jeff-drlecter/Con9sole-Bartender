@@ -743,7 +743,7 @@ class DemoFollowButtons(stream_follows.FollowButtons):
                 and entry['stream_id'] == self.stream_id
                 and message is not None and message.id == entry['message_id']
                 and message.author.id == self.session.bot.user.id
-                and any(e.footer.text == stream_follows.card_footer(self.login, self.stream_id, ended=False)
+                and any(e.footer.text == stream_follows.card_footer(self.login, self.stream_id, ended=False, demo=True)
                         for e in message.embeds))
 
     async def toggle(self, i, *, subscribe):
@@ -823,6 +823,7 @@ class StreamDemoSession(StreamAlerts):
 
     def card(self, login, stream, *, ended=False, vod=None):
         embed, view = super().card(login, stream, ended=ended, vod=vod)
+        embed.set_footer(text=stream_follows.card_footer(login, stream["id"], ended=ended, demo=True))
         embed.title = ('【沙盤模擬・成員】' if self.store.state['entries'][login]['group'] == 'member'
                        else '【沙盤模擬・友台】') + '開台通知示範 (Beta)' + (' · 已收台' if ended else '')
         if not ended:

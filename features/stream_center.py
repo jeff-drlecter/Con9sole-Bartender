@@ -206,7 +206,10 @@ class Application(SafeModal, title="直播宣傳申請"):
         def apply(s):
             if snapshot(s, self.uid) != self.expected:
                 raise ValueError(STALE)
-            return apps.submit(s, *fields, old=old)
+            app = apps.submit(s, *fields, old=old)
+            if not old:
+                app["streamer_role_notice"] = "v1"
+            return app
 
         draft = apply(copy.deepcopy(cog.store.state))
 
@@ -373,6 +376,11 @@ class CenterButton(discord.ui.Button):
         await guarded(i, show)
 
 
+def role_disclosed(app):
+    # Legacy pending requests predate the public role notice.
+    return not app["old"] and app.get("streamer_role_notice") == "v1"
+
+
 def pending(s):
     return [(int(uid), a) for uid, a in s.get("applications", {}).items() if a["status"] == "pending"]
 
@@ -407,9 +415,11 @@ async def queue(i, cog, page=0):
                 actor = await member(event.guild, event.user.id)
                 if not is_server_admin(actor) or current(event, admin=True) is not active:
                     raise ValueError(STALE)
+                if active.store.state.get("applications", {}).get(str(uid)) != a:
+                    raise ValueError(STALE)
                 result = change(active, apps.review, uid, a["id"], decision)
                 notice = "已處理申請 · " + STATUS[result["status"]]
-                if approve and not a["old"] and result["status"] == "approved":
+                if approve and role_disclosed(a) and result["status"] == "approved":
                     bot_id = getattr(getattr(event.client, "user", None), "id", None)
                     notice += "\n" + await grant_streamer_role(event.guild, uid, bot_id)
             await private(event, notice)
@@ -442,7 +452,8 @@ async def queue(i, cog, page=0):
         raise ValueError(STALE)
     note = "請由另一位管理員處理自己的申請。" if uid == i.user.id else "請先核實申請人擁有該 Twitch 頻道。"
     if uid != i.user.id and not a["old"]:
-        note += "批准後會為申請人加入「主播」身份組。"
+        note += ("批准後會為申請人加入「主播」身份組。" if role_disclosed(a) else
+                 "舊申請未確認公開身份，批准後不會自動加「主播」。")
     await private(i, f"**待審申請 · {page % len(rows)+1}/{len(rows)}**\n{name}（Discord ID {uid}）{since}\n"
                   + app_text(a) + "\n" + note, view=view)
 

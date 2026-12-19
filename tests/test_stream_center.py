@@ -92,6 +92,8 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.staff.send.call_args.kwargs["silent"])
         self.assertNotIn("apollo", self.staff.send.call_args.args[0])
         self.assertEqual(self.state()["applications"]["1"]["status"], "pending")
+        self.cog.store = AlertStore(self.path)
+        self.assertEqual(self.cog.store.state["applications"]["1"]["streamer_role_notice"], "v1")
         review = result(await self.press(StreamAdmin(self.cog), "審核申請", 7))
         self.assertIn("加入「主播」身份組", review.args[0])
         return review.kwargs["view"]
@@ -129,6 +131,16 @@ class StreamCenter(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state()["entries"]["apollo"]["stream_id"], "z")
         await self.cog.on_member_remove(self.user(1))
         self.assertFalse(self.state()["entries"]["apollo"]["enabled"])
+
+    @patch.object(ui, "grant_streamer_role")
+    async def test_legacy_pending_without_public_notice_survives_upgrade_without_grant(self, grant):
+        ui.change(self.cog, ui.apps.submit, 1, "apollo", "星", "", "廣東話", "", "32")
+        self.cog.store = AlertStore(self.path)
+        review = result(await self.press(StreamAdmin(self.cog), "審核申請", 7))
+        self.assertIn("不會自動加", review.args[0])
+        await self.press(review.kwargs["view"], "批准成員直播", 7)
+        self.assertEqual(self.state()["applications"]["1"]["status"], "approved")
+        grant.assert_not_awaited()
 
     async def test_member_approval_survives_role_failure_without_retry(self):
         review = await self.apply()

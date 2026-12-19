@@ -31,7 +31,7 @@ class StreamDemoTests(unittest.IsolatedAsyncioTestCase):
             view = call.kwargs['view']
             self.assertEqual([x.label for x in view.children], ['訂閱開台私訊', '取消訂閱', '我的測試訂閱', '觀看直播'])
             self.assertTrue(all(item.custom_id.startswith('stream:demo:') for item in view.children[:-1]))
-            self.assertIn('自薦開台', call.kwargs['embed'].footer.text)
+            self.assertIn('沙盤示範不受理直播自薦', call.kwargs['embed'].footer.text)
         self.assertEqual(await demo.check(close=True), ['offline', 'offline'])
         self.assertEqual(await demo.check(), ['unchanged', 'unchanged'])
         self.assertEqual(channel.send.await_count, 2)
@@ -40,7 +40,7 @@ class StreamDemoTests(unittest.IsolatedAsyncioTestCase):
             message.edit.assert_awaited_once()
             self.assertEqual(message.edit.await_args.kwargs['embed'].title, f'【沙盤模擬・{group}】開台通知示範 (Beta) · 已收台')
             self.assertEqual(message.edit.await_args.kwargs['embed'].footer.text.splitlines()[0],
-                             '💡 也有 Twitch 頻道？按「自薦開台」申請宣傳。')
+                             '🧪 沙盤示範不受理直播自薦。')
             self.assertEqual([b.label for b in message.edit.await_args.kwargs['view'].children], ['前往頻道'])
         self.assertIn('直播卡 2 張', demo.summary())
 
