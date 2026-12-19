@@ -69,7 +69,18 @@ class Bot(commands.Bot):
         finally:
             self._voice_recovery = None
 
+    def _stale_ready(self):
+        return (self._voice_recovery is not None and self._voice_monitor is not None
+                and self._voice_recovery.stale_ready(self, self._voice_monitor))
+
+    def _handle_ready(self):
+        # discord.py wakes wait_until_ready before dispatching the cog event.
+        if not self._stale_ready():
+            super()._handle_ready()
+
     def dispatch(self, event, /, *args, **kwargs):
+        if event == "ready" and self._stale_ready():
+            return
         monitor = getattr(self, "_voice_monitor", None)
         if monitor is not None:
             try:

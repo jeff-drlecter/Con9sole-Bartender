@@ -66,6 +66,7 @@ handles the non-resumable reconnect and its normal IDENTIFY delay (5 seconds
 plus connection and sync time). Interactions and events during that brief
 offline window can be missed. When eligible, retire pending READY work on
 disconnect and recheck at the replay boundary to cover slow and fast resumes.
+During a slow socket close, suppress the stale SDK ready callback and event.
 No member is moved and no inspection triggers a reconnect.
 
 At most one recovery attempt is made until the next validated full guild

@@ -124,7 +124,10 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_disconnect_before_slow_resume_only_marks_fresh_ready(self):
         await self.startup_replay(slow=True)
 
-    async def startup_replay(self, *, slow):
+    async def test_closed_socket_cannot_wake_ready_waiters_before_disconnect(self):
+        await self.startup_replay(slow=True, slow_close=True)
+
+    async def startup_replay(self, *, slow, slow_close=False):
         from cogs.member_entry import MemberEntryView
         self.bot.add_view(MemberEntryView(welcome=True))
         self.bot._ready.clear()
@@ -159,6 +162,13 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 state.guild_ready_timeout = 0.01
             ws = await self.gateway(bot, **kwargs)
             ws._discord_parsers["READY"] = parse_ready
+            if slow_close and len(self.sockets) == 1:
+                async def closing(**kwargs):
+                    ws.socket.closed = True
+                    await asyncio.sleep(0.05)
+                    self.assertFalse(bot.is_ready())
+                    self.assertFalse(published)
+                ws.socket.close = closing
             return ws
 
         old_tasks = []

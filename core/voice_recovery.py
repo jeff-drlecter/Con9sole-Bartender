@@ -23,6 +23,11 @@ class VoiceRecovery:
             return False
         return len(self.attempts) < self.attempts.maxlen or time.monotonic() - self.attempts[0] >= 900
 
+    def stale_ready(self, bot, monitor):
+        # The SDK can still be awaiting the close handshake and not have
+        # dispatched disconnect when its delayed READY timer expires.
+        return self._eligible(bot, monitor) and not bot.ws.open
+
     def disconnected(self, bot, monitor):
         # A slow reconnect can outlast _delay_ready before RESUMED arrives.
         # Only retire the task when this client can request a fresh session.
