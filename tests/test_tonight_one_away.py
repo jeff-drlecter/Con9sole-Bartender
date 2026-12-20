@@ -136,6 +136,43 @@ class TonightOneAway(IsolatedAsyncioTestCase):
         self.guild.get_channel = {}.get
         self.assertNotIn('成局', str((await self.open())[0].to_dict()))
 
+    async def test_deleted_second_card_does_not_preserve_earlier_send_access(self):
+        self.plan()
+        self.plan()
+        other = Mock(spec=discord.TextChannel, guild=self.guild, id=30)
+        other.permissions_for.return_value = discord.Permissions(view_channel=True, read_message_history=True)
+        other.fetch_message = AsyncMock(side_effect=discord.NotFound(N(status=404, reason='deleted'), 'deleted'))
+        self.guild.fetch_channel.side_effect = [self.channel, other]
+        embed, _ = await self.open()
+        self.assertEqual(len(embed.fields), 1)
+        self.assertNotIn('成局', embed.fields[0].value)
+
+    async def test_later_guild_role_snapshot_applies_across_channels(self):
+        self.plan()
+        other_key = self.plan()
+        self.book.state['plans'][other_key]['channel'] = 31
+        other = Mock(spec=discord.TextChannel, guild=self.guild, id=31)
+        other.permissions_for.return_value = self.perms
+        other.fetch_message = AsyncMock(return_value=N(author=self.bot.user))
+        self.guild.get_channel = {30: self.channel, 31: other}.get
+        permit = N(id=8, name='FC', managed=False, permissions=discord.Permissions.none())
+        verified = self.members[2].roles[0]
+        self.members[2].roles.append(permit)
+        self.guild.fetch_roles.return_value = [verified, permit]
+        readonly = discord.Permissions(view_channel=True, read_message_history=True)
+        self.channel.permissions_for.side_effect = lambda m: self.perms if permit in m.roles else readonly
+        for roles in ([], [verified]):
+            with self.subTest(roles=roles):
+                later = Mock(spec=discord.Member, id=2, bot=False, pending=False, guild=self.guild,
+                             roles=roles, guild_permissions=discord.Permissions.none())
+                self.guild.fetch_member.side_effect = [self.members[2], later]
+                self.guild.fetch_channel.side_effect = [self.channel, other]
+                embed, _ = await self.open()
+                self.assertNotIn('成局', embed.fields[0].value)
+                self.assertEqual(len(embed.fields), 2 if roles else 1)
+                if roles:
+                    self.assertIn('成局', embed.fields[1].value)
+
     async def test_owner_registered_pending_cancelled_full_and_expired(self):
         key = self.plan(party=3)
         self.book.act(key, 3, 'join')

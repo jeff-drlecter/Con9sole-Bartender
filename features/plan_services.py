@@ -146,7 +146,7 @@ def tonight_candidate(plan, actor, now, end):
     return plan['capacity'] is None or plan['party'] + len(confirmed(plan)) < plan['capacity']
 
 
-def one_away_minimum(plan, total, guild, actor, access):
+def one_away_minimum(plan, total, guild, actor, viewer, source_channel):
     """Only advertise a threshold when all counted signups are still verifiable locally."""
     from cogs.squad_plans import allowed, can_read
 
@@ -158,12 +158,20 @@ def one_away_minimum(plan, total, guild, actor, access):
                 or capacity is not None and (type(capacity) is not int or not minimum <= capacity <= 198)
                 or plan.get('instant') or guild.unavailable is not False):
             return None
-        viewer, source_channel = access
+        # Member roles are guild-wide. A later lookup in another channel can
+        # supersede the earlier snapshot even if both original cards were readable.
+        source_channel = copy(source_channel)
+        if viewer.guild.id != guild.id or source_channel.guild.id != guild.id:
+            return None
+        source_channel.guild = viewer.guild
         current = guild.get_channel(plan['channel'])
         if (viewer.id != actor or viewer.bot is not False or viewer.pending is not False
                 or current.guild is not guild or current.id != plan['channel']
-                or source_channel.id != current.id or source_channel.guild.id != guild.id
-                or allowed(SimpleNamespace(guild_id=guild.id, user=viewer, channel=source_channel)) is not True):
+                or source_channel.id != current.id
+                or not isinstance(source_channel, discord.TextChannel)):
+            return None
+        check = SimpleNamespace(guild_id=guild.id, user=viewer, channel=source_channel)
+        if allowed(check) is not True or can_read(check) is not True:
             return None
         # Event delivery fetches confirmed members. Browsing must not issue such
         # requests or expose a different count when eligibility is uncertain.
@@ -210,7 +218,7 @@ async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, toni
 
     checked = []
     # Keep the latest local permission snapshot per channel, never on the returned row.
-    access = {}
+    viewer, access = None, {}
     for plan in cog.book.all():
         if not matches(plan):
             continue
@@ -224,10 +232,14 @@ async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, toni
         try:
             snapshot = await source(cog, guild, actor, plan)
             if end is not None and one_away:
-                access[plan['channel']] = snapshot
+                if isinstance(snapshot, tuple) and len(snapshot) == 2:
+                    viewer, access[plan['channel']] = snapshot
+                else:
+                    access.clear()
         except AccessError as error:
-            if error.reason in {'denied', 'source_deleted'}:
-                access.pop(plan['channel'], None)
+            # Even a missing card can mask a newer permissions result. Never
+            # reuse earlier evidence after an inconclusive source lookup.
+            access.clear()
             if error.reason == 'temporary_failure':
                 raise
             if not mine or error.reason in {'denied', 'wrong_guild', 'not_found'}:
@@ -286,7 +298,7 @@ async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, toni
             tags = (plan.get('team_context') or {}).get('tags')
             row['mic_optional'] = isinstance(tags, list) and 'mic' in tags
             if one_away:
-                minimum = one_away_minimum(plan, total, guild, actor, access.get(source_channel_id))
+                minimum = one_away_minimum(plan, total, guild, actor, viewer, access.get(source_channel_id))
                 if minimum is not None:
                     row['one_away_minimum'] = minimum
         rows.append(row)
