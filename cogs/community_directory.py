@@ -13,8 +13,8 @@ from core.storage_paths import DATA_DIR
 from core.card_navigation import MainMenuButton
 from features.community_directory import Directory, DirectoryError, DirectoryUnavailable, STATUSES, public_text
 from features.community_game import canonical_game
-from features.community_details import EDITIONS, EMPTY
-from features.community_management import Management, assignments, edition_options, select
+from features.community_details import EDITIONS, EMPTY, game_label
+from features.community_management import Management, assignments, edition_options, eligible, select
 from features import community_scope
 from features.community_directory_ui import DirectoryForm, DirectoryView
 
@@ -156,15 +156,14 @@ class CommunityDirectory(commands.Cog):
         for card in visible:
             info = details.get(card['key'], EMPTY)
             code = info['alias'] or card['key']
-            edition = f" · {info['edition']}" if info['edition'] else ''
             marker = '🟢' if card['status'] == 'open' else '⏸️'
-            embed.add_field(name=f"{marker} {safe_text(card['name'])}", value=f"🎮 {safe_text(card['game'])}{edition} · **{STATUSES[card['status']]}**\nPIC：<@{card['pic_id']}>\n代碼：`{code}`", inline=False)
+            embed.add_field(name=f"{marker} {safe_text(card['name'])}", value=f"🎮 {safe_text(game_label(card, info))} · **{STATUSES[card['status']]}**\nPIC：<@{card['pic_id']}>\n代碼：`{code}`", inline=False)
         if not cards:
             embed.description = ('本區目前沒有公會。' if games else
                                  '請在可查看的遊戲專區或每日簽到頻道開啟公會目錄。')
         embed.set_footer(text=f'第 {page}／{pages} 頁 · 共 {len(cards)} 個')
         view = DirectoryView(self, interaction.user.id)
-        view.list_controls(visible, page, pages, archived, member, allow_create=bool(games))
+        view.list_controls(visible, page, pages, archived, member, allow_create=bool(games), details=details)
         await self.send_panel(interaction, embed=embed, view=view, replace=replace)
 
     @app_commands.rename(key='代碼')
@@ -208,17 +207,20 @@ class CommunityDirectory(commands.Cog):
         if self.directory.get(key) != card:
             raise DirectoryError('公會資料剛有更新，請重新開啟公會卡。')
         info = self.directory.details.read().get(key, EMPTY)
-        edition = f" · {info['edition']}" if info['edition'] else ''
         notes = safe_text(card['notes']) or '尚未填寫公開簡介。'
         # Escaped 700-character notes fit the embed description, but can exceed a field.
         embed = discord.Embed(title=safe_text(card['name']), description=(
-            f"🎮 {safe_text(card['game'])}{edition} · **{STATUSES[card['status']]}**\n"
+            f"🎮 {safe_text(game_label(card, info))} · **{STATUSES[card['status']]}**\n"
             f"**聯絡 PIC**　{pic}\n\n**公開簡介**\n{notes}"
         ))
         embed.add_field(name='公會代碼', value=info['alias'] or card['key'], inline=False)
-        scoped = canonical_game(card['game']) in community_scope.directory_games(self, interaction, viewer)
+        lookup = getattr(interaction.guild, 'get_member', None)
+        cached = lookup(viewer.id) if lookup else None
+        current = (viewer.id == interaction.user.id and eligible(cached) and cached.id == viewer.id)
+        game = canonical_game(card['game'])
+        scoped = current and game in community_scope.directory_games(self, interaction, viewer)
         if scoped and not card['archived']:
-            lines = assignments(interaction.guild, info)
+            lines = assignments(self, interaction.guild, info, game)
             if lines:
                 embed.add_field(name='公會分工 · 只供聯絡', value='\n'.join(lines), inline=False)
         footer = '公開公會資料 · PIC 標示不授予管理權限 · 本回覆只有你看得到'
@@ -227,19 +229,21 @@ class CommunityDirectory(commands.Cog):
         embed.set_footer(text=('已封存 · ' if card['archived'] else '') + footer)
         view = DirectoryView(self, interaction.user.id)
         view.card_controls(card, viewer, page=page)
-        if scoped:
+        if scoped and is_admin_or_helper(viewer) and is_admin_or_helper(cached):
             async def manage(click):
                 await Management(self, viewer.id, card, info).open(click)
 
-            async def mine(click):
-                await Management(self, viewer.id, card, info).mine(click)
-
-            if is_admin_or_helper(viewer) and not card['archived']:
+            if not card['archived']:
                 view.button('版本與分工' if not is_server_admin(viewer) else '版本、分工與代碼', manage)
             elif is_server_admin(viewer) and not info['alias']:
                 view.button('預覽代碼', manage)
-            if not card['archived'] and any(seat['uid'] == viewer.id for seat in info['jobs'].values()):
-                view.button('我的分工', mine)
+        # A direct lookup by code must still let the nominee withdraw after
+        # losing a game section. No acceptance or other assignments outside it.
+        if current and not card['archived'] and any(seat['uid'] == viewer.id for seat in info['jobs'].values()):
+            async def mine(click):
+                await Management(self, viewer.id, card, info).mine(click)
+
+            view.button('我的分工', mine)
         await self.send_panel(interaction, embed=embed, view=view, replace=replace)
 
     async def create_card(self, interaction: discord.Interaction):

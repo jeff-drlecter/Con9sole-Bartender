@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import discord
 
-from core.permissions import is_admin_or_helper, is_server_admin
+from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
 from features.community_details import EDITIONS, EMPTY, JOBS, proposed_number
 from features.community_directory import DirectoryError
 from features.community_directory_ui import DirectoryView
@@ -16,11 +16,19 @@ def present(guild, uid):
     return member is not None and member.id == uid and member.bot is False
 
 
-def assignments(guild, info):
+def eligible(member):
+    return (isinstance(member, discord.Member) and member.bot is False and member.pending is False
+            and (is_verified_member(member) or is_admin_or_helper(member)))
+
+
+def assignments(cog, guild, info, game):
     lines = []
     for job, seat in info['jobs'].items():
         if seat['accepted']:
-            label = f"<@{seat['uid']}>" if present(guild, seat['uid']) else '暫未能接洽，請找主聯絡人或 Helper'
+            member = guild.get_member(seat['uid'])
+            visible = (eligible(member) and member.id == seat['uid']
+                       and community_scope.member_game_visible(cog, guild, member, game))
+            label = f"<@{seat['uid']}>" if visible else '暫未能接洽，請找主聯絡人或 Helper'
             lines.append(f'{JOBS[job]}　{label}')
     return lines
 
@@ -49,17 +57,17 @@ class Management(DirectoryView):
         self.card, self.info = card, info
         self.game = canonical_game(card['game'])
 
-    async def check(self, interaction, *, editor=False, admin=False):
+    async def check(self, interaction, *, editor=False, admin=False, withdrawal=False):
         if interaction.user.id != self.owner_id:
             raise DirectoryError('請開啟自己的公會卡。')
         member = await self.cog.authorize(interaction, editor=editor, admin=admin or self.card['archived'])
         if not member:
             return None
         cached = interaction.guild.get_member(self.owner_id)
-        if (member.id != self.owner_id or not present(interaction.guild, self.owner_id)
+        if (member.id != self.owner_id or not eligible(cached) or cached.id != self.owner_id
                 or (editor and not is_admin_or_helper(cached))
                 or ((admin or self.card['archived']) and not is_server_admin(cached))
-                or self.game not in community_scope.directory_games(self.cog, interaction, member)):
+                or (not withdrawal and self.game not in community_scope.directory_games(self.cog, interaction, member))):
             raise DirectoryError('請在有權查看的遊戲專區重新開啟公會卡。')
         directory, key = self.cog.directory, self.card['key']
         if directory.get(key) != self.card or directory.details.read().get(key, EMPTY) != self.info:
@@ -138,12 +146,14 @@ class Management(DirectoryView):
         await self.cog.reply(interaction, f'指定{JOBS[value]}。選擇後會取代原人選，待新人選同意先列名。', view=view)
 
     async def mine(self, interaction):
-        if not await self.check(interaction):
+        member = await self.check(interaction, withdrawal=True)
+        if not member:
             return
+        in_scope = self.game in community_scope.directory_games(self.cog, interaction, member)
         options = []
         for job, seat in self.info['jobs'].items():
             if seat['uid'] == self.owner_id:
-                if not seat['accepted']:
+                if in_scope and not seat['accepted']:
                     options.append(discord.SelectOption(label='同意列名為' + JOBS[job], value=job))
                 options.append(discord.SelectOption(label=('取消列名' if seat['accepted'] else '婉拒') + ' · ' + JOBS[job],
                                                     value='remove-' + job))
@@ -152,7 +162,7 @@ class Management(DirectoryView):
                              '可隨時取消，不會派發角色或發送通知。', view=self)
 
     async def respond(self, interaction, value):
-        if not await self.check(interaction):
+        if not await self.check(interaction, withdrawal=value.startswith('remove-')):
             return
         job = value.removeprefix('remove-')
         jobs = self.info['jobs'].copy()

@@ -52,7 +52,7 @@ def _routes(cog):
 
 def directory_games(cog, interaction, member) -> tuple[str, ...]:
     """Use current game destinations, never infer a route from a display name."""
-    from features.squad_chat_prompt import GAME_CHATS, configured_game
+    from features.squad_chat_prompt import GAME_CHATS
     try:
         guild, user = interaction.guild, interaction.user
         if (guild.id != config.GUILD_ID or interaction.guild_id != guild.id
@@ -85,22 +85,38 @@ def directory_games(cog, interaction, member) -> tuple[str, ...]:
                        or source.id in GAME_CHATS or source.id in routes.values()):
             return ()
 
-        games = set()
-        for cid, (parent, _, label) in GAME_CHATS.items():
-            if not shared and source.category_id != parent:
-                continue
-            if parents.count(parent) != 1 or cid in config.COMMUNITY_DIRECTORY_SHARED_CHANNEL_IDS:
-                continue
-            channel = guild.get_channel(cid)
-            if (not _visible(guild, channel, viewers) or channel.id != cid
-                    or channel.category_id != parent or configured_game(cog, channel) != label):
-                continue
-            # A fragment match alone cannot disambiguate a renamed or mixed category.
-            game = canonical_game(label)
-            title = plain_channel_name(channel.category.name)
-            named = canonical_game(_SECTION_TITLES.get(title, title))
-            if game and named == game:
-                games.add(game)
-        return tuple(sorted(games))
+        return _games(cog, guild, viewers, None if shared else source.category_id)
     except (AttributeError, LookupError, TypeError, ValueError, RuntimeError, discord.DiscordException):
         return ()
+
+
+def member_game_visible(cog, guild, member, game):
+    try:
+        if (guild.id != config.GUILD_ID or guild.unavailable is not False
+                or member.guild is not guild or not _viewer(guild, member.id, member)):
+            return False
+        return game in _games(cog, guild, (member,), None)
+    except (AttributeError, LookupError, TypeError, ValueError, RuntimeError, discord.DiscordException):
+        return False
+
+
+def _games(cog, guild, viewers, parent_id):
+    from features.squad_chat_prompt import GAME_CHATS, configured_game
+    parents = [parent for parent, _, _ in GAME_CHATS.values()]
+    games = set()
+    for cid, (parent, _, label) in GAME_CHATS.items():
+        if parent_id is not None and parent_id != parent:
+            continue
+        if parents.count(parent) != 1 or cid in config.COMMUNITY_DIRECTORY_SHARED_CHANNEL_IDS:
+            continue
+        channel = guild.get_channel(cid)
+        if (not _visible(guild, channel, viewers) or channel.id != cid
+                or channel.category_id != parent or configured_game(cog, channel) != label):
+            continue
+        # A fragment match alone cannot disambiguate a renamed or mixed category.
+        game = canonical_game(label)
+        title = plain_channel_name(channel.category.name)
+        named = canonical_game(_SECTION_TITLES.get(title, title))
+        if game and named == game:
+            games.add(game)
+    return tuple(sorted(games))

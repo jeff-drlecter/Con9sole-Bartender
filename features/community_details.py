@@ -19,6 +19,11 @@ JOBS = {'deputy': '副會長', 'recruit': '招募聯絡', 'review': '遊戲內�
 EMPTY = {'revision': 0, 'alias': None, 'edition': None, 'jobs': {}}
 
 
+def game_label(card, info):
+    edition = info['edition']
+    return f"{canonical_game(card['game'])} · {edition}" if edition else card['game']
+
+
 def valid_number(key, game):
     prefix = PREFIXES.get(canonical_game(game))
     return bool(prefix and isinstance(key, str) and re.fullmatch(

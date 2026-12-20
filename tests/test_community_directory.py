@@ -15,7 +15,7 @@ from features.community_directory import Directory, DirectoryError, DirectoryUna
 
 def member(uid=100, *, verified=False, admin=False, manage=False, helper=False, bot=False):
     result = Mock(spec=discord.Member)
-    result.id, result.bot = uid, bot
+    result.id, result.bot, result.pending = uid, bot, False
     result.roles = ([SimpleNamespace(id=config.VERIFIED_ROLE_ID, name='Verified')] if verified else [])
     if helper:
         result.roles.append(SimpleNamespace(id=999, name=config.HELPER_ROLE_NAMES[0]))
@@ -31,6 +31,8 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.scope = self.enterContext(patch('features.community_scope.directory_games',
                                              return_value=('EA SPORTS FC',)))
+        self.listed_scope = self.enterContext(patch('features.community_scope.member_game_visible',
+                                                    return_value=True))
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.path = Path(self.folder.name) / 'directory.json'
@@ -1029,3 +1031,53 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('ea-sports-fc-001', archived.followup.send.call_args.kwargs['embed'].fields[0].value)
         self.actor = member(helper=True)
         self.assertNotIn('embed', (await self.call('show', key='ea-sports-fc-001')).followup.send.call_args.kwargs)
+
+    async def test_final_cache_revocation_blocks_display_and_consent(self):
+        await self.create()
+        await self.nominate()
+        mine = await self.personal()
+        consent = (await self.personal_click(mine['view'])).followup.send.call_args.kwargs['view']
+        inter = self.interaction()
+        inter.user = self.actor
+        revoked = member(300)
+        inter.guild.get_member = {300: revoked}.get
+        await self.choose(consent, '選擇同意、婉拒或取消列名', 'deputy', inter)
+        self.assertFalse(self.cog.directory.details.read()['team-a']['jobs']['deputy']['accepted'])
+        await self.personal_click(consent, 'deputy')
+        self.actor = member(301, verified=True)
+        for viewer, holder in [(member(301), member(300, verified=True)), (self.actor, revoked)]:
+            inter = self.interaction()
+            inter.user = self.actor
+            inter.guild.get_member = {301: viewer, 300: holder}.get
+            await self.call('show', interaction=inter, key='team-a')
+            self.assertNotIn('<@300>', str(inter.followup.send.call_args.kwargs['embed'].to_dict()))
+
+    async def test_out_of_scope_only_own_withdrawal_by_key(self):
+        await self.create()
+        await self.nominate()
+        reply = await self.personal_click((await self.personal())['view'])
+        await self.personal_click(reply.followup.send.call_args.kwargs['view'], 'deputy')
+        self.actor = member(admin=True)
+        await self.nominate('review')
+        self.listed_scope.return_value = False
+        self.assertNotIn('<@300>', str((await self.personal())['embed'].to_dict()))
+        self.scope.return_value = ()
+        own = await self.personal_click((await self.personal())['view'])
+        panel = own.followup.send.call_args.kwargs['view']
+        self.assertEqual({o.value for o in panel.children[0].options}, {'remove-review', 'remove-deputy'})
+        await self.personal_click(panel, 'review')
+        self.assertFalse(self.cog.directory.details.read()['team-a']['jobs']['review']['accepted'])
+        await self.personal_click(panel, 'remove-deputy')
+        self.assertNotIn('deputy', self.cog.directory.details.read()['team-a']['jobs'])
+
+    async def test_legacy_game_and_explicit_edition_do_not_contradict(self):
+        await self.create()
+        await self.call('edit', key='team-a', game='FC27')
+        panel = (await self.manage()).followup.send.call_args.kwargs['view']
+        await self.choose(panel, '選擇遊戲版本', 'FC 25')
+        self.assertEqual(self.cog.directory.get('team-a')['game'], 'FC27')
+        listing = (await self.call('list_cards')).followup.send.call_args.kwargs
+        for label in (listing['embed'].fields[0].value, listing['view'].children[0].options[0].description,
+                      (await self.call('show', key='team-a')).followup.send.call_args.kwargs['embed'].description):
+            self.assertIn('EA SPORTS FC · FC 25', label)
+            self.assertNotIn('FC27', label)

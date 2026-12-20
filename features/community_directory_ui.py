@@ -7,7 +7,7 @@ import discord
 
 from core.card_navigation import MainMenuButton
 from core.permissions import is_admin_or_helper, is_server_admin
-from features.community_details import EDITIONS
+from features.community_details import EDITIONS, EMPTY, game_label
 from features.community_directory import DirectoryError, STATUSES
 
 
@@ -50,11 +50,11 @@ class DirectoryView(discord.ui.View):
         button.callback = callback
         self.add_item(button)
 
-    def list_controls(self, cards, page, pages, archived, member, *, allow_create):
+    def list_controls(self, cards, page, pages, archived, member, *, allow_create, details):
         if cards:
             select = discord.ui.Select(placeholder='選擇公會查看聯絡卡', row=0, options=[
                 discord.SelectOption(label=card['name'], value=card['key'],
-                                     description=f"{card['game']} · {STATUSES[card['status']]}")
+                                     description=f"{game_label(card, details.get(card['key'], EMPTY))} · {STATUSES[card['status']]}")
                 for card in cards
             ])
 
