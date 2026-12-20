@@ -15,6 +15,7 @@ from core.card_navigation import open_card_menu
 from core.sqlite_storage import connect_sqlite
 from core.ui import SafeView
 from features.first_72h import FIRST_GAME_LABEL, first_game_steps, in_first_72h
+from features.helper_notice import HelperNotice
 from features.language_preferences import language
 from features.notification_words import text
 from features.welcome_game_id import offer_riot_id
@@ -139,6 +140,19 @@ class SelfVerification(NamedTuple):
     joined_at: datetime
 
 
+class _StaffCheck(NamedTuple):
+    target: discord.Member
+    role: discord.Role
+    actor_id: int
+    actor_kind: str
+    destination: discord.TextChannel | None
+
+
+class StaffGrant(NamedTuple):
+    target: discord.Member
+    notice: HelperNotice | None
+
+
 class VerifiedSteps(SafeView):
     """Private shortcuts only. The destination still checks the current interaction."""
     def __init__(self, owner, hk, *, newcomer=False):
@@ -191,24 +205,28 @@ class WelcomeVerification:
 
     async def staff_candidate(self, interaction, message_id: int) -> discord.Member:
         """Read-only preview of the exact newcomer named by a genuine welcome."""
-        target, _, _ = await self._staff_check(interaction, message_id)
-        return target
+        check = await self._staff_check(interaction, message_id)
+        return check.target
 
-    async def staff_grant(self, interaction, message_id: int, expected_target_id: int) -> discord.Member:
+    async def staff_grant(self, interaction, message_id: int, expected_target_id: int) -> StaffGrant:
         """Fresh confirmation, serialized with self-grants and revocations."""
         if type(expected_target_id) is not int or expected_target_id <= 0:
             raise CheckFailed(WELCOME_ONLY)
         async with self.locks.setdefault(expected_target_id, asyncio.Lock()):
-            target, role, actor_kind = await self._staff_check(interaction, message_id)
+            check = await self._staff_check(interaction, message_id)
+            target = check.target
             if target.id != expected_target_id:
                 raise CheckFailed(WELCOME_ONLY)
-            reason = encode_role_audit_reason(interaction.user.id, actor_kind, 'verification_grant')
+            reason = encode_role_audit_reason(check.actor_id, check.actor_kind, 'verification_grant')
             if not await asyncio.to_thread(remember, target.id):
                 raise CheckFailed(STAFF_REVIEW)
-            await target.add_roles(role, reason=reason, atomic=True)
-            return target
+            await target.add_roles(check.role, reason=reason, atomic=True)
+            notice = None
+            if check.actor_kind == 'helper' and check.destination is not None:
+                notice = HelperNotice(STATS_DB, check.destination, check.actor_id, target.id)
+            return StaffGrant(target, notice)
 
-    async def _staff_check(self, interaction, message_id):
+    async def _staff_check(self, interaction, message_id) -> _StaffCheck:
         if (interaction.guild_id != config.GUILD_ID or not interaction.guild
                 or interaction.guild.id != config.GUILD_ID or interaction.user.bot):
             raise CheckFailed(UNAVAILABLE)
@@ -262,7 +280,10 @@ class WelcomeVerification:
             raise CheckFailed('這位成員已經有會員驗證。')
         if await asyncio.to_thread(remembered, target.id):
             raise CheckFailed(STAFF_REVIEW)
-        return target, role, 'admin' if admin else 'helper'
+        # Missing permission to post must not prevent an otherwise valid grant.
+        posting = channel.permissions_for(bot)
+        destination = channel if posting.view_channel and posting.send_messages else None
+        return _StaffCheck(target, role, actor.id, 'admin' if admin else 'helper', destination)
 
     async def respond(self, interaction, target_id=None):
         await interaction.response.defer(ephemeral=True, thinking=True)

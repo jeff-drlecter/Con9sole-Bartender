@@ -4,6 +4,7 @@
 
 | 要驗證嘅行為 | 先睇邊度 | 測試組 |
 | --- | --- | --- |
+| Helper 代驗成功後只在原新人頻道靜音提示一次 | `features/welcome_verification.py` 核對身份及來源，`features/staff_welcome_ui.py` 先更新私人結果，`features/helper_notice.py` 保留提示紀錄 | `tests/test_helper_notice_beta.py`（全套）及 `members` |
 | 歡迎卡「認識助手」、主選單「第一次使用？」及指南 | `features/assistant_intro.py` 私人導覽及公開版面，`cogs/member_entry.py` 核對原有指南，`cogs/menu.py` 註冊持久按鈕 | `members` |
 | 我的俱樂部、首局指南、固定小隊、本月精華及試玩 | `features/club_hub.py` 入口、`club_squad.py` 及 `club_squad_store.py` 處理小隊、`club_showcase.py` 僅連回現有論壇 | `members` |
 | 即時看板及活動提案 | `features/club_live.py` 依原卡與語音權限推薦，`features/club_events.py` 沿用約局草稿及確認 | `plans` |
