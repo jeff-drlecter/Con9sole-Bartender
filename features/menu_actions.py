@@ -60,10 +60,12 @@ async def open_quick_bar_menu(
     embed, view = localize_menu(interaction.user, build_quick_bar_embed(interaction.user), QuickBarView(cog, include_admin=ephemeral and can_use_admin(interaction.user)))
     if ephemeral:
         from features.bar_navigation import BarNavigation, HINT
+        from features.bar_topic import add_bar_topic
         bar = bar or BarNavigation(interaction)
         bar.bind_home(view)
         embed.set_footer(text=HINT)
         await add_member_hint(cog.bot, interaction, embed, context='menu', private=True)
+        add_bar_topic(interaction, embed, view)
         await show_private_menu(interaction, embed=embed, view=view, banner="classic")
     else:
         await send_or_followup(interaction, embed=embed, view=view)
