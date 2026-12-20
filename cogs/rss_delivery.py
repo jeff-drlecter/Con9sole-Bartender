@@ -471,7 +471,7 @@ class RSSDelivery(commands.Cog):
         except Exception:
             log.exception('Featured post requires verification; reserved posts are not automatically resent')
 
-    async def personal_access(self, interaction):
+    def personal_allowed(self, interaction):
         ready = self.preferences is not None and self.store is not None
         same_guild = interaction.guild_id == config.GUILD_ID
         sandbox = False
@@ -487,11 +487,26 @@ class RSSDelivery(commands.Cog):
                 me = current.guild.me
                 public = bool(me is not None and current.permissions_for(interaction.user).view_channel
                               and current.permissions_for(me).view_channel)
-        if not (sandbox or public):
-            await interaction.response.send_message(rss_text(interaction.user, 'unavailable'), ephemeral=True)
         return bool(sandbox or public)
 
-    async def menu_entry(self, interaction):
+    async def personal_access(self, interaction):
+        if not self.personal_allowed(interaction):
+            await interaction.response.send_message(rss_text(interaction.user, 'unavailable'), ephemeral=True)
+            return False
+        return True
+
+    async def menu_entry(self, interaction, *, bar=None):
+        if bar is not None:
+            from features.bar_navigation import HINT
+            if not self.personal_allowed(interaction):
+                await bar.error(interaction, rss_text(interaction.user, 'unavailable'))
+                return
+            panel = PersonalPanel(self)
+            panel.bar_back_id = bar.add_back(panel, row=2)
+            await interaction.edit_original_response(
+                content=rss_text(interaction.user, 'entry')+'\n'+self.store_news_scope(interaction)+'\n'+HINT,
+                embed=None, attachments=[], view=panel, allowed_mentions=discord.AllowedMentions.none())
+            return
         if not await self.personal_access(interaction):
             return
         await interaction.response.send_message(rss_text(interaction.user, 'entry')+'\n'+self.store_news_scope(interaction),
