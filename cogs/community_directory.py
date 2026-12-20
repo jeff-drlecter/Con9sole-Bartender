@@ -13,6 +13,8 @@ from core.storage_paths import DATA_DIR
 from core.card_navigation import MainMenuButton
 from features.community_directory import Directory, DirectoryError, DirectoryUnavailable, STATUSES, public_text
 from features.community_game import canonical_game
+from features.community_details import EDITIONS, EMPTY
+from features.community_management import Management, assignments, edition_options, select
 from features import community_scope
 from features.community_directory_ui import DirectoryForm, DirectoryView
 
@@ -150,9 +152,13 @@ class CommunityDirectory(commands.Cog):
         embed = discord.Embed(title=title, colour=0x268878,
                               description='先看遊戲與招募狀態，再選擇公會查看聯絡 PIC。\n也可用 /公會 查看 輸入代碼；PIC 是聯絡人，不代表管理權限。')
         visible = cards[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
+        details = self.directory.details.read()
         for card in visible:
+            info = details.get(card['key'], EMPTY)
+            code = info['alias'] or card['key']
+            edition = f" · {info['edition']}" if info['edition'] else ''
             marker = '🟢' if card['status'] == 'open' else '⏸️'
-            embed.add_field(name=f"{marker} {safe_text(card['name'])}", value=f"🎮 {safe_text(card['game'])} · **{STATUSES[card['status']]}**\nPIC：<@{card['pic_id']}>\n代碼：`{card['key']}`", inline=False)
+            embed.add_field(name=f"{marker} {safe_text(card['name'])}", value=f"🎮 {safe_text(card['game'])}{edition} · **{STATUSES[card['status']]}**\nPIC：<@{card['pic_id']}>\n代碼：`{code}`", inline=False)
         if not cards:
             embed.description = ('本區目前沒有公會。' if games else
                                  '請在可查看的遊戲專區或每日簽到頻道開啟公會目錄。')
@@ -164,13 +170,15 @@ class CommunityDirectory(commands.Cog):
     @app_commands.rename(key='代碼')
     @app_commands.describe(key='公會固定代碼，可從 /公會 列表 查看')
     async def show_card(self, interaction: discord.Interaction, key: str):
-        await self.render_card(interaction, key=key)
+        await self.render_card(interaction, key=key, manual_lookup=True)
 
     async def render_card(self, interaction, *, key, replace=False, active_only=False,
-                          from_directory=False, page=1):
+                          from_directory=False, page=1, manual_lookup=False):
         viewer = await self.authorize(interaction, replace=replace)
         if not viewer:
             return
+        if manual_lookup:
+            key = self.directory.lookup_key(key)
         card = self.directory.get(key)
         if (from_directory and canonical_game(card['game']) not in
                 community_scope.directory_games(self, interaction, viewer)):
@@ -199,16 +207,39 @@ class CommunityDirectory(commands.Cog):
             raise DirectoryError('請返回所屬遊戲專區重新開啟目錄。')
         if self.directory.get(key) != card:
             raise DirectoryError('公會資料剛有更新，請重新開啟公會卡。')
+        info = self.directory.details.read().get(key, EMPTY)
+        edition = f" · {info['edition']}" if info['edition'] else ''
         notes = safe_text(card['notes']) or '尚未填寫公開簡介。'
         # Escaped 700-character notes fit the embed description, but can exceed a field.
         embed = discord.Embed(title=safe_text(card['name']), description=(
-            f"🎮 {safe_text(card['game'])} · **{STATUSES[card['status']]}**\n"
+            f"🎮 {safe_text(card['game'])}{edition} · **{STATUSES[card['status']]}**\n"
             f"**聯絡 PIC**　{pic}\n\n**公開簡介**\n{notes}"
         ))
-        embed.add_field(name='公會代碼', value=card['key'], inline=False)
-        embed.set_footer(text=('已封存 · ' if card['archived'] else '') + '公開公會資料 · PIC 標示不授予管理權限 · 本回覆只有你看得到')
+        embed.add_field(name='公會代碼', value=info['alias'] or card['key'], inline=False)
+        scoped = canonical_game(card['game']) in community_scope.directory_games(self, interaction, viewer)
+        if scoped and not card['archived']:
+            lines = assignments(interaction.guild, info)
+            if lines:
+                embed.add_field(name='公會分工 · 只供聯絡', value='\n'.join(lines), inline=False)
+        footer = '公開公會資料 · PIC 標示不授予管理權限 · 本回覆只有你看得到'
+        if scoped and info['jobs'] and is_admin_or_helper(viewer):
+            footer += '。改會名、遊戲、主聯絡人或封存會清除分工。'
+        embed.set_footer(text=('已封存 · ' if card['archived'] else '') + footer)
         view = DirectoryView(self, interaction.user.id)
         view.card_controls(card, viewer, page=page)
+        if scoped:
+            async def manage(click):
+                await Management(self, viewer.id, card, info).open(click)
+
+            async def mine(click):
+                await Management(self, viewer.id, card, info).mine(click)
+
+            if is_admin_or_helper(viewer) and not card['archived']:
+                view.button('版本與分工' if not is_server_admin(viewer) else '版本、分工與代碼', manage)
+            elif is_server_admin(viewer) and not info['alias']:
+                view.button('預覽代碼', manage)
+            if not card['archived'] and any(seat['uid'] == viewer.id for seat in info['jobs'].values()):
+                view.button('我的分工', mine)
         await self.send_panel(interaction, embed=embed, view=view, replace=replace)
 
     async def create_card(self, interaction: discord.Interaction):
@@ -232,9 +263,11 @@ class CommunityDirectory(commands.Cog):
             raise DirectoryError('未能確認建立權限或聯絡人，請重新開啟公會目錄。')
         return pic_id
 
-    async def preview_card(self, interaction, *, name, game, pic, notes, status):
+    async def preview_card(self, interaction, *, name, game, pic, notes, status, edition=None):
         name = public_text(name, '公會名稱', 80)
         notes = public_text(notes, '公開簡介', 700, empty=True)
+        if edition is not None and edition not in EDITIONS.get(game, ()):
+            raise DirectoryError('請重新選擇遊戲版本。')
         if status not in STATUSES:
             raise DirectoryError('請重新選擇招募狀態。')
         contact = await self.checked_draft(interaction, game, pic)
@@ -248,11 +281,24 @@ class CommunityDirectory(commands.Cog):
                 await self.reply(interaction, '本區已有同名公會。可查看原卡，或加上分隊名稱再建立。', view=view)
                 return
         view = DirectoryView(self, interaction.user.id)
+        label = f' · {edition}' if edition else ''
         embed = discord.Embed(title=safe_text(name), colour=0x268878, description=(
-            f"🎮 {safe_text(game)} · **{STATUSES[status]}**\n**聯絡 PIC**　<@{contact}>\n\n"
+            f"🎮 {safe_text(game)}{label} · **{STATUSES[status]}**\n**聯絡 PIC**　<@{contact}>\n\n"
             f"**公開簡介**\n{safe_text(notes) or '尚未填寫公開簡介。'}"))
         embed.set_footer(text='私人預覽 · 確認後自動編號，已驗證會員可查閱。不會通知聯絡人。')
         finished = False
+
+        if game in EDITIONS:
+            async def revise(click, value):
+                nonlocal finished
+                if finished:
+                    raise DirectoryError('這張預覽已處理。')
+                finished = True
+                view.stop()
+                await self.preview_card(click, name=name, game=game, pic=discord.Object(id=contact),
+                                        notes=notes, status=status, edition=None if value == 'none' else value)
+
+            select(view, '更改版本並重新預覽', edition_options(game, edition), revise)
 
         async def confirm(click):
             nonlocal finished
@@ -269,7 +315,13 @@ class CommunityDirectory(commands.Cog):
                                        pic_id=contact, notes=notes, status=status)
             finished = True
             view.stop()
-            await self.saved_reply(click, card['key'], f"已建立公會 `{card['key']}`，已驗證會員可查閱。")
+            message = f"已建立公會 `{card['key']}`，已驗證會員可查閱。"
+            if edition:
+                try:
+                    self.directory.details.change(card, EMPTY, edition=edition)
+                except (DirectoryUnavailable, DirectoryError):
+                    message += ' 版本未能儲存，請開卡補選版本，毋須重建。'
+            await self.saved_reply(click, card['key'], message)
 
         async def cancel(click):
             nonlocal finished
@@ -296,6 +348,7 @@ class CommunityDirectory(commands.Cog):
         member = await self.authorize(interaction, editor=True)
         if not member:
             return
+        key = self.directory.lookup_key(key)
         if self.directory.get(key)['archived'] and not is_server_admin(member):
             raise DirectoryError('此操作只限本社群管理員。')
         changes = {}
@@ -329,6 +382,7 @@ class CommunityDirectory(commands.Cog):
     async def archive_card(self, interaction: discord.Interaction, key: str):
         if not await self.authorize(interaction, admin=True):
             return
+        key = self.directory.lookup_key(key)
         self.directory.save(key, archived=True)
         await self.saved_reply(interaction, key, f'已封存公會 `{key}`，管理員可用 /公會 還原 恢復顯示。')
 
@@ -337,6 +391,7 @@ class CommunityDirectory(commands.Cog):
     async def restore_card(self, interaction: discord.Interaction, key: str):
         if not await self.authorize(interaction, admin=True):
             return
+        key = self.directory.lookup_key(key)
         card = self.directory.get(key)
         await self.pic(interaction, discord.Object(id=card['pic_id']))
         if not await self.authorize(interaction, admin=True):
