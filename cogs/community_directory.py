@@ -43,15 +43,22 @@ class CommunityDirectory(commands.Cog):
         await send(content, **kwargs)
 
     async def send_panel(self, interaction, *, embed, view, replace):
+        if view.bar:
+            from features.bar_navigation import HINT
+            embed.set_footer(text=f'{embed.footer.text} · {HINT}')
+            await interaction.edit_original_response(content=None, embed=embed, view=view, attachments=[],
+                                                     allowed_mentions=discord.AllowedMentions.none())
+            return
         if replace:
             await interaction.edit_original_response(content=None, embed=embed, view=view,
                                                      allowed_mentions=discord.AllowedMentions.none())
         else:
             await self.reply(interaction, embed=embed, view=view)
 
-    async def authorize(self, interaction, *, admin=False, editor=False, replace=False):
+    async def authorize(self, interaction, *, admin=False, editor=False, replace=False, bar=None):
+        reject = bar.error if bar else self.reply
         if interaction.guild_id != config.GUILD_ID or interaction.guild is None:
-            await self.reply(interaction, '請在本社群伺服器使用公會目錄。')
+            await reject(interaction, '請在本社群伺服器使用公會目錄。')
             return False
         if not interaction.response.is_done():
             if replace:
@@ -62,7 +69,7 @@ class CommunityDirectory(commands.Cog):
             guild = await self.bot.fetch_guild(config.GUILD_ID)
             member = await guild.fetch_member(interaction.user.id)
         except discord.HTTPException:
-            await self.reply(interaction, '暫時無法確認你的會員權限，請稍後再試。')
+            await reject(interaction, '暫時無法確認你的會員權限，請稍後再試。')
             return False
         allowed = (is_server_admin(member) if admin else is_admin_or_helper(member)
                    or (not editor and is_verified_member(member)))
@@ -70,7 +77,7 @@ class CommunityDirectory(commands.Cog):
             message = ('此操作只限本社群管理員。' if admin else
                        '只限本社群管理員或 Helper 建立及修改有效公會。' if editor else
                        '公會目錄只供本社群已驗證會員、Helper 及管理員查閱。')
-            await self.reply(interaction, message)
+            await reject(interaction, message)
             return False
         return member
 
@@ -97,7 +104,10 @@ class CommunityDirectory(commands.Cog):
             await self.reply(interaction, '公會目錄暫時無法完成操作，請稍後再試。')
             raise error
 
-    async def menu_entry(self, interaction):
+    async def menu_entry(self, interaction, *, bar=None):
+        if bar:
+            return await self.render_directory(interaction, page=bar.page, archived=bar.archived,
+                                               replace=True, bar=bar)
         try:
             await self.list_directory(interaction)
         except (DirectoryError, DirectoryUnavailable) as error:
@@ -135,8 +145,8 @@ class CommunityDirectory(commands.Cog):
     async def list_directory(self, interaction: discord.Interaction, page: app_commands.Range[int, 1, 50] = 1, archived: bool = False):
         await self.render_directory(interaction, page=page, archived=archived)
 
-    async def render_directory(self, interaction, *, page=1, archived=False, replace=False):
-        member = await self.authorize(interaction, admin=archived, replace=replace)
+    async def render_directory(self, interaction, *, page=1, archived=False, replace=False, bar=None):
+        member = await self.authorize(interaction, admin=archived, replace=replace, bar=bar)
         if not member:
             return
         games = community_scope.directory_games(self, interaction, member)
@@ -144,6 +154,9 @@ class CommunityDirectory(commands.Cog):
                  if canonical_game(card['game']) in games]
         cards.sort(key=lambda c: canonical_game(c['game']))
         pages = max(1, (len(cards) + PAGE_SIZE - 1) // PAGE_SIZE)
+        if bar:
+            page = min(page, pages)
+            bar.page, bar.archived = page, archived
         if page > pages:
             raise DirectoryError(f'目前只有 {pages} 頁，請重新選擇頁數。')
         title = '已封存公會' if archived else '公會目錄'
@@ -162,7 +175,7 @@ class CommunityDirectory(commands.Cog):
             embed.description = ('本區目前沒有公會。' if games else
                                  '請在可查看的遊戲專區或每日簽到頻道開啟公會目錄。')
         embed.set_footer(text=f'第 {page}／{pages} 頁 · 共 {len(cards)} 個')
-        view = DirectoryView(self, interaction.user.id)
+        view = DirectoryView(self, interaction.user.id, bar=bar)
         view.list_controls(visible, page, pages, archived, member, allow_create=bool(games), details=details)
         await self.send_panel(interaction, embed=embed, view=view, replace=replace)
 
@@ -172,8 +185,8 @@ class CommunityDirectory(commands.Cog):
         await self.render_card(interaction, key=key, manual_lookup=True)
 
     async def render_card(self, interaction, *, key, replace=False, active_only=False,
-                          from_directory=False, page=1, manual_lookup=False):
-        viewer = await self.authorize(interaction, replace=replace)
+                          from_directory=False, page=1, manual_lookup=False, bar=None):
+        viewer = await self.authorize(interaction, replace=replace, bar=bar)
         if not viewer:
             return
         if manual_lookup:
@@ -184,7 +197,7 @@ class CommunityDirectory(commands.Cog):
             raise DirectoryError('請返回所屬遊戲專區重新開啟目錄。')
         if active_only and card['archived']:
             raise DirectoryError('此公會已停用，請重新選擇。')
-        if card['archived'] and not await self.authorize(interaction, admin=True):
+        if card['archived'] and not await self.authorize(interaction, admin=True, bar=bar):
             return
         pic = f"<@{card['pic_id']}>"
         try:
@@ -198,7 +211,7 @@ class CommunityDirectory(commands.Cog):
         except discord.HTTPException:
             pic += '\n暫時無法確認在服狀態，請稍後再試。'
         # PIC lookup is an external await: recheck the viewer before exposing data.
-        viewer = await self.authorize(interaction, admin=card['archived'])
+        viewer = await self.authorize(interaction, admin=card['archived'], bar=bar)
         if not viewer:
             return
         if (from_directory and canonical_game(card['game']) not in
@@ -227,7 +240,7 @@ class CommunityDirectory(commands.Cog):
         if scoped and info['jobs'] and is_admin_or_helper(viewer):
             footer += '。改會名、遊戲、主聯絡人或封存會清除分工。'
         embed.set_footer(text=('已封存 · ' if card['archived'] else '') + footer)
-        view = DirectoryView(self, interaction.user.id)
+        view = DirectoryView(self, interaction.user.id, bar=bar)
         view.card_controls(card, viewer, page=page)
         if scoped and is_admin_or_helper(viewer) and is_admin_or_helper(cached):
             async def manage(click):

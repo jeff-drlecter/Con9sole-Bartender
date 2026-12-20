@@ -1,0 +1,181 @@
+import asyncio
+from types import SimpleNamespace as N
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+
+from cogs.community_directory import CommunityDirectory
+from cogs.menu import Menu
+from cogs.rss_delivery import RSSDelivery
+from core.card_navigation import MainMenuButton
+from quick_bar_fakes import interaction, member
+
+
+class BarNavigationTests(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.enterContext(patch('config.GUILD_ID', 1))
+        self.enterContext(patch('features.menu_actions.record_usage', new=AsyncMock()))
+        self.enterContext(patch('features.menu_actions.add_member_hint', new=AsyncMock()))
+        self.verified = self.enterContext(patch('cogs.community_directory.is_verified_member', return_value=True))
+        self.scope = self.enterContext(patch('features.community_scope.directory_games', return_value=('EA SPORTS FC',)))
+        self.bot = MagicMock()
+        self.user = member()
+        self.bot.fetch_guild = AsyncMock(return_value=N(fetch_member=AsyncMock(return_value=self.user)))
+        self.directory = CommunityDirectory.__new__(CommunityDirectory)
+        self.directory.bot = self.bot
+        self.directory.directory = MagicMock()
+        self.directory.directory.details.read.return_value = {}
+        cards = [dict(key=str(x), name=f'Club{x}', game='FC27', archived=False, notes='',
+                      status='open', pic_id=11) for x in range(11)]
+        self.directory.directory.cards.return_value = cards
+        self.directory.directory.get.side_effect = lambda key: cards[int(key)]
+        self.news = RSSDelivery.__new__(RSSDelivery)
+        self.news.preferences = self.news.store = object()
+        self.news.digest_config = N(channel_id=3)
+        self.news.public_personal = True
+        self.news.store_news_scope = lambda i: 'fixtures'
+        menu = Menu.__new__(Menu)
+        menu.bot = self.bot
+        self.cogs = dict(Menu=menu, CommunityDirectory=self.directory, RSSDelivery=self.news)
+        self.bot.get_cog.side_effect = self.cogs.get
+        public = self.click(public=True)
+        await MainMenuButton().callback(public)
+        public.edit_original_response.assert_not_called()
+        public.response.edit_message.assert_not_called()
+        public.response.send_message.assert_awaited_once()
+        start = public.response.send_message.await_args.kwargs
+        self.assertTrue(start['ephemeral'])
+        self.assertIn('file', start)
+        self.view = start['view']
+
+    def click(self, *, public=False):
+        i = interaction(user=self.user)
+        i.client = self.bot
+        i.type = discord.InteractionType.component
+        i.app_permissions = discord.Permissions(attach_files=True)
+        i.channel.permissions_for.return_value = i.permissions
+        i.message = N(id=111 if public else 222, flags=discord.MessageFlags(ephemeral=not public),
+                      interaction_metadata=N(user=self.user))
+        i.guild.fetch_member = AsyncMock(return_value=member(11))
+        i.response.type = discord.InteractionResponseType.deferred_message_update
+        return i
+
+    def find(self, key):
+        return next(b for b in self.view.children if getattr(getattr(b, 'item', None), 'id', None) == key
+                    or getattr(b, 'label', None) == key or key == 'select' and isinstance(b, discord.ui.Select))
+
+    async def go(self, key, *, art=False):
+        button = self.find(key)
+        if key == 'select':
+            button._values = ['10']
+        i = self.click()
+        i.data = {'custom_id': button.custom_id}
+        self.assertTrue(await self.view.interaction_check(i))
+        await button.callback(i)
+        i.response.send_message.assert_not_called()
+        i.followup.send.assert_not_called()
+        i.channel.send.assert_not_called()
+        i.response.defer.assert_awaited_once_with()
+        i.edit_original_response.assert_awaited_once()
+        self.assertEqual(i.message.id, 222)
+        panel = i.edit_original_response.await_args.kwargs
+        self.assertEqual(len(panel['attachments']), int(art))
+        self.view = panel['view']
+        return panel
+
+    async def test_one_private_message_roundtrip_and_resume(self):
+        await self.go('guild_cards')
+        page = await self.go('下一頁')
+        self.assertIn('2／2', page['embed'].footer.text)
+        await self.go('select')
+        self.assertIn('2／2', (await self.go('返回目錄'))['embed'].footer.text)
+        await self.go('返回主選單', art=True)
+        panel = await self.go('news')
+        self.assertIsNone(panel['embed'])
+        self.assertIn('(Beta)', panel['content'])
+        self.news.public_personal = False
+        await self.go('返回主選單', art=True)
+        self.assertIn('2／2', (await self.go('guild_cards'))['embed'].footer.text)
+        self.scope.return_value = ()
+        self.assertFalse((await self.go('上一頁'))['embed'].fields)
+
+    async def test_foreign_public_or_wrong_message_never_edited(self):
+        for attr in ('public', 'owner', 'metadata', 'id', 'channel'):
+            i = self.click(public=attr == 'public')
+            if attr == 'owner':
+                i.user = member(22)
+            if attr == 'metadata':
+                i.message.interaction_metadata.user = member(22)
+            if attr == 'channel':
+                i.channel_id = 9
+            if attr == 'id':
+                await self.go('guild_cards')
+                await self.go('返回主選單', art=True)
+                i.message.id = 555
+            await self.find('news').callback(i)
+            i.edit_original_response.assert_not_called()
+            self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+
+    async def test_expiry_and_access_loss_in_place(self):
+        self.verified.return_value = False
+        self.assertIn('已驗證', (await self.go('guild_cards'))['content'])
+        await self.go('返回主選單', art=True)
+        self.news.public_personal = False
+        self.assertNotIn('fixtures', (await self.go('news'))['content'])
+        await self.go('返回主選單', art=True)
+        with patch('features.bar_navigation.time', monotonic=lambda: float('inf')):
+            self.assertIn('/menu', (await self.go('news'))['content'])
+        self.assertIsNone(self.view)
+
+    async def test_delayed_and_repeated_clicks_cannot_overwrite(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(_):
+            entered.set()
+            await release.wait()
+            return N(fetch_member=AsyncMock(return_value=self.user))
+
+        self.bot.fetch_guild.side_effect = slow
+        old = self.find('news')
+        task = asyncio.create_task(self.go('guild_cards'))
+        await asyncio.wait_for(entered.wait(), 2)
+        for _ in range(2):
+            i = self.click()
+            await old.callback(i)
+            i.response.defer.assert_awaited_once()
+            i.edit_original_response.assert_not_called()
+            i.followup.send.assert_not_called()
+            release.set()
+            await task
+
+    async def test_slash_entries_remain_separate(self):
+        i = self.click()
+        i.type = discord.InteractionType.application_command
+        await self.directory.list_directory(i)
+        self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+        i.edit_original_response.assert_not_called()
+        i = self.click()
+        i.type = discord.InteractionType.application_command
+        await RSSDelivery.news.callback(self.news, i)
+        self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+        i.edit_original_response.assert_not_called()
+
+    async def test_revocation_while_resolving_contact_clears_directory(self):
+        await self.go('guild_cards')
+        await self.go('下一頁')
+        self.verified.side_effect = [True, False]
+        result = await self.go('select')
+        self.assertIsNone(result['embed'])
+        self.assertIn('已驗證', result['content'])
+
+    async def test_return_keeps_member_hint_and_expiry(self):
+        await self.go('news')
+
+        async def hint(bot, interaction, embed, **kwargs):
+            embed.set_footer(text=(embed.footer.text or '') + '\n💡 已保留提示')
+
+        with patch('features.menu_actions.add_member_hint', new=hint):
+            panel = await self.go('返回主選單', art=True)
+        self.assertIn('已保留提示', panel['embed'].footer.text)
+        self.assertIn('/menu', panel['embed'].footer.text)
