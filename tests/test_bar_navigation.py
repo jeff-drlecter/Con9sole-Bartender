@@ -160,3 +160,22 @@ class BarNavigationTests(IsolatedAsyncioTestCase):
         await RSSDelivery.news.callback(self.news, i)
         self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
         i.edit_original_response.assert_not_called()
+
+    async def test_revocation_while_resolving_contact_clears_directory(self):
+        await self.go('guild_cards')
+        await self.go('下一頁')
+        self.verified.side_effect = [True, False]
+        result = await self.go('select')
+        self.assertIsNone(result['embed'])
+        self.assertIn('已驗證', result['content'])
+
+    async def test_return_keeps_member_hint_and_expiry(self):
+        await self.go('news')
+
+        async def hint(bot, interaction, embed, **kwargs):
+            embed.set_footer(text=(embed.footer.text or '') + '\n💡 已保留提示')
+
+        with patch('features.menu_actions.add_member_hint', new=hint):
+            panel = await self.go('返回主選單', art=True)
+        self.assertIn('已保留提示', panel['embed'].footer.text)
+        self.assertIn('/menu', panel['embed'].footer.text)

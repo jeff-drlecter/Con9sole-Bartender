@@ -211,7 +211,7 @@ class CommunityDirectory(commands.Cog):
         except discord.HTTPException:
             pic += '\n暫時無法確認在服狀態，請稍後再試。'
         # PIC lookup is an external await: recheck the viewer before exposing data.
-        viewer = await self.authorize(interaction, admin=card['archived'])
+        viewer = await self.authorize(interaction, admin=card['archived'], bar=bar)
         if not viewer:
             return
         if (from_directory and canonical_game(card['game']) not in
