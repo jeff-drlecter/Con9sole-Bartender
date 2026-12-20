@@ -4,7 +4,6 @@ import discord
 import config
 from core.channel_names import plain_channel_name
 from features.community_game import canonical_game
-from features.squad_chat_prompt import GAME_CHATS, configured_game
 
 
 def _viewer(guild, uid, viewer):
@@ -46,6 +45,7 @@ def _routes(cog):
 
 def directory_games(cog, interaction, member) -> tuple[str, ...]:
     """Use current game destinations, never infer a route from a display name."""
+    from features.squad_chat_prompt import GAME_CHATS, configured_game
     try:
         guild, user = interaction.guild, interaction.user
         if (guild.id != config.GUILD_ID or interaction.guild_id != guild.id

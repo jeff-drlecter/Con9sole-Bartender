@@ -29,6 +29,8 @@ def http_error(cls=discord.HTTPException):
 
 class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.scope = self.enterContext(patch('features.community_scope.directory_games',
+                                             return_value=('EA SPORTS FC',)))
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.path = Path(self.folder.name) / 'directory.json'
@@ -54,7 +56,10 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
     async def call(self, command, interaction=None, **kwargs):
         inter = interaction or self.interaction()
         try:
-            await getattr(CommunityDirectory, command).callback(self.cog, inter, **kwargs)
+            if command == 'preview':
+                await self.cog.preview_card(inter, notes='', status='open', **kwargs)
+            else:
+                await getattr(CommunityDirectory, command).callback(self.cog, inter, **kwargs)
         except (DirectoryError, DirectoryUnavailable) as exc:
             await self.cog.cog_app_command_error(inter, exc)
         for send in [inter.response.send_message, inter.followup.send]:
@@ -64,7 +69,18 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         return inter
 
     async def create(self, key='team-a', name='Team A', **kwargs):
-        return await self.call('create', key=key, name=name, game='Example', pic=discord.Object(id=200), **kwargs)
+        # Preserve the original allocation and legacy-key failure cases via the real confirmation.
+        inter = self.interaction()
+        try:
+            await self.cog.preview_card(inter, name=name, game='EA SPORTS FC', pic=discord.Object(id=self.contact.id),
+                                        notes=kwargs.get('notes', ''), status=kwargs.get('status', 'open'))
+            view = inter.followup.send.call_args.kwargs.get('view')
+            if view and any(getattr(item, 'label', '') == '確認建立' for item in view.children):
+                with patch('features.community_directory.next_number', return_value=key):
+                    return await self.click(view, '確認建立')
+        except (DirectoryError, DirectoryUnavailable) as exc:
+            await self.cog.cog_app_command_error(inter, exc)
+        return inter
 
     async def test_shared_pic_handover_restart_clear_archive_restore(self):
         await self.create(notes='Shared public description')
@@ -97,7 +113,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
             inter = await self.call('list_cards')
             self.assertIn('embed', inter.followup.send.call_args.kwargs)
             before = self.path.read_bytes()
-            for command, kwargs in [('create', dict(key='forbidden', name='Forbidden', game='Game', pic=discord.Object(id=200))),
+            for command, kwargs in [('preview', dict(name='Forbidden', game='EA SPORTS FC', pic=discord.Object(id=200))),
                                     ('edit', dict(key='team-a', name='Changed')),
                                     ('archive', dict(key='team-a')), ('restore', dict(key='team-a')),
                                     ('list_cards', dict(archived=True))]:
@@ -121,11 +137,11 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
                 inter = await self.call(command, **kwargs)
                 self.assertIn('embed', inter.followup.send.call_args.kwargs)
             self.contact = member(300)
-            await self.call('edit', key=key, name=key + ' edited', game='New game',
+            await self.call('edit', key=key, name=key + ' edited', game='FC27',
                             pic=discord.Object(id=300), notes='Updated', status='closed')
             card = Directory(self.path, config.GUILD_ID).get(key)
             self.assertEqual((card['name'], card['game'], card['pic_id'], card['notes'], card['status']),
-                             (key + ' edited', 'New game', 300, 'Updated', 'closed'))
+                             (key + ' edited', 'FC27', 300, 'Updated', 'closed'))
             await self.call('edit', key=key, clear_notes=True)
             self.assertEqual(self.cog.directory.get(key)['notes'], '')
         # The existing central Helper role-ID path also applies when its name changes.
@@ -166,7 +182,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_helper_revocation_and_pic_only_cannot_write(self):
         await self.create()
         before = self.path.read_bytes()
-        for command, kwargs in [('create', dict(key='new', name='New', game='Game', pic=discord.Object(id=200))),
+        for command, kwargs in [('preview', dict(name='New', game='EA SPORTS FC', pic=discord.Object(id=200))),
                                 ('edit', dict(key='team-a', pic=discord.Object(id=300)))]:
             self.fresh_guild.fetch_member.side_effect = [member(helper=True), member(verified=True)]
             await self.call(command, **kwargs)
@@ -184,6 +200,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
     async def test_helper_edit_rechecks_archive_after_pic_and_final_authorization(self):
         await self.create()
         self.actor = member(helper=True)
+        self.contact = member(300)
         for stage in ['pic', 'final_auth']:
             self.cog.directory.save('team-a', archived=False)
             original = self.cog.directory.get('team-a')
@@ -264,7 +281,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(reply['allowed_mentions'].to_dict(), {'parse': []})
                 description = reply['embed'].description
                 overview, rendered = description.split('**公開簡介**\n')
-                self.assertEqual(overview.splitlines()[:2], ['🎮 Example · **招募中**', '**聯絡 PIC**　<@200>'])
+                self.assertEqual(overview.splitlines()[:2], ['🎮 EA SPORTS FC · **招募中**', '**聯絡 PIC**　<@200>'])
                 self.assertEqual(description.count('入會條件'), 1)
                 self.assertIn('詢問入會條件和適合新手的場次', overview.splitlines()[2])
                 self.assertIn('報名約局只限該場，不等於入會', overview.splitlines()[2])
@@ -309,18 +326,18 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         await self.cog.menu_entry(inter)
         panel = inter.followup.send.call_args.kwargs
         lines = panel['embed'].fields[0].value.splitlines()
-        self.assertIn('Example', lines[0])
+        self.assertIn('EA SPORTS FC', lines[0])
         self.assertIn('暫停招募', lines[0])
         self.assertEqual(lines[1], 'PIC：<@200>')
         self.assertIn('team-a', lines[2])
         select = panel['view'].children[0]
-        self.assertEqual(select.options[0].description, 'Example · 暫停招募')
+        self.assertEqual(select.options[0].description, 'EA SPORTS FC · 暫停招募')
         select._values = ['team-a']
         opened = self.interaction()
         await select.callback(opened)
         embed = opened.followup.send.call_args.kwargs['embed']
         overview, rendered_notes = embed.description.split('**公開簡介**\n')
-        self.assertIn('Example · **暫停招募**', overview.splitlines()[0])
+        self.assertIn('EA SPORTS FC · **暫停招募**', overview.splitlines()[0])
         self.assertNotIn('入會條件', overview)
         self.assertIn('聯絡 PIC**　<@200>', overview.splitlines()[1])
         self.assertEqual(rendered_notes, discord.utils.escape_markdown(notes))
@@ -438,7 +455,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(bot.tree.get_command('公會'))
                 expected = {
                     '列表': ['頁數', '已封存'], '查看': ['代碼'],
-                    '建立': ['代碼', '名稱', '遊戲', '聯絡人', '簡介', '招募狀態'],
+                    '建立': [],
                     '編輯': ['代碼', '名稱', '遊戲', '聯絡人', '簡介', '清空簡介', '招募狀態'],
                     '封存': ['代碼'], '還原': ['代碼'],
                 }
@@ -484,17 +501,19 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         launch = await self.click(directory, '建立公會卡')
         launch.response.defer.assert_not_awaited()
         form = launch.response.send_modal.call_args.args[0]
-        self.assertEqual(len(form.to_dict()['components']), 5)
+        self.assertEqual(len(form.to_dict()['components']), 4)
         self.assertTrue(form.pic.required)
         stranger = self.interaction()
         stranger.user = member(321, helper=True)
         self.assertFalse(await form.interaction_check(stranger))
-        fields = dict(key='old-key', name='Adventure', game='Game', pic=self.contact, notes='Original')
+        fields = dict(name='Adventure', status='open', pic=self.contact, notes='Original')
         self.actor = member(verified=True)
         await self.submit(form, **fields)
         self.assertFalse(self.path.exists())
         self.actor = member(helper=True)
-        created = await self.submit(form, **fields)
+        preview = await self.submit(form, **fields)
+        self.assertFalse(self.path.exists())
+        created = await self.click(preview.followup.send.call_args.kwargs['view'], '確認建立')
         card = await self.click(created.followup.send.call_args.kwargs['view'], '查看公會卡')
         view = card.followup.send.call_args.kwargs['view']
         self.assertEqual([item.label for item in view.children], ['開主選單', '返回目錄', '編輯公會／交接 PIC'])
@@ -504,39 +523,39 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edit.name.default, 'Adventure')
         self.assertFalse(edit.pic.required)
         self.contact = member(301, bot=True)
-        fields = dict(name='Renamed', game='New game', notes='', pic=self.contact, status='closed')
+        fields = dict(name='Renamed', game='FC27', notes='', pic=self.contact, status='closed')
         await self.submit(edit, **fields)
-        self.assertEqual(self.cog.directory.get('old-key')['name'], 'Adventure')
+        self.assertEqual(self.cog.directory.get('ea-sports-fc-001')['name'], 'Adventure')
         self.contact = member(301)
         fields['pic'] = self.contact
         await self.submit(edit, **fields)
         self.cog = CommunityDirectory(self.bot)
         self.cog.directory = Directory(self.path, config.GUILD_ID)
-        self.assertEqual(self.cog.directory.get('old-key'), dict(key='old-key', name='Renamed',
-                         game='New game', notes='', pic_id=301, status='closed', archived=False))
+        self.assertEqual(self.cog.directory.get('ea-sports-fc-001'), dict(key='ea-sports-fc-001', name='Renamed',
+                         game='FC27', notes='', pic_id=301, status='closed', archived=False))
         self.actor = member(admin=True)
-        card = await self.call('show', key='old-key')
+        card = await self.call('show', key='ea-sports-fc-001')
         view = card.followup.send.call_args.kwargs['view']
         self.actor = member(helper=True)
         await self.click(view, '封存公會')
-        self.assertFalse(self.cog.directory.get('old-key')['archived'])
+        self.assertFalse(self.cog.directory.get('ea-sports-fc-001')['archived'])
         self.actor = member(admin=True)
         await self.click(view, '封存公會')
-        self.assertTrue(self.cog.directory.get('old-key')['archived'])
+        self.assertTrue(self.cog.directory.get('ea-sports-fc-001')['archived'])
         entry = await self.call('list_cards')
         archived = await self.click(entry.followup.send.call_args.kwargs['view'], '已封存公會')
         select = archived.followup.send.call_args.kwargs['view'].children[0]
-        self.assertEqual([o.value for o in select.options], ['old-key'])
-        select._values = ['old-key']
+        self.assertEqual([o.value for o in select.options], ['ea-sports-fc-001'])
+        select._values = ['ea-sports-fc-001']
         card = self.interaction()
         await select.callback(card)
         view = card.followup.send.call_args.kwargs['view']
         self.contact = member(301, bot=True)
         await self.click(view, '還原公會')
-        self.assertTrue(self.cog.directory.get('old-key')['archived'])
+        self.assertTrue(self.cog.directory.get('ea-sports-fc-001')['archived'])
         self.contact = member(301)
         await self.click(view, '還原公會')
-        self.assertFalse(self.cog.directory.get('old-key')['archived'])
+        self.assertFalse(self.cog.directory.get('ea-sports-fc-001')['archived'])
 
     async def test_stale_form_never_overwrites_new_card_or_discloses_archived_fields(self):
         await self.create(notes='Before')
@@ -545,7 +564,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         launch = await self.click(view, '編輯公會／交接 PIC')
         form = launch.response.send_modal.call_args.args[0]
         self.cog.directory.save('team-a', notes='Newer')
-        await self.submit(form, name='Old', game='Example', notes='Before', pic=None, status='open')
+        await self.submit(form, name='Old', game='EA SPORTS FC', notes='Before', pic=None, status='open')
         self.assertEqual(self.cog.directory.get('team-a')['notes'], 'Newer')
         self.cog.directory.save('team-a', archived=True)
         self.actor = member(helper=True)
@@ -558,7 +577,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         old = click.response.send_modal.call_args.args[0]
         self.assertEqual(old.notes.default, 'Before')
         click.response.defer.assert_not_awaited()
-        await self.submit(old, name='Old', game='Example', notes='Before', pic=None, status='open')
+        await self.submit(old, name='Old', game='EA SPORTS FC', notes='Before', pic=None, status='open')
         self.assertEqual(self.cog.directory.get('team-a')['notes'], 'Newer')
 
         self.actor = member(admin=True)
@@ -605,7 +624,7 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         edit = card.edit_original_response.call_args.kwargs
         self.assertEqual(edit['embed'].title, 'Guild 10')
         back = await self.click(edit['view'], '返回目錄', component())
-        self.assertEqual(back.edit_original_response.call_args.kwargs['embed'].title, '公會目錄')
+        self.assertEqual(back.edit_original_response.call_args.kwargs['embed'].title, '公會目錄 · EA SPORTS FC')
 
         wrong_type = component()
         wrong_type.type = discord.InteractionType.application_command
@@ -632,3 +651,108 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         home = await self.click(view, '返回主選單', component())
         self.bot.get_cog.assert_called_once_with('Menu')
         menu.open_main_menu.assert_awaited_once_with(home)
+
+    async def test_create_entry_points_auto_assign_per_game_after_confirmation(self):
+        import asyncio
+        previews = []
+        for game, name in [('EA SPORTS FC', 'FC A'), ('EA SPORTS FC', 'FC B'), ('Where Winds Meet', '燕雲')]:
+            self.scope.return_value = (game,)
+            command = await self.call('create')
+            form = command.response.send_modal.call_args.args[0]
+            self.assertIn(game, form.title)
+            self.assertFalse(hasattr(form, 'key') or hasattr(form, 'game'))
+            draft = await self.submit(form, name=name, notes='@everyone', pic=self.contact, status='closed')
+            data = draft.followup.send.call_args.kwargs
+            self.assertIn('暫停招募', data['embed'].description)
+            self.assertNotIn('@everyone', data['embed'].description)
+            previews.append(data['view'])
+        self.assertFalse(self.path.exists())
+        self.scope.return_value = ('EA SPORTS FC',)
+        await self.create('ea-sports-fc-001', 'old squad')
+        self.cog.directory.save('ea-sports-fc-001', archived=True)
+        await asyncio.gather(*(self.click(v, '確認建立') for v in [*previews[:2], previews[0]]))
+        self.assertEqual({c['key'] for c in self.cog.directory.cards()}, {'ea-sports-fc-002', 'ea-sports-fc-003'})
+        self.scope.return_value = ('Where Winds Meet',)
+        await self.click(previews[2], '確認建立')
+        self.assertEqual(self.cog.directory.get('where-winds-meet-001')['name'], '燕雲')
+
+    async def test_shared_choice_and_lost_scope_cancel_and_pic_change(self):
+        async def draft():
+            self.scope.return_value = ('EA SPORTS FC', 'Where Winds Meet')
+            inter = self.interaction()
+            inter.channel_id = config.DAILY_CHECKIN_CHANNEL_ID
+            await self.call('create', inter)
+            form = inter.response.send_modal.call_args.args[0]
+            self.assertEqual(len(form.to_dict()['components']), 5)
+            self.assertEqual([o.value for o in form.game.options], list(self.scope.return_value))
+            self.assertFalse(any(o.default for o in form.game.options))
+            fields = dict(name='New', notes='', pic=self.contact, status='open')
+            omitted = await self.submit(form, **fields)
+            self.assertNotIn('view', omitted.response.send_message.call_args.kwargs)
+            preview = await self.submit(form, game='EA SPORTS FC', **fields)
+            return preview.followup.send.call_args.kwargs['view']
+
+        view = await draft()
+        await self.click(view, '取消')
+        await self.click(view, '確認建立')
+        view = await draft()
+        self.scope.return_value = ('Where Winds Meet',)
+        await self.click(view, '確認建立')
+        view = await draft()
+        self.actor = member(verified=True)
+        await self.click(view, '確認建立')
+        self.actor = member(admin=True)
+        self.contact = member(303)
+        await self.click(view, '確認建立')
+        self.assertFalse(self.path.exists())
+        self.scope.return_value = ()
+        denied = await self.call('create')
+        denied.response.send_modal.assert_not_awaited()
+
+    async def test_filter_before_paging_and_contact_await_revocation(self):
+        for n in range(11):
+            self.cog.directory.save(f'w{n}', create=True, name=f'A{n}', game='Where Winds Meet',
+                                    status='open', notes='', pic_id=200)
+        await self.create('old-fc', 'Team')
+        self.actor = member(verified=True)
+        reply = (await self.call('list_cards')).followup.send.call_args.kwargs
+        self.assertEqual(len(reply['embed'].fields), 1)
+        self.assertNotIn('Where Winds Meet', str(reply['embed'].to_dict()))
+        pick = reply['view'].children[0]
+        self.assertEqual([o.value for o in pick.options], ['old-fc'])
+        pick._values = ['old-fc']
+        inter = self.interaction()
+        async def revoke(uid):
+            self.scope.return_value = ()
+            return self.contact
+        inter.guild.fetch_member.side_effect = revoke
+        with self.assertRaises(DirectoryError):
+            await pick.callback(inter)
+        inter.edit_original_response.assert_not_awaited()
+        inter.followup.send.assert_not_awaited()
+        empty = (await self.call('list_cards')).followup.send.call_args.kwargs
+        self.assertEqual(len(empty['embed'].fields), 0)
+
+    def test_preview_numbering_reserves_all_keys_without_mutating_legacy_data(self):
+        from features.community_numbers import preview_numbers, PREFIXES
+        cards = {'a': {'game': 'FC27'}, 'b': {'game': 'EA SPORTS FC'}, 'c': {'game': '燕雲十六聲'},
+                 'old': {'game': 'unknown'}, 'ea-sports-fc-001': {'game': 'FC', 'archived': True}}
+        before = json.dumps(cards)
+        expected = {'a': 'ea-sports-fc-002', 'b': 'ea-sports-fc-003', 'c': 'where-winds-meet-001',
+                    'old': None, 'ea-sports-fc-001': 'ea-sports-fc-001'}
+        self.assertEqual(preview_numbers(cards), expected)
+        self.assertEqual(preview_numbers(dict(reversed(list(cards.items())))), expected)
+        self.assertEqual(json.dumps(cards), before)
+        self.assertEqual(len(PREFIXES), len(set(PREFIXES.values())))
+        self.assertTrue(all(len(prefix) <= 28 for prefix in PREFIXES.values()))
+
+    async def test_duplicate_preview_links_only_visible_same_game_card(self):
+        await self.create()
+        async def preview():
+            inter = await self.call('preview', game='EA SPORTS FC', name='team a', pic=self.contact)
+            return inter.followup.send.call_args.kwargs['view'].children[0].label
+        self.assertEqual(await preview(), '查看原卡')
+        self.cog.directory.save('team-a', archived=True)
+        self.assertEqual(await preview(), '確認建立')
+        self.cog.directory.save('team-a', archived=False, game='Where Winds Meet')
+        self.assertEqual(await preview(), '確認建立')

@@ -49,7 +49,7 @@ class DirectoryView(discord.ui.View):
         button.callback = callback
         self.add_item(button)
 
-    def list_controls(self, cards, page, pages, archived, member):
+    def list_controls(self, cards, page, pages, archived, member, *, allow_create):
         if cards:
             select = discord.ui.Select(placeholder='選擇公會查看聯絡卡', row=0, options=[
                 discord.SelectOption(label=card['name'], value=card['key'],
@@ -58,7 +58,10 @@ class DirectoryView(discord.ui.View):
             ])
 
             async def open_card(interaction):
-                await self.navigate(interaction, self.cog.render_card, key=select.values[0])
+                if len(select.values) != 1 or select.values[0] not in {c['key'] for c in cards}:
+                    raise DirectoryError('請重新選擇本頁公會。')
+                await self.navigate(interaction, self.cog.render_card, key=select.values[0],
+                                    from_directory=True, page=page)
 
             select.callback = open_card
             self.add_item(select)
@@ -66,17 +69,17 @@ class DirectoryView(discord.ui.View):
             for label, target in [('上一頁', page - 1), ('下一頁', page + 1)]:
                 callback = partial(self.navigate, render=self.cog.render_directory, page=target, archived=archived)
                 self.button(label, callback, disabled=not 1 <= target <= pages)
-        if is_admin_or_helper(member):
+        if allow_create and is_admin_or_helper(member):
             self.button('建立公會卡', self.cog.open_form, style=discord.ButtonStyle.primary)
         if is_server_admin(member):
             self.button('有效公會' if archived else '已封存公會',
                         partial(self.navigate, render=self.cog.render_directory, archived=not archived))
         self.button('返回主選單', self.back_to_menu)
 
-    def card_controls(self, card, member):
+    def card_controls(self, card, member, *, page=1):
         key = card['key']
         self.add_item(MainMenuButton())
-        self.button('返回目錄', partial(self.navigate, render=self.cog.render_directory, archived=card['archived']))
+        self.button('返回目錄', partial(self.navigate, render=self.cog.render_directory, archived=card['archived'], page=page))
         if is_admin_or_helper(member):
             self.button('編輯公會／交接 PIC', partial(self.cog.open_form, card=card),
                         style=discord.ButtonStyle.primary)
@@ -88,24 +91,31 @@ class DirectoryView(discord.ui.View):
 
 
 class DirectoryForm(discord.ui.Modal):
-    def __init__(self, cog, owner_id, card=None):
+    def __init__(self, cog, owner_id, card=None, *, games=(), shared=False):
         super().__init__(title='編輯公會卡' if card else '建立公會卡', timeout=600)
         self.cog, self.owner_id, self.card = cog, owner_id, card
-        if card is None:
-            self.key = self.text_field('固定代碼', 32, placeholder='例如 team-a，建立後不能更改')
+        self.games = games
+        self.shared = shared
         self.name = self.text_field('公會名稱', 80, default=card and card['name'])
-        self.game = self.text_field('遊戲', 80, default=card and card['game'])
+        if card:
+            self.game = self.text_field('遊戲', 80, default=card['game'])
+        elif shared:
+            self.game = discord.ui.Select(placeholder='選擇所屬遊戲', required=True, options=[
+                discord.SelectOption(label=game, value=game) for game in games
+            ])
+            self.add_item(discord.ui.Label(text='遊戲', component=self.game))
+        else:
+            self.title = f'建立公會卡 · {games[0]}'
         self.notes = self.text_field('公開簡介', 700, default=card and card['notes'], required=False,
                                      style=discord.TextStyle.paragraph, placeholder='供會員查閱，請勿填寫私人資料')
         self.pic = discord.ui.UserSelect(required=card is None, min_values=0 if card else 1, max_values=1,
                                          placeholder='搜尋本伺服器的聯絡人')
         self.add_item(discord.ui.Label(text='新聯絡 PIC（留空保留原有 PIC）' if card else '聯絡 PIC', component=self.pic))
-        if card:
-            self.status = discord.ui.Select(options=[
-                discord.SelectOption(label=label, value=value, default=value == card['status'])
-                for value, label in STATUSES.items()
-            ])
-            self.add_item(discord.ui.Label(text='招募狀態', component=self.status))
+        self.status = discord.ui.Select(options=[
+            discord.SelectOption(label=label, value=value, default=value == (card['status'] if card else 'open'))
+            for value, label in STATUSES.items()
+        ])
+        self.add_item(discord.ui.Label(text='招募狀態', component=self.status))
 
     def text_field(self, label, limit, **kwargs):
         field = discord.ui.TextInput(max_length=limit, **kwargs)
@@ -122,11 +132,16 @@ class DirectoryForm(discord.ui.Modal):
         pic = self.pic.values[0] if self.pic.values else None
         if pic is not None and not hasattr(pic, 'id'):
             raise DirectoryError('暫時無法確認所選聯絡人，請重新開啟表單。')
+        if len(self.status.values) != 1 or self.status.values[0] not in STATUSES:
+            raise DirectoryError('請重新選擇招募狀態。')
         if self.card is None:
-            if pic is None:
+            if pic is None or len(self.pic.values) != 1:
                 raise DirectoryError('請選擇公會聯絡 PIC。')
-            await self.cog.create_card(interaction, key=self.key.value, name=self.name.value,
-                                       game=self.game.value, notes=self.notes.value, pic=pic)
+            selected = self.game.values if self.shared else self.games
+            if len(selected) != 1 or selected[0] not in self.games:
+                raise DirectoryError('請先揀所屬遊戲。')
+            await self.cog.preview_card(interaction, name=self.name.value, game=selected[0],
+                                        notes=self.notes.value, pic=pic, status=self.status.values[0])
         else:
             await self.cog.update_card(interaction, key=self.card['key'], name=self.name.value,
                                        game=self.game.value, notes=self.notes.value, pic=pic,

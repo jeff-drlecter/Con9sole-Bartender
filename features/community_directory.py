@@ -7,6 +7,7 @@ import unicodedata
 from pathlib import Path
 
 from core.json_storage import atomic_write_json
+from features.community_numbers import next_number
 
 MAX_CARDS = 500
 STATUSES = {'open': '招募中', 'closed': '暫停招募'}
@@ -99,10 +100,14 @@ class Directory:
             raise DirectoryError('找不到此公會代碼，請先用 /公會 列表 查看。')
         return card
 
-    def save(self, key: str, *, create: bool = False, **changes) -> dict:
-        key = stable_key(key)
+    def save(self, key: str | None, *, create: bool = False, **changes) -> dict:
         state = self._load()
         cards = state['cards']
+        if create and key is None:
+            key = next_number(changes['game'], cards)
+            if key is None:
+                raise DirectoryError('未能確認公會所屬遊戲，請由遊戲專區再試。')
+        key = stable_key(key)
         if create:
             if key in cards:
                 raise DirectoryError('此公會代碼已存在（可能已封存）；請編輯或還原原有公會。')
@@ -115,7 +120,7 @@ class Directory:
             card = dict(cards[key], **changes)
         validate_card(card)
         if any(c['key'] != key and c['name'].casefold() == card['name'].casefold() for c in cards.values()):
-            raise DirectoryError('此公會名稱已存在（包括已封存，英文字母不分大小寫）；請加上分隊名稱。')
+            raise DirectoryError('請使用另一個公會名稱，或加上分隊名稱。')
         cards[key] = card
         try:
             atomic_write_json(self.path, state)

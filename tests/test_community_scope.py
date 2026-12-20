@@ -16,7 +16,7 @@ GID = config.GUILD_ID
 VIEW = discord.Permissions(view_channel=True).value
 
 
-class DirectoryScopeTests(unittest.TestCase):
+class DirectoryScopeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.enterContext(patch.object(config, 'COMMUNITY_DIRECTORY_SHARED_CHANNEL_IDS',
                                        frozenset({SHARED}), create=True))
@@ -161,3 +161,43 @@ class DirectoryScopeTests(unittest.TestCase):
         self.fresh = self.member()
         self.guild._remove_member(self.viewer)
         self.assertEqual(self.games(SHARED), ())
+
+    async def test_real_menu_and_slash_route_to_the_same_game_bound_form(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import AsyncMock, Mock
+        from cogs.community_directory import CommunityDirectory
+        from features.community_directory import Directory
+
+        cog = CommunityDirectory(self.cog.bot)
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        cog.directory = Directory(Path(folder) / 'directory.json', GID)
+        self.viewer = self.member(['77'])
+        self.guild._add_member(self.viewer)
+        self.fresh = self.member(['77'], guild=self.make_guild())
+        cog.bot.fetch_guild = AsyncMock(return_value=N(fetch_member=AsyncMock(return_value=self.fresh)))
+        self.enterContext(patch('core.permissions.HELPER_ROLE_IDS', {77}))
+
+        def interaction(cid):
+            response = N(is_done=Mock(return_value=False), send_modal=AsyncMock(), defer=AsyncMock(),
+                         send_message=AsyncMock())
+            response.defer.side_effect = lambda **kw: setattr(response.is_done, 'return_value', True)
+            return N(guild=self.guild, guild_id=GID, user=self.viewer, channel_id=cid,
+                     channel=self.guild.get_channel(cid), response=response, followup=N(send=AsyncMock()))
+
+        for cid, game in ((FC, 'EA SPORTS FC'), (WWM, 'Where Winds Meet')):
+            menu = interaction(cid)
+            await cog.menu_entry(menu)
+            result = menu.followup.send.call_args.kwargs
+            self.assertTrue(result['ephemeral'])
+            self.assertEqual(result['allowed_mentions'].to_dict(), {'parse': []})
+            self.assertIn(game, result['embed'].title)
+            button = next(it for it in result['view'].children if it.label == '建立公會卡')
+            first, second = interaction(cid), interaction(cid)
+            await button.callback(first)
+            await CommunityDirectory.create.callback(cog, second)
+            for launch in (first, second):
+                form = launch.response.send_modal.call_args.args[0]
+                self.assertIn(game, form.title)
+                self.assertFalse(hasattr(form, 'game') or hasattr(form, 'key'))
+        self.assertFalse(cog.directory.path.exists())
