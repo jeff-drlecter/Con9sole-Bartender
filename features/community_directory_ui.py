@@ -12,7 +12,8 @@ from features.community_directory import DirectoryError, STATUSES
 
 
 class DirectoryView(discord.ui.View):
-    def __init__(self, cog, owner_id):
+    def __init__(self, cog, owner_id, *, bar=None):
+        self.bar = bar
         super().__init__(timeout=600)
         self.cog = cog
         self.owner_id = owner_id
@@ -27,6 +28,8 @@ class DirectoryView(discord.ui.View):
         await self.cog.cog_app_command_error(interaction, error)
 
     async def navigate(self, interaction, render, **params):
+        if self.bar:
+            return await render(interaction, replace=True, bar=self.bar, **params)
         # Only this owner-bound View may request edits to its ephemeral component source.
         message = getattr(interaction, 'message', None)
         metadata = getattr(message, 'interaction_metadata', None)
@@ -45,9 +48,11 @@ class DirectoryView(discord.ui.View):
             return
         await menu.open_main_menu(interaction)
 
-    def button(self, label, callback, *, disabled=False, style=discord.ButtonStyle.secondary):
+    def button(self, label, callback, *, disabled=False, style=discord.ButtonStyle.secondary, navigation=False):
         button = discord.ui.Button(label=label, disabled=disabled, style=style)
         button.callback = callback
+        if self.bar and navigation:
+            self.bar.bind(self, button, callback)
         self.add_item(button)
 
     def list_controls(self, cards, page, pages, archived, member, *, allow_create, details):
@@ -65,22 +70,30 @@ class DirectoryView(discord.ui.View):
                                     from_directory=True, page=page)
 
             select.callback = open_card
+            if self.bar:
+                self.bar.bind(self, select, open_card)
             self.add_item(select)
         if pages > 1:
             for label, target in [('上一頁', page - 1), ('下一頁', page + 1)]:
                 callback = partial(self.navigate, render=self.cog.render_directory, page=target, archived=archived)
-                self.button(label, callback, disabled=not 1 <= target <= pages)
+                self.button(label, callback, navigation=True, disabled=not 1 <= target <= pages)
         if allow_create and is_admin_or_helper(member):
             self.button('建立公會卡', self.cog.open_form, style=discord.ButtonStyle.primary)
         if is_server_admin(member):
             self.button('有效公會' if archived else '已封存公會',
-                        partial(self.navigate, render=self.cog.render_directory, archived=not archived))
-        self.button('返回主選單', self.back_to_menu)
+                        partial(self.navigate, render=self.cog.render_directory, archived=not archived), navigation=True)
+        if self.bar:
+            self.bar.add_back(self)
+        else:
+            self.button('返回主選單', self.back_to_menu)
 
     def card_controls(self, card, member, *, page=1):
         key = card['key']
-        self.add_item(MainMenuButton())
-        self.button('返回目錄', partial(self.navigate, render=self.cog.render_directory, archived=card['archived'], page=page))
+        if self.bar:
+            self.bar.add_back(self)
+        else:
+            self.add_item(MainMenuButton())
+        self.button('返回目錄', partial(self.navigate, render=self.cog.render_directory, archived=card['archived'], page=page), navigation=True)
         if is_admin_or_helper(member):
             self.button('編輯公會／交接 PIC', partial(self.cog.open_form, card=card),
                         style=discord.ButtonStyle.primary)

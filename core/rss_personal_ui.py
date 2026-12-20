@@ -35,6 +35,9 @@ class PersonalPanel(discord.ui.View):
         self.cog=cog
 
     async def interaction_check(self,interaction):
+        # Returning to the bar reads no news and remains possible after access loss.
+        if getattr(self, 'bar_back_id', None) and interaction.data.get('custom_id') == self.bar_back_id:
+            return True
         return await self.cog.personal_access(interaction)
 
     @discord.ui.button(label='我的情報',style=discord.ButtonStyle.primary,custom_id='rss:sandbox:personal:v1')
