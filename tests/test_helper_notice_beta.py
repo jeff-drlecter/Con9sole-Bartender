@@ -1,12 +1,15 @@
 """Replay the staff message command and confirmation with synthetic REST and SQLite."""
 import asyncio
+import sqlite3
+import threading
 from types import SimpleNamespace as N
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import discord
 
 from cogs.welcome_log import WelcomeLog
+from core.sqlite_storage import connect_sqlite
 from features import welcome_verification as verification
 from features.role_audit_reason import encode_role_audit_reason
 from helper_notice_beta import HelperNoticeBeta
@@ -21,7 +24,7 @@ class HelperNoticeTests(IsolatedAsyncioTestCase):
     def setUp(self):
         staff.StaffWelcomeTests.setUp(self)
         self.message.channel = N(id=staff.WELCOME)
-        self.preview = HelperNoticeBeta()
+        self.preview = HelperNoticeBeta(verification.STATS_DB)
         self.command = WelcomeLog(self.bot).verify_newcomer
         original = self.service.staff_grant
         self.completed = {}
@@ -44,6 +47,17 @@ class HelperNoticeTests(IsolatedAsyncioTestCase):
             return member
 
         self.patch(self.service, 'staff_grant', replay)
+
+    def receipt(self, member):
+        with connect_sqlite(verification.STATS_DB) as db:
+            return db.execute('SELECT state FROM helper_notice_beta WHERE member=?',
+                              (str(member),)).fetchall()
+
+    async def replay_after_restart(self, uid, state):
+        restarted = HelperNoticeBeta(verification.STATS_DB)
+        await restarted.after_success(actor=staff.STAFF, member=uid, reason=self.completed[uid])
+        restarted.transport.assert_not_awaited()
+        self.assertEqual(self.receipt(uid), [(state,)])
 
     async def open(self):
         i = self.click(staff.STAFF)
@@ -85,6 +99,7 @@ class HelperNoticeTests(IsolatedAsyncioTestCase):
         self.assertNotIn('message_reference', payload)
         for key in ('embeds', 'attachments', 'components'):
             self.assertEqual(payload.get(key, []), [])
+        await self.replay_after_restart(staff.NEW, 'simulated')
 
     async def test_admin_only_and_dual_at_confirmation_are_admin(self):
         self.roles.append(staff.role(800, 'Management', 7, manage_guild=True))
@@ -132,10 +147,40 @@ class HelperNoticeTests(IsolatedAsyncioTestCase):
                 self.check_private_success(result)
             self.assertIn(str(staff.VERIFIED), self.members[uid]['roles'])
             self.assertIn('已為成員', result.edit_original_response.await_args.kwargs['content'])
-            self.assertEqual(self.preview.attempts[uid], 'needs_review')
+            await self.replay_after_restart(uid, 'needs_review')
             await self.preview.after_success(actor=staff.STAFF, member=uid, reason=self.completed[uid])
         self.assertEqual(self.preview.transport.await_count, 2)
         self.remove.assert_not_awaited()
+
+    async def test_separate_workers_race_for_same_newcomer(self):
+        workers = [HelperNoticeBeta(verification.STATS_DB) for _ in range(2)]
+        barrier = threading.Barrier(2, timeout=5)
+
+        def run(worker, actor):
+            reason = encode_role_audit_reason(actor, 'helper', 'verification_grant')
+            barrier.wait()
+            asyncio.run(worker.after_success(actor=actor, member=staff.NEW, reason=reason))
+
+        await asyncio.gather(*(asyncio.to_thread(run, worker, actor)
+                               for worker, actor in zip(workers, (staff.STAFF, staff.OTHER))))
+        self.assertEqual(sum(w.transport.await_count for w in workers), 1)
+        self.assertEqual(self.receipt(staff.NEW), [('simulated',)])
+
+    async def test_lost_receipt_after_send_stays_pending(self):
+        with patch.object(self.preview, 'finish', side_effect=sqlite3.OperationalError()):
+            self.check_private_success(await self.confirm(await self.open()))
+        self.preview.transport.assert_awaited_once()
+        await self.replay_after_restart(staff.NEW, 'pending')
+
+    async def test_storage_failure_before_reservation_keeps_private_success(self):
+        with patch.object(self.preview, 'reserve', side_effect=sqlite3.OperationalError()):
+            self.check_private_success(await self.confirm(await self.open()))
+        self.preview.transport.assert_not_awaited()
+
+    async def test_interrupted_before_send_never_reclaims_hold(self):
+        self.assertTrue(self.preview.reserve(staff.NEW))
+        self.completed[staff.NEW] = encode_role_audit_reason(staff.STAFF, 'helper', 'verification_grant')
+        await self.replay_after_restart(staff.NEW, 'pending')
 
     async def test_uncertain_identity_excluded_and_concurrent_receipt_once(self):
         reason = encode_role_audit_reason(staff.STAFF, 'helper', 'verification_grant')
