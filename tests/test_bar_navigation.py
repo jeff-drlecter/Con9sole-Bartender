@@ -17,10 +17,13 @@ class BarNavigationTests(IsolatedAsyncioTestCase):
         self.enterContext(patch('config.GUILD_ID', 1))
         self.enterContext(patch('features.menu_actions.record_usage', new=AsyncMock()))
         self.enterContext(patch('features.menu_actions.add_member_hint', new=AsyncMock()))
-        self.verified = self.enterContext(patch('cogs.community_directory.is_verified_member', return_value=True))
+        # Another suite reloads the cog. Exercise the real role check even when
+        # this fixture still holds the class imported before that reload.
+        self.enterContext(patch('config.VERIFIED_ROLE_ID', 789))
         self.scope = self.enterContext(patch('features.community_scope.directory_games', return_value=('EA SPORTS FC',)))
         self.bot = MagicMock()
         self.user = member()
+        self.user.roles = [N(id=789, name='Verified')]
         self.bot.fetch_guild = AsyncMock(return_value=N(fetch_member=AsyncMock(return_value=self.user)))
         self.directory = CommunityDirectory.__new__(CommunityDirectory)
         self.directory.bot = self.bot
@@ -118,7 +121,7 @@ class BarNavigationTests(IsolatedAsyncioTestCase):
             self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
 
     async def test_expiry_and_access_loss_in_place(self):
-        self.verified.return_value = False
+        self.user.roles = []
         self.assertIn('已驗證', (await self.go('guild_cards'))['content'])
         await self.go('返回主選單', art=True)
         self.news.public_personal = False
@@ -164,7 +167,7 @@ class BarNavigationTests(IsolatedAsyncioTestCase):
     async def test_revocation_while_resolving_contact_clears_directory(self):
         await self.go('guild_cards')
         await self.go('下一頁')
-        self.verified.side_effect = [True, False]
+        self.bot.fetch_guild.return_value.fetch_member.side_effect = [self.user, member(self.user.id)]
         result = await self.go('select')
         self.assertIsNone(result['embed'])
         self.assertIn('已驗證', result['content'])
