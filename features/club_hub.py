@@ -29,15 +29,20 @@ async def member_context(i, source):
     return member, channel
 
 
-async def open_hub(i):
+async def open_hub(i, *, bar=None):
     source = Source(i.user.id, i.guild_id, i.channel_id)
-    await i.response.defer(ephemeral=True, thinking=True)
+    if bar is None:
+        await i.response.defer(ephemeral=True, thinking=True)
     try:
         member, channel = await member_context(i, source)
     except (SourceUnavailable, TimeoutError):
-        await i.edit_original_response(content=f'請在可讀的社群文字頻道重試。如未驗證，請到 <#{config.WELCOME_CHANNEL_ID}> 按「我是人類」，再從 <id:customize> 選擇遊戲。',
-                                       allowed_mentions=NONE)
+        text = f'請在可讀的社群文字頻道重試。如未驗證，請到 <#{config.WELCOME_CHANNEL_ID}> 按「我是人類」，再從 <id:customize> 選擇遊戲。'
+        if bar is not None:
+            return await bar.error(i, text, expired=bar.expired())
+        await i.edit_original_response(content=text, allowed_mentions=NONE)
         return
+    if bar is not None and bar.expired():
+        return await bar.error(i, '選單已過期。', expired=True)
     game = category_game(channel)
     newcomer = in_first_72h(getattr(member, 'joined_at', None))
     lines = [f'🧭 **{clipped(member.display_name, 60)} 的俱樂部**']
@@ -50,7 +55,12 @@ async def open_hub(i):
     if game:
         lines.append('🌱 新手與願意帶隊的玩家都可選「新手同行」，確認後會取代本頻道今晚的登記。')
     lines.append('玩完可從紀念票讚賞隊友、再約一局。互加好友需要雙方同意。')
-    await i.edit_original_response(content='\n'.join(lines), view=Hub(source, game, newcomer=newcomer), allowed_mentions=NONE)
+    if bar is not None:
+        from features.bar_navigation import HINT
+        lines.append(HINT)
+    view = Hub(source, game, newcomer=newcomer, bar=bar)
+    clear = {'embed': None, 'attachments': []} if bar is not None else {}
+    await i.edit_original_response(content='\n'.join(lines), view=view, allowed_mentions=NONE, **clear)
 
 
 async def with_plans(i, action, **kwargs):
@@ -67,7 +77,7 @@ async def first_game(i):
 
 
 class Hub(SafeView):
-    def __init__(self, source, game, *, newcomer=False):
+    def __init__(self, source, game, *, newcomer=False, bar=None):
         super().__init__(timeout=300)
         self.source, self.game = source, game
         if newcomer:
@@ -75,10 +85,25 @@ class Hub(SafeView):
             self.starter.style = discord.ButtonStyle.primary
         if not game:
             self.remove_item(self.guided)
-        self.add_item(MainMenuButton(row=3))
+        self.bar_back_id = None
+        if bar is None:
+            self.add_item(MainMenuButton(row=3))
+        else:
+            # add_back keeps navigation alive longer than the original Hub controls.
+            self.action_timeout = self.timeout
+            self.actions_until = time.monotonic() + self.action_timeout
+            self.bar_back_id = bar.add_back(self, row=3)
 
     async def interaction_check(self, i):
-        return await check(i, self.source)
+        if not await check(i, self.source):
+            return False
+        if self.bar_back_id and (i.data or {}).get('custom_id') != self.bar_back_id:
+            now = time.monotonic()
+            if now >= self.actions_until:
+                await i.response.send_message('此操作已過期，請返回主選單再開「我的俱樂部」。', ephemeral=True)
+                return False
+            self.actions_until = now + self.action_timeout
+        return True
 
     @discord.ui.button(label='即時看板', emoji='🟢', style=discord.ButtonStyle.primary, row=0)
     async def live(self, i, button):

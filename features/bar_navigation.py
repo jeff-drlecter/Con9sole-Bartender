@@ -36,7 +36,10 @@ class BarNavigation:
 
     def bind_home(self, view):
         for button in view.children:
-            if button.item.id in ('guild_cards', 'news'):
+            if button.item.id == 'club_hub':
+                from features.club_hub import open_hub
+                self.bind(view, button, partial(open_hub, bar=self))
+            elif button.item.id in ('guild_cards', 'news'):
                 self.bind(view, button, partial(self.open_panel, button.item.cog))
 
     async def open_panel(self, cog_name, interaction):
@@ -60,6 +63,9 @@ class BarNavigation:
         view.add_item(button)
         return button.custom_id
 
+    def expired(self):
+        return time.monotonic() >= self.expires or self.current is None or self.current.is_finished()
+
     async def navigate(self, view, callback, interaction):
         msg = interaction.message
         source = getattr(getattr(msg, 'interaction_metadata', None), 'user', None)
@@ -78,7 +84,7 @@ class BarNavigation:
         self.message_id = msg.id
         try:
             await interaction.response.defer()
-            if time.monotonic() >= self.expires or view.is_finished():
+            if self.expired():
                 await self.error(interaction, '選單已過期。', expired=True)
                 return
             await callback(interaction)
