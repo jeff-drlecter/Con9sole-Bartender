@@ -9,6 +9,7 @@ from cogs.community_directory import CommunityDirectory
 from cogs.menu import Menu
 from cogs.rss_delivery import RSSDelivery
 from core.card_navigation import MainMenuButton
+from private_ui_fakes import attach
 from quick_bar_fakes import interaction, member
 
 
@@ -42,7 +43,7 @@ class BarNavigationTests(IsolatedAsyncioTestCase):
         menu.bot = self.bot
         self.cogs = dict(Menu=menu, CommunityDirectory=self.directory, RSSDelivery=self.news)
         self.bot.get_cog.side_effect = self.cogs.get
-        public = self.click(public=True)
+        self.public = public = self.click(public=True)
         await MainMenuButton().callback(public)
         public.edit_original_response.assert_not_called()
         public.response.edit_message.assert_not_called()
@@ -68,11 +69,11 @@ class BarNavigationTests(IsolatedAsyncioTestCase):
         return next(b for b in self.view.children if getattr(getattr(b, 'item', None), 'id', None) == key
                     or getattr(b, 'label', None) == key or key == 'select' and isinstance(b, discord.ui.Select))
 
-    async def go(self, key, *, art=False):
+    async def go(self, key, *, art=False, click=None):
         button = self.find(key)
         if key == 'select':
             button._values = ['10']
-        i = self.click()
+        i = click or self.click()
         i.data = {'custom_id': button.custom_id}
         self.assertTrue(await self.view.interaction_check(i))
         await button.callback(i)
@@ -86,6 +87,114 @@ class BarNavigationTests(IsolatedAsyncioTestCase):
         self.assertEqual(len(panel['attachments']), int(art))
         self.view = panel['view']
         return panel
+
+    def club_click(self):
+        i = self.click()
+        i.user.pending = False
+        i.user.display_name = 'FixtureMember'
+        i.user.joined_at = None
+        i.channel.category = N(name='⚽｜EA SPORTS FC')
+        i.permissions.read_message_history = True
+        return attach(i)
+
+    async def test_club_twice_updates_same_private_message_and_restores_home(self):
+        for _ in range(2):
+            hub = await self.go('club_hub', click=self.club_click())
+            self.assertIsNone(hub['embed'])
+            self.assertIn('FixtureMember', hub['content'])
+            self.assertIn('EA SPORTS FC', hub['content'])
+            self.assertEqual(hub['allowed_mentions'].to_dict()['parse'], [])
+            self.assertIn(self.view.guided, self.view.children)
+            home = await self.go('返回主選單', art=True)
+            self.assertIsNone(home['content'])
+            self.assertIn('(Beta)', home['embed'].footer.text)
+        self.public.response.send_message.assert_awaited_once()
+        self.public.edit_original_response.assert_not_called()
+        self.public.response.edit_message.assert_not_called()
+
+    async def test_club_rechecks_access_and_clears_previous_panel(self):
+        await self.go('club_hub', click=self.club_click())
+        await self.go('返回主選單', art=True)
+        for loss in ('role', 'history', 'pending'):
+            i = self.club_click()
+            if loss == 'role':
+                i.guild.fetch_member = AsyncMock(return_value=member(i.user.id))
+                i.guild.fetch_member.return_value.pending = False
+            elif loss == 'history':
+                i.permissions.read_message_history = False
+            else:
+                i.user.pending = True
+            rejected = await self.go('club_hub', click=i)
+            self.assertNotIn('FixtureMember', rejected['content'])
+            self.assertIn('請在可讀', rejected['content'])
+            self.assertIsNone(rejected['embed'])
+            self.assertEqual([b.label for b in self.view.children], ['返回主選單'])
+            await self.go('返回主選單', art=True)
+
+    async def test_club_expiring_during_member_lookup_does_not_show_profile(self):
+        i = self.club_click()
+        with patch('features.bar_navigation.time') as clock:
+            clock.monotonic.return_value = 0
+
+            async def expire(uid):
+                clock.monotonic.return_value = float('inf')
+                return self.user
+
+            i.guild.fetch_member.side_effect = expire
+            expired = await self.go('club_hub', click=i)
+        self.assertNotIn('FixtureMember', expired['content'])
+        self.assertIn('/menu', expired['content'])
+        self.assertIsNone(self.view)
+
+    async def test_longer_back_timeout_does_not_extend_real_hub_actions(self):
+        panel = await self.go('club_hub', click=self.club_click())
+        self.assertIn('(Beta)', panel['content'])
+        i = self.click()
+        i.data = {'custom_id': self.view.squad.custom_id}
+        self.assertTrue(await self.view.interaction_check(i))
+        self.assertEqual(self.view.action_timeout, 300)
+        self.view.actions_until = 0
+        self.assertFalse(await self.view.interaction_check(i))
+        self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+        await self.go('返回主選單', art=True)
+
+    async def test_club_never_edits_public_or_someone_elses_panel(self):
+        for public in (True, False):
+            i = self.click(public=public)
+            if not public:
+                i.user = member(99)
+            await self.find('club_hub').callback(i)
+            i.guild.fetch_member.assert_not_awaited()
+            i.edit_original_response.assert_not_called()
+            self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+
+    async def test_club_repeat_stale_and_expired_clicks(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(uid):
+            entered.set()
+            await release.wait()
+            return self.user
+
+        i = self.club_click()
+        i.guild.fetch_member.side_effect = slow
+        old = self.find('club_hub')
+        task = asyncio.create_task(self.go('club_hub', click=i))
+        await asyncio.wait_for(entered.wait(), 2)
+        for _ in range(2):
+            duplicate = self.club_click()
+            await old.callback(duplicate)
+            duplicate.response.defer.assert_awaited_once_with()
+            duplicate.guild.fetch_member.assert_not_awaited()
+            duplicate.edit_original_response.assert_not_called()
+            duplicate.followup.send.assert_not_called()
+            release.set()
+            await task
+        with patch('features.bar_navigation.time', monotonic=lambda: float('inf')):
+            expired = await self.go('返回主選單')
+        self.assertIsNone(self.view)
+        self.assertIn('/menu', expired['content'])
+        self.assertNotIn('FixtureMember', expired['content'])
 
     async def test_one_private_message_roundtrip_and_resume(self):
         await self.go('guild_cards')
