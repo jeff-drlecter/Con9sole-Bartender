@@ -49,7 +49,8 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
             response.is_done.return_value = True
         response.defer = AsyncMock(side_effect=defer)
         return SimpleNamespace(guild_id=config.GUILD_ID if guild_id is None else guild_id,
-                               guild=SimpleNamespace(fetch_member=AsyncMock(return_value=self.contact)),
+                               guild=SimpleNamespace(fetch_member=AsyncMock(return_value=self.contact),
+                                                     get_member=lambda uid: self.actor if uid == 100 else self.contact),
                                user=member(admin=True), response=response, edit_original_response=AsyncMock(),
                                followup=SimpleNamespace(send=AsyncMock()))
 
@@ -756,3 +757,31 @@ class DirectoryCommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await preview(), '確認建立')
         self.cog.directory.save('team-a', archived=False, game='Where Winds Meet')
         self.assertEqual(await preview(), '確認建立')
+
+    async def test_cache_revocation_during_final_rest_response_blocks_creation(self):
+        for lost in ('editor', 'contact'):
+            with self.subTest(lost=lost):
+                self.actor = member(helper=True)
+                self.fresh_guild.fetch_member.side_effect = lambda uid: self.actor
+                preview = await self.call('preview', name='test', game='EA SPORTS FC', pic=self.contact)
+                view = preview.followup.send.call_args.kwargs['view']
+                click = self.interaction()
+                cache = {100: self.actor, 200: self.contact}
+                click.guild.get_member = cache.get
+                calls = 0
+
+                async def stale_lookup(uid):
+                    nonlocal calls
+                    calls += 1
+                    if calls == 2:
+                        if lost == 'editor':
+                            cache[100] = member(verified=True)
+                        else:
+                            cache.pop(200)
+                    return self.actor
+
+                self.fresh_guild.fetch_member.side_effect = stale_lookup
+                await self.click(view, '確認建立', click)
+                self.assertEqual(calls, 2)
+                self.assertIn('未能確認', click.followup.send.call_args.args[0])
+                self.assertFalse(self.path.exists())

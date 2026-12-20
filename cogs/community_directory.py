@@ -223,6 +223,13 @@ class CommunityDirectory(commands.Cog):
             return None
         if game not in community_scope.directory_games(self, interaction, member):
             raise DirectoryError('遊戲專區或權限已變更，請重新建立公會卡。')
+        # A Gateway removal can arrive while the final REST request is in flight.
+        # No further awaits before preview or persistence. Missing cache is not consent.
+        editor = interaction.guild.get_member(interaction.user.id)
+        contact = interaction.guild.get_member(pic_id)
+        if (editor is None or editor.bot or editor.id != member.id or not is_admin_or_helper(editor)
+                or contact is None or contact.bot or contact.id != pic_id):
+            raise DirectoryError('未能確認建立權限或聯絡人，請重新開啟公會目錄。')
         return pic_id
 
     async def preview_card(self, interaction, *, name, game, pic, notes, status):

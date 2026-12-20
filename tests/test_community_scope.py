@@ -147,6 +147,12 @@ class DirectoryScopeTests(unittest.IsolatedAsyncioTestCase):
         self.add(cid, 'gta-吹水組隊', parent)
         self.assertEqual(self.games(cid), ())
 
+        self.add(parent, '🎮｜GTA VI 專區')
+        self.assertEqual(self.games(cid), ())
+        self.add(GAME_CHATS[FC][0], '🎮｜EA SPORTS FC / Monster Hunter')
+        self.assertEqual(self.games(FC), ())
+        self.assertEqual(self.games(SHARED), ('Where Winds Meet',))
+
     def test_wrong_guild_unknown_role_or_indeterminate_view(self):
         self.assertEqual(self.games(SHARED, guild_id=888), ())
         self.assertEqual(self.games(SHARED, user=self.member(guild=self.make_guild(888))), ())

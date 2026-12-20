@@ -88,10 +88,10 @@ def directory_games(cog, interaction, member) -> tuple[str, ...]:
             if (not _visible(guild, channel, viewers) or channel.id != cid
                     or channel.category_id != parent or configured_game(cog, channel) != label):
                 continue
-            # Reject conflicting exact edition labels even if game_hint found a fragment.
+            # A fragment match alone cannot disambiguate a renamed or mixed category.
             game = canonical_game(label)
             named = canonical_game(plain_channel_name(channel.category.name))
-            if game and named in (None, game):
+            if game and named == game:
                 games.add(game)
         return tuple(sorted(games))
     except (AttributeError, LookupError, TypeError, ValueError, RuntimeError, discord.DiscordException):
