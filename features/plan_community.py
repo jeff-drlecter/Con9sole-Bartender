@@ -10,7 +10,7 @@ from core.permissions import is_admin_or_helper
 from features.community_directory import DirectoryUnavailable
 from features.member_names import plain_name
 from features.plan_services import AccessError, fresh_source, source
-from features.squad_community import active_community, choose_community
+from features.squad_community import choose_community, matching_community
 from features.squad_plans import ACTIVE
 from features.tempvc_settings import community_room_name
 
@@ -21,7 +21,7 @@ def draft_line(cog, data):
     key = data.get('community_key')
     if not key:
         return ''
-    card = active_community(cog.bot, key)
+    card = matching_community(cog.bot, key, data.get('game'))
     if card is None:
         return '\n本局公會已無法查閱，請重新選擇或移除。'
     preview = community_room_name(card['name'], data.get('mode', ''))
@@ -34,6 +34,11 @@ def add_draft_picker(view, data, owner_id):
     async def open_picker(interaction):
         if not await view.interaction_check(interaction):
             return
+        game = data.get('game')
+
+        def current():
+            return not view.used and not view.is_finished() and data.get('game') == game
+
         # Defer the update to the private draft so the selection can refresh that same message.
         await interaction.response.defer()
 
@@ -44,11 +49,11 @@ def add_draft_picker(view, data, owner_id):
             except AccessError:
                 await click.edit_original_response(content='無法核對原頻道，請重新開啟草稿。')
                 return
-            if (click.user.id != owner_id or view.used or view.is_finished()
+            if (click.user.id != owner_id or not current()
                     or not allowed(SimpleNamespace(guild_id=click.guild_id, user=member), channel)):
                 await click.edit_original_response(content='草稿已關閉或無法修改。')
                 return
-            if key and not active_community(view.cog.bot, key):
+            if key and not matching_community(view.cog.bot, key, game):
                 await click.edit_original_response(content='此公會已無法選擇。')
                 return
             if key:
@@ -59,7 +64,8 @@ def add_draft_picker(view, data, owner_id):
                                                      allowed_mentions=discord.AllowedMentions.none())
             await click.edit_original_response(content='已更新草稿的公會選擇。')
 
-        await choose_community(interaction, view.cog.bot, select, current_key=data.get('community_key'))
+        await choose_community(interaction, view.cog.bot, select, game=game, is_current=current,
+                               current_key=data.get('community_key'))
 
     button.callback = open_picker
     view.add_item(button)
@@ -112,7 +118,7 @@ async def edit_plan_community(cog, interaction, plan_id):
         async with cog.lock:
             try:
                 member, staff = await community_context(cog, click, initial)
-                if key and not active_community(cog.bot, key):
+                if key and not matching_community(cog.bot, key, initial['game']):
                     raise ValueError('公會已無法選擇，請重新開啟。')
                 updated = cog.book.set_community(plan_id, member.id, key, expected=initial, community_staff=staff)
                 synced = await sync_community_rooms(cog, updated)
@@ -133,7 +139,13 @@ async def edit_plan_community(cog, interaction, plan_id):
             message += '語音房名稱會按 Discord 改名限制更新。'
         await click.edit_original_response(content=message)
 
-    await choose_community(interaction, cog.bot, select, current_key=initial.get('community_key'))
+    def current():
+        plan = cog.book.get(plan_id)
+        return (plan and plan['status'] in ACTIVE and plan['game'] == initial['game']
+                and plan.get('community_key') == initial.get('community_key'))
+
+    await choose_community(interaction, cog.bot, select, game=initial['game'], is_current=current,
+                           current_key=initial.get('community_key'))
 
 
 async def sync_community_rooms(cog, plan):
@@ -158,7 +170,7 @@ async def sync_community_rooms(cog, plan):
             if plan.get('voice') == room_id and plan['status'] in {'gathering', 'live'}:
                 name = plan.get('room_alias')
                 if not name:
-                    community = active_community(cog.bot, plan.get('community_key'), strict=True)
+                    community = matching_community(cog.bot, plan.get('community_key'), plan['game'], strict=True)
                     if community:
                         name, mode = community['name'], plan['mode']
             if not await tempvc.set_community_name(room, name, owner_id=plan['owner'],

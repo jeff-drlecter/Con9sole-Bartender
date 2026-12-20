@@ -26,7 +26,7 @@ from features.plan_assembly_ui import (AssemblyView, add_assembly_buttons, add_p
 from features.plan_community import edit_plan_community, sync_community_rooms
 from features.plan_live import same_room
 from features.plan_rescue import Rescue
-from features.squad_community import active_community, add_community_details, add_community_field
+from features.squad_community import add_community_details, add_community_field, matching_community
 from features.squad_plans import ACTIVE, HK, PLAY_STYLES, PlanBook, confirmed, context_line, counts, deadline, linked, parse_start
 
 log = logging.getLogger(__name__)
@@ -283,9 +283,9 @@ class PlanForm(SafeModal):
                     if self.instant and teams and any(s.leader_id == interaction.user.id and not s.cancelled
                             and not teams.is_state_expired(s) for s in teams.states.values()):
                         raise ValueError('你仍有舊版即時招募，請先完成該局；原有卡片仍可使用。')
-                    community = active_community(getattr(self.cog, 'bot', None), self.community_key)
+                    community = matching_community(getattr(self.cog, 'bot', None), self.community_key, game)
                     if self.community_key and community is None:
-                        raise ValueError('所選公會已無法查閱，請重新開啟草稿選擇公會。')
+                        raise ValueError('所選公會已無法查閱或遊戲不符，請重新開啟草稿選擇公會。')
                     # Revalidate a proposal under the existing writer lock, with no await before creation.
                     rank = self.recruit_rank
                     if rank is not None:
@@ -304,7 +304,7 @@ class PlanForm(SafeModal):
                     posted = dict(p, status='due' if self.instant else 'open')
                     if rank:
                         posted['recruit_rank'] = rank
-                    view = PlanView(self.cog, posted)
+                    view = PlanView(self.cog, posted, show_community=community is not None)
                     message = await channel.send(embed=card(posted, interaction.guild, community=community), view=view, allowed_mentions=NONE)
                     self.cog.book.publish(p['id'], message.id, **({'recruit_rank': rank} if rank else {}))
                     refreshed = True
@@ -321,7 +321,7 @@ class PlanForm(SafeModal):
 
 
 class PlanView(SafeView):
-    def __init__(self, cog, plan):
+    def __init__(self, cog, plan, *, show_community=None):
         super().__init__(timeout=None)
         self.cog, self.key = cog, plan['id']
         assembly = plan.get('assembly')
@@ -356,7 +356,9 @@ class PlanView(SafeView):
             reminder = discord.ui.Button(label='本局提醒', custom_id=f'plan:{self.key}:reminder', row=1)
             reminder.callback = lambda interaction: self.handle(interaction, 'reminder')
             self.add_item(reminder)
-            if plan.get('community_key'):
+            if plan.get('community_key') and show_community is None:
+                show_community = matching_community(cog.bot, plan['community_key'], plan['game'])
+            if plan.get('community_key') and show_community:
                 add_community_details(self, cog.bot, plan['community_key'],
                                       custom_id=f"plan:{self.key}:community", row=1)
         if plan.get('voice') and plan['status'] in {'gathering', 'live'}:
@@ -1042,7 +1044,8 @@ class SquadPlans(commands.Cog):
         self.bot.add_view(PlanEntry(self))
         for p in self.book.all():
             if p['message']:
-                self.bot.add_view(PlanView(self, p), message_id=p['message'])
+                # Register existing button IDs during startup before the directory may be loaded.
+                self.bot.add_view(PlanView(self, p, show_community=True), message_id=p['message'])
             notice = p.get('assembly', {}).get('due', {}).get('message')
             if notice:
                 self.bot.add_view(AssemblyView(self, p), message_id=notice)
@@ -1078,8 +1081,10 @@ class SquadPlans(commands.Cog):
             if p['status'] not in {'gathering', 'live'}:
                 from features.voice_invites import content
                 kwargs['content'] = content(getattr(message, 'content', ''), {}, ended=True)
-            community = active_community(self.bot, p.get('community_key'))
-            await message.edit(embed=card(p, channel.guild, community=community), view=PlanView(self, p), allowed_mentions=NONE, **kwargs)
+            community = matching_community(self.bot, p.get('community_key'), p['game'])
+            await message.edit(embed=card(p, channel.guild, community=community),
+                               view=PlanView(self, p, show_community=community is not None),
+                               allowed_mentions=NONE, **kwargs)
             self.book.availability(p['id'],'available')
             self.book.clean(p['id'], p.get('revision', 0))
             return True

@@ -21,7 +21,9 @@ class RecruitmentInteractions(unittest.IsolatedAsyncioTestCase):
                  isinstance(node, ast.Assign) and any(
                      isinstance(target, ast.Name) and target.id in ('GAME_LABELS', 'MODE_PRESETS')
                      for target in node.targets)]
-        self.scope = dict(squad_modes=squad_modes, discord=discord, interest_topic=lambda *args: None, sync_mode_name=Mock(),
+        from cogs.squad_cards import conflicts_with_community
+        self.scope = dict(squad_modes=squad_modes, discord=discord, conflicts_with_community=conflicts_with_community,
+                          interest_topic=lambda *args: None, sync_mode_name=Mock(),
                           is_admin_or_helper=lambda user: user.kind in ('admin', 'helper'),
                           wording_text=lambda user, text: text,
                           wording_modal=lambda user, modal: modal)

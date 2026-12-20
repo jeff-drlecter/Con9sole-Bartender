@@ -4,6 +4,7 @@ from features.squad_plans import HK, PLAY_STYLES, PREFERENCES, tonight_end
 import math
 import discord
 from core.ui import SafeView, SafeModal
+from features.community_game import same_game
 from features.plan_services import query, fresh_source, AccessError
 from features.plan_community import add_draft_picker, draft_line
 from features.language_preferences import language
@@ -358,7 +359,7 @@ def draft_form(cog,channel,owner,seed,context=None):
             except ValueError as e:
                 await i.response.send_message(str(e),ephemeral=True);return
             data=dict(game=game,mode=self.mode.value.strip(),party=party,missing='' if capacity is None else capacity-party)
-            if seed.get('community_key'):
+            if seed.get('community_key') and same_game(seed.get('game'), game):
                 data['community_key'] = seed['community_key']
             if 'host_notices' in seed:
                 data['host_notices'] = seed['host_notices']

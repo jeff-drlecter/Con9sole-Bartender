@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from core.json_storage import atomic_write_json
 from features import plan_assembly_state as assembly_state
 from features.community_directory import public_text, stable_key
+from features.community_game import same_game
 from features.squad_interest_card_state import InterestState, validate_interests
 
 HK = ZoneInfo('Asia/Hong_Kong')
@@ -412,6 +413,8 @@ class PlanBook(InterestState):
                         raise ValueError('目標人數不可少於現有參加人數。')
                     if material:
                         queue_community_room(p)
+                        if changes['game'] != p['game'] and not same_game(p['game'], changes['game']):
+                            p.pop('community_key', None)
                         p.setdefault('changes', []).append({k: copy.deepcopy(p[k]) for k in ('game', 'mode', 'start', 'members')})
                         p['unconfirmed'] = list(p['members'])
                         p.pop('voice', None)

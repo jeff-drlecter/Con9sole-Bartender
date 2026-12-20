@@ -8,6 +8,7 @@ import discord
 from cogs.community_directory import safe_text
 from features.community_directory import DirectoryError, DirectoryUnavailable
 from features.community_directory_ui import DirectoryView
+from features.community_game import canonical_game, same_game
 
 PAGE_SIZE = 25
 
@@ -35,6 +36,12 @@ def active_community(bot, key, *, strict=False):
             raise
         return None
     return None if card['archived'] else card
+
+
+def matching_community(bot, key, game, *, strict=False):
+    """Resolve again after any authorization awaits, immediately before use."""
+    card = active_community(bot, key, strict=strict)
+    return card if card and same_game(game, card['game']) else None
 
 
 def add_community_field(embed, card):
@@ -75,10 +82,11 @@ def private_source(interaction, owner_id, message_id):
 
 
 class CommunityPicker(DirectoryView):
-    def __init__(self, cog, owner_id, on_select, current_key, *, message_id=None, on_navigate=None):
+    def __init__(self, cog, owner_id, on_select, current_key, *, game, is_current=None, message_id=None, on_navigate=None):
         super().__init__(cog, owner_id)
         self.on_select = on_select
         self.current_key = current_key
+        self.game, self.is_current = game, is_current
         self.message_id, self.on_navigate = message_id, on_navigate
 
     async def interaction_check(self, interaction):
@@ -102,18 +110,27 @@ class CommunityPicker(DirectoryView):
         # room access afterwards on every in-place render, including the first.
         if self.on_navigate and not await self.on_navigate(interaction):
             return
-        cards = self.cog.directory.cards()
+        if self.is_current and not self.is_current():
+            await _reply(interaction, '場次或遊戲已變更，請重新開啟公會選擇。')
+            return
+        game = canonical_game(self.game)
+        cards = [card for card in self.cog.directory.cards()
+                 if same_game(self.game, card['game'])] if game else []
         pages = max(1, (len(cards) + PAGE_SIZE - 1) // PAGE_SIZE)
         page = min(max(1, page), pages)
         visible = cards[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
         current = next((card for card in cards if card['key'] == self.current_key), None)
-        description = '所有遊戲的有效公會均可選擇；請自行確認名稱及遊戲。'
-        description += ('\n目前選擇：' + safe_text(current['name']) if current else '\n目前沒有有效公會連結。')
+        description = f'本局遊戲：{safe_text(game)}。只列出同遊戲的公會。' if game else '暫時無法辨識本局遊戲。'
+        if current:
+            description += '\n目前選擇：' + safe_text(current['name'])
+        elif self.current_key:
+            description += '\n原有公會不在可選清單內，可移除或重新選擇。'
         if not cards:
-            description += '\n目前沒有有效公會；可繼續使用沒有公會的召集卡。'
+            description += '\n暫無可選公會，仍可不選公會繼續開局或開房。'
         embed = discord.Embed(title='選擇召集卡公會', description=description)
         embed.set_footer(text=f'第 {page}／{pages} 頁 · 共 {len(cards)} 個 · 只有你看得到')
         view = CommunityPicker(self.cog, self.owner_id, self.on_select, self.current_key,
+                               game=self.game, is_current=self.is_current,
                                message_id=self.message_id, on_navigate=self.on_navigate)
         if visible:
             select = discord.ui.Select(placeholder='選擇公會（名稱／遊戲）', row=0, options=[
@@ -163,17 +180,19 @@ class CommunityPicker(DirectoryView):
             card = self.cog.directory.get(key)
             if card['archived']:
                 raise DirectoryError('此公會已停用，請重新選擇。')
+            if not same_game(self.game, card['game']):
+                raise DirectoryError('此公會與本局遊戲不符，請重新選擇。')
         await self.on_select(interaction, key)
 
 
-async def choose_community(interaction, bot, on_select, *, current_key=None, on_navigate=None):
+async def choose_community(interaction, bot, on_select, *, game, current_key=None, is_current=None, on_navigate=None):
     """Default to a separate private picker unless returning to private recruitment."""
     cog = bot.get_cog('CommunityDirectory')
     if cog is None:
         await _reply(interaction, '公會目錄暫時無法開啟；你仍可使用沒有公會的召集卡。')
         return
     message_id = interaction.message.id if on_navigate else None
-    view = CommunityPicker(cog, interaction.user.id, on_select, current_key,
+    view = CommunityPicker(cog, interaction.user.id, on_select, current_key, game=game, is_current=is_current,
                            message_id=message_id, on_navigate=on_navigate)
     try:
         await view.render(interaction, replace=on_navigate is not None)
