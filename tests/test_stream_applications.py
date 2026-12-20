@@ -106,7 +106,7 @@ class Applications(unittest.TestCase):
         self.assertEqual(len(self.entries), MAX_STREAMERS)
         self.assertEqual(owned(self.s, 11), 'renamed')
 
-    def test_change_preserves_current_settings_but_not_delivery_or_binding(self):
+    def test_change_uses_new_group_preserves_pause_resets_delivery_and_binding(self):
         row = self.approve()
         row.update(initialized=True, last_check=567, stream_id='live', stream={'id': 'live'},
                    message_id=99, message_channel=102, pending={'stream': {'id': 'next'}})
@@ -117,7 +117,7 @@ class Applications(unittest.TestCase):
         review(self.s, 11, app['id'], 'member')
         self.assertNotIn('one', self.entries)
         new = self.entries['two']
-        self.assertEqual((new['group'], new['enabled'], new['twitch_id']), ('partner', False, '200'))
+        self.assertEqual((new['group'], new['enabled'], new['twitch_id']), ('member', False, '200'))
         self.assertTrue(new['self_applied'])
         self.assertNotEqual(row['binding_id'], new['binding_id'])
         self.assertEqual(transition(new, {'id': 'live'}), 'baseline')
@@ -203,7 +203,7 @@ class Applications(unittest.TestCase):
         self.assertFalse(self.entries['one']['show_on_card'])
         self.entries['one']['show_on_card'] = True
         app = self.apply('two', old='one')
-        review(self.s, 11, app['id'], 'member')
+        review(self.s, 11, app['id'], 'partner')
         row = self.entries['two']
         self.assertFalse(row['show_on_card'])
         row.update(initialized=True, last_check=456, pending={'stream': {'id': 'live'}})

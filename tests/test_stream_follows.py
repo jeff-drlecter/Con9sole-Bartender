@@ -89,6 +89,94 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         with patch('core.stream_subscriptions.time.time', return_value=1700000000):
             self.db.follow(GUILD, tid, uid, login)
 
+    async def test_cross_login_identity_conflict_aborts_before_reclassifying_or_sending(self):
+        import time
+        self.entries['alice'].update(group='partner', twitch_id='42', identity_check=time.time())
+        self.cog.store.save()
+        self.cog.api = TwitchAPI(None, 'client', 'secret')
+        first = dict(live(), user_name='家用夠の Alice')
+        for tid, sid in [('42', '101'), ('42', '102'), ('43', '101')]:
+            with self.subTest(tid=tid, sid=sid):
+                self.cog.api.get = AsyncMock(side_effect=[
+                    {'data': [first], 'pagination': {'cursor': 'next'}},
+                    {'data': [dict(live('bob', tid, sid), user_name='Bob')]}])
+                with patch('cogs.stream_alerts.asyncio.sleep', new_callable=AsyncMock):
+                    await self.cog.poll.coro(self.cog)
+                self.assertEqual(self.cog.api.get.await_count, 2)
+                self.assertIn('RuntimeError', self.cog.last_error)
+                self.channel.send.assert_not_awaited()
+                self.assertEqual(self.entries['alice']['group'], 'partner')
+        self.restart()
+        self.assertEqual(self.entries['alice']['group'], 'partner')
+        self.assertFalse(any(entry.get('message_id') for entry in self.entries.values()))
+
+    async def test_conflicting_daily_profile_and_stream_never_redirect_a_new_card(self):
+        partner = MagicMock(spec=discord.TextChannel)
+        partner.guild, partner.id = self.guild, 113
+        partner.send = AsyncMock(side_effect=self.post)
+        self.entries['alice'].update(twitch_id='42')
+        self.entries['bob'].update(twitch_id='43')
+        self.cog.channel = lambda group: self.channel if group == 'member' else partner
+        self.cog.api.get.return_value = {'data': [
+            dict(login='alice', id='42', display_name='家用夠の Alice'),
+            dict(login='bob', id='43', display_name='Bob')]}
+        await self.tick(dict(live(), user_name='Alice'),
+                        dict(live('bob', '43', '102'), user_name='家用夠の Bob'))
+        self.cog.api.get.assert_awaited_once()
+        self.cog.api.streams.assert_awaited_once()
+        self.channel.send.assert_awaited_once()
+        partner.send.assert_awaited_once()
+        self.restart()
+        for login, group, channel in [('alice', 'member', self.channel.id), ('bob', 'partner', partner.id)]:
+            self.assertEqual(self.entries[login]['group'], group)
+            self.assertEqual(self.entries[login]['message_channel'], channel)
+        await self.tick(dict(live(), user_name='家用夠の Alice'), dict(live('bob', '43', '102'), user_name='Bob'))
+        self.channel.send.assert_awaited_once()
+        partner.send.assert_awaited_once()
+
+    async def test_poll_reclassifies_without_moving_current_card_or_notifying_twice(self):
+        import time
+        other = MagicMock(spec=discord.TextChannel)
+        other.id, other.guild = 113, self.guild
+        other.send = AsyncMock(side_effect=self.post)
+        other.fetch_message = AsyncMock(side_effect=self.messages.__getitem__)
+        other.permissions_for.return_value = N(view_channel=True, read_message_history=True)
+        self.guild.fetch_channel.side_effect = {112: self.channel, 113: other}.__getitem__
+        self.bot.get_channel = self.guild.fetch_channel.side_effect
+        self.entries['alice'].update(twitch_id='42', identity_check=time.time())
+        self.follow()
+        self.cog.channel = lambda group: self.channel if group == 'member' else other
+        stream = dict(live(), user_name='家用夠の 小晴')
+        await self.tick(stream)
+        self.channel.send.assert_awaited_once()
+        self.people[1].send.assert_awaited_once()
+        await self.tick(dict(stream, user_name='小晴'))
+        self.assertEqual(self.entries['alice']['group'], 'partner')
+        self.assertEqual(self.entries['alice']['message_channel'], self.channel.id)
+        self.assertEqual(self.entries['alice']['message_id'], 1000)
+        self.cog.api.get.assert_not_awaited()
+        self.restart()
+        self.cog.channel = lambda group: self.channel if group == 'member' else other
+        await self.tick(dict(stream, user_name=''))
+        await self.tick(dict(stream, user_name='小晴'))
+        self.assertEqual(self.entries['alice']['group'], 'partner')
+        self.channel.send.assert_awaited_once()
+        other.send.assert_not_awaited()
+        self.messages[1000].edit.assert_not_awaited()
+        self.people[1].send.assert_awaited_once()
+        await self.tick()
+        self.messages[1000].edit.assert_awaited_once()
+        self.cog.api.get.assert_awaited_once()  # Existing optional VOD request only.
+        await self.tick(dict(stream, user_name='小晴', id='102'))
+        other.send.assert_awaited_once()
+        self.assertTrue(other.send.await_args.kwargs['silent'])
+        self.assertEqual(self.entries['alice']['message_channel'], other.id)
+        await self.tick(dict(stream, id='102'))
+        self.assertEqual(self.entries['alice']['group'], 'member')
+        self.assertEqual(self.entries['alice']['message_channel'], other.id)
+        self.assertEqual(self.people[1].send.await_count, 2)
+        self.people[2].send.assert_not_awaited()
+
     async def test_silent_cards_old_flag_never_pings_and_only_right_subscribers_get_one_dm(self):
         self.follow()
         self.follow(2, '43', 'bob')
@@ -469,7 +557,7 @@ class Follows(unittest.IsolatedAsyncioTestCase):
         await self.tick(dict(live(), game_name='Original'))
         await self.tick(dict(live(), game_name='Latest'))
         self.restart()
-        self.messages[1000].embeds[0].set_field_at(0, name='遊戲', value='Forged')
+        self.messages[1000].embeds[0].description = 'Forged'
         plans, i = AsyncMock(), self.click()
         with patch.dict('sys.modules', {'features.stream_plans': N(show_game_plans=plans)}):
             await ui.StreamButtons().plans.callback(i)

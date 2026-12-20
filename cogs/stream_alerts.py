@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone, timedelta
 
@@ -17,6 +18,7 @@ from discord.ext import commands, tasks
 import config
 from features import stream_center as center, stream_follows
 from core.stream_subscriptions import identity
+from core.stream_classification import classify, refresh_observed
 from core.permissions import is_server_admin
 from core.private_source import Source, SourceUnavailable
 from core.storage_paths import DATA_DIR
@@ -25,6 +27,34 @@ from core.ui import SafeView, SafeModal
 
 log = logging.getLogger(__name__)
 NONE = discord.AllowedMentions.none()
+
+
+def same_session_vod(entry, response):
+    """Require a matching Twitch archive and the existing start-time sanity check."""
+    stream = entry['stream']
+    broadcaster = identity(stream)
+    sid = entry.get('stream_id')
+    videos = response.get('data') if isinstance(response, dict) else None
+    if (not broadcaster or entry.get('twitch_id') not in (None, '', broadcaster)
+            or not isinstance(sid, str) or not re.fullmatch(r'[1-9][0-9]{0,24}', sid)
+            or stream.get('id') != sid or not isinstance(videos, list) or len(videos) != 1):
+        return None
+    video = videos[0]
+    if (not isinstance(video, dict) or video.get('type') != 'archive'
+            or video.get('stream_id') != sid or video.get('user_id') != broadcaster):
+        return None
+    vid = video.get('id')
+    if (not isinstance(vid, str) or not re.fullmatch(r'[1-9][0-9]{0,24}', vid)
+            or video.get('url') != 'https://www.twitch.tv/videos/' + vid):
+        return None
+    try:
+        created = datetime.fromisoformat(video['created_at'].replace('Z', '+00:00'))
+        started = datetime.fromisoformat(entry['started_at'].replace('Z', '+00:00'))
+    except (ValueError, AttributeError, KeyError, TypeError):
+        return None
+    if created.tzinfo and started.tzinfo and abs((created - started).total_seconds()) <= 1800:
+        return video['url']
+    return None
 
 
 class TwitchAPI:
@@ -113,9 +143,17 @@ class TwitchAPI:
                 if not identity(stream) or (name in streams and
                         (stream['id'], stream['user_id']) != (streams[name]['id'], streams[name]['user_id'])):
                     raise RuntimeError('Inconsistent Twitch stream identity')
-                streams[name] = stream  # Live rankings can repeat a stream between pages.
+                # A stream can repeat between pages. Do not classify conflicting display names.
+                if name in streams and streams[name].get('user_name') != stream.get('user_name'):
+                    stream = dict(stream, user_name=None)
+                streams[name] = stream
             cursor = result.get('pagination', {}).get('cursor')
             if not result['data'] or not cursor:
+                # A renamed account can appear under two logins across pages. Reject
+                # ambiguous snapshots before any card, classification or offline transition.
+                for key in ('user_id', 'id'):
+                    if len({item[key] for item in streams.values()}) != len(streams):
+                        raise RuntimeError('Conflicting Twitch stream owners')
                 return streams
             if cursor in seen:
                 raise RuntimeError('Repeated Twitch pagination cursor')
@@ -152,7 +190,6 @@ class StreamSelect(discord.ui.Select):
 
 class AddStream(SafeModal, title='新增 Twitch 直播主'):
     login = discord.ui.TextInput(label='Twitch 帳號或網址', max_length=80)
-    group = discord.ui.TextInput(label='類別：成員／友台', default='友台', max_length=8)
 
     def __init__(self, cog):
         super().__init__()
@@ -164,19 +201,20 @@ class AddStream(SafeModal, title='新增 Twitch 直播主'):
         await inter.response.defer(ephemeral=True)
         try:
             login = normalize_login(str(self.login))
-            group = {'成員': 'member', '友台': 'partner'}.get(str(self.group).strip())
-            if not group:
-                raise ValueError('類別請填 成員 或 友台。')
             if not self.cog.api:
                 raise ValueError('Twitch 憑證未準備好。')
             async with self.cog.lock:
-                tid, _ = await center.lookup(self.cog, login)
+                tid, display = await center.lookup(self.cog, login)
+                group = classify(display)
+                if not group:
+                    raise ValueError('無法核對 Twitch 顯示名稱，未新增帳號。')
                 self.cog.store.add(login, group, twitch_id=tid)
         except (ValueError, RuntimeError, aiohttp.ClientError, asyncio.TimeoutError) as exc:
             text = str(exc) if isinstance(exc, ValueError) else '暫時無法核對 Twitch，未新增帳號。'
             await inter.followup.send(text, ephemeral=True, allowed_mentions=NONE)
             return
-        await inter.followup.send(f'已新增 **{login}**；首次檢查只建立基準，唔補發現有直播。', ephemeral=True)
+        kind = '成員台' if group == 'member' else '友台'
+        await inter.followup.send(f'已新增 **{login}**（{kind}）。首次檢查唔補發現有直播。', ephemeral=True, allowed_mentions=NONE)
         await self.cog.show(inter, login)
 
 
@@ -327,6 +365,7 @@ class StreamAlerts(commands.Cog):
         self.last_error = ''
         self.last_success = 0
         self.preview_times = {}
+        self.review_checks = {}
 
     async def cog_load(self):
         self.store = AlertStore(DATA_DIR / 'twitch_alerts.sqlite3', os.getenv('TWITCH_ALERT_BOOTSTRAP', ''))
@@ -392,18 +431,27 @@ class StreamAlerts(commands.Cog):
         return channel
 
     def card(self, login, stream, *, ended=False, vod=None):
-        display = discord.utils.escape_markdown(stream.get('user_name', login))
+        def label(field, limit):
+            value = stream.get(field)
+            if not isinstance(value, str):
+                return ''
+            plain = ' '.join(value.split())
+            return discord.utils.escape_mentions(discord.utils.escape_markdown(plain, ignore_links=False))[:limit]
+
+        display = label('user_name', 100) or login
+        game = label('game_name', 256)
+        title = label('title', 256)
         url = 'https://www.twitch.tv/' + login
-        embed = discord.Embed(title=(f'{display} 已收台' if ended else (stream.get('title') or '直播中'))[:256],
-            url=url, color=0x95a5a6 if ended else 0x9146ff,
-            description=(f'📺 [重溫 VOD]({vod})' if vod else '直播已結束；VOD 暫未提供。') if ended else
-                        f'**{display} 開台啦！**\n🎥 [觀看直播]({url})', timestamp=datetime.now(timezone.utc))
         started = int(datetime.fromisoformat(stream['started_at'].replace('Z', '+00:00')).timestamp())
-        embed.add_field(name='遊戲', value=(stream.get('game_name') or '未知')[:1024], inline=True)
-        embed.add_field(name='開始時間', value=f'<t:{started}:f>', inline=True)
-        if ended:
-            embed.add_field(name='收台狀態', value='於今次檢查確認收台；非精確結束時間。', inline=False)
-        else:
+        detail = f'<t:{started}:f> 開始'
+        if game and title:
+            detail = f'{game}　·　{detail}'
+        if ended and not vod:
+            detail += '\n暫未確認同場重溫。'
+        embed = discord.Embed(title=title or game or display, description=detail,
+                              color=0x536b86 if ended else 0x9146ff)
+        embed.set_author(name=('已收台' if ended else '直播中') + '　·　' + display)
+        if not ended:
             embed.set_image(url=f'https://static-cdn.jtvnw.net/previews-ttv/live_user_{login}-640x360.jpg')
         embed.set_footer(text=stream_follows.card_footer(login, stream['id'], ended=ended))
         # Register the stable IDs once in cog_load, not one permanent view per post.
@@ -497,12 +545,7 @@ class StreamAlerts(commands.Cog):
             vod = None
             try:
                 data = await self.api.get('videos', [('user_id', e['stream']['user_id']), ('type', 'archive'), ('first', '1')])
-                video = next(iter(data['data']), None)
-                if video:
-                    created = datetime.fromisoformat(video['created_at'].replace('Z', '+00:00'))
-                    started = datetime.fromisoformat(e['started_at'].replace('Z', '+00:00'))
-                    if abs((created - started).total_seconds()) <= 1800 and video['url'].startswith('https://www.twitch.tv/videos/'):
-                        vod = video['url']
+                vod = same_session_vod(e, data)
             except (RuntimeError, aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError):
                 pass  # Optional VOD must not prevent closing the card.
             embed, view = self.card(login, e['stream'], ended=True, vod=vod)
@@ -534,7 +577,7 @@ class StreamAlerts(commands.Cog):
                 guild = self.bot.get_guild(config.GUILD_ID) if hasattr(self.bot, "get_guild") else None
                 if guild:
                     due = await center.check_departures(self, guild, due)
-                due = await center.check_accounts(self, due, now)
+                due, profiles = await center.check_accounts(self, due, now)
                 if not due:
                     return
                 streams = await self.api.streams(due)
@@ -548,6 +591,8 @@ class StreamAlerts(commands.Cog):
                         await center.suspend(self, [login])
                         continue
                     e.setdefault('observed_since', now)
+                    # Never move an existing or reserved card. New sessions use the reconciled group.
+                    refresh_observed(self.store.state, login, profiles, stream)
                     if stream:
                         e['last_live'] = now
                     action = transition(e, stream)
@@ -617,6 +662,7 @@ class StreamAlerts(commands.Cog):
         lines = [f"狀態：{'運行中' if s['enabled'] else '已暫停'}｜Twitch：{'已設定' if self.api else '未設定'}",
                  f"名單：{member} 位成員／{len(rows) - member} 位友台",
                  f"成員每 5 分鐘｜友台每 {s['partner_minutes']} 分鐘",
+                 "Twitch 顯示名稱以「家用夠の」開頭屬成員台。手動切換只維持至下次成功核對名稱。",
                  "兩類直播卡均靜音。開台提醒請在 Twitch 開啟。",
                  f"成員：<#{s['member_channel']}>｜友台：<#{s['partner_channel']}>",
                  '每場一張卡；收台更新原卡，刪除咗嘅卡唔補發。',

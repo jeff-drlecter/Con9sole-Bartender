@@ -32,7 +32,7 @@ class SquadCommunityTests(unittest.IsolatedAsyncioTestCase):
 
     def seed(self, count=1):
         cards = {f'guild-{i:03}': dict(key=f'guild-{i:03}', name=f'Guild {i:03}',
-                 game=f'Game {i % 3}', pic_id=200, notes='Public synthetic notes',
+                 game=('FC', 'EA SPORTS FC', 'FC27')[i % 3], pic_id=200, notes='Public synthetic notes',
                  status='closed' if i % 2 else 'open', archived=False) for i in range(count)}
         self.path.write_text(json.dumps(dict(version=1, guild_id=config.GUILD_ID, cards=cards)))
 
@@ -64,9 +64,9 @@ class SquadCommunityTests(unittest.IsolatedAsyncioTestCase):
         self.assert_private(interaction)
         return call.kwargs
 
-    async def picker(self, *, current_key=None, interaction=None):
+    async def picker(self, *, current_key=None, interaction=None, game='FC'):
         inter = interaction or self.interaction()
-        await choose_community(inter, self.bot, self.on_select, current_key=current_key)
+        await choose_community(inter, self.bot, self.on_select, game=game, current_key=current_key)
         return self.result(inter)['view']
 
     async def click(self, view, label=None, *, key=None, interaction=None):
@@ -136,7 +136,7 @@ class SquadCommunityTests(unittest.IsolatedAsyncioTestCase):
         add_community_field(embed, card)
         self.assertEqual(len(embed.fields), 1)
 
-    async def test_all_500_cards_and_games_are_human_selectable_across_pages(self):
+    async def test_all_500_matching_cards_are_selectable_across_pages(self):
         self.seed(500)
         view = await self.picker(current_key='guild-499')
         found = []
@@ -145,7 +145,7 @@ class SquadCommunityTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(select.options), 25)
             for option in select.options:
                 self.assertEqual(option.label, 'Guild ' + option.value[-3:])
-                self.assertEqual(option.description, f'Game {int(option.value[-3:]) % 3}')
+                self.assertEqual(option.description, ('FC', 'EA SPORTS FC', 'FC27')[int(option.value[-3:]) % 3])
                 found.append(option.value)
             if page < 19:
                 inter = await self.click(view, '下一頁')
@@ -157,6 +157,37 @@ class SquadCommunityTests(unittest.IsolatedAsyncioTestCase):
         last.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         last.edit_original_response.assert_not_awaited()
         self.on_select.assert_awaited_once_with(last, 'guild-499')
+
+    async def test_game_filter_precedes_pagination_and_hides_other_current_key(self):
+        self.seed(28)
+        self.cog.directory.save('guild-000', game='Monster Hunter')
+        self.cog.directory.save('guild-002', game='FC 27 Fan Club')
+        opening = self.interaction()
+        view = await self.picker(interaction=opening, current_key='guild-000')
+        panel = self.result(opening)['embed']
+        self.assertIn('共 26 個', panel.footer.text)
+        self.assertNotIn('Guild 000', panel.description)
+        options = view.children[0].options
+        self.assertEqual([o.value for o in options], [f'guild-{n:03}' for n in range(1, 27) if n != 2])
+        self.assertFalse(any(o.default for o in options))
+        await self.click(view, key='guild-000')
+        second = self.result(await self.click(view, '下一頁'))['view']
+        self.assertEqual([o.value for o in second.children[0].options], ['guild-027'])
+        self.cog.directory.save('guild-027', game='Monster Hunter')
+        await self.click(second, key='guild-027')
+        self.on_select.assert_not_awaited()
+
+    async def test_unknown_and_unmatched_games_allow_only_no_community(self):
+        self.seed(2)
+        self.cog.directory.save('guild-001', game='未識別遊戲')
+        for game in (None, '', '未識別遊戲', 'Monster Hunter'):
+            with self.subTest(game=game):
+                opening = self.interaction()
+                view = await self.picker(interaction=opening, game=game)
+                self.assertIn('不選公會', self.result(opening)['embed'].description)
+                self.assertEqual([c.label for c in view.children], ['不選公會／移除公會'])
+                cleared = await self.click(view, '不選公會／移除公會')
+                self.on_select.assert_awaited_with(cleared, None)
 
     async def test_active_closed_cards_allowed_archived_excluded_and_no_autoselection(self):
         self.seed(3)
@@ -232,7 +263,7 @@ class SquadCommunityTests(unittest.IsolatedAsyncioTestCase):
             denied = await self.click(view, label, key=key)
             self.assertNotIn('embed', self.result(denied))
         inter = self.interaction()
-        await choose_community(inter, self.bot, self.on_select)
+        await choose_community(inter, self.bot, self.on_select, game='FC')
         self.assertNotIn('embed', self.result(inter))
         self.seed(26)
         self.bot.fetch_guild.side_effect = http_error()
@@ -304,7 +335,7 @@ class SquadCommunityTests(unittest.IsolatedAsyncioTestCase):
         denied = await self.details()
         self.assertNotIn('embed', self.result(denied))
         denied = self.interaction()
-        await choose_community(denied, self.bot, self.on_select)
+        await choose_community(denied, self.bot, self.on_select, game='FC')
         self.assertNotIn('embed', self.result(denied))
 
     async def test_pagination_never_edits_public_or_other_owners_source(self):

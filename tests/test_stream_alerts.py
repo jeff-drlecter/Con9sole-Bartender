@@ -131,6 +131,15 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await api.streams(['alice'])
 
+    async def test_conflicting_paged_display_names_do_not_change_the_group(self):
+        api = TwitchAPI(None, 'client', 'secret')
+        api.get = AsyncMock(side_effect=[{'data': [STREAM], 'pagination': {'cursor': 'next'}},
+                                         {'data': [dict(STREAM, user_name='家用夠の 小晴')]}])
+        result = await api.streams(['alice'])
+        self.assertIsNone(result['alice'].get('user_name'))
+        self.assertEqual(result['alice']['id'], STREAM['id'])
+        self.assertEqual(api.get.await_count, 2)
+
     async def test_token_cached_and_401_refresh_only_once(self):
         api = TwitchAPI(None, 'client', 'secret')
         api.request = AsyncMock(side_effect=[{'access_token': 'TOKEN', 'expires_in': 4000},
@@ -159,10 +168,66 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         inter.response.send_message.assert_awaited_once()
         self.assertTrue(inter.response.send_message.await_args.kwargs['ephemeral'])
 
-    async def test_offline_card_has_no_live_image_and_reports_detection_time(self):
+    async def test_three_card_states_keep_title_and_exactly_one_destination(self):
+        stream = dict(STREAM, title='同場夜波', game_name='EA SPORTS FC')
+        vod = 'https://www.twitch.tv/videos/555'
+        for ended, archive, label in ((False, None, '觀看直播'), (True, vod, '重溫 VOD'), (True, None, '前往頻道')):
+            embed, view = self.cog.card('alice', stream, ended=ended, vod=archive)
+            self.assertIn('Alice', embed.author.name)
+            self.assertIn('已收台' if ended else '直播中', embed.author.name)
+            self.assertEqual(embed.title, '同場夜波')
+            self.assertFalse(embed.url)
+            self.assertIn('EA SPORTS FC', embed.description)
+            self.assertIn('<t:', embed.description)
+            self.assertNotIn('https://', embed.description)
+            self.assertEqual(bool(embed.image.url), not ended)
+            self.assertEqual('暫未確認同場重溫' in embed.description, ended and not archive)
+            links = [(b.label, b.url) for b in view.children if b.url]
+            self.assertEqual(links, [(label, archive or 'https://www.twitch.tv/alice')])
+            self.assertEqual([b.label for b in view.children].count('自薦開台'), 1)
+        for title, game, expected in [('', '遊戲', '遊戲'), (None, '  ', 'Alice'), ('夜' * 300, '', '夜' * 256)]:
+            embed, _ = self.cog.card('alice', dict(stream, title=title, game_name=game), ended=True)
+            self.assertEqual(embed.title, expected)
+
+    async def test_only_same_broadcast_can_supply_archive_on_original_message(self):
+        import discord
+        channel = unittest.mock.MagicMock(spec=discord.TextChannel)
+        channel.guild = SimpleNamespace(id=__import__('config').GUILD_ID)
+        self.cog.bot = SimpleNamespace(get_channel=lambda _: channel)
+        channel.send = AsyncMock()
+        stream = dict(STREAM, id='101')
+        video = dict(id='555', user_id='42', stream_id='101', type='archive',
+                     created_at='2026-11-11T18:00:05Z', url='https://www.twitch.tv/videos/555')
+        for change, valid in [({'stream_id': '100'}, False), ({}, True), ({'stream_id': None}, False),
+                              ({'user_id': '43'}, False), ({'type': 'highlight'}, False),
+                              ({'created_at': '2026-11-11T18:30:01Z'}, False),
+                              ({'url': video['url'] + '/unrelated'}, False), ({'id': '556'}, False),
+                              ({'created_at': None}, False), ('empty', False), ('timeout', False)]:
+            with self.subTest(change=change):
+                message = SimpleNamespace(edit=AsyncMock())
+                channel.fetch_message = AsyncMock(return_value=message)
+                self.cog.api.get = (AsyncMock(side_effect=asyncio.TimeoutError) if change == 'timeout'
+                                    else AsyncMock(return_value={'data': [] if change == 'empty'
+                                                                else [dict(video, **change)]}))
+                entry = self.cog.store.state['entries']['alice']
+                entry.update(stream=stream, started_at=stream['started_at'], stream_id='101',
+                             message_id=456, message_channel=123)
+                await self.cog.end_card('alice', entry)
+                self.cog.api.get.assert_awaited_once()
+                channel.fetch_message.assert_awaited_once_with(456)
+                message.edit.assert_awaited_once()
+                channel.send.assert_not_awaited()
+                kwargs = message.edit.await_args.kwargs
+                self.assertEqual(kwargs['allowed_mentions'].to_dict(), {'parse': []})
+                self.assertEqual([b.url for b in kwargs['view'].children if b.url],
+                                 [video['url'] if valid else 'https://www.twitch.tv/alice'])
+                self.assertEqual(kwargs['embed'].title, stream['title'])
+
+    async def test_offline_card_has_no_live_image_or_inferred_end_time(self):
         embed, view = self.cog.card('alice', STREAM, ended=True)
         self.assertFalse(embed.image.url)
-        self.assertIn('非精確結束時間', str(embed.to_dict()))
+        self.assertIsNone(embed.timestamp)
+        self.assertIn('暫未確認同場重溫', embed.description)
         self.assertEqual([item.label for item in view.children], ['自薦開台', '前往頻道'])
 
     async def test_restart_recovers_existing_card_without_second_send(self):
