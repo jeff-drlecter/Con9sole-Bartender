@@ -60,8 +60,10 @@ class ConfirmVerification(SafeView):
             return
         self.stop()
         await interaction.response.defer()
+        notice = None
         try:
-            target = await verification_service(interaction).staff_grant(interaction, self.source_id, self.target_id)
+            target, notice = await verification_service(interaction).staff_grant(
+                interaction, self.source_id, self.target_id)
             content = f'已為成員 `{target.id}` 派發 Verified。'
         except CheckFailed as error:
             content = str(error)
@@ -69,6 +71,8 @@ class ConfirmVerification(SafeView):
             log.exception('Could not confirm staff Welcome verification')
             content = UNAVAILABLE
         await interaction.edit_original_response(content=content, view=None, allowed_mentions=NONE)
+        if notice is not None:
+            await notice.send_once()
 
     @discord.ui.button(label='取消')
     async def cancel(self, interaction, button):

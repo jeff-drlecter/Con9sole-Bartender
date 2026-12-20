@@ -8,7 +8,7 @@ from discord.ext import commands
 import config
 from cogs.welcome_log import WelcomeLog
 from features import staff_welcome_ui as ui
-from features.welcome_verification import CheckFailed
+from features.welcome_verification import CheckFailed, StaffGrant
 
 
 class StaffWelcomeUITests(unittest.IsolatedAsyncioTestCase):
@@ -16,7 +16,7 @@ class StaffWelcomeUITests(unittest.IsolatedAsyncioTestCase):
         self.message = N(id=1234, channel=N(id=config.WELCOME_CHANNEL_ID))
         self.member = N(id=9981, name='test_player', display_name='Player @everyone')
         self.service = N(staff_candidate=AsyncMock(return_value=self.member),
-                         staff_grant=AsyncMock(return_value=self.member))
+                         staff_grant=AsyncMock(return_value=StaffGrant(self.member, None)))
 
     def click(self, user=40):
         return N(user=N(id=user), guild_id=config.GUILD_ID, channel_id=self.message.channel.id,

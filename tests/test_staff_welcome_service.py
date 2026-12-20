@@ -44,8 +44,9 @@ class StaffWelcomeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.preview()).id, NEW)
         self.assertFalse(v.STATS_DB.exists())
         self.add.assert_not_awaited()
-        target = await self.confirm()
-        self.assertEqual(target.id, NEW)
+        grant = await self.confirm()
+        self.assertEqual(grant.target.id, NEW)
+        self.assertIsNone(grant.notice)  # This bot has no permission to send.
         self.assertTrue(v.remembered(NEW))
         self.assertEqual(self.add.await_args.args, (GUILD, NEW, VERIFIED))
         self.assertEqual(parse_role_audit_reason(self.add.await_args.kwargs['reason']),
