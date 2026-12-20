@@ -219,3 +219,22 @@ class DirectoryScopeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(game, form.title)
                 self.assertFalse(hasattr(form, 'game') or hasattr(form, 'key'))
         self.assertFalse(cog.directory.path.exists())
+
+    def test_staff_display_checks_actual_member_game_overwrites_and_eligibility(self):
+        from features.community_management import assignments
+        info = {'jobs': {'deputy': {'uid': 10, 'accepted': True}}}
+
+        def displayed():
+            return '<@10>' in ''.join(assignments(self.cog, self.guild, info, 'EA SPORTS FC'))
+
+        with patch.object(config, 'VERIFIED_ROLE_ID', 77):
+            self.assertFalse(displayed())
+            self.guild._add_member(self.member(['77']))
+            self.assertTrue(displayed())
+            self.add(FC, 'fc-吹水組隊💬', GAME_CHATS[FC][0], [
+                {'id': '10', 'type': 1, 'deny': str(VIEW), 'allow': '0'}])
+            self.assertFalse(displayed())
+            self.add(FC, 'fc-吹水組隊💬', GAME_CHATS[FC][0])
+            self.assertTrue(displayed())
+            self.guild._add_member(self.member())
+            self.assertFalse(displayed())

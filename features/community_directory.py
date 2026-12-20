@@ -8,6 +8,8 @@ from pathlib import Path
 
 from core.json_storage import atomic_write_json
 from features.community_numbers import next_number
+from features.community_details import Details
+from features.community_game import canonical_game
 
 MAX_CARDS = 500
 STATUSES = {'open': '招募中', 'closed': '暫停招募'}
@@ -63,6 +65,7 @@ def unique_object(pairs):
 class Directory:
     def __init__(self, path: Path, guild_id: int):
         self.path, self.guild_id = Path(path), guild_id
+        self.details = Details(self)
 
     def _load(self) -> dict:
         try:
@@ -100,16 +103,26 @@ class Directory:
             raise DirectoryError('找不到此公會代碼，請先用 /公會 列表 查看。')
         return card
 
+    def lookup_key(self, value):
+        # Only manual directory lookups accept public aliases. Recruitment links
+        # and historical plans continue to resolve the immutable internal key.
+        value = stable_key(value)
+        cards = self._load()['cards']
+        details = self.details.read(cards)
+        return next((k for k, info in details.items() if info['alias'] == value), value)
+
     def save(self, key: str | None, *, create: bool = False, **changes) -> dict:
         state = self._load()
         cards = state['cards']
+        details = self.details.read(cards)
+        aliases = {i['alias'] for i in details.values() if i['alias']}
         if create and key is None:
-            key = next_number(changes['game'], cards)
+            key = next_number(changes['game'], set(cards) | aliases)
             if key is None:
                 raise DirectoryError('未能確認公會所屬遊戲，請由遊戲專區再試。')
         key = stable_key(key)
         if create:
-            if key in cards:
+            if key in cards or key in aliases:
                 raise DirectoryError('此公會代碼已存在（可能已封存）；請編輯或還原原有公會。')
             if len(cards) >= MAX_CARDS:
                 raise DirectoryError('目錄已達 500 張上限（包括封存），請聯絡維護人員。')
@@ -121,9 +134,26 @@ class Directory:
         validate_card(card)
         if any(c['key'] != key and c['name'].casefold() == card['name'].casefold() for c in cards.values()):
             raise DirectoryError('請使用另一個公會名稱，或加上分隊名稱。')
+        invalidated = False
+        if key in details:
+            old, info = cards[key], details[key]
+            changed_game = canonical_game(old['game']) != canonical_game(card['game'])
+            if changed_game and info['alias']:
+                raise DirectoryError('已有遊戲代碼，不能轉到另一款遊戲。請另建公會卡。')
+            # Revoke first, so an interrupted core edit can never transfer consent.
+            if any(old[f] != card[f] for f in ('name', 'game', 'pic_id', 'archived')):
+                self.details.change(old, info, jobs={}, edition=None if old['game'] != card['game'] else info['edition'])
+                invalidated = True
         cards[key] = card
         try:
             atomic_write_json(self.path, state)
         except OSError as exc:
+            if invalidated:
+                # This is synchronous, with one writer. Restore the original details
+                # only when the atomic card replacement itself did not happen.
+                try:
+                    atomic_write_json(self.details.path, dict(version=1, guild_id=self.guild_id, details=details))
+                except OSError:
+                    raise DirectoryError('主卡未有更改，但分工或版本可能已清除。請管理員重新核對。') from exc
             raise DirectoryUnavailable from exc
         return card
