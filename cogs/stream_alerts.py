@@ -782,6 +782,57 @@ class DemoApplication(SafeModal, title="直播宣傳申請・沙盤 (Beta)"):
         await center.private(i, "🧪 模擬完成，未儲存資料、提交申請、派發角色或通知任何人。")
 
 
+DEMO_DIRECT_SECONDS = 1.25
+DEMO_LOOKUP_SECONDS = 10
+DEMO_INVALID = '無法核對這張測試卡，請使用有效的沙盤直播卡。'
+DEMO_RETRY = 'Discord 核對暫時未完成，請稍後再按原卡的「自薦開台」。'
+
+
+async def demo_failure(i, reason, error=None):
+    # Fixed categories only. Never log interaction payloads, accounts or form data.
+    cause = error.__cause__ if isinstance(error, SourceUnavailable) else error
+    if isinstance(cause, TimeoutError):
+        reason = 'timeout'
+    elif isinstance(cause, discord.HTTPException):
+        reason = 'unavailable' if cause.status in (403, 404) else 'http'
+    elif isinstance(cause, (aiohttp.ClientError, OSError)):
+        reason = 'network'
+    log.warning('Demo application check failed: %s', reason)
+    retry = reason in ('timeout', 'http', 'network')
+    await center.private(i, DEMO_RETRY if retry else DEMO_INVALID)
+
+
+class DemoContinue(SafeView):
+    """A deferred response cannot open a modal. Require a new, private interaction."""
+
+    def __init__(self, card, member, channel, mid):
+        super().__init__(timeout=60)
+        self.card, self.channel, self.mid = card, channel, mid
+        self.owner, self.joined = member.id, member.joined_at
+        self.expires = time.monotonic() + 60
+
+    @discord.ui.button(label='繼續填寫測試表格', style=discord.ButtonStyle.primary)
+    async def resume(self, i, button):
+        # Discord supplies current effective channel permissions on this second click.
+        if (i.guild_id != config.GUILD_ID or i.channel_id != STREAM_SANDBOX_CHANNEL
+                or i.user.bot or i.user.id != self.owner or i.user.joined_at != self.joined
+                or not i.message or not i.message.flags.ephemeral
+                or i.message.author.id != i.client.user.id
+                or not i.permissions.view_channel or not i.permissions.read_message_history
+                or time.monotonic() >= self.expires):
+            return await demo_failure(i, 'continuation')
+        try:
+            async with asyncio.timeout(2):
+                message = await self.channel.fetch_message(self.mid)
+                async with self.card.session.lock:
+                    valid = self.card.valid(i, message) and time.monotonic() < self.expires
+        except (discord.HTTPException, aiohttp.ClientError, OSError) as exc:
+            return await demo_failure(i, 'refresh', exc)
+        if not valid:
+            return await demo_failure(i, 'changed')
+        await i.response.send_modal(DemoApplication(self.owner))
+
+
 class DemoFollowButtons(stream_follows.FollowButtons):
     """These controls cannot dispatch to the permanent stream:follow:* handlers."""
 
@@ -808,23 +859,42 @@ class DemoFollowButtons(stream_follows.FollowButtons):
 
     @discord.ui.button(label='自薦開台', emoji='📺')
     async def apply(self, i, button):
-        expired = '無法核對這張測試卡，請使用有效的沙盤直播卡。'
         if not self.valid(i, i.message):
-            return await center.private(i, expired)
-        try:
-            # Discord must receive a modal as the initial response.
-            async with asyncio.timeout(2):
-                source = Source(i.user.id, config.GUILD_ID, STREAM_SANDBOX_CHANNEL, i.message.id)
+            return await demo_failure(i, 'source')
+        source = Source(i.user.id, config.GUILD_ID, STREAM_SANDBOX_CHANNEL, i.message.id)
+
+        async def check():
+            async with asyncio.timeout(DEMO_LOOKUP_SECONDS):
                 member, channel, message = await source.resolve(i)
                 async with self.session.lock:
-                    valid = (self.valid(i, message) and channel.id == STREAM_SANDBOX_CHANNEL
-                             and member.id == i.user.id and member.joined_at
-                             and member.joined_at == i.user.joined_at)
-        except (SourceUnavailable, discord.HTTPException, aiohttp.ClientError, OSError):
-            valid = False
-        if not valid:
-            return await center.private(i, expired)
-        await i.response.send_modal(DemoApplication(i.user.id))
+                    if (not self.valid(i, message) or channel.id != STREAM_SANDBOX_CHANNEL
+                            or member.id != i.user.id or not member.joined_at
+                            or member.joined_at != i.user.joined_at):
+                        return None
+                    return member, channel
+
+        # Keep one lookup alive across the private acknowledgement. Only a fast
+        # check can use the initial interaction response to open a modal directly.
+        task = asyncio.create_task(check())
+        try:
+            done, _ = await asyncio.wait({task}, timeout=DEMO_DIRECT_SECONDS)
+            if not done:
+                await i.response.defer(ephemeral=True, thinking=True)
+            try:
+                result = await task
+            except (SourceUnavailable, discord.HTTPException, aiohttp.ClientError, OSError) as exc:
+                return await demo_failure(i, 'access', exc)
+        finally:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if not result or not self.valid(i, i.message):
+            return await demo_failure(i, 'changed')
+        if done:
+            return await i.response.send_modal(DemoApplication(i.user.id))
+        member, channel = result
+        await center.private(i, '🧪 已核對測試卡。請在 60 秒內繼續，逾時請再按原卡。',
+                             view=DemoContinue(self, member, channel, i.message.id))
 
     def valid(self, i, message):
         entry = self.session.store.state['entries'][self.login]
@@ -839,7 +909,7 @@ class DemoFollowButtons(stream_follows.FollowButtons):
 
     async def toggle(self, i, *, subscribe):
         await i.response.defer(ephemeral=True, thinking=True)
-        expired = '無法核對這張測試卡，請使用有效的沙盤直播卡。'
+        expired = DEMO_INVALID
         if self.ended or not self.valid(i, i.message):
             return await center.private(i, expired)
         uid = i.user.id

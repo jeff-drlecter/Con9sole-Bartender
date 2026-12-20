@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -260,3 +261,128 @@ class DemoFollowTests(unittest.IsolatedAsyncioTestCase):
         self.cards[101].embeds = [update['embed']]
         self.demo.expires = 0
         await reject(update['view'], self.application_interaction(101))
+
+    async def slow_apply(self, mid, *, denied=False):
+        click = self.application_interaction(mid)
+        click.followup = SimpleNamespace(send=AsyncMock())
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def lookup(i):
+            started.set()
+            await release.wait()
+            if denied:
+                raise SourceUnavailable()
+            return i.user, self.channel, i.message
+
+        async def defer(**kwargs):
+            self.assertTrue(started.is_set())
+            click.response.is_done = lambda: True
+            release.set()
+
+        click.response.defer = AsyncMock(side_effect=defer)
+        self.resolve.side_effect = lookup
+        with patch('cogs.stream_alerts.DEMO_DIRECT_SECONDS', 0.01):
+            await self.views[mid].apply.callback(click)
+        self.resolve.side_effect = None
+        click.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        click.response.send_modal.assert_not_awaited()
+        click.followup.send.assert_awaited_once()
+        sent = click.followup.send.await_args
+        self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertEqual(sent.kwargs['allowed_mentions'].to_dict()['parse'], [])
+        if denied:
+            self.assertNotIn('view', sent.kwargs)
+            return
+        private = self.application_interaction(mid)
+        private.message = SimpleNamespace(flags=SimpleNamespace(ephemeral=True), author=self.bot.user)
+        private.permissions = discord.Permissions.all()
+        return sent.kwargs['view'], private
+
+    async def test_slow_both_cards_before_and_after_end_no_production_actions(self):
+        from cogs.stream_alerts import DemoApplication
+        for ended in (False, True):
+            if ended:
+                await self.demo.check(close=True)
+                for mid, card in self.cards.items():
+                    update = card.edit.await_args.kwargs
+                    card.embeds = [update['embed']]
+                    self.views[mid] = update['view']
+            for mid in (101, 102):
+                view, i = await self.slow_apply(mid)
+                await view.resume.callback(i)
+                self.channel.fetch_message.assert_awaited_with(mid)
+                i.response.send_modal.assert_awaited_once()
+                modal = i.response.send_modal.await_args.args[0]
+                self.assertIsInstance(modal, DemoApplication)
+                await modal.on_submit(i)
+                self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+                i.user.send.assert_not_called()
+        self.assertEqual(self.resolve.await_count, 4)
+        self.assertEqual(self.channel.send.await_count, 2)
+        self.real_change.assert_not_called()
+        self.deliver.assert_not_called()
+
+    async def test_slow_rejects_access_changes_or_wrong_private_interaction(self):
+        await self.slow_apply(101, denied=True)
+        for attr, value in [('user.id', 9), ('user.bot', True), ('user.joined_at', 2),
+                            ('message.flags.ephemeral', False), ('permissions.view_channel', False),
+                            ('permissions.read_message_history', False), ('channel_id', 10), ('guild_id', 8)]:
+            with self.subTest(attr=attr):
+                view, i = await self.slow_apply(102)
+                target, parts = i, attr.split('.')
+                for key in parts[:-1]:
+                    target = getattr(target, key)
+                setattr(target, parts[-1], value)
+                await view.resume.callback(i)
+                i.response.send_modal.assert_not_called()
+                self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+        self.channel.fetch_message.assert_not_awaited()
+
+    async def test_slow_continuation_rechecks_original_card_and_deadlines(self):
+        view, i = await self.slow_apply(101)
+        view.expires = 0
+        await view.resume.callback(i)
+        self.channel.fetch_message.assert_not_awaited()
+        i.response.send_modal.assert_not_called()
+        for result in (self.cards[102], SimpleNamespace(id=101, author=self.bot.user, embeds=[]),
+                       TimeoutError(), discord.NotFound(SimpleNamespace(status=404, reason='Gone'), 'Gone')):
+            view, i = await self.slow_apply(101)
+            with patch.object(self.channel, 'fetch_message', AsyncMock(side_effect=[result])):
+                await view.resume.callback(i)
+            i.response.send_modal.assert_not_called()
+            self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+        view, i = await self.slow_apply(102)
+        await self.demo.check(close=True)
+        await view.resume.callback(i)
+        i.response.send_modal.assert_not_called()
+
+    async def test_stalled_check_cancelled_and_distinct_from_invalid_card(self):
+        click = self.application_interaction(102)
+        click.followup = SimpleNamespace(send=AsyncMock())
+        click.response.defer = AsyncMock()
+        click.response.is_done = lambda: click.response.defer.await_count > 0
+        cancelled = asyncio.Event()
+
+        async def never(i):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        self.resolve.side_effect = never
+        with (patch('cogs.stream_alerts.DEMO_DIRECT_SECONDS', 0.005),
+              patch('cogs.stream_alerts.DEMO_LOOKUP_SECONDS', 0.05),
+              self.assertLogs('cogs.stream_alerts', 'WARNING') as logs):
+            await self.views[102].apply.callback(click)
+        self.assertTrue(cancelled.is_set())
+        self.assertEqual(logs.output, ['WARNING:cogs.stream_alerts:Demo application check failed: timeout'])
+        click.response.send_modal.assert_not_called()
+        sent = click.followup.send.await_args
+        self.assertIn('稍後再按原卡', sent.args[0])
+        self.assertTrue(sent.kwargs['ephemeral'])
+        self.assertNotIn('view', sent.kwargs)
+        self.resolve.side_effect = None
+        again = self.application_interaction(102)
+        await self.views[102].apply.callback(again)
+        again.response.send_modal.assert_awaited_once()
