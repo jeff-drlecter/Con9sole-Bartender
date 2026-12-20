@@ -89,7 +89,7 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
     if not i.response.is_done():await i.response.defer(ephemeral=True)
     unavailable=False
     try:
-        rows=await query(cog,i.guild,i.user.id,mine=mine,game=game,tonight=tonight,beginner=beginner)
+        rows=await query(cog,i.guild,i.user.id,mine=mine,game=game,tonight=tonight,beginner=beginner,one_away=tonight)
     except (AccessError,discord.HTTPException,OSError):
         rows=[];unavailable=True
     if space:
@@ -122,7 +122,12 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
     for r in rows[page*10:page*10+10]:
         detail=''
         if r['start']:detail+=f"<t:{int(r['start'])}:f>"
-        if 'total' in r:detail+=f" · 預計 {r['total']} 人"
+        minimum = r.get('one_away_minimum') if tonight else None
+        if minimum is not None and tonight_pick(cog, r, i.user.id, cog.book.clock(), end):
+            lead = words(i, '只差你一人！', '差你一個就夠人！')
+            limit = f" · 上限 {r['capacity']} 人" if r['capacity'] is not None else ''
+            detail += f"\n**{lead}** 預計 {r['total']} 人 · {minimum} 人成局{limit}"
+        elif 'total' in r:detail+=f" · 預計 {r['total']} 人"
         detail+='\n'
         if r['status']=='live':detail+='房間空位未核對\n'
         elif accepting(cog,r):
