@@ -39,6 +39,8 @@ class BarNavigation:
             if button.item.id == 'club_hub':
                 from features.club_hub import open_hub
                 self.bind(view, button, partial(open_hub, bar=self))
+            elif button.item.id == 'info':
+                self.bind(view, button, partial(view.cog.open_info_menu, bar=self))
             elif button.item.id in ('guild_cards', 'news'):
                 self.bind(view, button, partial(self.open_panel, button.item.cog))
 

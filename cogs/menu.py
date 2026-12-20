@@ -123,11 +123,19 @@ class Menu(commands.Cog):
     async def open_home_menu_from_button(self, interaction: discord.Interaction) -> None:
         await self.open_main_menu(interaction)
 
-    async def _open_section(self, interaction: discord.Interaction, section: str) -> None:
+    async def _open_section(self, interaction: discord.Interaction, section: str, *, bar=None) -> None:
         from features.menu_embeds import build_section_embed
         await self.record_usage(f"menu_{section}", interaction.user.id, interaction.guild_id)
         from features.language_preferences import localize_menu
         embed, view = localize_menu(interaction.user, build_section_embed(section), SectionMenuView(self, section))
+        if bar is not None:
+            from features.bar_navigation import HINT
+            if bar.expired():
+                return await bar.error(interaction, '選單已過期。', expired=True)
+            # Only navigation shares the session. Leave all settings handlers intact.
+            back = next(button for button in view.children if button.item.id == "quick_bar")
+            bar.bind(view, back, bar.home)
+            embed.set_footer(text=HINT)
         banner = {"entertainment": "arcade", "social": "coast"}.get(section)
         await show_private_menu(interaction, embed=embed, view=view, banner=banner)
 
@@ -151,8 +159,8 @@ class Menu(commands.Cog):
     async def open_social_menu(self, interaction: discord.Interaction) -> None:
         await self._open_section(interaction, "social")
 
-    async def open_info_menu(self, interaction: discord.Interaction) -> None:
-        await self._open_section(interaction, "info")
+    async def open_info_menu(self, interaction: discord.Interaction, *, bar=None) -> None:
+        await self._open_section(interaction, "info", bar=bar)
 
     async def open_customize_menu(self, interaction: discord.Interaction) -> None:
         from features.language_preferences import language, localize_menu

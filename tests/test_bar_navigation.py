@@ -41,6 +41,7 @@ class BarNavigationTests(IsolatedAsyncioTestCase):
         self.news.store_news_scope = lambda i: 'fixtures'
         menu = Menu.__new__(Menu)
         menu.bot = self.bot
+        menu.record_usage = AsyncMock()
         self.cogs = dict(Menu=menu, CommunityDirectory=self.directory, RSSDelivery=self.news)
         self.bot.get_cog.side_effect = self.cogs.get
         self.public = public = self.click(public=True)
@@ -87,6 +88,92 @@ class BarNavigationTests(IsolatedAsyncioTestCase):
         self.assertEqual(len(panel['attachments']), int(art))
         self.view = panel['view']
         return panel
+
+    async def test_preferences_keep_directory_page_and_independent_actions(self):
+        from cogs.language_preferences import LanguagePreferences
+        self.cogs['LanguagePreferences'] = LanguagePreferences(self.bot)
+        await self.go('guild_cards')
+        self.assertIn('2／2', (await self.go('下一頁'))['embed'].footer.text)
+        await self.go('返回主選單', art=True)
+        await self.go('news')
+        await self.go('返回主選單', art=True)
+        for _ in range(2):
+            panel = await self.go('info')
+            self.assertIn('偏好', panel['embed'].title)
+            self.assertIn('/menu', panel['embed'].footer.text)
+            actions = {'language', 'customize', 'squad_subscriptions', 'news_channels', 'intelligence_settings'}
+            self.assertEqual({b.custom_id for b in self.view.children if b.item.id != 'quick_bar'},
+                             {f'bartender:info:{name}' for name in actions})
+            i = self.click()
+            await self.find('language').callback(i)
+            i.response.send_message.assert_awaited_once()
+            self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+            i.edit_original_response.assert_not_called()
+            i.response.edit_message.assert_not_called()
+            await self.go('quick_bar', art=True)
+        self.assertEqual(self.cogs['Menu'].record_usage.await_count, 2)
+        self.assertIn('2／2', (await self.go('guild_cards'))['embed'].footer.text)
+        self.user.add_roles.assert_not_called()
+        self.user.remove_roles.assert_not_called()
+        self.public.response.send_message.assert_awaited_once()
+        self.public.edit_original_response.assert_not_called()
+        self.public.response.edit_message.assert_not_called()
+
+    async def test_preferences_ignore_repeated_and_stale_navigation(self):
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(*args):
+            entered.set()
+            await release.wait()
+
+        self.cogs['Menu'].record_usage.side_effect = slow
+        old = self.find('info')
+        task = asyncio.create_task(self.go('info'))
+        await asyncio.wait_for(entered.wait(), 2)
+        for _ in range(2):
+            i = self.click()
+            await old.callback(i)
+            i.response.defer.assert_awaited_once()
+            i.edit_original_response.assert_not_called()
+            i.followup.send.assert_not_called()
+            if not release.is_set():
+                release.set()
+                await task
+                await self.go('quick_bar', art=True)
+        self.cogs['Menu'].record_usage.assert_awaited_once()
+        self.assertNotEqual(old.custom_id, self.find('info').custom_id)
+
+    async def test_preferences_guard_back_and_expire_during_open(self):
+        await self.go('info')
+        for case in ('foreign', 'public', 'access'):
+            i = self.click(public=case == 'public')
+            if case == 'foreign':
+                i.user = member(25)
+            elif case == 'access':
+                i.permissions.view_channel = False
+            await self.find('quick_bar').callback(i)
+            self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+            i.edit_original_response.assert_not_called()
+            i.response.edit_message.assert_not_called()
+        await self.go('quick_bar', art=True)
+        with patch('features.bar_navigation.time') as clock:
+            clock.monotonic.side_effect = [0, float('inf')]
+            self.assertIn('/menu', (await self.go('info'))['content'])
+        self.assertIsNone(self.view)
+
+    async def test_shared_preferences_entry_keeps_legacy_private_reply(self):
+        from features.menu_views import QuickBarView
+        legacy = QuickBarView(self.cogs['Menu'])
+        button = next(b for b in legacy.children if b.item.id == 'info')
+        self.assertEqual(button.custom_id, 'bartender:quick:info')
+        i = self.click(public=True)
+        await button.callback(i)
+        i.response.edit_message.assert_not_called()
+        i.edit_original_response.assert_not_called()
+        i.response.send_message.assert_awaited_once()
+        reply = i.response.send_message.await_args.kwargs
+        self.assertTrue(reply['ephemeral'])
+        self.assertIn('bartender:info:quick_bar', {b.custom_id for b in reply['view'].children})
 
     def club_click(self):
         i = self.click()
