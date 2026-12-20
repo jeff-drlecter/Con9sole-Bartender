@@ -5,6 +5,13 @@ import config
 from core.channel_names import plain_channel_name
 from features.community_game import canonical_game
 
+# Exact section titles verified against their existing squad destinations.
+# Keep these display labels out of shared game matching and voice routing.
+_SECTION_TITLES = {
+    'EA Apex Legends': 'Apex Legends',
+    'The First Descendant 第一繼承者': 'The First Descendant',
+}
+
 
 def _viewer(guild, uid, viewer):
     if (not isinstance(viewer, discord.Member) or viewer.id != uid or viewer.guild.id != guild.id
@@ -90,7 +97,8 @@ def directory_games(cog, interaction, member) -> tuple[str, ...]:
                 continue
             # A fragment match alone cannot disambiguate a renamed or mixed category.
             game = canonical_game(label)
-            named = canonical_game(plain_channel_name(channel.category.name))
+            title = plain_channel_name(channel.category.name)
+            named = canonical_game(_SECTION_TITLES.get(title, title))
             if game and named == game:
                 games.add(game)
         return tuple(sorted(games))

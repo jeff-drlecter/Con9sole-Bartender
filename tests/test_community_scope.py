@@ -153,6 +153,18 @@ class DirectoryScopeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.games(FC), ())
         self.assertEqual(self.games(SHARED), ('Where Winds Meet',))
 
+    def test_live_category_titles_are_exact_and_directory_only(self):
+        for slug, title in [('apex', '🔫｜EA Apex Legends'),
+                            ('tfd', '🐰｜The First Descendant 第一繼承者')]:
+            cid, (parent, _, game) = next((cid, row) for cid, row in GAME_CHATS.items() if row[1] == slug)
+            self.add(parent, title)
+            self.add(cid, slug + '-吹水組隊💬', parent)
+            self.assertEqual(self.games(cid), (game,))
+            self.assertIn(game, self.games(SHARED))
+            self.add(parent, title + ' / Monster Hunter')
+            self.assertEqual(self.games(cid), ())
+            self.assertNotIn(game, self.games(SHARED))
+
     def test_wrong_guild_unknown_role_or_indeterminate_view(self):
         self.assertEqual(self.games(SHARED, guild_id=888), ())
         self.assertEqual(self.games(SHARED, user=self.member(guild=self.make_guild(888))), ())
