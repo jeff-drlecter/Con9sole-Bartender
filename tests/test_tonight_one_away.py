@@ -161,12 +161,19 @@ class TonightOneAway(IsolatedAsyncioTestCase):
         self.guild.fetch_roles.return_value = [verified, permit]
         readonly = discord.Permissions(view_channel=True, read_message_history=True)
         self.channel.permissions_for.side_effect = lambda m: self.perms if permit in m.roles else readonly
-        for roles in ([], [verified]):
-            with self.subTest(roles=roles):
+        restricted = self.channel
+        for roles, overwrite_changed in (([], False), ([verified], False), ([verified], True)):
+            with self.subTest(roles=roles, overwrite_changed=overwrite_changed):
+                original = restricted
+                if overwrite_changed:
+                    # REST saw the new member roles but Gateway only got the new channel overwrite.
+                    original = Mock(spec=discord.TextChannel, guild=self.guild, id=30)
+                    original.permissions_for.return_value = self.perms
+                    original.fetch_message = AsyncMock(return_value=N(author=self.bot.user))
                 later = Mock(spec=discord.Member, id=2, bot=False, pending=False, guild=self.guild,
                              roles=roles, guild_permissions=discord.Permissions.none())
                 self.guild.fetch_member.side_effect = [self.members[2], later]
-                self.guild.fetch_channel.side_effect = [self.channel, other]
+                self.guild.fetch_channel.side_effect = [original, other]
                 embed, _ = await self.open()
                 self.assertNotIn('成局', embed.fields[0].value)
                 self.assertEqual(len(embed.fields), 2 if roles else 1)

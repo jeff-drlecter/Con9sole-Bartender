@@ -170,9 +170,12 @@ def one_away_minimum(plan, total, guild, actor, viewer, source_channel):
                 or source_channel.id != current.id
                 or not isinstance(source_channel, discord.TextChannel)):
             return None
-        check = SimpleNamespace(guild_id=guild.id, user=viewer, channel=source_channel)
-        if allowed(check) is not True or can_read(check) is not True:
-            return None
+        latest = copy(current)
+        latest.guild = viewer.guild
+        for channel in (latest, source_channel):
+            check = SimpleNamespace(guild_id=guild.id, user=viewer, channel=channel)
+            if allowed(check) is not True or can_read(check) is not True:
+                return None
         # Event delivery fetches confirmed members. Browsing must not issue such
         # requests or expose a different count when eligibility is uncertain.
         roster = confirmed(plan)
@@ -183,7 +186,7 @@ def one_away_minimum(plan, total, guild, actor, viewer, source_channel):
             if (not isinstance(member, discord.Member) or member.id != uid or member.guild is not guild
                     or member.bot is not False or member.pending is not False):
                 return None
-            for channel in (current, source_channel):
+            for channel in (current, latest, source_channel):
                 participant = copy(member)
                 participant.guild = channel.guild
                 check = SimpleNamespace(guild_id=guild.id, user=participant, channel=channel)
