@@ -181,13 +181,36 @@ def _require(db, guild, key, revision, grant):
     _check(isinstance(grant, Grant) and grant == _current(db, guild, key, revision))
 
 
-def submit(guild, key, revision, grant, member, joined, handle, request_id):
+def _previous(db, guild, key, member):
+    row = db.execute("""SELECT request_id,status FROM community_applications
+        WHERE guild=? AND key=? AND member=? ORDER BY rowid DESC LIMIT 1""",
+        (guild, key, member)).fetchone()
+    if row and row[1] == 'pending':
+        raise ValueError('已有待批申請，請查看「我的申請」。')
+    return row[0] if row else None
+
+
+def preview_version(guild, key, revision, grant, member):
+    _id(member)
+    with _transaction() as (db, _):
+        _require(db, guild, key, revision, grant)
+        return _previous(db, guild, key, member)
+
+
+def submit(guild, key, revision, grant, member, joined, handle, request_id, *,
+           previous=None, primary_revision=None):
     _identity(member, joined)
     _request_id(request_id)
     with _transaction() as (db, now):
         _require(db, guild, key, revision, grant)
         _check(member != grant.pic)
+        # A concurrent submit followed by withdrawal/decision still changes the
+        # last receipt. A previously empty slot is not reusable consent.
+        _check(_previous(db, guild, key, member) == previous)
         value = validate_handle(grant.provider, handle)
+        if primary_revision is not None:
+            _check(game_ids.application_primary(guild, member, grant.provider, db=db)
+                   == (value, primary_revision))
         _check(db.execute('INSERT OR IGNORE INTO community_application_receipts VALUES (?)',
                           (request_id,)).rowcount == 1)
         _check(db.execute("""INSERT OR IGNORE INTO community_applications

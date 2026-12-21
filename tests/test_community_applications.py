@@ -131,7 +131,7 @@ class ApplicationStoreTests(TestCase):
         self.assertIsNone(apps.config(*TEAM))
         new = apps.configure(*TEAM, *PIC, None)
         self.assertNotEqual(old.token, new.token)
-        apps.submit(*TEAM, new, *MEMBER, HANDLE, uuid4().hex)
+        apps.submit(*TEAM, new, *MEMBER, HANDLE, uuid4().hex, previous=self.request)
         self.assertIsNone(apps.config(10, 'fc-001', 2))
         self.assertRaises(ValueError, apps.configure, *TEAM, *PIC, None)
         self.assertRaises(ValueError, apps.queue, *TEAM, new)
@@ -159,15 +159,25 @@ class ApplicationStoreTests(TestCase):
 from features import community_applications as apps
 grant = apps.config(*{TEAM!r})
 try:
-    apps.submit(*{TEAM!r}, grant, *{MEMBER!r}, {HANDLE!r}, {self.request!r})
+    apps.submit(*{TEAM!r}, grant, *{MEMBER!r}, {HANDLE!r}, {self.request!r}, previous={self.request!r})
 except ValueError:
     pass
 else:
     raise AssertionError('replayed')
 """], cwd=Path(__file__).resolve().parents[1], check=True, timeout=15,
                        env={'DRINK_DATA_DIR': str(self.path.parent), 'STATS_DB_PATH': str(self.path)})
-        apps.submit(*TEAM, grant, *MEMBER, HANDLE, uuid4().hex)
+        apps.submit(*TEAM, grant, *MEMBER, HANDLE, uuid4().hex, previous=self.request)
         self.assertEqual([r.status for r in apps.mine(10, *MEMBER)], ['pending', 'rejected'])
+
+    def test_preview_before_intervening_submission_and_withdrawal_is_stale(self):
+        grant = apps.configure(*TEAM, *PIC, None)
+        snapshot = apps.preview_version(*TEAM, grant, MEMBER[0])
+        apps.submit(*TEAM, grant, *MEMBER, HANDLE, self.request)
+        self.assertRaises(ValueError, apps.preview_version, *TEAM, grant, MEMBER[0])
+        apps.withdraw(10, *MEMBER, self.request)
+        self.assertRaises(ValueError, apps.submit, *TEAM, grant, *MEMBER, HANDLE, uuid4().hex,
+                          previous=snapshot)
+        self.assert_closed('withdrawn')
 
     def race(self, jobs):
         barrier = Barrier(len(jobs))

@@ -517,9 +517,11 @@ def confirm_steam(guild, member, code, version, choice, *, receipt=None):
         return _register(db, key, code, choice, now, True, promote_extra=choice in ('save', 'replace'))
 
 
-def application_primary(guild, member, provider):
-    """Only the requesting applicant's chosen provider, without touching consent."""
-    initialize()
-    with connect_sqlite(STATS_DB) as db:
-        row = _primary(db, guild, member, provider)
-    return _display(provider, row[0]) if row else None
+def application_primary(guild, member, provider, *, db=None):
+    """Preview one primary and recheck its exact revision in the submission transaction."""
+    if db is None:
+        initialize()
+        with connect_sqlite(STATS_DB) as connection:
+            return application_primary(guild, member, provider, db=connection)
+    row = _primary(db, guild, member, provider)
+    return (_display(provider, row[0]), row[1]) if row and row[1] else None

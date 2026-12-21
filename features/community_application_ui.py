@@ -82,6 +82,9 @@ async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
     identity = (config.GUILD_ID, owner, joined)
     if withdraw:
         store.withdraw(*identity, withdraw)
+        stale = cog.application_drafts.pop(owner, None)
+        if stale:
+            stale.stop()
     rows = store.mine(*identity)
     view = Panel(cog, owner)
     show = partial(mine, cog=cog, owner=owner, joined=joined)
@@ -221,12 +224,16 @@ class Admission:
                 form.add_item(discord.ui.Label(text='平台／區服', component=region))
                 await click.response.send_modal(form)
             view.button('指定審批人及 ID 類型', setup)
-        state = '已啟用' if expected else '未啟用'
-        await self.cog.reply(interaction, f'{self.title}\n遊戲內審批聯絡 <@{self.pic}> · {state}'
+        state = '已有設定，審批前會重新核對資格。' if expected else '未啟用'
+        await self.cog.reply(interaction, f'{self.title}\n私人入會審批 · {state}'
                              '\n列名不會自動授權。不可授權自己。更改分工、版本或代碼會停止待批申請。', view=view)
 
     async def start(self, interaction):
         grant, _ = await self.check(interaction)
+        try:
+            previous = store.preview_version(*self.team, grant, self.owner)
+        except ValueError:
+            return await self.cog.reply(interaction, '暫不能新增申請，請先到「我的申請」查看待批狀態。')
         view = Panel(self.cog, self.owner)
         self.cog.application_drafts[self.owner] = view
         label = game_ids.PROVIDERS[grant.provider]
@@ -237,24 +244,27 @@ class Admission:
             field = discord.ui.TextInput(max_length=81, placeholder='只供今次核對，不會更改會員卡')
 
             async def preview(submit):
-                await self.preview(submit, grant, view, field.value)
+                await self.preview(submit, grant, view, previous, field.value)
 
             form = Form(self, '入會核對 (Beta)', preview)
             form.add_item(discord.ui.Label(text=label, component=field))
             await click.response.send_modal(form)
 
-        view.button('用我的主帳號預覽', partial(self.preview, grant=grant, source=view))
+        view.button('用我的主帳號預覽', partial(self.preview, grant=grant, source=view, previous=previous))
         view.button('只填今次的 ID', enter)
         await self.cog.reply(interaction, f'{self.title}\n{safe(grant.region)} · {label}'
                              '\n請先在遊戲內申請。下一步只會預覽，確認後才分享。', view=view)
 
-    async def preview(self, interaction, grant, source, value=None):
+    async def preview(self, interaction, grant, source, previous, value=None):
         current, _ = await self.check(interaction)
         require(current == grant and self.cog.application_drafts.get(self.owner) is source and not source.is_finished())
+        require(store.preview_version(*self.team, grant, self.owner) == previous)
+        primary_revision = None
         if value is None:
-            value = game_ids.application_primary(config.GUILD_ID, self.owner, grant.provider)
-            if not value:
+            primary = game_ids.application_primary(config.GUILD_ID, self.owner, grant.provider)
+            if not primary:
                 return await self.cog.reply(interaction, '未登記相符的主帳號，請選「只填今次的 ID」。')
+            value, primary_revision = primary
         try:
             handle = store.validate_handle(grant.provider, value)
         except ValueError:
@@ -264,11 +274,13 @@ class Admission:
         self.cog.application_drafts[self.owner] = view
 
         async def submit(click):
-            current, _ = await self.check(click)
-            require(current == grant and not view.is_finished()
+            require(click.user.id == self.owner and not view.is_finished()
                     and self.cog.application_drafts.get(self.owner) is view)
-            store.submit(*self.team, grant, self.owner, self.joined, handle, request_id)
             view.stop()
+            current, _ = await self.check(click)
+            require(current == grant and self.cog.application_drafts.get(self.owner) is view)
+            store.submit(*self.team, grant, self.owner, self.joined, handle, request_id,
+                         previous=previous, primary_revision=primary_revision)
             await self.cog.reply(click, '已送交指定 PIC 私人核對。請到公會列表 → 我的申請查看結果或撤回。')
 
         async def cancel(click):

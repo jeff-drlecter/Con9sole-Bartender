@@ -1,5 +1,7 @@
 """Real directory commands and views, synthetic members and an isolated database."""
+import asyncio
 from datetime import datetime, timezone
+from uuid import uuid4
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as N
@@ -209,7 +211,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         preview = await self.modal(300, form, 'OneTime_ID')
         self.assertIn('OneTime_ID', self.text)
         await self.act(300, preview, '同意分享並提交')
-        self.assertEqual(game_ids.application_primary(scope.GID,300,'ea'), 'Private_FC')
+        self.assertEqual(game_ids.application_primary(scope.GID,300,'ea')[0], 'Private_FC')
         inbox = await self.inbox()
         token = inbox.children[-1].options[0].value
         self.directory.save('team-a', archived=True)
@@ -263,3 +265,67 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.f.guild.owner_id = self.fresh.owner_id = 100
         await self.act(999, confirm, '確認授權此人審批')
         self.assertIsNone(store.config(scope.GID, 'team-a', 1))
+
+    async def test_departed_reviewer_is_anonymous_but_grant_can_be_disabled(self):
+        await self.enable()
+        for guild in (self.f.guild, self.fresh):
+            guild._remove_member(guild.get_member(200))
+        settings = await self.act(999, await self.directory_view(999, 'team-a'), '入會審批設定 (Beta)')
+        self.assertNotIn('200', self.text)
+        self.assertNotIn('已啟用', self.text)
+        await self.act(999, settings, '停用並撤銷待批申請')
+        self.assertIsNone(store.config(scope.GID, 'team-a', 1))
+
+    async def test_primary_changed_or_deleted_requires_another_preview(self):
+        await self.enable()
+        for replacement in ('Private_FC', 'Updated_ID', ''):
+            preview = await self.preview()
+            game_ids.save(scope.GID, 300, 'ea', replacement)
+            await self.act(300, preview, '同意分享並提交')
+            self.assertTrue(preview.is_finished())
+            await self.inbox()
+            self.assertIn('待批 0', self.text)
+
+    async def test_pending_prevents_preview_and_withdrawal_does_not_rearm_it(self):
+        await self.enable()
+        old = await self.preview()
+        await self.act(300, old, '同意分享並提交')
+        card = await self.directory_view(300, 'team-a')
+        self.assertIsNone(await self.act(300, card, '申請入會 (Beta)'))
+        self.assertIn('我的申請', self.text)
+        results = await self.results()
+        token = results.children[-1].options[0].value
+        withdraw = await self.act(300, results, '選擇要撤回的申請', token)
+        await self.act(300, withdraw, '確認撤回')
+        await self.act(300, old, '同意分享並提交')
+        await self.inbox()
+        self.assertIn('待批 0', self.text)
+
+    async def test_delayed_confirmation_cannot_restore_concurrently_withdrawn_application(self):
+        await self.enable()
+        preview = await self.preview()
+        entered, resume = asyncio.Event(), asyncio.Event()
+        async def hold(*args):
+            entered.set()
+            await resume.wait()
+            return self.fresh
+        self.cog.bot.fetch_guild.side_effect = hold
+        click = asyncio.create_task(self.act(300, preview, '同意分享並提交'))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            self.assertTrue(preview.is_finished())
+            self.cog.bot.fetch_guild.side_effect = None
+            team = (scope.GID, 'team-a', 1)
+            joined = game_ids.membership_key(self.f.guild.get_member(300))
+            token = uuid4().hex
+            store.submit(*team, store.config(*team), 300, joined, 'Private_FC', token)
+            withdraw = await self.act(300, await self.results(), '選擇要撤回的申請', token)
+            await self.act(300, withdraw, '確認撤回')
+        finally:
+            resume.set()
+            await click
+        await self.act(300, preview, '同意分享並提交')
+        await self.inbox()
+        self.assertIn('待批 0', self.text)
+        await self.results()
+        self.assertIn('已撤回', self.text)
