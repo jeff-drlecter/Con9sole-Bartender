@@ -151,6 +151,42 @@ class ReminderTests(IsolatedAsyncioTestCase):
         self.assertTrue(first.done())
         self.channel.send.assert_awaited_once()
 
+    async def test_join_in_flight_at_reload_wakes_the_new_idle_worker(self):
+        self.bot.tree = Mock()
+        await self.cog.cog_load()
+        self.addAsyncCleanup(self.cog.reminders.stop)
+        sending, finish, idle = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def pending_send(*args):
+            sending.set()
+            await finish.wait()
+            return self.sent
+
+        self.welcome.side_effect = pending_send
+        async with asyncio.timeout(3):
+            join = asyncio.create_task(self.join())
+            await sending.wait()
+            await self.cog.cog_unload()
+            new = WelcomeLog(self.bot)
+            worker = new.reminders
+            self.bot.get_cog = {'MemberEntry': self.entry, 'WelcomeLog': new}.get
+            wait = worker.changed.wait
+
+            async def waiting():
+                idle.set()
+                return await wait()
+
+            worker.changed.wait = waiting
+            await new.cog_load()
+            self.addAsyncCleanup(new.cog_unload)
+            await idle.wait()
+            finish.set()
+            await join
+            self.now += q.DELAY
+            while self.rows()[0][2] != 'sent':
+                await asyncio.sleep(0.01)
+        self.channel.send.assert_awaited_once()
+
     async def test_disconnect_during_reservation(self):
         await self.join()
         self.now += q.DELAY
@@ -183,6 +219,7 @@ class ReminderDeliveryTests(IsolatedAsyncioTestCase):
         self.http.send_message.return_value = self.cards[card.ORIGINAL]
         self.joiner = await self.guild_obj.fetch_member(card.NEW)
         self.welcome = WelcomeLog(self.bot)
+        self.cogs['WelcomeLog'] = self.welcome
         await self.welcome.on_member_join(self.joiner)
         self.http.send_message.assert_awaited_once()
         self.assertEqual(self.http.send_message.await_args.kwargs['params'].payload['allowed_mentions'], {'parse': []})
@@ -190,6 +227,10 @@ class ReminderDeliveryTests(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(q, '_utcnow', return_value=self.joiner.joined_at + q.DELAY))
 
     async def test_actual_sdk_payload_after_restart(self):
+        from tests.test_welcome_reminder_card import REMINDER
+        await self.cogs['MemberEntry'].cog_load()
+        self.http.send_message.return_value = dict(self.http.send_message.return_value, id=str(REMINDER))
+        before = len(self.client.persistent_views)
         await WelcomeLog(self.bot).reminders.process_next()
         self.http.send_message.assert_awaited_once()
         self.assertEqual(self.http.send_message.await_args.args, (config.WELCOME_CHANNEL_ID,))
@@ -200,6 +241,11 @@ class ReminderDeliveryTests(IsolatedAsyncioTestCase):
         self.assertIn('打開歡迎卡', data['content'])
         self.assertEqual([b['label'] for r in data['components'] for b in r['components']],
                          ['我是人類', '邀請朋友', '聯絡 Helper'])
+        self.assertEqual(len(self.client.persistent_views), before)
+        handlers = self.client._connection._view_store._views[None]
+        for row in data['components']:
+            for button in row['components']:
+                self.assertIn((button['type'], button['custom_id']), handlers)
         self.http.create_invite.assert_not_awaited()
         self.http.add_role.assert_not_awaited()
 

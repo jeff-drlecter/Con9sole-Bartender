@@ -101,6 +101,10 @@ class WelcomeReminders:
             return
         await asyncio.to_thread(_schedule, Welcome(member.guild.id, member.id, _key(joined), message.id))
         self.changed.set()
+        # A join callback can outlive its cog while the Welcome send is in flight.
+        active = self.bot.get_cog('WelcomeLog')
+        if active is not None and active.reminders is not self:
+            active.reminders.changed.set()
 
     async def _deliver(self, row, joined):
         entry = self.bot.get_cog('MemberEntry')

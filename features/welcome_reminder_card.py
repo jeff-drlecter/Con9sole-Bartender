@@ -39,6 +39,8 @@ def _reminder_view(view):
         button = buttons[key]
         button.row = 0
         view.add_item(button)
+    # Serialize only. MemberEntry already handles all three IDs globally.
+    view.stop()
     return view
 
 
