@@ -171,13 +171,37 @@ else:
 
     def test_preview_before_intervening_submission_and_withdrawal_is_stale(self):
         grant = apps.configure(*TEAM, *PIC, None)
-        snapshot = apps.preview_version(*TEAM, grant, MEMBER[0])
+        snapshot = apps.preview_version(*TEAM, grant, *MEMBER)
         apps.submit(*TEAM, grant, *MEMBER, HANDLE, self.request)
-        self.assertRaises(ValueError, apps.preview_version, *TEAM, grant, MEMBER[0])
+        self.assertRaises(ValueError, apps.preview_version, *TEAM, grant, *MEMBER)
         apps.withdraw(10, *MEMBER, self.request)
         self.assertRaises(ValueError, apps.submit, *TEAM, grant, *MEMBER, HANDLE, uuid4().hex,
                           previous=snapshot)
         self.assert_closed('withdrawn')
+
+    def test_newer_membership_revokes_only_own_old_request_and_preserves_receipts(self):
+        grant = self.pending()
+        other = (10, 'fc-002', 1)
+        second = apps.configure(*other, *PIC, None)
+        apps.submit(*other, second, *MEMBER, HANDLE, uuid4().hex)
+        apps.submit(*TEAM, grant, 31, MEMBER[1], 'Other_ID', uuid4().hex)
+        new = (MEMBER[0], '2026-02-01T00:00:00.001000+00:00')
+        for bad in ('invalid', '2026-02-02', '2026-01-31T23:00:00-01:00'):
+            self.assertRaises(ValueError, apps.preview_version, *TEAM, grant, MEMBER[0], bad)
+        self.assertEqual(apps.detail(*TEAM, grant, self.request).handle, HANDLE)
+        previous = apps.preview_version(*TEAM, grant, *new)
+        self.assertEqual(previous, self.request)
+        self.assertEqual(apps.mine(10, *new), [])
+        with connect_sqlite(self.path) as db:
+            self.assertEqual(db.execute('SELECT status,handle FROM community_applications WHERE request_id=?',
+                                        (previous,)).fetchone(), ('revoked', None))
+        self.assertEqual([r.member for r in apps.queue(*TEAM, grant)], [31])
+        self.assertEqual([r.member for r in apps.queue(*other, second)], [MEMBER[0]])
+        self.assertRaises(ValueError, apps.submit, *TEAM, grant, *new, HANDLE, previous, previous=previous)
+        token = uuid4().hex
+        apps.submit(*TEAM, grant, *new, HANDLE, token, previous=previous)
+        self.assertRaises(ValueError, apps.preview_version, *TEAM, grant, *MEMBER)
+        self.assertEqual(apps.detail(*TEAM, grant, token).joined, new[1])
 
     def race(self, jobs):
         barrier = Barrier(len(jobs))

@@ -231,7 +231,7 @@ class Admission:
     async def start(self, interaction):
         grant, _ = await self.check(interaction)
         try:
-            previous = store.preview_version(*self.team, grant, self.owner)
+            previous = store.preview_version(*self.team, grant, self.owner, self.joined)
         except ValueError:
             return await self.cog.reply(interaction, '暫不能新增申請，請先到「我的申請」查看待批狀態。')
         view = Panel(self.cog, self.owner)
@@ -258,7 +258,7 @@ class Admission:
     async def preview(self, interaction, grant, source, previous, value=None):
         current, _ = await self.check(interaction)
         require(current == grant and self.cog.application_drafts.get(self.owner) is source and not source.is_finished())
-        require(store.preview_version(*self.team, grant, self.owner) == previous)
+        require(store.preview_version(*self.team, grant, self.owner, self.joined) == previous)
         primary_revision = None
         if value is None:
             primary = game_ids.application_primary(config.GUILD_ID, self.owner, grant.provider)

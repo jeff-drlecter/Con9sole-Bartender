@@ -232,6 +232,32 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('原申請已停止', self.text)
         self.assertNotIn('已確認在遊戲內批准', self.text)
 
+    async def test_rejoin_needs_fresh_consent_and_old_pic_page_cannot_decide(self):
+        await self.enable()
+        await self.act(300, await self.preview(), '同意分享並提交')
+        old = await self.act(200, await self.detail(), '拒絕')
+        self.fresh.get_member(300).joined_at = datetime(2026, 5, 1, tzinfo=timezone.utc)
+        card = await self.directory_view(300, 'team-a')
+        self.assertIsNone(await self.act(300, card, '申請入會 (Beta)'))
+        await self.inbox()
+        self.assertIn('待批 1', self.text)
+        self.f.guild.get_member(300).joined_at = self.fresh.get_member(300).joined_at
+        await self.results()
+        self.assertIn('目前沒有申請', self.text)
+        card = await self.directory_view(300, 'team-a')
+        start = await self.act(300, card, '申請入會 (Beta)')
+        self.assertIsNotNone(start)
+        self.assertNotIn('Private_FC', self.text)
+        await self.inbox()
+        self.assertIn('待批 0', self.text)
+        form = await self.act(300, start, '只填今次的 ID')
+        preview = await self.modal(300, form, 'Rejoin_FC')
+        await self.act(300, preview, '同意分享並提交')
+        await self.act(200, old, '確認拒絕')
+        await self.detail()
+        self.assertIn('Rejoin_FC', self.text)
+        self.assertNotIn('Private_FC', self.text)
+
     async def test_pic_rejoins_or_applicant_leaves_while_reviewing(self):
         await self.enable()
         await self.act(300, await self.preview(), '同意分享並提交')

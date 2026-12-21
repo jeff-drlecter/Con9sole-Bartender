@@ -1,6 +1,7 @@
 """Private applications. Callers must refresh Discord access and directory membership first."""
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 import re
 import time
@@ -190,10 +191,20 @@ def _previous(db, guild, key, member):
     return row[0] if row else None
 
 
-def preview_version(guild, key, revision, grant, member):
-    _id(member)
-    with _transaction() as (db, _):
+def preview_version(guild, key, revision, grant, member, joined):
+    _identity(member, joined)
+    with _transaction() as (db, now):
         _require(db, guild, key, revision, grant)
+        # Only a freshly verified, strictly newer membership can supersede an
+        # inaccessible pending request. A delayed old click cannot cancel a new one.
+        pending = db.execute("""SELECT request_id,joined FROM community_applications
+            WHERE guild=? AND key=? AND member=? AND status='pending'""",
+            (guild, key, member)).fetchone()
+        if pending and pending[1] != joined:
+            old, current = map(datetime.fromisoformat, (pending[1], joined))
+            _check(old.utcoffset() is not None and current.utcoffset() is not None and old < current)
+            db.execute("""UPDATE community_applications SET status='revoked',handle=NULL,expires=?
+                WHERE request_id=? AND status='pending'""", (now + TTL, pending[0]))
         return _previous(db, guild, key, member)
 
 
