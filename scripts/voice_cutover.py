@@ -1,4 +1,7 @@
 """Extra stop condition for ordinary releases. Never replace manual checks."""
+import base64
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -7,11 +10,32 @@ import shlex
 import subprocess
 import sys
 from time import monotonic
+import zlib
 
 from core.voice_probe_ipc import PAIR_WINDOW, pair_request
 from scripts.voice_compare import identity
 
 REPLY_WINDOW = 5
+
+# Fly's JSON can omit a zero exit_code. Never use that omission as evidence:
+# wait for the actual guard to exit cleanly before emitting its completion.
+_EXEC = r"""
+import base64, hashlib, subprocess, sys, zlib
+payload, digest, *args = sys.argv[1:]
+args[0] = zlib.decompress(base64.b64decode(args[0], validate=True)).decode()
+if hashlib.sha256('\0'.join([payload, *args]).encode()).hexdigest() != digest:
+    sys.exit(1)
+child = subprocess.run([sys.executable, '-u', '-c', payload, *args],
+                       cwd='/app', stdin=subprocess.DEVNULL, capture_output=True)
+if child.returncode or child.stderr:
+    for marker in (b'persisted-stop', b'plans-changed', b'persisted-busy'):
+        if child.stdout == b'ready\n' + marker + b'\n':
+            print(marker.decode())
+    if b'\n{"covered":false,"humans":null}\n' in child.stdout:
+        print('probe-unavailable')
+    sys.exit(1)
+sys.stdout.buffer.write(child.stdout + b'guard-exited-zero\n')
+"""
 
 # Sent inline to the existing machine. Use the candidate's persisted check and
 # the *running* paired probe. Nothing from the check's stdout is a voice reply.
@@ -46,22 +70,49 @@ class Hold(ValueError):
     """Only fixed, non-sensitive categories may reach the Actions log."""
 
 
-def _reply(raw, expected, failure):
-    # Prefixes localise a timeout but cannot grant clearance. Require the
-    # complete frame, exact echo, one zero and successful SSH exit together.
-    for marker, reason in ((b'persisted-stop', 'persisted_unavailable'),
-                           (b'plans-changed', 'plans_changed'),
-                           (b'persisted-busy', 'persisted_blocked')):
-        if raw.replace(b'\r\n', b'\n').startswith(b'ready\n' + marker + b'\n'):
-            raise Hold(reason)
-    if failure:
-        if not raw.startswith((b'ready\n', b'ready\r\n')):
-            raise Hold(failure + '_before_ready')
-        if b'\nprobe ' not in raw:
-            raise Hold(failure + '_before_probe')
-        if b'\n{"covered":false,"humans":null}' in raw:
-            raise Hold('probe_unavailable')
-        raise Hold(failure + '_after_probe_start')
+def _unique(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise Hold('duplicate_exec_field')
+    return data
+
+
+def _unpack(result):
+    if result.returncode or result.stderr:
+        raise Hold('exec_transport_failed')
+    if len(result.stdout) > 4096:
+        raise Hold('invalid_exec_output')
+    try:
+        data = json.loads(result.stdout.decode('utf-8'), object_pairs_hook=_unique)
+    except (ValueError, RecursionError):
+        raise Hold('invalid_exec_output') from None
+    if (not isinstance(data, dict) or set(data) - {'stdout', 'stderr', 'exit_code'}
+            or not isinstance(data.get('stdout'), str) or data.get('stderr', '') != ''):
+        raise Hold('invalid_exec_output')
+    output = data['stdout']
+    code = data.get('exit_code', 0)
+    if type(code) is not int or code != 0:
+        raise Hold({'persisted-stop\n': 'persisted_unavailable', 'plans-changed\n': 'plans_changed',
+                    'persisted-busy\n': 'persisted_blocked', 'probe-unavailable\n': 'probe_unavailable'}
+                   .get(output, 'remote_failed'))
+    suffix = 'guard-exited-zero\n'
+    if not output.isascii() or not output.endswith(suffix):
+        raise Hold('missing_guard_exit')
+    return output[:-len(suffix)].encode('ascii')
+
+
+def _command(machine, payload, source, *args):
+    # The complete inspector exceeds Machine Exec's request size in plain
+    # text. Keep the candidate's exact bytes, even on an older running image.
+    packed = base64.b64encode(zlib.compress(source.encode(), 9)).decode('ascii')
+    remote = shlex.join(['python', '-u', '-c', _EXEC, payload,
+                         hashlib.sha256('\0'.join([payload, source, *args]).encode()).hexdigest(),
+                         packed, *args])
+    return ['flyctl', 'machine', 'exec', '--app', 'con9sole-bartender',
+            '--json', '--timeout', str(REPLY_WINDOW), machine, remote]
+
+
+def _reply(raw, expected):
     frame = re.fullmatch(rb'ready\r?\nprobe ([0-9]{1,4})\r?\n([^\r\n]+)\r?\nend ([0-9]{1,4})\r?\n', raw)
     if not frame:
         raise Hold('malformed_reply')
@@ -82,19 +133,16 @@ def check(phase, context, ticket, snapshot='-'):
         source = Path(__file__).with_name('inspect_round_readiness.py').read_text()
         if not source.strip():
             raise Hold('missing_inspector')
-    remote = shlex.join(['python', '-u', '-c', _REMOTE, source, snapshot, *fields])
-    command = ['flyctl', 'ssh', 'console', '--app', 'con9sole-bartender',
-               '--machine', context[2], '-C', remote]
+    command = _command(context[2], _REMOTE, source, snapshot, *fields)
     started = monotonic()
     try:
         try:
             result = subprocess.run(command, capture_output=True, timeout=REPLY_WINDOW)
-            raw, failure = result.stdout, 'ssh_nonzero' if result.returncode else ''
-        except subprocess.TimeoutExpired as exc:
-            raw, failure = exc.stdout or b'', 'timeout'
+        except subprocess.TimeoutExpired:
+            raise Hold('exec_timeout') from None
         except OSError:
-            raise Hold('ssh_launch_failed') from None
-        persisted, probe = _reply(raw, expected, failure)
+            raise Hold('exec_launch_failed') from None
+        persisted, probe = _reply(_unpack(result), expected)
         elapsed = monotonic() - started
         if not 0 <= elapsed < REPLY_WINDOW:
             raise Hold('reply_expired')
