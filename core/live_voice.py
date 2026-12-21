@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import logging
 import secrets
 import time
 
+import aiohttp
 import discord
 
 from core.gateway_reader import cache_snapshot
@@ -292,6 +294,25 @@ class LiveVoice:
             and all(getattr(bot.intents, flag) is True for flag in ('guilds', 'members', 'voice_states'))
             and guild.me.id == bot.user.id and not ws.is_ratelimited()
         )
+
+    def current_revision(self) -> int | None:
+        """Require an idle local receiver. Cannot see events still in transit."""
+        if self.pending is not None or not self._current(self.baseline, self.revision):
+            return None
+        # These are private to the pinned transports. A missing attribute
+        # also fails the probe closed. Never drain the queue or inspect frames.
+        ws = self.socket
+        sock = ws.socket
+        queue = sock._reader
+        if (aiohttp.__version__ != "3.14.5" or discord.__version__ != "2.7.1"
+                or sock._waiting is not True or sock._closing is not False
+                or queue.is_eof() is not False or queue.exception() is not None
+                or queue._protocol._reading_paused is not False or queue._stalled_reader is not None
+                or type(queue._buffer) is not deque or queue._buffer or queue._size != 0
+                or ws._decompressor.COMPRESSION_TYPE != "zlib-stream"
+                or type(ws._decompressor.buffer) is not bytearray or ws._decompressor.buffer):
+            return None
+        return self.revision
 
     async def _round_trip(self):
         # Own this nonce explicitly. Cancelling Guild.query_members before

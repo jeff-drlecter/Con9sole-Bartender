@@ -1,0 +1,275 @@
+"""Run the ordinary Actions shell through the real CLI, socket and Gateway reader.
+
+Only synthetic state, a temporary Unix socket and a private PATH with fake Fly.
+"""
+import asyncio
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from unittest.mock import patch
+
+from core import voice_probe_ipc as ipc
+from scripts import voice_cutover as gate
+import test_live_voice
+from test_gateway_reader import fixture
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = (ROOT / '.github/workflows/fly-deploy.yml').read_text()
+MACHINE = '123abc'
+SHA = 'b' * 40
+IMAGE = 'registry.fly.io/con9sole-bartender:git-'
+ENV = dict(MACHINE=MACHINE, IMAGE=IMAGE + 'a'*40, GITHUB_SHA=SHA,
+           GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2', REQUEST='ordinary')
+
+# Stub unrelated checks, backup and observer. Do not replace the guard or deploy line.
+STUB = """
+python() {
+  case "$1 $2" in
+    '-m scripts.voice_cutover')
+      if [[ -n "$LATE" ]]; then
+        command python -B -c 'from scripts import voice_cutover as g
+import os, sys
+clock = g.monotonic
+def delayed(*args, **kwargs):
+    start = original(*args, **kwargs)
+    g.monotonic = lambda: clock() + g.REPLY_WINDOW
+    return start
+original = g.check
+g.check = delayed
+g.run(os.environ, sys.argv[1:])' "${@:3}"
+      else
+        command python -B "$@"
+      fi ;;
+    'scripts/measure_deploy_gap.py '*) : ;;
+    'scripts/preflight_release.py --compare') echo fingerprint ;;
+    '-m scripts.emergency_voice_release') echo emergency ;;
+    *) echo fixture ;;
+  esac
+}
+"""
+
+REMOTE = r"""
+from pathlib import Path
+import os, sys, shlex
+from core import voice_probe_ipc as ipc
+args = sys.argv[1:]
+def record(name):
+    with open('trace', 'a') as out:
+        print(name, file=out)
+
+if args[:2] == ['deploy', '--image']:
+    record('deploy')
+    assert args[2].endswith('git-' + os.environ['GITHUB_SHA'])
+    assert args[6] == os.environ['MACHINE']
+    sys.exit(1 if os.getenv('FAIL_DEPLOY') else 0)
+if args[0] == 'status':
+    sys.exit(0)
+assert args[:4] == ['ssh', 'console', '--app', 'con9sole-bartender']
+if args[4] == '-C':
+    name = 'persisted' if '--match-plans' in args[-1] else 'precheck'
+    record(name)
+    sys.exit(1 if name == 'persisted' and os.getenv('BUSY') else 0)
+assert args[4:7] == ['--machine', os.environ['MACHINE'], '-C']
+remote = shlex.split(args[-1])
+assert remote[:4] == ['python', '-m', 'core.voice_probe_ipc', '--pair']
+record(remote[4])
+if os.getenv('MISSING'):
+    sys.exit(0)
+if os.getenv('V1'):
+    print('{"covered":true,"humans":0}')
+    sys.exit(0)
+ipc._PATH = Path.cwd() / 'voice' / 'probe.sock'
+ipc._UID = os.geteuid()
+if sys.platform != 'linux':
+    ipc._peer_uid = lambda writer: ipc._UID
+sys.exit(ipc.main(remote[3:]))
+"""
+
+
+def step(name):
+    body = WORKFLOW.split('- name: ' + name, 1)[1].split('\n      - name:', 1)[0]
+    if name != 'Record current image':
+        for value in ('MACHINE: ${{ steps.existing.outputs.machine }}',
+                      'IMAGE: ${{ steps.existing.outputs.rollback_image }}',
+                      'REQUEST: ${{ steps.request.outputs.mode }}'):
+            if value not in body:
+                raise AssertionError(value)
+    shell = textwrap.dedent(body.split('run: |\n', 1)[1])
+    return STUB + shell.replace('${{ steps.existing.outputs.machine }}', MACHINE)
+
+
+class CutoverTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/tmp'))).resolve()
+        for name in ('tee', 'mv', 'date'):
+            (self.root / name).symlink_to(shutil.which(name))
+        (self.root / 'python').symlink_to(sys.executable)
+        (self.root / 'fake.py').write_text(REMOTE)
+        fly = self.root / 'flyctl'
+        fly.write_text('#!/bin/sh\nexec python -B fake.py "$@"\n')
+        fly.chmod(0o700)
+        self.enterContext(patch.object(ipc, '_PATH', self.root / 'voice' / 'probe.sock'))
+        self.enterContext(patch.object(ipc, '_UID', os.geteuid()))
+        self.enterContext(patch.dict(os.environ, APP_COMMIT='a'*40, FLY_MACHINE_ID=MACHINE))
+        if sys.platform != 'linux':
+            self.enterContext(patch.object(socket, 'SO_PEERCRED', 17, create=True))
+            self.enterContext(patch.object(ipc, '_peer_uid', return_value=os.geteuid()))
+        self.gateway = test_live_voice.LiveVoiceTests()
+        await self.gateway.asyncSetUp()
+        self.monitor = self.gateway.monitor
+        probe = await ipc.start_probe(self.monitor.read_count, revision=self.monitor.current_revision,
+                                      running='a'*40, machine=MACHINE, guild_id=ipc._GUILD)
+        self.addAsyncCleanup(probe.close)
+
+    async def shell(self, name='Deploy to Fly.io', **options):
+        env = dict(ENV, PYTHONPATH=str(ROOT), PATH=str(self.root), RUNNER_TEMP=str(self.root),
+                   GITHUB_STEP_SUMMARY=str(self.root / 'summary'), APP_COMMIT='a'*40,
+                   FLY_MACHINE_ID=MACHINE) | options
+        return await asyncio.to_thread(subprocess.run, ['/bin/bash', '-e', '-c', step(name)],
+                                       cwd=self.root, env=env, capture_output=True, timeout=15)
+
+    def trace(self):
+        return (self.root / 'trace').read_text().splitlines()
+
+    async def begin(self, **options):
+        for name in ('Verify existing news migration', 'Record current image'):
+            result = await self.shell(name, **options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    async def test_stable_only_once_across_processes(self):
+        await self.begin()
+        first, second = await asyncio.gather(self.shell(), self.shell())
+        self.assertEqual(sorted([first.returncode, second.returncode]), [0, 1],
+                         (first.stderr, second.stderr))
+        self.assertEqual(self.trace().count('deploy'), 1)
+        self.assertEqual(self.trace().count('after-backup'), 1)
+        self.assertLess(self.trace().index('preflight'), self.trace().index('persisted'))
+        self.assertLess(self.trace().index('persisted'), self.trace().index('after-backup'))
+
+    async def test_observed_busy_success_is_a_stop(self):
+        await self.begin()
+        self.gateway.guild._voice_states.update(fixture((12, 102))._voice_states)
+        # Use a valid stage state bound to this guild, without advancing the revision.
+        self.gateway.guild._voice_states[12].channel = self.gateway.guild.get_channel(102)
+        self.assertEqual(await self.monitor.read_count(), 1)
+        self.assertNotEqual((await self.shell()).returncode, 0)
+        self.assertEqual(self.trace()[-1], 'after-backup')
+        self.assertNotIn('deploy', self.trace())
+
+    async def test_changes_between_checks(self):
+        for attempt, case in enumerate(('join-leave', 'resync', 'disconnect', 'unknown', 'late',
+                                        'pending', 'missing', 'v1', 'busy', 'changed', 'queued',
+                                        'expired', 'wrong-run', 'wrong-attempt', 'wrong-runtime'), 1):
+            with self.subTest(case=case):
+                options = dict(GITHUB_RUN_ATTEMPT=str(attempt))
+                await self.gateway.connect()
+                await self.begin(**options)
+                if case == 'join-leave':
+                    self.gateway.guild._voice_states.update(fixture((12, 101))._voice_states)
+                    for channel in (101, None):
+                        if channel is None:
+                            self.gateway.guild._voice_states.clear()
+                        await self.gateway.event('VOICE_STATE_UPDATE',
+                                                 dict(guild_id=1, user_id=12, channel_id=channel))
+                if case in ('resync', 'disconnect'):
+                    self.monitor.dispatch('disconnect')
+                    if case == 'resync':
+                        await self.gateway.connect()
+                if case == 'unknown':
+                    self.monitor.baseline = None
+                if case == 'pending':
+                    self.monitor.pending = ('test', asyncio.get_running_loop().create_future())
+                if case == 'queued':
+                    self.gateway.client.ws.socket._reader.feed_data('waiting', 7)
+                if case in ('missing', 'v1', 'busy', 'late'):
+                    options[case.upper()] = '1'
+                if case == 'changed':
+                    options['GITHUB_SHA'] = 'c'*40
+                if case == 'wrong-run':
+                    options['GITHUB_RUN_ID'] = '456'
+                if case == 'wrong-attempt':
+                    options['GITHUB_RUN_ATTEMPT'] = '999'
+                if case == 'wrong-runtime':
+                    options['IMAGE'] = IMAGE + 'd'*40
+                if case == 'expired':
+                    receipt = self.root / f'voice-123.{attempt}' / 'first'
+                    data, stamp = receipt.read_text().rsplit(' ', 1)
+                    receipt.write_text(f'{data} {float(stamp) - gate.PAIR_WINDOW}')
+                self.assertNotEqual((await self.shell(**options)).returncode, 0)
+                self.assertNotIn('deploy', self.trace())
+                if case == 'late':
+                    self.assertEqual(self.trace()[-1], 'after-backup')
+                    self.assertNotEqual((await self.shell(GITHUB_RUN_ATTEMPT=str(attempt))).returncode, 0)
+                    self.assertNotIn('deploy', self.trace())
+                self.monitor.pending = None
+
+    async def test_no_replay_after_uncertain_update(self):
+        await self.begin()
+        self.assertNotEqual((await self.shell(FAIL_DEPLOY='1')).returncode, 0)
+        self.assertNotEqual((await self.shell()).returncode, 0)
+        self.assertEqual(self.trace().count('deploy'), 1)
+
+    async def test_a_b_a_new_runner_cannot_rearm_used_attempt(self):
+        await self.begin()
+        self.assertEqual((await self.shell()).returncode, 0)
+        await self.begin(GITHUB_RUN_ID='456')
+        # Repeat run A in two new processes with a separate, empty runner disk.
+        other = self.root / 'other'
+        other.mkdir()
+        response = await self.shell('Verify existing news migration', RUNNER_TEMP=str(other))
+        self.assertNotEqual(response.returncode, 0)
+        self.assertEqual(self.trace()[-1], 'preflight')
+        self.assertNotEqual((await self.shell(RUNNER_TEMP=str(other))).returncode, 0)
+        self.assertEqual(self.trace().count('deploy'), 1)
+
+    async def test_separate_emergency_path_keeps_persisted_check(self):
+        await self.begin(REQUEST='emergency')
+        self.assertNotEqual((await self.shell(REQUEST='emergency', BUSY='1')).returncode, 0)
+        self.assertEqual(self.trace(), ['precheck', 'precheck', 'persisted'])
+
+    async def test_preflight_with_old_probe_stops_before_backup(self):
+        self.assertNotEqual((await self.shell('Verify existing news migration', V1='1')).returncode, 0)
+        self.assertEqual(self.trace(), ['precheck', 'preflight'])
+
+
+class ResponseTests(unittest.TestCase):
+    def test_invalid_final_reply_never_executes(self):
+        args = ['after-backup', 'flyctl', 'deploy', '--image', IMAGE + SHA, '--ha=false',
+                '--update-only', '--only-machines', MACHINE, '--strategy', 'rolling']
+        for case in ('late', 'expired', 'timeout', 'nonzero', 'double', 'busy', 'attempt',
+                     'running', 'candidate', 'machine', 'phase', 'challenge', 'ticket'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                def result(cmd, **kwargs):
+                    fields = cmd[-1].split()[4:]
+                    if case == 'timeout':
+                        raise subprocess.TimeoutExpired('fixture', 5)
+                    if case == 'nonzero':
+                        raise subprocess.CalledProcessError(1, 'fixture')
+                    answer = ipc.pair_request(*fields) + (b' 1\n' if case == 'busy' else b' 0\n')
+                    if case == 'double':
+                        answer *= 2
+                    positions = dict(phase=0, candidate=1, running=2, machine=3, attempt=4,
+                                     ticket=5, challenge=6)
+                    if case in positions:
+                        answer = answer.replace(fields[positions[case]].encode(), b'wrong')
+                    return subprocess.CompletedProcess(cmd, 0, answer)
+
+                root = Path(directory) / 'voice-123.2'
+                root.mkdir()
+                (root / 'first').write_text(' '.join((*gate.identity(ENV), 'c'*32, '0')))
+                ticks = [1, 1, 1 + gate.REPLY_WINDOW] if case == 'late' else [1, 1, 2]
+                if case == 'expired':
+                    ticks = [gate.PAIR_WINDOW]
+                with patch.object(gate, 'monotonic', side_effect=ticks), \
+                        patch.object(gate.subprocess, 'run', side_effect=result), \
+                        patch.object(gate.os, 'execvp') as send:
+                    with self.assertRaises((ValueError, subprocess.SubprocessError)):
+                        gate.run(dict(ENV, RUNNER_TEMP=directory), args)
+                    send.assert_not_called()

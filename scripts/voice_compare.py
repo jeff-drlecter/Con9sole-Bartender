@@ -6,7 +6,7 @@ import sys
 import time
 
 
-def command(env):
+def identity(env):
     image = re.fullmatch(r'registry\.fly\.io/con9sole-bartender:git-([0-9a-f]{40})(?:@sha256:[0-9a-f]{64})?',
                          env['IMAGE'])
     candidate = env.get('CANDIDATE') or env['GITHUB_SHA']
@@ -16,9 +16,14 @@ def command(env):
             and re.fullmatch('[0-9a-f]{40}', candidate) and candidate != '0' * 40
             and re.fullmatch('[1-9][0-9]{0,18}', run) and re.fullmatch('[1-9][0-9]{0,8}', attempt)):
         raise ValueError
+    return candidate, image[1], machine, f'{run}.{attempt}'
+
+
+def command(env):
+    candidate, running, machine, attempt = identity(env)
     phase = 'premerge' if env.get('CANDIDATE') else 'compare'
     remote = (f'python -m core.voice_probe_ipc --phase {phase} --candidate {candidate} '
-              f'--running {image[1]} --machine {machine} --attempt {run}.{attempt}')
+              f'--running {running} --machine {machine} --attempt {attempt}')
     return ['flyctl', 'ssh', 'console', '--app', 'con9sole-bartender', '--machine', machine, '-C', remote]
 
 

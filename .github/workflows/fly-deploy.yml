@@ -123,6 +123,8 @@ jobs:
 
       - name: Verify existing news migration before deployment, idle state and runtime
         env:
+          MACHINE: ${{ steps.existing.outputs.machine }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
           REQUEST: ${{ steps.request.outputs.mode }}
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
@@ -137,6 +139,9 @@ jobs:
           esac
           set -o pipefail
           flyctl ssh console --app con9sole-bartender -C "$checks" | tee "$RUNNER_TEMP/plan-preflight.log"
+          if [[ "$REQUEST" == ordinary ]]; then
+            python -m scripts.voice_cutover preflight
+          fi
 
       - name: Record current image and verify persistent backup before deployment
         env:
@@ -150,6 +155,8 @@ jobs:
       - name: Deploy to Fly.io
         id: cutover
         env:
+          MACHINE: ${{ steps.existing.outputs.machine }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
           REQUEST: ${{ steps.request.outputs.mode }}
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
@@ -179,10 +186,12 @@ jobs:
             return "$deploy_status"
           }
           trap finish_measurement EXIT
+          guard=(python -m scripts.voice_cutover after-backup)
           if [[ "$REQUEST" == emergency ]]; then
+            guard=()
             echo "- Cutover requested $(date -u +%FT%TZ) for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           fi
-          flyctl deploy --image "registry.fly.io/con9sole-bartender:git-$GITHUB_SHA" --ha=false --update-only --only-machines "${{ steps.existing.outputs.machine }}" --strategy rolling
+          "${guard[@]}" flyctl deploy --image "registry.fly.io/con9sole-bartender:git-$GITHUB_SHA" --ha=false --update-only --only-machines "${{ steps.existing.outputs.machine }}" --strategy rolling
 
       - name: Verify Fly.io machine status
         env:
