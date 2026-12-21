@@ -113,8 +113,9 @@ Each response must arrive in under five seconds including SSH.
 The final fresh SSH session now runs the candidate idle check with the
 matched fingerprint, then the paired probe on that same machine. The five
 seconds include both checks and CLI exit. Only the log observer waits for
-a local marker. That marker cannot authorize an update. An unsuccessful
-guard ends observation without fetching logs.
+a local marker. That marker cannot authorize an update. A failure before the
+marker ends observation without fetching logs. A final deadline failure
+after the marker still prevents deployment, even if log reading has begun.
 
 The runner logs total milliseconds and, for valid empty replies, persisted
 and probe durations measured remotely. The remainder includes transport,
