@@ -92,6 +92,42 @@ restores the passive reader with no persistent data changes.
    No automatic clearance is enabled. To roll back, restore the previous
    approved image and matching inspection workflow under normal safeguards.
 
+### Ordinary deploy voice veto (Beta)
+
+Keep both private manual checks above. A successful comparison can report
+people present. Only an explicit zero with the exact paired reply passes
+this additional check. It confers no authority to merge or deploy.
+
+**Install in two separately reviewed and approved releases.** First ship
+the compatible Bot probe and receiver checks under the existing workflow.
+Confirm its running SHA and health before reviewing the workflow change
+against that new main. Do not merge both stages into an old runtime.
+An old probe cannot answer the paired request and blocks ordinary deploys
+before backup. Never use the emergency path to install or bypass this gate.
+
+On the same runner, after persisted preflight and again after backup,
+fingerprint comparison and the final persisted check, ask the single
+running machine for a fresh observation. The second call wraps the exact
+image update. It consumes the first observation once, including on failure.
+Each response must arrive in under five seconds including SSH. The pair
+expires after five minutes across backup. Both clocks are monotonic and
+only compared locally. No extra worker or periodic checks are required.
+
+The Bot checks the same Gateway revision at both reads and requires an
+idle local WebSocket receiver with no queued frames or partial compressed
+message. Recheck the private projections before changing discord.py 2.7.1
+or aiohttp 3.14.5. A disconnect, resync, visibility change, join followed
+by leave, unsupported receiver or missing coverage stops the attempt.
+Neither SSH output nor member details are published. The separate protected
+emergency process below and its manual checks remain unchanged.
+
+This cannot see events in transit or cancel an update after dispatch.
+There is still a race from the last observed sample through CLI startup
+and until the new image takes effect. Hold on any disagreement. After
+an uncertain call verify the running SHA and health before any new attempt.
+To revert, restore the prior workflow and runner scripts together under
+the normal gates before reverting the compatible probe. No data migration.
+
 ## Routine checks
 
 ```bash
