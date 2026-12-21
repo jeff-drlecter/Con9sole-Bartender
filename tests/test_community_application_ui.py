@@ -20,6 +20,7 @@ import test_community_scope as scope
 
 class AdmissionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.dm = self.enterContext(patch.object(discord.Member, 'send', autospec=True))
         f = self.f = scope.DirectoryScopeTests()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -133,8 +134,11 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_approve_then_reject_reapplication(self):
         await self.enable()
+        nonces = set()
         for button, result in (('已在遊戲內批准','PIC 已確認'), ('拒絕','未能接納')):
+            self.dm.reset_mock()
             preview = await self.preview()
+            self.assertIn('私訊你一次', self.text)
             self.assertIn('Private_FC', self.text)
             self.assertNotIn('00123456', self.text)
             self.assertIn('<@200>', self.text)
@@ -144,8 +148,19 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('Private_FC', self.text)
             confirm = await self.act(200, detail, button)
             self.assertIn('Private_FC', self.text)
+            self.dm.assert_not_awaited()
             await self.act(200, confirm, '確認' + button)
             self.assertNotIn('Private_FC', self.text)
+            self.dm.assert_awaited_once()
+            args, kwargs = self.dm.await_args
+            self.assertIs(args[0], self.fresh.get_member(300))
+            token = self._latest_result().request_id
+            outcome = '未獲接納' if button == '拒絕' else '已獲批准'
+            self.assertEqual(args[1], f'你的入會申請（{token[:8]}）{outcome}。可到公會列表的「我的申請」查看結果。')
+            self.assertEqual(kwargs['allowed_mentions'].to_dict(), {'parse': []})
+            self.assertEqual(set(kwargs), {'allowed_mentions', 'nonce'})
+            self.assertLessEqual(len(kwargs['nonce']), 25)
+            nonces.add(kwargs['nonce'])
             await self.results()
             self.assertIn(result, self.text)
             self.assertNotIn('Private_FC', self.text)
@@ -154,6 +169,69 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
             await self.act(300, preview, '同意分享並提交')
             await self.inbox()
             self.assertIn('待批 0', self.text)
+            self.dm.assert_awaited_once()
+        self.assertEqual(len(nonces), 2)
+
+    def _latest_result(self):
+        return store.mine(scope.GID, 300, game_ids.membership_key(self.f.guild.get_member(300)))[0]
+
+    async def test_refused_or_unknown_delivery_does_not_reopen_or_retry(self):
+        await self.enable()
+        for failure in (discord.Forbidden(N(status=403, reason='closed'), 'Private_FC'), TimeoutError('Private_FC')):
+            self.dm.reset_mock()
+            self.dm.side_effect = failure
+            await self.act(300, await self.preview(), '同意分享並提交')
+            confirm = await self.act(200, await self.detail(), '拒絕')
+            with self.assertLogs('features.community_application_ui', level='WARNING') as logs:
+                await self.act(200, confirm, '確認拒絕')
+            self.assertNotIn('Private_FC', str(logs.output))
+            self.assertEqual(self.text, '已記錄決定。申請人可在「我的申請」查看結果。')
+            await self.act(200, confirm, '確認拒絕')
+            await self.results()
+            self.assertIn('未能接納', self.text)
+            self.dm.assert_awaited_once()
+
+    async def test_decision_committed_before_dm_and_second_click_cannot_send(self):
+        await self.enable()
+        await self.act(300, await self.preview(), '同意分享並提交')
+        approve = await self.act(200, await self.detail(), '已在遊戲內批准')
+        reject = await self.act(200, await self.detail(), '拒絕')
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def hold(*args, **kwargs):
+            entered.set()
+            await release.wait()
+
+        self.dm.side_effect = hold
+        click = asyncio.create_task(self.act(200, approve, '確認已在遊戲內批准'))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            self.assertEqual(self._latest_result().status, 'approved')
+            await self.act(200, reject, '確認拒絕')
+            await self.results()
+            self.assertIn('PIC 已確認', self.text)
+        finally:
+            release.set()
+            await click
+        self.dm.assert_awaited_once()
+
+    async def test_old_preview_promise_and_expiry_no_dm(self):
+        await self.enable()
+        team = (scope.GID, 'team-a', 1)
+        joined = game_ids.membership_key(self.f.guild.get_member(300))
+        store.submit(*team, store.config(*team), 300, joined, 'Private_FC', uuid4().hex)
+        await self.act(200, await self.act(200, await self.detail(), '拒絕'), '確認拒絕')
+        await self.results()
+        self.assertIn('未能接納', self.text)
+        await self.act(300, await self.preview(), '同意分享並提交')
+        confirm = await self.act(200, await self.detail(), '拒絕')
+        await self.act(999, confirm, '確認拒絕')
+        self.assertEqual(self._latest_result().status, 'pending')
+        with patch.object(store, 'time') as clock:
+            clock.time.return_value = datetime.now().timestamp() + store.TTL + 1
+            await self.act(200, confirm, '確認拒絕')
+            self.assertEqual(self._latest_result().status, 'expired')
+        self.dm.assert_not_awaited()
 
     async def test_switch_game_cancel_and_withdraw_prevent_replay(self):
         await self.enable()
@@ -180,6 +258,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         await self.results()
         self.assertIn('已撤回', self.text)
         self.assertNotIn('未能接納', self.text)
+        self.dm.assert_not_awaited()
 
     async def test_role_only_not_enough_and_double_check(self):
         card = await self.directory_view(200, 'team-a')
@@ -203,6 +282,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         await self.act(200, confirm, '確認拒絕')
         await self.results()
         self.assertIn('待遊戲內核對', self.text)
+        self.dm.assert_not_awaited()
 
     async def test_one_time_entry_and_revoke_after_private_preview(self):
         await self.enable()

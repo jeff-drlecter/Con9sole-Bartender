@@ -71,9 +71,11 @@ class DemoAdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.rows(), [('withdrawn', None), ('pending', 'Demo_FC_01')])
 
     async def test_each_decision_requires_confirmation_then_scrubs_handle(self):
+        dm = self.enterContext(patch('features.community_application_ui._notify_result'))
         for action, status, message in [('已在遊戲內批准', 'approved', 'PIC 已確認'),
                                         ('拒絕', 'rejected', '未能接納')]:
             await self.submit()
+            self.assertEqual(self.demo._db.execute('SELECT * FROM community_result_dm_consent').fetchall(), [])
             await self.enter(True)
             await self.click('核對申請')
             self.assertIn('Demo_FC_01', self.text)
@@ -93,6 +95,7 @@ class DemoAdmissionTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(message, self.text)
             self.assertNotIn('Demo_FC_01', self.text)
             self.assertNotIn('撤回申請', self.buttons)
+            dm.assert_not_awaited()
 
     async def test_parallel_rehearsals_do_not_share_pending_applications(self):
         await self.submit()

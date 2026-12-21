@@ -152,12 +152,19 @@ class ApplicationStoreTests(TestCase):
             self.assertRaises(ValueError, apps.submit, *TEAM, grant, *MEMBER, HANDLE, self.request)
 
     def test_restart_and_replay_do_not_restore_rejected_request(self):
-        grant = self.pending()
-        apps.decide(*TEAM, grant, self.request, False)
+        grant = apps.configure(*TEAM, *PIC, None)
+        apps.submit(*TEAM, grant, *MEMBER, HANDLE, self.request, result_dm=True)
+        self.assertTrue(apps.decide(*TEAM, grant, self.request, False, applicant=MEMBER))
         self.assert_closed('rejected')
         subprocess.run([sys.executable, '-c', f"""
 from features import community_applications as apps
 grant = apps.config(*{TEAM!r})
+try:
+    apps.decide(*{TEAM!r}, grant, {self.request!r}, False, applicant={MEMBER!r})
+except ValueError:
+    pass
+else:
+    raise AssertionError('decision replayed')
 try:
     apps.submit(*{TEAM!r}, grant, *{MEMBER!r}, {HANDLE!r}, {self.request!r}, previous={self.request!r})
 except ValueError:
@@ -239,3 +246,37 @@ else:
         self.assertRaises(ValueError, apps.submit, *TEAM, grant, *MEMBER, HANDLE, request)
         self.assertIn(apps.mine(10, *MEMBER)[0].status, {'approved', 'rejected', 'withdrawn'})
         self.assertRaises(ValueError, apps.detail, *TEAM, grant, request)
+
+    def test_only_one_matching_decision_can_consume_dm_consent(self):
+        grant = apps.configure(*TEAM, *PIC, None)
+        apps.submit(*TEAM, grant, *MEMBER, HANDLE, self.request, result_dm=True)
+        for other in [(31, MEMBER[1]), (30, 'rejoined')]:
+            self.assertRaises(ValueError, apps.decide, *TEAM, grant, self.request, True, applicant=other)
+        attempts = []
+
+        def decide(value):
+            attempts.append(apps.decide(*TEAM, grant, self.request, value, applicant=MEMBER))
+
+        self.race([lambda: decide(True), lambda: decide(False), lambda: decide(True)])
+        self.assertEqual(attempts, [True])
+        with connect_sqlite(self.path) as db:
+            self.assertEqual(db.execute('SELECT * FROM community_result_dm_consent').fetchall(), [])
+
+    def test_legacy_table_layout_and_withdrawn_consent_cleanup(self):
+        grant = apps.configure(*TEAM, *PIC, None)
+        with connect_sqlite(self.path) as db:
+            db.execute('DROP TABLE community_result_dm_consent')
+            db.execute('INSERT INTO community_application_receipts VALUES (?)', (self.request,))
+            db.execute("INSERT INTO community_applications VALUES (?,?,?,?,?,'pending',?,?)",
+                       (self.request, *TEAM[:2], *MEMBER, HANDLE, 9999999999))
+            apps.create_schema(db)
+        self.assertFalse(apps.decide(*TEAM, grant, self.request, True, applicant=MEMBER))
+        second = uuid4().hex
+        apps.submit(*TEAM, grant, *MEMBER, HANDLE, second, previous=self.request, result_dm=True)
+        apps.withdraw(10, *MEMBER, second)
+        self.assertRaises(ValueError, apps.decide, *TEAM, grant, second, True, applicant=MEMBER)
+        with patch.object(apps, 'time') as clock:
+            clock.time.return_value = 9999999999
+            self.assertEqual(apps.mine(10, *MEMBER), [])
+        with connect_sqlite(self.path) as db:
+            self.assertEqual(db.execute('SELECT * FROM community_result_dm_consent').fetchall(), [])
