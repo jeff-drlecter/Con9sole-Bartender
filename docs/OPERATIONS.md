@@ -111,7 +111,11 @@ running machine for a fresh observation. The second call wraps the exact
 image update. It consumes the first observation once, including on failure.
 Each response must arrive in under five seconds including SSH. The pair
 expires after five minutes across backup. Both clocks are monotonic and
-only compared locally. No extra worker or periodic checks are required.
+only compared locally. The running probe remembers GitHub run and attempt
+numbers in memory for its lifetime, refusing new pairs at 4,096 entries
+instead of evicting old ones. A process restart drops the pending pair and
+the history. There is no durable cross-restart deployment ledger. Never
+retry an uncertain update. No extra worker or periodic checks are required.
 
 The Bot checks the same Gateway revision at both reads and requires an
 idle local WebSocket receiver with no queued frames or partial compressed

@@ -216,6 +216,19 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual((await self.shell()).returncode, 0)
         self.assertEqual(self.trace().count('deploy'), 1)
 
+    async def test_a_b_a_new_runner_cannot_rearm_used_attempt(self):
+        await self.begin()
+        self.assertEqual((await self.shell()).returncode, 0)
+        await self.begin(GITHUB_RUN_ID='456')
+        # Repeat run A in two new processes with a separate, empty runner disk.
+        other = self.root / 'other'
+        other.mkdir()
+        response = await self.shell('Verify existing news migration', RUNNER_TEMP=str(other))
+        self.assertNotEqual(response.returncode, 0)
+        self.assertEqual(self.trace()[-1], 'preflight')
+        self.assertNotEqual((await self.shell(RUNNER_TEMP=str(other))).returncode, 0)
+        self.assertEqual(self.trace().count('deploy'), 1)
+
     async def test_separate_emergency_path_keeps_persisted_check(self):
         await self.begin(REQUEST='emergency')
         self.assertNotEqual((await self.shell(REQUEST='emergency', BUSY='1')).returncode, 0)
