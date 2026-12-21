@@ -26,8 +26,7 @@ class BarNavigationTests(IsolatedAsyncioTestCase):
         self.user = member()
         self.user.roles = [N(id=789, name='Verified')]
         self.bot.fetch_guild = AsyncMock(return_value=N(fetch_member=AsyncMock(return_value=self.user)))
-        self.directory = CommunityDirectory.__new__(CommunityDirectory)
-        self.directory.bot = self.bot
+        self.directory = CommunityDirectory(self.bot)
         self.directory.directory = MagicMock()
         self.directory.directory.details.read.return_value = {}
         cards = [dict(key=str(x), name=f'Club{x}', game='FC27', archived=False, notes='',

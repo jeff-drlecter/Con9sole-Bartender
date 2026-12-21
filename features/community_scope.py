@@ -120,3 +120,10 @@ def _games(cog, guild, viewers, parent_id):
         if game and named == game:
             games.add(game)
     return tuple(sorted(games))
+
+
+def member_pair_visible(cog, guild, fresh, game):
+    """Check both fresh role membership and cache against current game channels."""
+    cached = guild.get_member(fresh.id)
+    return (_viewer(guild, fresh.id, fresh) and _viewer(guild, fresh.id, cached)
+            and game in _games(cog, guild, (fresh, cached), None))

@@ -108,6 +108,10 @@ class Details:
         details[key] = dict(deepcopy(current), **changes, revision=current['revision'] + 1)
         try:
             _validate(details, cards)
+            if current['jobs'].get('review', {}).get('accepted'):
+                # Authorization must never revive if an older directory is restored.
+                from features.community_applications import invalidate
+                invalidate(self.directory.guild_id, key)
             atomic_write_json(self.path, dict(version=1, guild_id=self.directory.guild_id, details=details))
         except (OSError, ValueError, TypeError) as exc:
             raise DirectoryUnavailable from exc
