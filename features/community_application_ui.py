@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from dataclasses import dataclass
 from functools import partial
+import logging
 import uuid
 
 import discord
@@ -35,6 +37,20 @@ def safe(value):
 def require(condition):
     if not condition:
         raise DirectoryError(STALE)
+
+
+async def _notify_result(member: discord.Member, request_id: str, approved: bool):
+    """Best effort after commit. No replay, public fallback or delivery disclosure to the PIC."""
+    result = '已獲批准' if approved else '未獲接納'
+    # The pinned SDK enforces this nonce on internal HTTP retries (25 characters).
+    nonce = 'c9a' + base64.urlsafe_b64encode(bytes.fromhex(request_id)).decode('ascii').rstrip('=')
+    try:
+        async with asyncio.timeout(10):
+            await member.send(
+                f'你的入會申請（{request_id[:8]}）{result}。可到公會列表的「我的申請」查看結果。',
+                allowed_mentions=discord.AllowedMentions.none(), nonce=nonce)
+    except Exception:
+        logging.getLogger(__name__).warning('Application result DM unconfirmed, no retry')
 
 
 async def failed(cog, interaction):
@@ -299,7 +315,7 @@ class Admission:
             current, _ = await self.check(click)
             require(current == grant and self.cog.application_drafts.get(self.owner) is view)
             store.submit(*self.team, grant, self.owner, self.joined, handle, request_id,
-                         previous=previous, primary_revision=primary_revision)
+                         previous=previous, primary_revision=primary_revision, result_dm=True)
             await self.cog.reply(click, '已送交指定 PIC 私人核對。請到公會列表 → 我的申請查看結果或撤回。')
 
         async def cancel(click):
@@ -311,7 +327,7 @@ class Admission:
         await self.cog.reply(interaction, f'{self.title}\n{safe(grant.region)} · {game_ids.PROVIDERS[grant.provider]} '
                              f'`{handle}`\n只向本會審批人 <@{grant.pic}> 分享此 ID，供今次入會核對，最長 7 日。'
                              '\n結案或撤回後停止查閱，已看過的資料無法收回。'
-                             '\n只在「我的申請」收取結果，不會公開、私訊或標記通知。', view=view)
+                             '\n提交後，助手會在批准或拒絕時嘗試私訊你一次。未收到也可在「我的申請」查看結果。', view=view)
 
     async def inbox(self, interaction, page=0):
         grant, _ = await self.check(interaction, reviewer=True)
@@ -338,13 +354,18 @@ class Admission:
                 f'（{safe(applicant.name)}）\n{safe(grant.region)} · '
                 f'{game_ids.PROVIDERS[grant.provider]} `{detail.handle}`')
         async def confirm(click):
-            active, _ = await self.check(click, reviewer=True, applicant=row)
+            active, recipient = await self.check(click, reviewer=True, applicant=row)
             require(active == grant)
-            store.decide(*self.team, grant, row.request_id, decision)
+            notify = store.decide(*self.team, grant, row.request_id, decision,
+                                  applicant=(recipient.id, game_ids.membership_key(recipient)))
             view.stop()
-            await self.cog.reply(click, '已記錄決定。結果只會顯示在申請人本人的「我的申請」。')
+            if notify:
+                await _notify_result(recipient, row.request_id, decision)
+            await self.cog.reply(click, '已記錄決定。申請人可在「我的申請」查看結果。')
 
         text += review_buttons(view, decision, partial(self.review, grant=grant, row=row), confirm)
+        if decision is not None:
+            text += '\n如申請人提交時已確認私訊安排，助手會嘗試私訊對方一次。'
         await self.cog.reply(interaction, text, view=view)
 
 

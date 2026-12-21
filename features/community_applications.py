@@ -60,6 +60,9 @@ def create_schema(db):
         CHECK ((status='pending') = (handle IS NOT NULL)))''')
     db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS community_application_pending
         ON community_applications(guild,key,member) WHERE status='pending'""")
+    # Legacy previews promised no DM. Keep the old table layout for rollback.
+    db.execute('''CREATE TABLE IF NOT EXISTS community_result_dm_consent (
+        request_id TEXT PRIMARY KEY REFERENCES community_applications(request_id) ON DELETE CASCADE)''')
 
 
 _DEFAULT = object()
@@ -220,7 +223,7 @@ def preview_version(guild, key, revision, grant, member, joined, *, db=_DEFAULT)
 
 
 def submit(guild, key, revision, grant, member, joined, handle, request_id, *,
-           previous=None, primary_revision=None, db=_DEFAULT):
+           previous=None, primary_revision=None, result_dm=False, db=_DEFAULT):
     _identity(member, joined)
     _request_id(request_id)
     with _transaction(db) as (db, now):
@@ -238,6 +241,8 @@ def submit(guild, key, revision, grant, member, joined, handle, request_id, *,
         _check(db.execute("""INSERT OR IGNORE INTO community_applications
             VALUES (?,?,?,?,?,'pending',?,?)""",
             (request_id, guild, key, member, joined, value, now + TTL)).rowcount == 1)
+        if result_dm is True:
+            db.execute('INSERT INTO community_result_dm_consent (request_id) VALUES (?)', (request_id,))
 
 
 def mine(guild, member, joined, *, db=_DEFAULT):
@@ -265,14 +270,22 @@ def detail(guild, key, revision, grant, request_id, *, db=_DEFAULT):
         return Detail(*row)
 
 
-def decide(guild, key, revision, grant, request_id, approve, *, db=_DEFAULT):
+def decide(guild, key, revision, grant, request_id, approve, *, applicant=None, db=_DEFAULT):
+    """Only the winning commit can authorize a single, non-replayable DM attempt."""
     _request_id(request_id)
     _check(type(approve) is bool)
     with _transaction(db) as (db, now):
         _require(db, guild, key, revision, grant)
+        if applicant is not None:
+            _check(db.execute("""SELECT member,joined FROM community_applications
+                WHERE request_id=? AND guild=? AND key=? AND status='pending'""",
+                (request_id, guild, key)).fetchone() == applicant)
         _check(db.execute("""UPDATE community_applications SET status=?,handle=NULL,expires=?
             WHERE guild=? AND key=? AND request_id=? AND status='pending'""",
             ('approved' if approve else 'rejected', now + TTL, guild, key, request_id)).rowcount == 1)
+        consent = db.execute('DELETE FROM community_result_dm_consent WHERE request_id=?',
+                             (request_id,)).rowcount == 1
+    return applicant is not None and consent
 
 
 def withdraw(guild, member, joined, request_id, *, db=_DEFAULT):
