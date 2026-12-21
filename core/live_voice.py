@@ -293,6 +293,12 @@ class LiveVoice:
             and guild.me.id == bot.user.id and not ws.is_ratelimited()
         )
 
+    def current_revision(self) -> int | None:
+        """A continuity marker only within this monitor's lifetime."""
+        if self.pending is None and self._current(self.baseline, self.revision):
+            return self.revision
+        return None
+
     async def _round_trip(self):
         # Own this nonce explicitly. Cancelling Guild.query_members before
         # the SDK's 30 s timeout leaves an orphaned ChunkRequest.

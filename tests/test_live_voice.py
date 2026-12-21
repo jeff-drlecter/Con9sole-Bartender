@@ -9,6 +9,7 @@ import discord
 from discord.gateway import DiscordWebSocket
 
 from core.live_voice import LiveVoice
+from core.voice_probe_ipc import _Probe, pair_request
 from test_gateway_reader import fixture
 
 
@@ -62,6 +63,37 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
                                             nonce=self.query.await_args.kwargs['nonce'])
         self.fetch.assert_awaited_once()
         self.assertFalse(self.client.ws._dispatch_listeners)
+
+    async def test_release_pair_not_just_two_empty_samples(self):
+        for case in ('stable', 'join_leave', 'role', 'disconnect', 'resync', 'pending', 'gap', 'replaced'):
+            with self.subTest(case=case):
+                await self.connect()
+                monitor = self.monitor
+                probe = _Probe(monitor.read_count, 'a'*40, 'abc', monitor.current_revision)
+                context = ('b'*40, 'a'*40, 'abc', '123.1', 'c'*32)
+                first = pair_request('preflight', *context, 'd'*32)
+                last = pair_request('after-backup', *context, 'e'*32)
+                self.assertEqual(await probe.sample(first), 0)
+                if case == 'join_leave':
+                    self.guild._voice_states.update(fixture((12, 101))._voice_states)
+                    await self.event('VOICE_STATE_UPDATE', dict(guild_id=1, user_id=12, channel_id=101))
+                    self.guild._voice_states.clear()
+                    await self.event('VOICE_STATE_UPDATE', dict(guild_id=1, user_id=12, channel_id=None))
+                if case == 'role':
+                    await self.event('GUILD_ROLE_UPDATE', dict(guild_id=1))
+                if case in ('disconnect', 'resync'):
+                    monitor.dispatch('disconnect')
+                    if case == 'resync':
+                        await self.connect()
+                if case == 'pending':
+                    monitor.pending = ('test', asyncio.get_running_loop().create_future())
+                if case == 'gap':
+                    await self.event('PRESENCE_UPDATE', step=2)
+                if case == 'replaced':
+                    probe = _Probe(monitor.read_count, 'a'*40, 'abc', monitor.current_revision)
+                self.assertEqual(await probe.sample(last), 0 if case == 'stable' else None)
+                self.assertIsNone(await probe.sample(last))
+                monitor.pending = None
 
     async def test_afk_stage_deaf_and_bots(self):
         self.guild = fixture((11, 101), (12, 101), (13, 102), (14, 103))
