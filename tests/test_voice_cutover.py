@@ -3,9 +3,13 @@
 Only synthetic state, a temporary Unix socket and a private PATH with fake Fly.
 """
 import asyncio
+import hashlib
+import json
+import sqlite3
 import os
 from pathlib import Path
 import shutil
+import shlex
 import socket
 import subprocess
 import sys
@@ -29,6 +33,8 @@ ENV = dict(MACHINE=MACHINE, IMAGE=IMAGE + 'a'*40, GITHUB_SHA=SHA,
            GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2', REQUEST='ordinary')
 
 # Stub unrelated checks, backup and observer. Do not replace the guard or deploy line.
+BOOK = b'{"schema":2,"plans":{}}'
+SNAPSHOT = hashlib.sha256(BOOK).hexdigest()
 STUB = """
 python() {
   case "$1 $2" in
@@ -48,7 +54,7 @@ g.run(os.environ, sys.argv[1:])' "${@:3}"
         command python -B "$@"
       fi ;;
     'scripts/measure_deploy_gap.py '*) : ;;
-    'scripts/preflight_release.py --compare') echo fingerprint ;;
+    'scripts/preflight_release.py --compare') echo "$SNAPSHOT" ;;
     '-m scripts.emergency_voice_release') echo emergency ;;
     *) echo fixture ;;
   esac
@@ -71,25 +77,58 @@ if args[:2] == ['deploy', '--image']:
     sys.exit(1 if os.getenv('FAIL_DEPLOY') else 0)
 if args[0] == 'status':
     sys.exit(0)
-assert args[:4] == ['ssh', 'console', '--app', 'con9sole-bartender']
-if args[4] == '-C':
+if args[:2] == ['ssh','console']:
+    assert args[2:5] == ['--app', 'con9sole-bartender', '-C']
     name = 'persisted' if '--match-plans' in args[-1] else 'precheck'
     record(name)
     sys.exit(1 if name == 'persisted' and os.getenv('BUSY') else 0)
-assert args[4:7] == ['--machine', os.environ['MACHINE'], '-C']
+import json, subprocess
+assert args[:-1] == ['machine','exec','--app','con9sole-bartender','--json','--timeout','5',os.environ['MACHINE']]
 remote = shlex.split(args[-1])
-assert remote[:4] == ['python', '-m', 'core.voice_probe_ipc', '--pair']
-record(remote[4])
-if os.getenv('MISSING'):
-    sys.exit(0)
-if os.getenv('V1'):
-    print('{"covered":true,"humans":0}')
-    sys.exit(0)
+assert remote[:3] == ['python', '-u', '-c']
+# Run the actual exit wrapper and guard. Only redirect /app and the IPC socket.
+assert "cwd='/app'" in remote[3]
+wrapper = remote[3].replace("cwd='/app'", "cwd='.'")
+# The fixture injects local socket bindings after the original digest check.
+bootstrap = Path('socket_fixture.py').read_text()
+wrapper = wrapper.replace('child = subprocess.run(', 'payload = ' + repr(bootstrap) + ' + payload\nchild = subprocess.run(')
+child = subprocess.run([sys.executable, '-u', '-c', wrapper, *remote[4:]], capture_output=True)
+data = {'stdout': child.stdout.decode()}
+if child.returncode:
+    data['exit_code'] = child.returncode
+if child.stderr:
+    data['stderr'] = child.stderr.decode()
+print(json.dumps(data))
+"""
+
+SOCKET_FIXTURE = r"""
+import sys, os
+from pathlib import Path
+from core import voice_probe_ipc as ipc
+remote = sys.argv
+def record(name):
+    with open('trace', 'a') as out:
+        print(name, file=out)
+phase = remote[3] if len(remote) > 3 else None
+if phase == 'after-backup':
+    record('persisted')
+    assert remote[1] == (Path(os.environ['PYTHONPATH']) / 'scripts/inspect_round_readiness.py').read_text()
 ipc._PATH = Path.cwd() / 'voice' / 'probe.sock'
 ipc._UID = os.geteuid()
 if sys.platform != 'linux':
     ipc._peer_uid = lambda writer: ipc._UID
-sys.exit(ipc.main(remote[3:]))
+original = ipc.main
+def probe(fields):
+    assert fields[:2] == ['--pair', phase]
+    record(phase)
+    if os.getenv('MISSING'):
+        return 0
+    if os.getenv('V1'):
+        print('{"covered":true,"humans":0}')
+        return 0
+    return original(fields)
+ipc.main = probe
+
 """
 
 
@@ -110,8 +149,15 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/tmp'))).resolve()
         for name in ('tee', 'mv', 'date'):
             (self.root / name).symlink_to(shutil.which(name))
+        (self.root / 'cogs').mkdir()
+        (self.root / 'squad_plans.json').write_bytes(BOOK)
+        (self.root / 'squad_cards.json').write_text('{"sessions":{}}')
+        with sqlite3.connect(self.root / 'community_stats.sqlite3') as db:
+            db.executescript("CREATE TABLE squad_interest_delivery(session_id TEXT,users TEXT,state TEXT);"
+                             "CREATE TABLE squad_ended_sessions(session_id TEXT); CREATE TABLE squad_card_posts(state TEXT);")
         (self.root / 'python').symlink_to(sys.executable)
         (self.root / 'fake.py').write_text(REMOTE)
+        (self.root / 'socket_fixture.py').write_text(SOCKET_FIXTURE)
         fly = self.root / 'flyctl'
         fly.write_text('#!/bin/sh\nexec python -B fake.py "$@"\n')
         fly.chmod(0o700)
@@ -129,7 +175,7 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(probe.close)
 
     async def shell(self, name='Deploy to Fly.io', **options):
-        env = dict(ENV, PYTHONPATH=str(ROOT), PATH=str(self.root), RUNNER_TEMP=str(self.root),
+        env = dict(ENV, SNAPSHOT=SNAPSHOT, DRINK_DATA_DIR=str(self.root), PYTHONPATH=str(ROOT), PATH=str(self.root), RUNNER_TEMP=str(self.root),
                    GITHUB_STEP_SUMMARY=str(self.root / 'summary'), APP_COMMIT='a'*40,
                    FLY_MACHINE_ID=MACHINE) | options
         return await asyncio.to_thread(subprocess.run, ['/bin/bash', '-e', '-c', step(name)],
@@ -150,6 +196,8 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
                          (first.stderr, second.stderr))
         self.assertEqual(self.trace().count('deploy'), 1)
         self.assertEqual(self.trace().count('after-backup'), 1)
+        self.assertEqual(self.trace().count('persisted'), 1)
+        self.assertTrue((self.root / 'voice-123.2' / 'observe').exists())
         self.assertLess(self.trace().index('preflight'), self.trace().index('persisted'))
         self.assertLess(self.trace().index('persisted'), self.trace().index('after-backup'))
 
@@ -159,7 +207,9 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         # Use a valid stage state bound to this guild, without advancing the revision.
         self.gateway.guild._voice_states[12].channel = self.gateway.guild.get_channel(102)
         self.assertEqual(await self.monitor.read_count(), 1)
-        self.assertNotEqual((await self.shell()).returncode, 0)
+        result = await self.shell()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'occupied', result.stderr)
         self.assertEqual(self.trace()[-1], 'after-backup')
         self.assertNotIn('deploy', self.trace())
 
@@ -190,6 +240,8 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
                     self.gateway.client.ws.socket._reader.feed_data('waiting', 7)
                 if case in ('missing', 'v1', 'busy', 'late'):
                     options[case.upper()] = '1'
+                if case == 'busy':
+                    (self.root / 'squad_cards.json').write_text('{"sessions":{"1":{}}}')
                 if case == 'changed':
                     options['GITHUB_SHA'] = 'c'*40
                 if case == 'wrong-run':
@@ -208,7 +260,41 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(self.trace()[-1], 'after-backup')
                     self.assertNotEqual((await self.shell(GITHUB_RUN_ATTEMPT=str(attempt))).returncode, 0)
                     self.assertNotIn('deploy', self.trace())
+                (self.root / 'squad_cards.json').write_text('{"sessions":{}}')
                 self.monitor.pending = None
+
+    async def test_persisted_rejection_never_starts_probe_or_observer(self):
+        for attempt, case in enumerate(('fingerprint', 'pending', 'voice', 'missing', 'bad_digest'), 1):
+            with self.subTest(case=case):
+                options = dict(GITHUB_RUN_ATTEMPT=str(attempt))
+                await self.begin(**options)
+                if case == 'fingerprint':
+                    options['SNAPSHOT'] = 'a' * 64
+                if case == 'bad_digest':
+                    options['SNAPSHOT'] = 'not-a-digest'
+                if case == 'pending':
+                    with sqlite3.connect(self.root / 'community_stats.sqlite3') as db:
+                        db.execute("INSERT INTO squad_card_posts VALUES ('uncertain')")
+                cards = self.root / 'squad_cards.json'
+                if case == 'voice':
+                    cards.write_text('{"sessions":{"1":{}}}')
+                if case == 'missing':
+                    cards.unlink()
+                result = await self.shell(**options)
+                self.assertNotEqual(result.returncode, 0)
+                reason = {'bad_digest': b'invalid_snapshot', 'fingerprint': b'plans_changed',
+                          'missing': b'persisted_unavailable'}.get(case, b'persisted_blocked')
+                self.assertIn(reason, result.stderr)
+                self.assertNotIn('after-backup', self.trace())
+                self.assertNotIn('deploy', self.trace())
+                directory = self.root / f'voice-123.{attempt}'
+                self.assertFalse((directory / 'observe').exists())
+                self.assertTrue((directory / 'consumed').exists())
+                cards.write_text('{"sessions":{}}')
+                with sqlite3.connect(self.root / 'community_stats.sqlite3') as db:
+                    db.execute("DELETE FROM squad_card_posts")
+                self.assertNotEqual((await self.shell(**options)).returncode, 0)
+
 
     async def test_no_replay_after_uncertain_update(self):
         await self.begin()
@@ -240,18 +326,45 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ResponseTests(unittest.TestCase):
+    def test_exec_waits_for_guard_and_verifies_whole_command(self):
+        with tempfile.TemporaryDirectory() as root:
+            for case in ('ok', 'changed', 'bad_source', 'stderr', 'nonzero'):
+                with self.subTest(case=case):
+                    body = "print('frame')"
+                    if case == 'nonzero':
+                        body += '; raise SystemExit(1)'
+                    if case == 'stderr':
+                        body += "; import sys; print('private', file=sys.stderr)"
+                    source = (ROOT / 'scripts/inspect_round_readiness.py').read_text()
+                    cmd = gate._command(MACHINE, body, source, 'example')
+                    self.assertNotIn(source, cmd[-1])
+                    argv = shlex.split(cmd[-1])
+                    if case == 'changed':
+                        argv[-1] = 'modified'
+                    if case == 'bad_source':
+                        argv[-2] = 'invalid'
+                    argv[3] = argv[3].replace("cwd='/app'", "cwd='.'")
+                    result = subprocess.run([sys.executable, *argv[1:]], cwd=root,
+                                            capture_output=True, timeout=5)
+                    if case == 'ok':
+                        self.assertEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, b'frame\nguard-exited-zero\n')
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, b'')
+
     def test_invalid_final_reply_never_executes(self):
-        args = ['after-backup', 'flyctl', 'deploy', '--image', IMAGE + SHA, '--ha=false',
+        args = ['after-backup', SNAPSHOT, 'flyctl', 'deploy', '--image', IMAGE + SHA, '--ha=false',
                 '--update-only', '--only-machines', MACHINE, '--strategy', 'rolling']
         for case in ('late', 'expired', 'timeout', 'nonzero', 'double', 'busy', 'attempt',
                      'running', 'candidate', 'machine', 'phase', 'challenge', 'ticket'):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 def result(cmd, **kwargs):
-                    fields = cmd[-1].split()[4:]
+                    fields = shlex.split(cmd[-1])[8:]
                     if case == 'timeout':
                         raise subprocess.TimeoutExpired('fixture', 5)
                     if case == 'nonzero':
-                        raise subprocess.CalledProcessError(1, 'fixture')
+                        return subprocess.CompletedProcess(cmd, 1, b'ready\nprobe 0\n')
                     answer = ipc.pair_request(*fields) + (b' 1\n' if case == 'busy' else b' 0\n')
                     if case == 'double':
                         answer *= 2
@@ -259,12 +372,13 @@ class ResponseTests(unittest.TestCase):
                                      ticket=5, challenge=6)
                     if case in positions:
                         answer = answer.replace(fields[positions[case]].encode(), b'wrong')
-                    return subprocess.CompletedProcess(cmd, 0, answer)
+                    raw = b'ready\nprobe 20\n' + answer + b'end 123\nguard-exited-zero\n'
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps({'stdout': raw.decode()}).encode(), b'')
 
                 root = Path(directory) / 'voice-123.2'
                 root.mkdir()
                 (root / 'first').write_text(' '.join((*gate.identity(ENV), 'c'*32, '0')))
-                ticks = [1, 1, 1 + gate.REPLY_WINDOW] if case == 'late' else [1, 1, 2]
+                ticks = [1, 1, 1 + gate.REPLY_WINDOW, 7] if case == 'late' else [1, 1, 2, 2]
                 if case == 'expired':
                     ticks = [gate.PAIR_WINDOW]
                 with patch.object(gate, 'monotonic', side_effect=ticks), \
@@ -273,3 +387,38 @@ class ResponseTests(unittest.TestCase):
                     with self.assertRaises((ValueError, subprocess.SubprocessError)):
                         gate.run(dict(ENV, RUNNER_TEMP=directory), args)
                     send.assert_not_called()
+
+    def test_transport_failure_never_retries_or_relays_output(self):
+        context = gate.identity(ENV)
+        for reason, outcome in [
+                ('exec_timeout', subprocess.TimeoutExpired('private command', 5, output=b'private')),
+                ('exec_transport_failed', subprocess.CompletedProcess([], 1, b'private', b'private')),
+                ('exec_transport_failed', subprocess.CompletedProcess([], 0, b'{}', b'private'))]:
+            with patch.object(gate.subprocess, 'run', side_effect=[outcome]) as invoke:
+                with self.assertRaisesRegex(gate.Hold, '^' + reason + '$'):
+                    gate.check('after-backup', context, 'e'*32, SNAPSHOT)
+                self.assertEqual(invoke.call_count, 1)
+                self.assertEqual(invoke.call_args.kwargs['timeout'], 5)
+
+    def test_successful_cli_is_not_a_successful_remote_exit(self):
+        def unpack(data):
+            return gate._unpack(subprocess.CompletedProcess([], 0, data, b''))
+        content = 'frame\nguard-exited-zero\n'
+        for extra in ({}, {'exit_code': 0, 'stderr': ''}):
+            self.assertEqual(unpack(json.dumps(dict(stdout=content, **extra)).encode()), b'frame\n')
+        for extra in ({'exit_code': value} for value in (False, 0.0, None, '0', 1, 137)):
+            self.assertRaises(gate.Hold, unpack, json.dumps(dict(stdout=content, **extra)).encode())
+        for obj in ({'stdout': content, 'stderr': 'private'}, {'stdout': content, 'extra': 0},
+                    {'stdout': content[:-1]}, {'stdout': 'frame\n'}, {'stdout': []}, None, 1):
+            self.assertRaises(gate.Hold, unpack, json.dumps(obj).encode())
+        for raw in (b'{"stdout":"bad","stdout":"guard-exited-zero\\n"}', b'{}{}', b'x'*4097, b'\xff'):
+            self.assertRaises(gate.Hold, unpack, raw)
+
+    def test_exact_reply_required_even_on_zero_exit(self):
+        expected = b'v2 fixture'
+        good = b'ready\nprobe 22\n' + expected + b' 0\nend 45\n'
+        self.assertEqual(gate._reply(good.replace(b'\n', b'\r\n'), expected), (22, 45))
+        for bad in (good*2, good+b'other', good[:-1], good.replace(b'ready\n', b''),
+                    good.replace(b' 0\n', b' 00\n'), good.replace(b'probe', b'unknown')):
+            with self.assertRaises(gate.Hold):
+                gate._reply(bad, expected)

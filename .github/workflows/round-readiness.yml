@@ -3,6 +3,11 @@ name: Round integration read-only inspection
 on:
   workflow_dispatch:
     inputs:
+      compare_timing:
+        description: "Read-only v1 timing only (Beta). Leave candidate blank. Never authorizes a release."
+        type: boolean
+        default: false
+        required: false
       candidate:
         description: "Optional full PR head SHA for premerge comparison (Beta). Blank compares current main."
         type: string
@@ -44,5 +49,6 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           MACHINE: ${{ steps.existing.outputs.machine }}
           IMAGE: ${{ steps.existing.outputs.rollback_image }}
+          VOICE_COMPARE_TIMING: ${{ inputs.compare_timing }}
           CANDIDATE: ${{ inputs.candidate }}
         run: python scripts/voice_compare.py

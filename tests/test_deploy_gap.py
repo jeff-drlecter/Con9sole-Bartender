@@ -40,6 +40,22 @@ class DeployGapTests(unittest.TestCase):
                     entry(READY, "2026-11-23T12:39:42Z") + entry(STOP, "2026-11-23T12:39:50Z")):
             self.assertIn("Unavailable", gap.summary(set(gap.lifecycle_events(raw, MACHINE, SHA, SINCE))))
 
+    def test_observer_does_not_compete_with_voice_and_exits_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            finished, marker = Path(tmp) / 'result', Path(tmp) / 'observe'
+            def release(_):
+                fetch.assert_not_called()
+                finished.write_text('1')
+            with patch.object(gap.subprocess, 'run') as fetch, patch.object(gap.time, 'sleep', release):
+                self.assertIn('did not succeed', gap.observe(MACHINE, SHA, SINCE, finished, marker))
+                fetch.assert_not_called()
+            finished.unlink()
+            marker.touch()
+            with patch.object(gap.subprocess, 'run', side_effect=OSError) as fetch, \
+                    patch.object(gap.time, 'sleep', side_effect=lambda _: finished.write_text('1')):
+                self.assertIn('did not succeed', gap.observe(MACHINE, SHA, SINCE, finished, marker))
+                fetch.assert_called_once()
+
     def test_observer_retains_old_marker_until_a_later_buffer_after_deploy(self):
         with tempfile.TemporaryDirectory() as tmp:
             finished = Path(tmp) / "result"
