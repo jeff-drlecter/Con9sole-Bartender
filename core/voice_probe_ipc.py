@@ -21,7 +21,9 @@ _PATH = Path('/tmp/con9sole-voice-v1/probe.sock')
 _PHASES = ('premerge', 'preflight', 'after-backup', 'compare')
 _TIMEOUT = 5.0
 _READ_TIMEOUT = 4.0
-_LIMIT = 256
+_LIMIT = 384
+PAIR_WINDOW = 300  # seconds across backup, not the freshness bound for either sample
+_MAX_ATTEMPTS = 4096
 
 
 def _sha(value):
@@ -54,6 +56,16 @@ def _request(phase, candidate, running, machine, attempt, nonce):
     return f'v1 {_GUILD} {phase} {candidate} {running} {machine} {attempt} {nonce}'.encode('ascii')
 
 
+def pair_request(phase, candidate, running, machine, attempt, ticket, challenge):
+    """Strict wire identity, shared with the runner. No v1 count-only fallback."""
+    if (phase not in ('preflight', 'after-backup') or not _sha(running)
+            or not re.fullmatch('[0-9a-f]{1,32}', machine)
+            or not re.fullmatch('[0-9a-f]{32}', ticket) or ticket == challenge):
+        raise ValueError('Invalid observation pair')
+    frame = _request(phase, candidate, running, machine, attempt, challenge)
+    return b'v2' + frame[2:] + b' ' + ticket.encode('ascii')
+
+
 async def _frame(reader):
     # One bounded ASCII line per direction, explicitly terminated by EOF.
     line = await reader.readuntil()
@@ -63,14 +75,64 @@ async def _frame(reader):
 
 
 class _Probe:
-    def __init__(self, read_count, running, machine):
+    def __init__(self, read_count, running, machine, revision=None):
         self.read_count = read_count
+        self.revision = revision
+        self.pair = None
+        self.attempts = set()
+        self.sampling = False
         self.running = running
         self.machine = machine
         self.clients = set()
         self.closing = False
         self.bound = None
         self.lock = None
+
+    async def sample(self, request):
+        fields = request.decode('ascii').split(' ')
+        if fields[0] == 'v1':
+            _, _, phase, candidate, _, _, attempt, nonce = fields
+            if request == _request(phase, candidate, self.running, self.machine, attempt, nonce):
+                return await self.read_count()
+            return None
+
+        _, _, phase, candidate, _, _, attempt, challenge, ticket = fields
+        if (self.revision is None or self.sampling or request != pair_request(
+                phase, candidate, self.running, self.machine, attempt, ticket, challenge)):
+            return None
+        # A new runner directory is not proof of a new attempt. Keep every
+        # preflight for this probe's lifetime, even across intervening runs.
+        # Never evict an earlier attempt to make room for a new one.
+        if phase == 'preflight':
+            if attempt in self.attempts or len(self.attempts) >= _MAX_ATTEMPTS:
+                return None
+            self.attempts.add(attempt)
+        # Single event loop. Consume the previous observation before any await.
+        # Reconnects advance the revision, process replacement loses the pair.
+        previous, self.pair = self.pair, None
+        revision = self.revision()
+        if type(revision) is not int or revision < 0:
+            return None
+        key = (candidate, attempt, ticket, revision)
+        started = monotonic()
+        if phase == 'after-backup':
+            if (previous is None or previous[0] != key or previous[1] == challenge
+                    or not 0 <= started - previous[2] < PAIR_WINDOW):
+                return None
+        self.sampling = True
+        try:
+            count = await self.read_count()
+            current = self.revision()
+            if (type(current) is not int or current != revision or type(count) is not int
+                    or not 0 <= monotonic() - started < _READ_TIMEOUT):
+                return None
+            if phase == 'preflight' and count == 0:
+                self.pair = key, challenge, started
+            elif phase == 'after-backup' and not 0 <= monotonic() - previous[2] < PAIR_WINDOW:
+                return None
+            return count
+        finally:
+            self.sampling = False
 
     async def handle(self, reader, writer):
         task = asyncio.current_task()
@@ -80,12 +142,9 @@ class _Probe:
                 if self.closing or _peer_uid(writer) not in (0, _UID):
                     return
                 request = await _frame(reader)
-                _, _, phase, candidate, _, _, attempt, nonce = request.decode('ascii').split(' ')
-                if request != _request(phase, candidate, self.running, self.machine, attempt, nonce):
-                    return
                 started = monotonic()
                 async with asyncio.timeout(_READ_TIMEOUT):
-                    count = await self.read_count()
+                    count = await self.sample(request)
                 if self.closing or monotonic() - started >= _READ_TIMEOUT:
                     return
                 if type(count) is int and count >= 0:
@@ -122,13 +181,13 @@ class _Probe:
             self.lock = None
 
 
-async def start_probe(read_count, *, running: str, machine: str, guild_id: int):
+async def start_probe(read_count, *, running: str, machine: str, guild_id: int, revision=None):
     """Start in the bot loop. The caller must await close() on shutdown."""
     _check_runtime(running, machine, guild_id)
     if os.geteuid() != _UID or not hasattr(socket, 'SO_PEERCRED'):
         raise PermissionError('Unsupported probe identity')
     _PATH.parent.mkdir(mode=0o700, exist_ok=True)
-    probe = _Probe(read_count, running, machine)
+    probe = _Probe(read_count, running, machine, revision)
     # Keep the private directory locked until all users of this endpoint close.
     probe.lock = os.open(_PATH.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -166,9 +225,13 @@ def _remove_stale_socket():
 
 
 async def _observe(phase, candidate, running, machine, attempt):
-    started = monotonic()
     _check_runtime(running, machine, _GUILD)
     request = _request(phase, candidate, running, machine, attempt, secrets.token_hex(16))
+    return await _exchange(request)
+
+
+async def _exchange(request):
+    started = monotonic()
     _private(_PATH.parent.lstat(), stat.S_ISDIR)
     _private(_PATH.lstat(), stat.S_ISSOCK)
     async with asyncio.timeout(_TIMEOUT):
@@ -192,6 +255,13 @@ def main(argv=None):
     count = None
     try:
         args = sys.argv[1:] if argv is None else argv
+        if args[:1] == ['--pair']:
+            request = pair_request(*args[1:])
+            _check_runtime(args[3], args[4], _GUILD)
+            observed = asyncio.run(_exchange(request))
+            if observed is not None:
+                print(request.decode('ascii'), observed)
+                return 0  # A busy observation is also a successful read.
         names = ('--phase', '--candidate', '--running', '--machine', '--attempt')
         if len(args) == 2 * len(names) and set(args[::2]) == set(names):
             values = dict(zip(args[::2], args[1::2]))

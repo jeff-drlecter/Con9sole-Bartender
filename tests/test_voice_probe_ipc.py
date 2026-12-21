@@ -63,6 +63,54 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
             await self.cli(['--phase', phase, *ARGS[2:]], expected=count)
         self.assertEqual(self.read.await_count, 4)
 
+    async def test_paired_cli_and_single_use_across_clients(self):
+        probe = await ipc.start_probe(self.read, running=RUNNING, machine=MACHINE,
+                                      guild_id=GUILD, revision=lambda: 3)
+        self.addAsyncCleanup(probe.close)
+        context = ['b'*40, RUNNING, MACHINE, '123.1', 'c'*32]
+        first = ['preflight', *context, 'd'*32]
+        last = ['after-backup', *context, 'e'*32]
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(await asyncio.to_thread(ipc.main, ['--pair', *first]), 0)
+        self.assertEqual(out.getvalue().encode(), ipc.pair_request(*first) + b' 0\n')
+        async def exchange(args):
+            try:
+                return await ipc._exchange(ipc.pair_request(*args))
+            except asyncio.IncompleteReadError:
+                return None  # an invalid request closes the socket without a frame
+
+        results = await asyncio.gather(exchange(last), exchange(last))
+        self.assertCountEqual(results, [0, None])
+        self.assertIsNone(await exchange(first))
+        self.assertEqual(self.read.await_count, 2)
+
+    async def test_pair_rejects_mismatch_expiry_and_unknown(self):
+        first = ['preflight', 'b'*40, RUNNING, MACHINE, '123.1', 'c'*32, 'd'*32]
+        last = ['after-backup', *first[1:-1], 'e'*32]
+        for index, value in ((1, 'f'*40), (2, 'f'*40), (3, 'ab'), (4, '123.2'),
+                             (5, 'f'*32), (6, first[-1])):
+            probe = ipc._Probe(self.read, RUNNING, MACHINE, lambda: 3)
+            self.assertEqual(await probe.sample(ipc.pair_request(*first)), 0)
+            changed = last.copy()
+            changed[index] = value
+            self.assertIsNone(await probe.sample(ipc.pair_request(*changed)))
+        for count, elapsed in ((1, 1), (None, 1), (False, 1), (0, ipc.PAIR_WINDOW)):
+            probe = ipc._Probe(AsyncMock(return_value=count), RUNNING, MACHINE, lambda: 3)
+            with patch.object(ipc, 'monotonic', return_value=0):
+                await probe.sample(ipc.pair_request(*first))
+            with patch.object(ipc, 'monotonic', return_value=elapsed):
+                self.assertIsNone(await probe.sample(ipc.pair_request(*last)))
+
+    async def test_attempt_capacity_never_evicts_prior_run(self):
+        probe = ipc._Probe(self.read, RUNNING, MACHINE, lambda: 3)
+        with patch.object(ipc, '_MAX_ATTEMPTS', 2):
+            for attempt, expected in [('1.1', 0), ('2.1', 0), ('3.1', None), ('1.1', None)]:
+                frame = ipc.pair_request('preflight', 'b'*40, RUNNING, MACHINE, attempt, 'c'*32, 'd'*32)
+                self.assertEqual(await probe.sample(frame), expected)
+        self.assertEqual(probe.attempts, {'1.1', '2.1'})
+        self.assertEqual(self.read.await_count, 2)
+
     async def test_missing_runtime_mismatch_and_invalid_inputs(self):
         await self.cli()
         with self.assertRaises(ValueError):
