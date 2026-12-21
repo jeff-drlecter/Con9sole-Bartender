@@ -21,6 +21,24 @@ def eligible(member):
             and (is_verified_member(member) or is_admin_or_helper(member)))
 
 
+def nominate_job(jobs, job, uid):
+    if jobs.get(job, {}).get('uid') == uid:
+        raise DirectoryError('已選擇同一人，原有列名狀態不變。')
+    return dict(jobs, **{job: {'uid': uid, 'accepted': False}})
+
+
+def respond_job(jobs, value, uid):
+    job = value.removeprefix('remove-')
+    if jobs.get(job, {}).get('uid') != uid:
+        raise DirectoryError('只可處理自己的分工。')
+    updated = jobs.copy()
+    if value == job:
+        updated[job] = dict(jobs[job], accepted=True)
+    else:
+        del updated[job]
+    return updated
+
+
 def assignments(cog, guild, info, game):
     lines = []
     for job, seat in info['jobs'].items():
@@ -136,9 +154,7 @@ class Management(DirectoryView):
                 return
             if not present(click.guild, uid):
                 raise DirectoryError('暫時未能確認在服狀態。')
-            if jobs.get(value, {}).get('uid') == uid:
-                raise DirectoryError('已選擇同一人，原有列名狀態不變。')
-            updated = dict(jobs, **{value: {'uid': uid, 'accepted': False}})
+            updated = nominate_job(jobs, value, uid)
             await self.save(click, '已記錄分工。對方可在公會卡按「我的分工」確認。未列名，無發送通知。', jobs=updated)
 
         picker.callback = nominate
@@ -164,12 +180,5 @@ class Management(DirectoryView):
     async def respond(self, interaction, value):
         if not await self.check(interaction, withdrawal=value.startswith('remove-')):
             return
-        job = value.removeprefix('remove-')
-        jobs = self.info['jobs'].copy()
-        if jobs[job]['uid'] != interaction.user.id:
-            raise DirectoryError('只可處理自己的分工。')
-        if value == job:
-            jobs[job] = dict(jobs[job], accepted=True)
-        else:
-            del jobs[job]
+        jobs = respond_job(self.info['jobs'], value, interaction.user.id)
         await self.save(interaction, '已更新你的列名選擇。', jobs=jobs)

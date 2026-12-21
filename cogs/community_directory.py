@@ -35,6 +35,11 @@ class CommunityDirectory(commands.Cog):
         self.application_drafts = WeakValueDictionary()
         self.grant_versions = {}
         self.directory = Directory(DATA_DIR / 'community_directory.json', config.GUILD_ID)
+        from features.community_demo import PairDemo
+        self.demo = PairDemo(bot)
+
+    def cog_unload(self):
+        self.demo.close()
 
     async def reply(self, interaction, content=None, *, embed=None, view=None):
         kwargs = dict(ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -188,6 +193,9 @@ class CommunityDirectory(commands.Cog):
     @app_commands.rename(key='代碼')
     @app_commands.describe(key='公會固定代碼，可從 /公會 列表 查看')
     async def show_card(self, interaction: discord.Interaction, key: str):
+        # Outside the alphabet of real directory keys. Never look up a live card here.
+        if key == '雙人驗收':
+            return await self.demo.enter(interaction)
         await self.render_card(interaction, key=key, manual_lookup=True)
 
     async def render_card(self, interaction, *, key, replace=False, active_only=False,
