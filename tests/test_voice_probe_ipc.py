@@ -102,6 +102,15 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(ipc, 'monotonic', return_value=elapsed):
                 self.assertIsNone(await probe.sample(ipc.pair_request(*last)))
 
+    async def test_attempt_capacity_never_evicts_prior_run(self):
+        probe = ipc._Probe(self.read, RUNNING, MACHINE, lambda: 3)
+        with patch.object(ipc, '_MAX_ATTEMPTS', 2):
+            for attempt, expected in [('1.1', 0), ('2.1', 0), ('3.1', None), ('1.1', None)]:
+                frame = ipc.pair_request('preflight', 'b'*40, RUNNING, MACHINE, attempt, 'c'*32, 'd'*32)
+                self.assertEqual(await probe.sample(frame), expected)
+        self.assertEqual(probe.attempts, {'1.1', '2.1'})
+        self.assertEqual(self.read.await_count, 2)
+
     async def test_missing_runtime_mismatch_and_invalid_inputs(self):
         await self.cli()
         with self.assertRaises(ValueError):

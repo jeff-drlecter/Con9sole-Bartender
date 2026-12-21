@@ -23,6 +23,7 @@ _TIMEOUT = 5.0
 _READ_TIMEOUT = 4.0
 _LIMIT = 384
 PAIR_WINDOW = 300  # seconds across backup, not the freshness bound for either sample
+_MAX_ATTEMPTS = 4096
 
 
 def _sha(value):
@@ -78,7 +79,7 @@ class _Probe:
         self.read_count = read_count
         self.revision = revision
         self.pair = None
-        self.last_attempt = None
+        self.attempts = set()
         self.sampling = False
         self.running = running
         self.machine = machine
@@ -99,6 +100,13 @@ class _Probe:
         if (self.revision is None or self.sampling or request != pair_request(
                 phase, candidate, self.running, self.machine, attempt, ticket, challenge)):
             return None
+        # A new runner directory is not proof of a new attempt. Keep every
+        # preflight for this probe's lifetime, even across intervening runs.
+        # Never evict an earlier attempt to make room for a new one.
+        if phase == 'preflight':
+            if attempt in self.attempts or len(self.attempts) >= _MAX_ATTEMPTS:
+                return None
+            self.attempts.add(attempt)
         # Single event loop. Consume the previous observation before any await.
         # Reconnects advance the revision, process replacement loses the pair.
         previous, self.pair = self.pair, None
@@ -107,11 +115,7 @@ class _Probe:
             return None
         key = (candidate, attempt, ticket, revision)
         started = monotonic()
-        if phase == 'preflight':
-            if self.last_attempt == attempt:
-                return None
-            self.last_attempt = attempt
-        else:
+        if phase == 'after-backup':
             if (previous is None or previous[0] != key or previous[1] == challenge
                     or not 0 <= started - previous[2] < PAIR_WINDOW):
                 return None
