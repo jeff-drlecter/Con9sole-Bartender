@@ -162,17 +162,21 @@ jobs:
         run: |
           # Recheck after backup; never retry an uncertain deployment as a build fallback.
           case "$REQUEST" in
-            ordinary)
-              preflight_command="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/inspect_round_readiness.py").read_text()))')"
-              ;;
+            ordinary) ;;
             emergency)
               preflight_command="$(python -m scripts.emergency_voice_release cutover)"
               ;;
             *) exit 1 ;;
           esac
-          # Require one matching fingerprint from each successful step, then re-read live state.
+          # Require one matching fingerprint from each successful step.
           snapshot="$(python scripts/preflight_release.py --compare "$RUNNER_TEMP/plan-preflight.log" "$RUNNER_TEMP/plan-backup.log")"
-          flyctl ssh console --app con9sole-bartender -C "$preflight_command --require-idle --match-plans $snapshot"
+          if [[ "$REQUEST" == ordinary ]]; then
+            # Recheck persisted state then voice over one fresh SSH session.
+            guard=(python -m scripts.voice_cutover after-backup "$snapshot")
+          else
+            flyctl ssh console --app con9sole-bartender -C "$preflight_command --require-idle --match-plans $snapshot"
+            guard=()
+          fi
           # Listen across the cutover before the old process disappears from Fly's log buffer.
           result="$RUNNER_TEMP/deploy-gap-$GITHUB_RUN_ATTEMPT"
           python scripts/measure_deploy_gap.py "${{ steps.existing.outputs.machine }}" "$GITHUB_SHA" "$(date -u +%FT%T.%NZ)" "$result" >> "$GITHUB_STEP_SUMMARY" &
@@ -186,9 +190,7 @@ jobs:
             return "$deploy_status"
           }
           trap finish_measurement EXIT
-          guard=(python -m scripts.voice_cutover after-backup)
           if [[ "$REQUEST" == emergency ]]; then
-            guard=()
             echo "- Cutover requested $(date -u +%FT%TZ) for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
           fi
           "${guard[@]}" flyctl deploy --image "registry.fly.io/con9sole-bartender:git-$GITHUB_SHA" --ha=false --update-only --only-machines "${{ steps.existing.outputs.machine }}" --strategy rolling

@@ -109,8 +109,24 @@ On the same runner, after persisted preflight and again after backup,
 fingerprint comparison and the final persisted check, ask the single
 running machine for a fresh observation. The second call wraps the exact
 image update. It consumes the first observation once, including on failure.
-Each response must arrive in under five seconds including SSH. The pair
-expires after five minutes across backup. Both clocks are monotonic and
+Each response must arrive in under five seconds including SSH.
+The final fresh SSH session now runs the candidate idle check with the
+matched fingerprint, then the paired probe on that same machine. The five
+seconds include both checks and CLI exit. Only the log observer waits for
+a local marker. That marker cannot authorize an update. An unsuccessful
+guard ends observation without fetching logs.
+
+The runner logs total milliseconds and, for valid empty replies, persisted
+and probe durations measured remotely. The remainder includes transport,
+startup and teardown. Timeout and nonzero exit codes indicate the last
+marker seen (before ready, before probe or after probe start), not proof
+of a particular network fault. A changed fingerprint, blocked or unreadable
+store, occupied room, unavailable probe, broken echo, stale evidence and
+local launch failures all stop deployment. The installed probe cannot
+distinguish a revision change from incomplete coverage in its reply.
+Never print transport output or repeat a failed attempt automatically.
+Reverting this change restores separate SSH calls with the same v2 Bot.
+The pair expires after five minutes across backup. Both clocks are monotonic and
 only compared locally. The running probe remembers GitHub run and attempt
 numbers in memory for its lifetime, refusing new pairs at 4,096 entries
 instead of evicting old ones. A process restart drops the pending pair and
