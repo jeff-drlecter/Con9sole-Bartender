@@ -161,6 +161,27 @@ class BarNavigationTests(IsolatedAsyncioTestCase):
             self.assertIn('/menu', (await self.go('info'))['content'])
         self.assertIsNone(self.view)
 
+    async def test_preferences_return_expires_while_recording_usage(self):
+        await self.expire_preferences_return('record_usage')
+
+    async def test_preferences_return_expires_while_awaiting_hint(self):
+        await self.expire_preferences_return('add_member_hint')
+
+    async def expire_preferences_return(self, operation):
+        await self.go('info')
+        with patch('features.bar_navigation.time') as clock:
+            clock.monotonic.return_value = 0
+
+            async def expire(*args, **kwargs):
+                clock.monotonic.return_value = float('inf')
+
+            with patch('features.menu_actions.' + operation, side_effect=expire) as waiting:
+                response = await self.go('quick_bar')
+                waiting.assert_awaited_once()
+        self.assertIsNone(response['view'])
+        self.assertIsNone(response['embed'])
+        self.assertIn('/menu', response['content'])
+
     async def test_shared_preferences_entry_keeps_legacy_private_reply(self):
         from features.menu_views import QuickBarView
         legacy = QuickBarView(self.cogs['Menu'])
