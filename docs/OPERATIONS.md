@@ -53,6 +53,19 @@ worker, polling, storage, permission, network listener or schema change.
 Only coverage and human count are reported. A successful inspection can show
 busy rooms. It is never permission to merge or deploy.
 
+For one diagnostic observation, select `compare_timing` with a blank candidate
+on this same protected inspection. Default is off. It makes one v1 request
+instead of the normal comparison and reports only fixed timing labels and
+completion, even when occupied. Never use this output to assess occupancy.
+Local timestamps are cumulative milliseconds from before starting flyctl.
+Ready includes transport, interpreter startup and buffering. Remote import,
+version/request preparation and exchange durations use the remote clock.
+The result marker follows a valid count. End, stdout EOF and observing process
+exit are distinct. A timeout can leave a partial sequence. The diagnostic
+uses the comparison's 15-second limit and cannot prove the paired 5-second
+check or reproduce the final persisted check. Leave it off to restore the
+normal output. No Bot, database or deployment workflow changes are needed.
+
 The pinned SDK drops [Server Home (type 20)](https://github.com/Rapptz/discord.py/pull/10553)
 from its cache. Compare the raw Gateway guild sync and scoped HTTP channel list.
 Accept at most one matching home without voice fields or obfuscation. A conflicting
