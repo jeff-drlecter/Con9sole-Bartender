@@ -9,6 +9,7 @@ from discord.ext import commands
 
 import config
 from features import staff_welcome_ui
+from features.welcome_reminders import WelcomeReminders
 from features.card_art import banner_file
 
 log = logging.getLogger("con9sole-bartender.welcome")
@@ -68,6 +69,7 @@ async def mention_or_id(
 class WelcomeLog(commands.Cog):
     def __init__(self, bot: commands.Bot):
         self.bot = bot
+        self.reminders = WelcomeReminders(bot)
         self.verify_newcomer = app_commands.ContextMenu(
             name=staff_welcome_ui.COMMAND, callback=staff_welcome_ui.preview,
         )
@@ -76,8 +78,10 @@ class WelcomeLog(commands.Cog):
 
     async def cog_load(self):
         self.bot.tree.add_command(self.verify_newcomer, guild=discord.Object(id=config.GUILD_ID))
+        self.reminders.start()
 
     async def cog_unload(self):
+        await self.reminders.stop()
         self.bot.tree.remove_command(self.verify_newcomer.name, guild=discord.Object(id=config.GUILD_ID),
                                      type=self.verify_newcomer.type)
 
@@ -105,7 +109,12 @@ class WelcomeLog(commands.Cog):
                     preference_member = member
                 message = welcome_message(preference_member, rules_mention, bot_mention)
                 from cogs.member_entry import MemberEntryView
-                await _send_welcome(channel, message, MemberEntryView(welcome=True))
+                sent = await _send_welcome(channel, message, MemberEntryView(welcome=True))
+                if preference_member.id == member.id and preference_member.joined_at == member.joined_at:
+                    try:
+                        await self.reminders.schedule(member, sent)
+                    except Exception:
+                        log.warning('Welcome delivered but reminder could not be scheduled')
         except Exception as exc:
             log.exception("Failed to send welcome message: member=%s guild=%s", member.id, member.guild.id)
 

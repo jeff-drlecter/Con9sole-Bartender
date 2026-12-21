@@ -53,6 +53,19 @@ worker, polling, storage, permission, network listener or schema change.
 Only coverage and human count are reported. A successful inspection can show
 busy rooms. It is never permission to merge or deploy.
 
+For one diagnostic observation, select `compare_timing` with a blank candidate
+on this same protected inspection. Default is off. It makes one v1 request
+instead of the normal comparison and reports only fixed timing labels and
+completion, even when occupied. Never use this output to assess occupancy.
+Local timestamps are cumulative milliseconds from before starting flyctl.
+Ready includes transport, interpreter startup and buffering. Remote import,
+version/request preparation and exchange durations use the remote clock.
+The result marker follows a valid count. End, stdout EOF and observing process
+exit are distinct. A timeout can leave a partial sequence. The diagnostic
+uses the comparison's 15-second limit and cannot prove the paired 5-second
+check or reproduce the final persisted check. Leave it off to restore the
+normal output. No Bot, database or deployment workflow changes are needed.
+
 The pinned SDK drops [Server Home (type 20)](https://github.com/Rapptz/discord.py/pull/10553)
 from its cache. Compare the raw Gateway guild sync and scoped HTTP channel list.
 Accept at most one matching home without voice fields or obfuscation. A conflicting
@@ -109,24 +122,32 @@ On the same runner, after persisted preflight and again after backup,
 fingerprint comparison and the final persisted check, ask the single
 running machine for a fresh observation. The second call wraps the exact
 image update. It consumes the first observation once, including on failure.
-Each response must arrive in under five seconds including SSH.
-The final fresh SSH session now runs the candidate idle check with the
-matched fingerprint, then the paired probe on that same machine. The five
-seconds include both checks and CLI exit. Only the log observer waits for
+Each response must arrive in under five seconds including transport.
+Each paired read uses a fresh Fly Machine Exec command on the selected
+machine. The final command runs the candidate idle check with the matched
+fingerprint, then the paired probe on that same machine. The five seconds
+include connection, both checks, child and CLI exit, and validation. The
+deadline is checked again just before invoking the image update. Only the log observer waits for
 a local marker. That marker cannot authorize an update. A failure before the
 marker ends observation without fetching logs. A final deadline failure
 after the marker still prevents deployment, even if log reading has begun.
 
 The runner logs total milliseconds and, for valid empty replies, persisted
 and probe durations measured remotely. The remainder includes transport,
-startup and teardown. Timeout and nonzero exit codes indicate the last
-marker seen (before ready, before probe or after probe start), not proof
-of a particular network fault. A changed fingerprint, blocked or unreadable
+startup and teardown. The CLI can exit successfully even if the remote
+command failed, and JSON may omit a zero exit code. The remote wrapper
+verifies the exact arguments and decompressed candidate source by digest,
+runs the guard from /app and attests only after a clean child exit. Require
+that marker, clean CLI exit, strict JSON and an exact v2 zero reply.
+Machine Exec buffers output. A timeout cannot identify which stage stalled.
+The optional read-only comparison still measures the SSH path separately.
+A changed fingerprint, blocked or unreadable
 store, occupied room, unavailable probe, broken echo, stale evidence and
 local launch failures all stop deployment. The installed probe cannot
 distinguish a revision change from incomplete coverage in its reply.
 Never print transport output or repeat a failed attempt automatically.
-Reverting this change restores separate SSH calls with the same v2 Bot.
+Do not fall back on failure. Reverting the transport change under the normal
+release process restores the prior SSH transport with the same v2 Bot.
 The pair expires after five minutes across backup. Both clocks are monotonic and
 only compared locally. The running probe remembers GitHub run and attempt
 numbers in memory for its lifetime, refusing new pairs at 4,096 entries
