@@ -226,12 +226,35 @@ class ReminderDeliveryTests(IsolatedAsyncioTestCase):
         self.http.send_message.reset_mock()
         self.enterContext(patch.object(q, '_utcnow', return_value=self.joiner.joined_at + q.DELAY))
 
+    async def assert_skipped_once(self):
+        await self.welcome.reminders.process_next()
+        self.assertIsNone(await WelcomeLog(self.bot).reminders.process_next())
+        self.http.send_message.assert_not_awaited()
+        with q.connect_sqlite(q.STATS_DB) as db:
+            self.assertEqual(db.execute('SELECT state FROM welcome_reminder').fetchall(), [('skipped',)])
+
+    async def test_missing_channel_overwrites_skips(self):
+        del self.channel['permission_overwrites']
+        await self.assert_skipped_once()
+
+    async def test_missing_member_role_permissions_skips(self):
+        del self.roles[1]['permissions']
+        await self.assert_skipped_once()
+
+    async def test_missing_verified_position_skips(self):
+        del self.roles[3]['position']
+        await self.assert_skipped_once()
+
     async def test_actual_sdk_payload_after_restart(self):
         from tests.test_welcome_reminder_card import REMINDER
         await self.cogs['MemberEntry'].cog_load()
         self.http.send_message.return_value = dict(self.http.send_message.return_value, id=str(REMINDER))
         before = len(self.client.persistent_views)
+        self.http.get_guild.reset_mock()
+        self.http.get_channel.reset_mock()
         await WelcomeLog(self.bot).reminders.process_next()
+        self.http.get_guild.assert_awaited_once_with(config.GUILD_ID, with_counts=False)
+        self.http.get_channel.assert_awaited_once_with(config.WELCOME_CHANNEL_ID)
         self.http.send_message.assert_awaited_once()
         self.assertEqual(self.http.send_message.await_args.args, (config.WELCOME_CHANNEL_ID,))
         data = self.http.send_message.await_args.kwargs['params'].payload

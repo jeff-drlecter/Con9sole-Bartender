@@ -11,6 +11,31 @@ from features.welcome_verification import (
 )
 
 
+def _decimal(value):
+    return isinstance(value, str) and value.isascii() and value.isdecimal()
+
+
+def _complete_permissions(rows, *, roles):
+    # SDK defaults (no overwrites, zero permissions/position) are not evidence.
+    if not isinstance(rows, list):
+        return False
+    seen = set()
+    for row in rows:
+        identity = row.get('id')
+        if not _decimal(identity) or int(identity) <= 0 or int(identity) in seen:
+            return False
+        seen.add(int(identity))
+        if roles:
+            if (not _decimal(row.get('permissions')) or type(row.get('position')) is not int
+                    or row['position'] < 0 or type(row.get('managed')) is not bool
+                    or not isinstance(row.get('name'), str) or not row['name'].strip()):
+                return False
+        elif (type(row.get('type')) is not int or row['type'] not in (0, 1)
+              or not _decimal(row.get('allow')) or not _decimal(row.get('deny'))):
+            return False
+    return True
+
+
 def _original_welcome(message, message_id, bot_id, joined_at, header, view):
     if (message.id != message_id or message.guild.id != config.GUILD_ID
             or message.channel.id != config.WELCOME_CHANNEL_ID
@@ -53,16 +78,23 @@ async def prepare_reminder(
         return None
     try:
         bot_id = bot.user.id
-        guild = await bot.fetch_guild(config.GUILD_ID, with_counts=False)
+        state = bot._connection
+        server = await state.http.get_guild(config.GUILD_ID, with_counts=False)
+        if (not _complete_permissions(server.get('roles'), roles=True)
+                or not isinstance(server.get('features'), list)):
+            return None
+        guild = discord.Guild(data=server, state=state)
         if (guild.id != config.GUILD_ID or guild.unavailable or not guild.owner_id or not guild.name
                 or member_id in (guild.owner_id, bot_id)
                 or 'MEMBER_VERIFICATION_GATE_ENABLED' not in guild.features):
             return None
         role = safe_role(guild)
-        channel = await guild.fetch_channel(config.WELCOME_CHANNEL_ID)
-        if (not isinstance(channel, discord.TextChannel) or channel.type is not discord.ChannelType.text
-                or channel.guild.id != guild.id or channel.id != config.WELCOME_CHANNEL_ID):
+        target = await state.http.get_channel(config.WELCOME_CHANNEL_ID)
+        if (target.get('guild_id') != str(guild.id) or target.get('id') != str(config.WELCOME_CHANNEL_ID)
+                or type(target.get('type')) is not int or target['type'] != discord.ChannelType.text.value
+                or not _complete_permissions(target.get('permission_overwrites'), roles=False)):
             return None
+        channel = discord.TextChannel(data=target, guild=guild, state=state)
 
         sender = await guild.fetch_member(bot_id)
         require_resolved_roles(sender)

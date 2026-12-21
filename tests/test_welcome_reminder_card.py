@@ -55,7 +55,10 @@ class ReminderCardTests(unittest.IsolatedAsyncioTestCase):
                                        self.members[uid]['roles'].append(str(rid)))
         self.http.send_message = AsyncMock()
         self.http.create_invite = AsyncMock()
-        self.bot = N(user=N(id=BOT), fetch_guild=self.client.fetch_guild, add_view=self.client.add_view,
+        for item in self.roles:
+            item['managed'] = False
+        self.bot = N(user=N(id=BOT), _connection=self.client._connection,
+                     fetch_guild=self.client.fetch_guild, add_view=self.client.add_view,
                      tree=N(add_command=Mock()), get_cog=lambda key: self.cogs[key])
         self.cogs = {'MemberEntry': MemberEntry(self.bot), 'Invites': Invites(self.bot)}
 
@@ -190,6 +193,22 @@ class ReminderCardTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(await self.prepare())
         del self.members[NEW]
         self.assertIsNone(await self.prepare())
+
+    async def test_incomplete_permission_data_never_uses_sdk_defaults(self):
+        for key in ('position', 'permissions', 'managed', 'name'):
+            with self.subTest(missing=key), patch.dict(self.roles[3]):
+                del self.roles[3][key]
+                self.assertIsNone(await self.prepare())
+        overwrite = dict(id=str(NEW), type=1, allow='0', deny='0')
+        for key in overwrite:
+            partial = {k: v for k, v in overwrite.items() if k != key}
+            with self.subTest(missing=key), patch.dict(self.channel, permission_overwrites=[partial]):
+                self.assertIsNone(await self.prepare())
+        with patch.dict(self.channel, permission_overwrites=[overwrite, overwrite]):
+            self.assertIsNone(await self.prepare())
+        with patch.dict(self.guild, roles=[*self.roles, self.roles[0]]):
+            self.assertIsNone(await self.prepare())
+        self.http.get_message.assert_not_awaited()
 
     async def test_fresh_guild_role_resolution_and_lost_permissions(self):
         for payload, change in (
