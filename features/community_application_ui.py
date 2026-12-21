@@ -77,6 +77,25 @@ def pages(view, rows, page, callback):
     return rows[start:start+10]
 
 
+def withdraw_button(view, confirm):
+    view.button('確認撤回', confirm, style=discord.ButtonStyle.danger)
+
+
+def consent_buttons(view, submit, cancel):
+    view.button('同意分享並提交', submit, style=discord.ButtonStyle.primary)
+    view.button('取消', cancel)
+
+
+def review_buttons(view, decision, review, confirm):
+    if decision is None:
+        view.button('已在遊戲內批准', partial(review, decision=True))
+        view.button('拒絕', partial(review, decision=False))
+        return '\n未找到申請請先保留待批，切勿代其他玩家確認。'
+    label = '確認已在遊戲內批准' if decision else '確認拒絕'
+    view.button(label, confirm, style=discord.ButtonStyle.primary if decision else discord.ButtonStyle.danger)
+    return '\n請再次確認申請人及決定。助手不會操作遊戲或派發身份組。'
+
+
 async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
     await members(cog, interaction, owner, joined)
     identity = (config.GUILD_ID, owner, joined)
@@ -108,7 +127,7 @@ async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
             row = next((r for r in store.mine(*identity) if r.request_id == value and r.status == 'pending'), None)
             require(row)
             prompt = Panel(cog, owner)
-            prompt.button('確認撤回', partial(show, withdraw=value), style=discord.ButtonStyle.danger)
+            withdraw_button(prompt, partial(show, withdraw=value))
             await cog.reply(click, f'撤回 `{row.key}` 的申請？已看過的資料無法收回。', view=prompt)
         select(view, '選擇要撤回的申請', options, confirm)
     await cog.reply(interaction, '\n'.join(lines), view=view)
@@ -288,8 +307,7 @@ class Admission:
             view.stop()
             await self.cog.reply(click, '已取消此預覽，沒有提交申請。')
 
-        view.button('同意分享並提交', submit, style=discord.ButtonStyle.primary)
-        view.button('取消', cancel)
+        consent_buttons(view, submit, cancel)
         await self.cog.reply(interaction, f'{self.title}\n{safe(grant.region)} · {game_ids.PROVIDERS[grant.provider]} '
                              f'`{handle}`\n只向本會審批人 <@{grant.pic}> 分享此 ID，供今次入會核對，最長 7 日。'
                              '\n結案或撤回後停止查閱，已看過的資料無法收回。'
@@ -319,20 +337,14 @@ class Admission:
         text = (f'{self.title} · {row.request_id[:8]}\n申請人　{safe(applicant.display_name)} '
                 f'（{safe(applicant.name)}）\n{safe(grant.region)} · '
                 f'{game_ids.PROVIDERS[grant.provider]} `{detail.handle}`')
-        if decision is None:
-            view.button('已在遊戲內批准', partial(self.review, grant=grant, row=row, decision=True))
-            view.button('拒絕', partial(self.review, grant=grant, row=row, decision=False))
-            text += '\n未找到申請請先保留待批，切勿代其他玩家確認。'
-        else:
-            async def confirm(click):
-                active, _ = await self.check(click, reviewer=True, applicant=row)
-                require(active == grant)
-                store.decide(*self.team, grant, row.request_id, decision)
-                view.stop()
-                await self.cog.reply(click, '已記錄決定。結果只會顯示在申請人本人的「我的申請」。')
-            label = '確認已在遊戲內批准' if decision else '確認拒絕'
-            text += '\n請再次確認申請人及決定。助手不會操作遊戲或派發身份組。'
-            view.button(label, confirm, style=discord.ButtonStyle.primary if decision else discord.ButtonStyle.danger)
+        async def confirm(click):
+            active, _ = await self.check(click, reviewer=True, applicant=row)
+            require(active == grant)
+            store.decide(*self.team, grant, row.request_id, decision)
+            view.stop()
+            await self.cog.reply(click, '已記錄決定。結果只會顯示在申請人本人的「我的申請」。')
+
+        text += review_buttons(view, decision, partial(self.review, grant=grant, row=row), confirm)
         await self.cog.reply(interaction, text, view=view)
 
 
