@@ -164,7 +164,7 @@ class Bot(commands.Bot):
                 from core.voice_probe_ipc import start_probe
                 monitor = LiveVoice(self, config.GUILD_ID)
                 self._voice_probe = await start_probe(
-                    monitor.read_count, running=os.environ["APP_COMMIT"],
+                    monitor.read_count, revision=monitor.current_revision, running=os.environ["APP_COMMIT"],
                     machine=os.environ["FLY_MACHINE_ID"], guild_id=config.GUILD_ID,
                 )
                 self._voice_monitor = monitor
