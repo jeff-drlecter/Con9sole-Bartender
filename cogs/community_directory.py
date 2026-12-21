@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import partial
+from weakref import WeakValueDictionary
 
 import discord
 from discord import app_commands
@@ -15,7 +16,7 @@ from features.community_directory import Directory, DirectoryError, DirectoryUna
 from features.community_game import canonical_game
 from features.community_details import EDITIONS, EMPTY, game_label
 from features.community_management import Management, assignments, edition_options, eligible, select
-from features import community_scope
+from features import community_scope, community_application_ui as applications, game_ids
 from features.community_directory_ui import DirectoryForm, DirectoryView
 
 PAGE_SIZE = 10
@@ -31,6 +32,8 @@ class CommunityDirectory(commands.Cog):
 
     def __init__(self, bot):
         self.bot = bot
+        self.application_drafts = WeakValueDictionary()
+        self.grant_versions = {}
         self.directory = Directory(DATA_DIR / 'community_directory.json', config.GUILD_ID)
 
     async def reply(self, interaction, content=None, *, embed=None, view=None):
@@ -177,6 +180,9 @@ class CommunityDirectory(commands.Cog):
         embed.set_footer(text=f'第 {page}／{pages} 頁 · 共 {len(cards)} 個')
         view = DirectoryView(self, interaction.user.id, bar=bar)
         view.list_controls(visible, page, pages, archived, member, allow_create=bool(games), details=details)
+        joined = game_ids.membership_key(member)
+        if not archived and joined:
+            view.button('我的申請 (Beta)', partial(applications.mine, cog=self, owner=member.id, joined=joined))
         await self.send_panel(interaction, embed=embed, view=view, replace=replace)
 
     @app_commands.rename(key='代碼')
@@ -257,6 +263,9 @@ class CommunityDirectory(commands.Cog):
                 await Management(self, viewer.id, card, info).mine(click)
 
             view.button('我的分工', mine)
+        self.application_drafts.pop(viewer.id, None)
+        if scoped:
+            applications.add_actions(view, self, card, info, viewer)
         await self.send_panel(interaction, embed=embed, view=view, replace=replace)
 
     async def create_card(self, interaction: discord.Interaction):

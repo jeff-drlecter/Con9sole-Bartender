@@ -515,3 +515,11 @@ def confirm_steam(guild, member, code, version, choice, *, receipt=None):
                     (post, guild, channel, member, now - POST_TTL, now - EDIT_WINDOW, version[1] or 0)).rowcount:
                 return 'stale'
         return _register(db, key, code, choice, now, True, promote_extra=choice in ('save', 'replace'))
+
+
+def application_primary(guild, member, provider):
+    """Only the requesting applicant's chosen provider, without touching consent."""
+    initialize()
+    with connect_sqlite(STATS_DB) as db:
+        row = _primary(db, guild, member, provider)
+    return _display(provider, row[0]) if row else None

@@ -141,6 +141,9 @@ class Directory:
             if changed_game and info['alias']:
                 raise DirectoryError('已有遊戲代碼，不能轉到另一款遊戲。請另建公會卡。')
             # Revoke first, so an interrupted core edit can never transfer consent.
+            if old['status'] == 'open' and card['status'] != 'open':
+                from features.community_applications import invalidate
+                invalidate(self.guild_id, key)
             if any(old[f] != card[f] for f in ('name', 'game', 'pic_id', 'archived')):
                 self.details.change(old, info, jobs={}, edition=None if old['game'] != card['game'] else info['edition'])
                 invalidated = True
