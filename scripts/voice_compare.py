@@ -30,6 +30,14 @@ def command(env):
 def main():
     try:
         args = command(os.environ)
+        if os.environ.get('VOICE_COMPARE_TIMING') == 'true':
+            if os.environ.get('CANDIDATE'):
+                raise ValueError
+            if __package__:
+                from .voice_compare_timing import measure
+            else:
+                from voice_compare_timing import measure
+            return measure(args, identity(os.environ))
         start = time.monotonic()
         result = subprocess.run(args, capture_output=True, check=True, timeout=15)
         # Never relay SSH output, exceptions or a partial/repeated response.
