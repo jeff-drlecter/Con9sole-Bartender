@@ -43,25 +43,36 @@ class Detail(Application):
 def initialize():
     with connect_sqlite(STATS_DB) as db:
         db.execute('BEGIN IMMEDIATE')
-        db.execute('''CREATE TABLE IF NOT EXISTS community_application_grants (
-            guild INTEGER NOT NULL, key TEXT NOT NULL, revision INTEGER NOT NULL,
-            pic INTEGER, pic_joined TEXT, provider TEXT, region TEXT, token TEXT,
-            PRIMARY KEY (guild,key))''')
-        # Only opaque, random confirm-view IDs outlive their private results.
-        db.execute('CREATE TABLE IF NOT EXISTS community_application_receipts (request_id TEXT PRIMARY KEY)')
-        db.execute('''CREATE TABLE IF NOT EXISTS community_applications (
-            request_id TEXT PRIMARY KEY, guild INTEGER NOT NULL, key TEXT NOT NULL,
-            member INTEGER NOT NULL, joined TEXT NOT NULL, status TEXT NOT NULL,
-            handle TEXT, expires REAL NOT NULL,
-            CHECK ((status='pending') = (handle IS NOT NULL)))''')
-        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS community_application_pending
-            ON community_applications(guild,key,member) WHERE status='pending'""")
+        create_schema(db)
+
+
+def create_schema(db):
+    db.execute('''CREATE TABLE IF NOT EXISTS community_application_grants (
+        guild INTEGER NOT NULL, key TEXT NOT NULL, revision INTEGER NOT NULL,
+        pic INTEGER, pic_joined TEXT, provider TEXT, region TEXT, token TEXT,
+        PRIMARY KEY (guild,key))''')
+    # Only opaque, random confirm-view IDs outlive their private results.
+    db.execute('CREATE TABLE IF NOT EXISTS community_application_receipts (request_id TEXT PRIMARY KEY)')
+    db.execute('''CREATE TABLE IF NOT EXISTS community_applications (
+        request_id TEXT PRIMARY KEY, guild INTEGER NOT NULL, key TEXT NOT NULL,
+        member INTEGER NOT NULL, joined TEXT NOT NULL, status TEXT NOT NULL,
+        handle TEXT, expires REAL NOT NULL,
+        CHECK ((status='pending') = (handle IS NOT NULL)))''')
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS community_application_pending
+        ON community_applications(guild,key,member) WHERE status='pending'""")
+
+
+_DEFAULT = object()
 
 
 @contextmanager
-def _transaction():
-    initialize()
-    with connect_sqlite(STATS_DB) as db:
+def _transaction(db=_DEFAULT):
+    # Production uses a fresh ClosingConnection. An explicitly supplied
+    # SQLite connection commits/rolls back here, but belongs to its caller.
+    if db is _DEFAULT:
+        initialize()
+        db = connect_sqlite(STATS_DB)
+    with db:
         db.execute('BEGIN IMMEDIATE')
         now = time.time()
         db.execute("""UPDATE community_applications SET status='expired',handle=NULL,expires=expires+?
@@ -156,8 +167,8 @@ def config(guild, key, revision):
         return _current(db, guild, key, revision, refresh=True)
 
 
-def configure(guild, key, revision, pic, pic_joined, provider, region, expected):
-    with _transaction() as (db, now):
+def configure(guild, key, revision, pic, pic_joined, provider, region, expected, *, db=_DEFAULT):
+    with _transaction(db) as (db, now):
         current = _current(db, guild, key, revision, refresh=True)
         _check(current == expected)
         if pic is None:
@@ -191,9 +202,9 @@ def _previous(db, guild, key, member):
     return row[0] if row else None
 
 
-def preview_version(guild, key, revision, grant, member, joined):
+def preview_version(guild, key, revision, grant, member, joined, *, db=_DEFAULT):
     _identity(member, joined)
-    with _transaction() as (db, now):
+    with _transaction(db) as (db, now):
         _require(db, guild, key, revision, grant)
         # Only a freshly verified, strictly newer membership can supersede an
         # inaccessible pending request. A delayed old click cannot cancel a new one.
@@ -209,10 +220,10 @@ def preview_version(guild, key, revision, grant, member, joined):
 
 
 def submit(guild, key, revision, grant, member, joined, handle, request_id, *,
-           previous=None, primary_revision=None):
+           previous=None, primary_revision=None, db=_DEFAULT):
     _identity(member, joined)
     _request_id(request_id)
-    with _transaction() as (db, now):
+    with _transaction(db) as (db, now):
         _require(db, guild, key, revision, grant)
         _check(member != grant.pic)
         # A concurrent submit followed by withdrawal/decision still changes the
@@ -229,24 +240,24 @@ def submit(guild, key, revision, grant, member, joined, handle, request_id, *,
             (request_id, guild, key, member, joined, value, now + TTL)).rowcount == 1)
 
 
-def mine(guild, member, joined):
+def mine(guild, member, joined, *, db=_DEFAULT):
     _id(guild)
     _identity(member, joined)
-    with _transaction() as (db, _):
+    with _transaction(db) as (db, _):
         return [Application(*row) for row in db.execute(f'''SELECT {_COLUMNS} FROM community_applications
             WHERE guild=? AND member=? AND joined=? ORDER BY rowid DESC''', (guild, member, joined))]
 
 
-def queue(guild, key, revision, grant):
-    with _transaction() as (db, _):
+def queue(guild, key, revision, grant, *, db=_DEFAULT):
+    with _transaction(db) as (db, _):
         _require(db, guild, key, revision, grant)
         return [Application(*row) for row in db.execute(f"""SELECT {_COLUMNS} FROM community_applications
             WHERE guild=? AND key=? AND status='pending' ORDER BY rowid""", (guild, key))]
 
 
-def detail(guild, key, revision, grant, request_id):
+def detail(guild, key, revision, grant, request_id, *, db=_DEFAULT):
     _request_id(request_id)
-    with _transaction() as (db, _):
+    with _transaction(db) as (db, _):
         _require(db, guild, key, revision, grant)
         row = db.execute(f"""SELECT {_COLUMNS},handle FROM community_applications
             WHERE guild=? AND key=? AND request_id=? AND status='pending'""", (guild, key, request_id)).fetchone()
@@ -254,21 +265,21 @@ def detail(guild, key, revision, grant, request_id):
         return Detail(*row)
 
 
-def decide(guild, key, revision, grant, request_id, approve):
+def decide(guild, key, revision, grant, request_id, approve, *, db=_DEFAULT):
     _request_id(request_id)
     _check(type(approve) is bool)
-    with _transaction() as (db, now):
+    with _transaction(db) as (db, now):
         _require(db, guild, key, revision, grant)
         _check(db.execute("""UPDATE community_applications SET status=?,handle=NULL,expires=?
             WHERE guild=? AND key=? AND request_id=? AND status='pending'""",
             ('approved' if approve else 'rejected', now + TTL, guild, key, request_id)).rowcount == 1)
 
 
-def withdraw(guild, member, joined, request_id):
+def withdraw(guild, member, joined, request_id, *, db=_DEFAULT):
     _request_id(request_id)
     _id(guild)
     _identity(member, joined)
-    with _transaction() as (db, now):
+    with _transaction(db) as (db, now):
         _check(db.execute("""UPDATE community_applications SET status='withdrawn',handle=NULL,expires=?
             WHERE guild=? AND member=? AND joined=? AND request_id=? AND status='pending'""",
             (now + TTL, guild, member, joined, request_id)).rowcount == 1)
