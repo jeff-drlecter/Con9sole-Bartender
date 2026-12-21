@@ -148,6 +148,7 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('Private_FC', self.text)
             confirm = await self.act(200, detail, button)
             self.assertIn('Private_FC', self.text)
+            self.assertIn('助手會嘗試私訊對方一次', self.text)
             self.dm.assert_not_awaited()
             await self.act(200, confirm, '確認' + button)
             self.assertNotIn('Private_FC', self.text)

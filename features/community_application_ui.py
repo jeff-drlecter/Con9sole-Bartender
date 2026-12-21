@@ -364,6 +364,8 @@ class Admission:
             await self.cog.reply(click, '已記錄決定。申請人可在「我的申請」查看結果。')
 
         text += review_buttons(view, decision, partial(self.review, grant=grant, row=row), confirm)
+        if decision is not None:
+            text += '\n如申請人提交時已確認私訊安排，助手會嘗試私訊對方一次。'
         await self.cog.reply(interaction, text, view=view)
 
 
