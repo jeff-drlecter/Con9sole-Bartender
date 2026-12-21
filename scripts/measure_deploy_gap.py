@@ -1,6 +1,7 @@
 """Observe a single-machine rollout from the runner. Print only lifecycle timestamps."""
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -47,7 +48,11 @@ def summary(events):
             f"- Shutdown: `{stops[0].isoformat()}`\n- Ready: `{ready[0].isoformat()}`")
 
 
-def observe(machine, commit, since, finished):
+def observe(machine, commit, since, finished, wait_for=None):
+    # Do not compete with the time-critical SSH probe. A failed guard writes
+    # finished too, so a missing observer marker cannot hang a normal exit.
+    while wait_for is not None and not wait_for.exists() and not finished.exists():
+        time.sleep(0.1)
     events = set()
     deadline = None
     while True:
@@ -71,4 +76,8 @@ def observe(machine, commit, since, finished):
 if __name__ == "__main__":
     machine, commit, since, finished = sys.argv[1:]
     print("### Discord deployment gap\n")
-    print(observe(machine, commit, datetime.fromisoformat(since), Path(finished)))
+    wait_for = None
+    if os.getenv('REQUEST') == 'ordinary':
+        attempt = os.environ['GITHUB_RUN_ID'] + '.' + os.environ['GITHUB_RUN_ATTEMPT']
+        wait_for = Path(os.environ['RUNNER_TEMP']) / f'voice-{attempt}' / 'observe'
+    print(observe(machine, commit, datetime.fromisoformat(since), Path(finished), wait_for))
