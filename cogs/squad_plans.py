@@ -15,7 +15,7 @@ import config
 from core import squad_modes
 from core.card_navigation import MainMenuButton, MainMenuView
 from core.channel_names import plain_channel_name, squad_chat_label
-from features.squad_game_chat import game_chat_destination
+from features.squad_game_chat import chat_identity, excluded_chat_category, game_chat_destination, routed_chat_label
 from features.wording import modal_copy as wording_modal, view_copy as wording_view
 from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
 from core.storage_paths import DATA_DIR
@@ -90,6 +90,21 @@ def squad_channel(channel, cog=None):
         return bool(configured_game(cog, channel))
     return ('測試' in getattr(getattr(channel, 'category', None), 'name', '')
             and plain_channel_name(channel.name).endswith('體驗交流'))
+
+
+def same_chat_destination(cog, initial, channel):
+    current = chat_identity(channel)
+    if not any(route and route.label == '聊天組隊' for route in (initial, current)):
+        return True
+    # Only the label may change, including when rolling back to the legacy name.
+    if not initial or not current or initial.destination != current.destination or excluded_chat_category(channel):
+        return False
+    if not isinstance(channel, discord.TextChannel) or channel.category_id == config.TEMPLATE_CATEGORY_ID:
+        return False
+    if routed_chat_label(channel):
+        return True
+    from features.squad_chat_prompt import configured_game
+    return bool(getattr(cog, 'bot', None) and configured_game(cog, channel))
 
 
 class PlanChannelView(SafeView):
@@ -190,6 +205,7 @@ class PlanForm(SafeModal):
         self.rescue = rescue
         super().__init__(title='約一局' if plan is None else '修改約局')
         self.cog, self.channel_id, self.plan_id = cog, channel.id, plan and plan['id']
+        self.initial_chat = chat_identity(channel)
         self.instant = instant or bool(plan and plan.get('instant'))
         self.confirmed, self.delivery_options = confirmed, delivery_options
         self.assembly_host = assembly_host
@@ -261,6 +277,9 @@ class PlanForm(SafeModal):
             await interaction.edit_original_response(content=str(exc), view=None)
             return
         if not self.plan_id and not self.confirmed:
+            if not same_chat_destination(self.cog, self.initial_chat, channel):
+                await interaction.edit_original_response(content='組隊頻道已變更，請重新選擇。', view=None)
+                return
             from features.plan_delivery_ui import Draft
             view = Draft(self.cog, channel, interaction.user,
                          dict(changes, instant=self.instant, play_style=self.play_style), self.delivery_options)
@@ -299,6 +318,8 @@ class PlanForm(SafeModal):
                         if (not describe(rank, ladder(game, changes['mode']))
                                 or (game_hint(channel) and game_hint(channel) != game)):
                             raise ValueError('排位與遊戲或玩法不符，請重新開啟招募。')
+                    if not same_chat_destination(self.cog, self.initial_chat, channel):
+                        raise ValueError('組隊頻道已變更，請重新選擇。')
                     if self.pre_create is not None:
                         self.pre_create(channel, start)
                     p = self.cog.book.create(guild=interaction.guild_id, channel=channel.id,

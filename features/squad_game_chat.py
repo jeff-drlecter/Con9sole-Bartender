@@ -1,5 +1,6 @@
 """Approved text-only recruiting destinations. Never configure voice or subscriptions."""
 import re
+from typing import NamedTuple
 
 from core.channel_names import squad_chat_label
 from core.squad_modes import DOUBLE_UP, PLAN_MODES, TFT
@@ -28,6 +29,20 @@ def excluded_chat_category(channel):
     title = getattr(getattr(channel, 'category', None), 'name', '')
     return isinstance(title, str) and any(word in title.casefold() for word in (
         '封存', '存檔', '隱藏區域', '模板', '測試', 'sample-template', 'sandbox', 'test'))
+
+
+class ChatIdentity(NamedTuple):
+    destination: tuple[int, int | None, str]
+    label: str
+
+
+def chat_identity(channel):
+    # Snapshot scalar values before a private preview, not a mutable cached channel.
+    name = getattr(channel, 'name', '')
+    label = squad_chat_label(name) if isinstance(name, str) else ''
+    if not label:
+        return None
+    return ChatIdentity((channel.id, getattr(channel, 'category_id', None), name.rpartition('-')[0]), label)
 
 
 def game_chat_destination(channel):
