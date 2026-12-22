@@ -57,6 +57,31 @@ async def main():
         assert [o.value for o in picker.children[0].options] == ['2']
         assert i.response.send_message.call_args.kwargs['ephemeral']
 
+        renamed = channel(1580883346966183936, 'tft-聊天組隊💬')
+        renamed.category_id, renamed.category = 1580883344453931161, N(name='聯盟戰棋 TFT')
+        copies = [channel(888, 'copy-聊天組隊💬'), channel(889, 'fc-聊天組隊💬'), channel(892, 'test-聊天組隊💬')]
+        for ch, title in zip(copies, ('一般', '封存', '功能測試區')):
+            ch.category_id, ch.category = 777, N(name=title)
+        by_id = {c.id: c for c in [target, renamed, *copies]}
+        for ch in by_id.values():
+            ch.guild = guild
+        with patch.object(guild, 'text_channels', list(by_id.values())), patch.object(guild, 'get_channel', by_id.get):
+            menu = interaction(source, guild)
+            await SquadPlans.choose_destination(cog, menu, instant=True)
+            select = menu.response.send_message.await_args.kwargs['view'].children[0]
+            assert [o.value for o in select.options] == ['2', str(renamed.id)]
+            with patch('cogs.squad_plans.open_creation', new_callable=AsyncMock) as create:
+                for invalid in copies:
+                    select._values = [str(invalid.id)]
+                    await select.callback(interaction(source, guild))
+                select._values = [str(renamed.id)]
+                with patch.object(renamed, 'category_id', 777):
+                    await select.callback(interaction(source, guild))
+                create.assert_not_awaited()
+                await select.callback(interaction(source, guild))
+                create.assert_awaited_once()
+                assert create.await_args.args[2] is renamed
+
         extra = channel(5, 'gta-吹水組隊')
         extra.guild = guild
         guild.text_channels.append(extra)

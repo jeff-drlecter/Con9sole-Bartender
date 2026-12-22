@@ -17,14 +17,15 @@ def channel(cid,name,kind=0,parent='7'):
 class ChannelEmojiTests(unittest.TestCase):
     def test_squad_eligibility_old_and_new_names_keep_same_gates(self):
         class Text:
-            def __init__(self,name,parent=7,category_name='game'):
+            def __init__(self,name,parent=1395299532904075386,category_name='EA SPORTS FC'):
+                self.id=config.FC_WELCOME_PILOT_CHANNEL_ID
                 self.name=name;self.category_id=parent;self.category=N(name=category_name)
         with patch('cogs.squad_plans.discord.TextChannel',Text):
             for name in ('fc-吹水組隊','fc-吹水組隊💬','🏀nba-吹水組隊💬',
-                         'fc-聊天組隊','fc-聊天組隊 💬','🏀nba-聊天組隊💬'):
+                         'fc-聊天組隊','fc-聊天組隊 💬','fc-聊天組隊💬'):
                 self.assertTrue(squad_channel(Text(name)))
                 self.assertFalse(squad_channel(Text(name,config.TEMPLATE_CATEGORY_ID)))
-            for name in ('聊天組隊', '-聊天組隊', 'fc-聊天組隊🔒', 'fc-聊天組隊💬💬', 'fc-聊天組隊-archive', '公海聊天'):
+            for name in ('聊天組隊', '-聊天組隊', 'fc-聊天組隊🔒', 'fc-聊天組隊💬💬', 'fc-聊天組隊-archive', '公海聊天', 'copy-聊天組隊💬'):
                 self.assertFalse(squad_channel(Text(name)))
             self.assertTrue(squad_channel(Text('公海吹水')))
             self.assertFalse(squad_channel(Text('fc-吹水組隊-archive')))
@@ -37,6 +38,10 @@ class ChannelEmojiTests(unittest.TestCase):
         cat=N(id=7,name='FC',text_channels=[first,chat],channels=[first,chat])
         self.assertEqual(game_entry_moves(N(categories=[cat])),[chat])
         chat.name='fc-聊天組隊💬'
+        self.assertEqual(game_entry_moves(N(categories=[cat])),[])
+        chat.id=config.FC_WELCOME_PILOT_CHANNEL_ID
+        chat.category_id=cat.id=1395299532904075386
+        chat.category=cat
         self.assertEqual(game_entry_moves(N(categories=[cat])),[chat])
         first.name='fc-吹水組隊💬'
         self.assertEqual(game_entry_moves(N(categories=[cat])),[])
@@ -47,7 +52,8 @@ class ChannelEmojiTests(unittest.TestCase):
     def test_name_only_idempotent_and_excludes_voice_template_archive(self):
         snap=dict(guild=dict(id=GUILD),roles=[],channels=[channel(7,'game',4,None),channel(8,'存檔區',4,None),
             channel(1,'🏀nba-吹水組隊'),channel(2,'fc-吹水組隊💬'),channel(3,'voice-吹水組隊',2),
-            channel(4,'template-吹水組隊',parent=str(config.TEMPLATE_CATEGORY_ID)),channel(5,'old-吹水組隊',parent='8')])
+            channel(4,'template-吹水組隊',parent=str(config.TEMPLATE_CATEGORY_ID)),channel(5,'old-吹水組隊',parent='8'),
+            channel(6,'fc-聊天組隊'),channel(7_001,'copy-聊天組隊')])
         before=deepcopy(snap);plan=build_plan(snap,'chats')
         self.assertEqual(snap,before)
         self.assertEqual((len(plan['actions']),plan['unchanged'],plan['matched_chats']),(1,1,2))

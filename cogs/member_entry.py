@@ -8,6 +8,7 @@ from discord.ext import commands
 import config
 from core.card_navigation import open_card_menu
 from core.channel_names import plain_channel_name, is_squad_chat_name
+from features.squad_game_chat import game_chat_destination
 from core.permissions import is_server_admin
 from core.ui import SafeView
 from core.json_storage import atomic_write_json
@@ -43,7 +44,7 @@ def game_entry_moves(guild):
         if category.id == config.TEMPLATE_CATEGORY_ID or plain_channel_name(category.name) in {'封存', 'sample-template'}:
             continue
         chats = [c for c in category.text_channels if is_squad_chat_name(c.name)]
-        if len(chats) != 1:
+        if len(chats) != 1 or not game_chat_destination(chats[0]):
             continue
         chat = chats[0]
         bucket = sorted((c for c in category.channels if c._sorting_bucket == chat._sorting_bucket), key=lambda c: (c.position, c.id))

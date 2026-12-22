@@ -14,7 +14,8 @@ from discord.ext import commands, tasks
 import config
 from core import squad_modes
 from core.card_navigation import MainMenuButton, MainMenuView
-from core.channel_names import plain_channel_name, is_squad_chat_name
+from core.channel_names import plain_channel_name, squad_chat_label
+from features.squad_game_chat import game_chat_destination
 from features.wording import modal_copy as wording_modal, view_copy as wording_view
 from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
 from core.storage_paths import DATA_DIR
@@ -78,12 +79,17 @@ def game_hint(channel):
     return squad_modes.category_game(channel)
 
 
-def squad_channel(channel):
-    return isinstance(channel, discord.TextChannel) and getattr(channel, 'category_id', None) != config.TEMPLATE_CATEGORY_ID and (
-        is_squad_chat_name(channel.name) or plain_channel_name(channel.name) == '公海吹水'
-        or ('測試' in getattr(getattr(channel, 'category', None), 'name', '')
+def squad_channel(channel, cog=None):
+    if not isinstance(channel, discord.TextChannel) or getattr(channel, 'category_id', None) == config.TEMPLATE_CATEGORY_ID:
+        return False
+    if game_chat_destination(channel) or plain_channel_name(channel.name) == '公海吹水':
+        return True
+    if squad_chat_label(channel.name) == '聊天組隊' and getattr(cog, 'bot', None):
+        # Non-pinned games need a pre-existing admin route and a recognised game.
+        from features.squad_chat_prompt import configured_game
+        return bool(configured_game(cog, channel))
+    return ('測試' in getattr(getattr(channel, 'category', None), 'name', '')
             and plain_channel_name(channel.name).endswith('體驗交流'))
-    )
 
 
 class PlanChannelView(SafeView):
@@ -103,7 +109,7 @@ class PlanChannelView(SafeView):
                     await interaction.response.send_message('請用 /menu 開啟自己的約局選單。', ephemeral=True)
                     return
                 channel = interaction.guild.get_channel(int(select.values[0])) if interaction.guild else None
-                if not squad_channel(channel) or not allowed(interaction, channel):
+                if not squad_channel(channel, self.cog) or not allowed(interaction, channel):
                     await interaction.response.send_message('此頻道已無法使用，請重新開啟 /menu。', ephemeral=True)
                     return
                 await open_creation(interaction, self.cog, channel, instant=instant)
@@ -547,7 +553,7 @@ class ScheduledChoices(SafeView):
 
         async def choose(i):
             channel = i.guild.get_channel(self.channel_id) if i.guild else None
-            if (i.user.id != self.owner or not squad_channel(channel) or self.game != game_hint(channel)
+            if (i.user.id != self.owner or not squad_channel(channel, self.cog) or self.game != game_hint(channel)
                     or not can_read(i, channel) or not allowed(i, channel)):
                 await i.response.send_message(private_copy(i.user, '請重新開啟自己的約局選單。'), ephemeral=True)
                 return
@@ -1015,11 +1021,11 @@ class SquadPlans(commands.Cog):
         if not can_read(interaction):
             await interaction.response.send_message('請在可查看的社群文字頻道開啟自己的約局選單。', ephemeral=True)
             return
-        if squad_channel(interaction.channel) and allowed(interaction):
+        if squad_channel(interaction.channel, self) and allowed(interaction):
             await open_creation(interaction, self, interaction.channel, instant=instant)
             return
         channels = [channel for channel in interaction.guild.text_channels
-                    if squad_channel(channel) and allowed(interaction, channel)
+                    if squad_channel(channel, self) and allowed(interaction, channel)
                     and all(getattr(channel.permissions_for(interaction.guild.me), name)
                             for name in ('view_channel', 'send_messages', 'embed_links', 'read_message_history'))]
         if not channels:
@@ -1194,7 +1200,7 @@ class SquadPlans(commands.Cog):
                     await message.edit(content=PANEL_COPY, view=PlanEntry(self), allowed_mentions=NONE)
                     updated += 1
             for channel in interaction.guild.text_channels:
-                if not squad_channel(channel):
+                if not squad_channel(channel, self):
                     continue
                 try:
                     async for message in channel.pins():

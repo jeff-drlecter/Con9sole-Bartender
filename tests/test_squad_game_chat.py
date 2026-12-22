@@ -97,6 +97,20 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
             self.rules.save(cid, EXAMPLES[game][0], 'interest', None, False, expected=0)
             (await self.receive(EXAMPLES[game][0])).assert_not_awaited()
 
+    def test_renamed_legacy_route_needs_settings_and_correct_game(self):
+        from cogs.squad_plans import squad_channel
+        self.configure(30, 50, 'fc', 'EA SPORTS FC')
+        self.channel.name = 'fc-聊天組隊💬'
+        self.assertTrue(squad_channel(self.channel, self.cog))
+        self.assertEqual(configured_game(self.cog, self.channel), 'EA SPORTS FC')
+        with patch.dict(self.routes, clear=True):
+            self.assertFalse(squad_channel(self.channel, self.cog))
+        for key, value in [('name', 'tft-聊天組隊💬'), ('category', N(name='封存 FC')),
+                           ('category', N(name='FC 功能測試區')), ('category_id', 51), ('id', 31)]:
+            with self.subTest(value=value), patch.object(self.channel, key, value):
+                self.assertFalse(squad_channel(self.channel, self.cog))
+                self.assertFalse(configured_game(self.cog, self.channel))
+
     async def test_renamed_channels_still_require_exact_routes_and_existing_permissions(self):
         from features.squad_chat_prompt import SPORTS
         for cid, (parent, slug, game) in {**GATHER_ROUTES, **SPORTS}.items():

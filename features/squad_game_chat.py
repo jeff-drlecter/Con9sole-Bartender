@@ -24,15 +24,31 @@ SPORTS = {
 }
 
 
+def excluded_chat_category(channel):
+    title = getattr(getattr(channel, 'category', None), 'name', '')
+    return isinstance(title, str) and any(word in title.casefold() for word in (
+        '封存', '存檔', '隱藏區域', '模板', '測試', 'sample-template', 'sandbox', 'test'))
+
+
+def game_chat_destination(channel):
+    """Keep legacy discovery, but never offer a new-name lookalike by suffix alone."""
+    label = squad_chat_label(channel.name)
+    return label == '吹水組隊' or (label == '聊天組隊' and bool(routed_chat_label(channel)))
+
+
 def routed_chat_label(channel, slug=None):
     """For pinned destinations, the game prefix and parent must still match the ID."""
-    route = GATHER_ROUTES.get(channel.id) or SPORTS.get(channel.id)
+    cid = getattr(channel, 'id', None)
+    route = GATHER_ROUTES.get(cid) or SPORTS.get(cid)
     if not route:
         return ''
     parent, expected, _ = route
     if channel.category_id != parent or (slug is not None and slug != expected):
         return ''
-    return squad_chat_label(channel.name, expected)
+    label = squad_chat_label(channel.name, expected)
+    if label == '聊天組隊' and excluded_chat_category(channel):
+        return ''
+    return label
 
 
 def approved_chat(channel, routes, game):

@@ -142,7 +142,7 @@ class Reunion(SafeView):
         from types import SimpleNamespace
         from cogs.squad_plans import allowed, squad_channel
         plans = i.client.get_cog('SquadPlans')
-        if (plans is None or not squad_channel(channel)
+        if (plans is None or not squad_channel(channel, plans)
                 or not allowed(SimpleNamespace(guild_id=i.guild_id, user=member, channel=channel))):
             raise SourceUnavailable()
         # Only the original bot-authored card supplies game/mode. Never carry

@@ -321,7 +321,7 @@ class InstantDraft(SafeView):
         try:
             member,ch=await fresh_source(i.guild,i.user.id,self.channel.id)
             from types import SimpleNamespace
-            if not squad_channel(ch) or not allowed(SimpleNamespace(guild_id=i.guild_id,user=member,channel=ch)):
+            if not squad_channel(ch, self.cog) or not allowed(SimpleNamespace(guild_id=i.guild_id,user=member,channel=ch)):
                 raise AccessError('denied')
         except (AccessError,discord.HTTPException,OSError):
             await i.edit_original_response(attachments=[], content=words(i,'目的地目前無法使用，草稿未發起。','目的地暫時用唔到，草稿未發起。'),view=None);return
