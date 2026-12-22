@@ -182,6 +182,41 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
             create.assert_not_called()
         self.channel.send.assert_not_awaited()
 
+    async def test_route_changes_inside_mode_and_instant_menus(self):
+        from cogs.squad_plans import GameModeChoices, InstantChoices, ScheduledChoices
+        from features.plan_browse_ui import InstantDraft
+        cid = 1580883346966183936
+        self.configure(cid, *GATHER_ROUTES[cid])
+        self.channel.name = 'tft-聊天組隊💬'
+        self.enterContext(patch('features.plan_browse_ui.fresh_source', side_effect=self.fresh_source))
+        args = (self.cog, self.channel, self.owner.id)
+        for view in (GameModeChoices(*args, False, TFT), InstantChoices(*args),
+                     ScheduledChoices(*args, [], {}, personal=False)):
+            for invalid in ('一般', 'fc-吹水組隊💬'):
+                with self.subTest(view=type(view).__name__, name=invalid), patch.object(self.channel, 'name', invalid):
+                    i = self.interaction(channel_id=cid)
+                    await view.children[0].callback(i)
+                    i.response.send_modal.assert_not_awaited()
+                    self.assertIsNone(i.response.send_message.await_args.kwargs.get('view'))
+        seed = dict(game=TFT, mode='積分對戰', party=1, missing=1)
+        with patch.object(self.book, 'create', side_effect=ValueError('stop before send')) as create:
+            for edit in (False, True):
+                draft = InstantDraft(*args, seed, self.owner)
+                if edit:
+                    i = self.interaction(channel_id=cid)
+                    await draft.edit.callback(i)
+                    modal = i.response.send_modal.await_args.args[0]
+                    await modal.on_submit(i)
+                    draft = i.response.send_message.await_args.kwargs['view']
+                with patch.object(self.channel, 'name', 'fc-吹水組隊💬'):
+                    await draft.publish.callback(self.interaction(channel_id=cid))
+                create.assert_not_called()
+            draft = InstantDraft(*args, seed, self.owner)
+            with patch.object(self.channel, 'name', 'tft-吹水組隊💬'):
+                await draft.publish.callback(self.interaction(channel_id=cid))
+            create.assert_called_once()
+        self.channel.send.assert_not_awaited()
+
     async def test_gateway_private_preview_and_silent_publish(self):
         for cid, parent, slug, game, hk, tw, mode in examples():
             with self.subTest(game=game):

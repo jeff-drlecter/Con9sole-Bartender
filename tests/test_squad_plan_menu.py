@@ -77,6 +77,8 @@ async def main():
                 select._values = [str(renamed.id)]
                 with patch.object(renamed, 'category_id', 777):
                     await select.callback(interaction(source, guild))
+                with patch.object(renamed, 'name', 'fc-吹水組隊💬'):
+                    await select.callback(interaction(source, guild))
                 create.assert_not_awaited()
                 await select.callback(interaction(source, guild))
                 create.assert_awaited_once()

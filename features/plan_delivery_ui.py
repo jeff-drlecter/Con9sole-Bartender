@@ -5,7 +5,7 @@ from core.ui import SafeView, SafeModal
 from features.language_preferences import language
 from features.plan_delivery import options
 from features.plan_community import add_draft_picker, draft_line
-from features.squad_game_chat import chat_identity
+from features.squad_game_chat import carry_chat, chat_identity
 from features.squad_plans import PLAY_STYLES, validate_context, validate_play_style
 from features.team_context import add_context, preview_line
 
@@ -120,7 +120,7 @@ class Draft(SafeView):
                         confirmed=True, delivery_options=self.settings, assembly_host=self.assembly_host,
                         community_key=self.data.get('community_key'), pre_create=self.pre_create,
                         recruit_rank=getattr(self, 'recruit_rank', None), team_context=self.team_context)
-        form.initial_chat = self.initial_chat
+        carry_chat(form, self.initial_chat)
         await form.on_submit(i)
 
     @discord.ui.button(label='成局／最高人數')

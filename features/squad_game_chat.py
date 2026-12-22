@@ -45,6 +45,13 @@ def chat_identity(channel):
     return ChatIdentity((channel.id, getattr(channel, 'category_id', None), name.rpartition('-')[0]), label)
 
 
+def carry_chat(view, initial):
+    # Retain a new-name route through every step, even after a legitimate rollback.
+    if initial and initial.label == '聊天組隊':
+        view.initial_chat = initial
+    return view
+
+
 def game_chat_destination(channel):
     """Keep legacy discovery, but never offer a new-name lookalike by suffix alone."""
     label = squad_chat_label(channel.name)

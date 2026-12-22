@@ -5,6 +5,7 @@ import math
 import discord
 from core.ui import SafeView, SafeModal
 from features.community_game import same_game
+from features.squad_game_chat import carry_chat, chat_identity
 from features.plan_services import query, fresh_source, AccessError
 from features.plan_community import add_draft_picker, draft_line
 from features.language_preferences import language
@@ -290,6 +291,7 @@ class InstantDraft(SafeView):
     def __init__(self,cog,channel,owner,seed,member=None):
         super().__init__(timeout=180)
         self.cog,self.channel,self.owner,self.seed=cog,channel,owner,seed
+        self.initial_chat = chat_identity(channel)
         self.used=False
         self.member=member
         self.host_notices=bool(seed.get('host_notices', True))
@@ -315,13 +317,14 @@ class InstantDraft(SafeView):
     @discord.ui.button(label='發起',style=discord.ButtonStyle.success)
     async def publish(self,i,b):
         if not await self.interaction_check(i):return
-        from cogs.squad_plans import PlanForm,allowed,squad_channel
+        from cogs.squad_plans import PlanForm, allowed, same_chat_destination, squad_channel
         self.used=True # Before any await: a second click cannot submit this draft.
         await i.response.defer(ephemeral=True, thinking=True)
         try:
             member,ch=await fresh_source(i.guild,i.user.id,self.channel.id)
             from types import SimpleNamespace
-            if not squad_channel(ch, self.cog) or not allowed(SimpleNamespace(guild_id=i.guild_id,user=member,channel=ch)):
+            if (not squad_channel(ch, self.cog) or not same_chat_destination(self.cog, self.initial_chat, ch)
+                    or not allowed(SimpleNamespace(guild_id=i.guild_id,user=member,channel=ch))):
                 raise AccessError('denied')
         except (AccessError,discord.HTTPException,OSError):
             await i.edit_original_response(attachments=[], content=words(i,'目的地目前無法使用，草稿未發起。','目的地暫時用唔到，草稿未發起。'),view=None);return
@@ -331,6 +334,7 @@ class InstantDraft(SafeView):
         form=PlanForm(self.cog,ch,instant=True,seed=self.seed,confirmed=True,
             team_context=self.team_context, community_key=self.seed.get('community_key'), recruit_rank=getattr(self, 'recruit_rank', None),
             delivery_options=options(party,capacity,instant=True,notices=self.host_notices))
+        carry_chat(form, self.initial_chat)
         await form.on_submit(i)
     @discord.ui.button(label='切換報名提醒',row=1)
     async def notice(self,i,b):
@@ -341,9 +345,9 @@ class InstantDraft(SafeView):
     @discord.ui.button(label='修改')
     async def edit(self,i,b):
         if not await self.interaction_check(i):return
-        from cogs.squad_plans import PlanForm
         self.used=True
-        await i.response.send_modal(draft_form(self.cog,self.channel,self.owner,self.seed,self.team_context))
+        form = draft_form(self.cog, self.channel, self.owner, self.seed, self.team_context)
+        await i.response.send_modal(carry_chat(form, self.initial_chat))
     @discord.ui.button(label='取消')
     async def cancel(self,i,b):
         if not await self.interaction_check(i):return
@@ -368,7 +372,7 @@ def draft_form(cog,channel,owner,seed,context=None):
                 data['community_key'] = seed['community_key']
             if 'host_notices' in seed:
                 data['host_notices'] = seed['host_notices']
-            view=InstantDraft(cog,channel,owner,data,i.user)
+            view = carry_chat(InstantDraft(cog, channel, owner, data, i.user), self.initial_chat)
             if context and game == seed['game'] and data['mode'] == seed['mode']:
                 view.team_context = context
             await i.response.send_message(view.summary(),view=view,ephemeral=True)
