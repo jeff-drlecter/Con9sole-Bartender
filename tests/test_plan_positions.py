@@ -65,7 +65,7 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
               response=N(defer=AsyncMock(), send_message=AsyncMock(), is_done=lambda: False),
               followup=N(send=AsyncMock()), edit_original_response=AsyncMock())
         self.serial += 1
-        i.followup.send.return_value = N(id=self.serial, flags=discord.MessageFlags(ephemeral=True))
+        i.edit_original_response.return_value = N(id=self.serial, flags=discord.MessageFlags(ephemeral=True))
         return i
 
     async def manage(self, uid, *, key=None, message=88):
@@ -79,8 +79,9 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         calls = i.followup.send.await_args_list
         self.assertTrue(all(c.kwargs['ephemeral'] for c in calls))
-        self.assertEqual(len(calls), 1 if uid == 1 else 2)
-        return calls[0].kwargs['view'], calls[0].args[0]
+        self.assertEqual(len(calls), 0 if uid == 1 else 1)
+        reply = i.edit_original_response.await_args.kwargs
+        return reply['view'], reply['content']
 
     async def act(self, view, value=None, *, control=None, uid=None, message=None, private=True):
         panel = view.positions
@@ -232,7 +233,8 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         for uid in range(6, 10):
             self.book.act(self.key, uid, 'join')
         i = await self.manage(2)
-        manage, reminder, roster = i.followup.send.await_args_list
+        manage = i.edit_original_response.await_args
+        reminder, roster = i.followup.send.await_args_list
         self.assertNotIn('embeds', manage.kwargs)
         self.assertNotIn('意向', reminder.args[0])
         self.assertEqual(len(roster.kwargs['embeds']), 6)
@@ -296,7 +298,7 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         await self.choose(view, 'GK')
         with patch('features.plan_positions.LIMIT', 1):
             i = await self.manage(3)
-            self.assertIsNone(i.followup.send.await_args_list[0].kwargs['view'].positions)
+            self.assertIsNone(i.edit_original_response.await_args.kwargs['view'].positions)
         self.now += TTL - 1
         self.assertIn('GK × 1', await self.choose(view))
         self.now += 1
@@ -327,7 +329,7 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
             id=str(FC), name=self.channel.name, type=0, position=0, parent_id=123))
         self.route.return_value = other
         i = await self.manage(2)
-        self.assertEqual(i.followup.send.await_args.args[0], STALE)
+        self.assertEqual(i.edit_original_response.await_args.kwargs['content'], STALE)
         self.route.return_value = self.channel
         self.book.link_voice(self.key, 1, 700)
 
@@ -337,5 +339,77 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
 
         self.fetch.side_effect = start
         i = await self.manage(2)
-        self.assertEqual(i.followup.send.await_args.args[0], STALE)
+        self.assertEqual(i.edit_original_response.await_args.kwargs['content'], STALE)
         self.assertFalse(self.book.positions.entries)
+
+    async def test_deferred_original_retains_guild_for_automatic_room_controls(self):
+        from discord.webhook.async_ import async_context
+        i = self.click(1)
+        i._state, i._session, i.application_id, i.token = self.state, None, 99, 'fixture'
+        i.edit_original_response = discord.Interaction.edit_original_response.__get__(i)
+        adapter = N(edit_original_interaction_response=AsyncMock(return_value=dict(
+            id='123', channel_id=str(FC), type=0, content='', flags=64, attachments=[], embeds=[],
+            edited_timestamp=None, pinned=False, mention_everyone=False, tts=False,
+            author=dict(id='99', username='bot', discriminator='0', avatar=None, bot=True))))
+        token = async_context.set(adapter)
+        self.addCleanup(async_context.reset, token)
+        await PlanView(self.cog, self.book.get(self.key)).handle(i, 'manage')
+        i.followup.send.assert_not_awaited()
+        host, = self.cog.room_panels
+        self.addCleanup(host.stop)
+        self.assertIsInstance(host.private_reply, discord.InteractionMessage)
+        self.assertIs(host.private_reply.guild, self.guild)
+        self.assertEqual(host.positions.message_id, 123)
+        update_room_panels(self.cog, self.book.link_voice(self.key, 1, 700))
+        update_room_panels(self.cog, self.book.sync_session(self.key, 700, 'session'))
+        await host.refresh_task
+        self.assertEqual(adapter.edit_original_interaction_response.await_count, 2)
+        payload = adapter.edit_original_interaction_response.await_args.kwargs['payload']
+        self.assertIn('語音已開局', payload['content'])
+        self.assertNotIn('意向', payload['content'])
+        self.assertNotIn('踢位', str(payload['components']))
+
+    async def test_match_navigation_during_and_after_update(self):
+        self.change(capacity=7)
+        view, _ = await self.panel(1)
+        i = self.click(1, view.positions.message_id, True)
+        started, finish = asyncio.Event(), asyncio.Event()
+
+        async def pause(mid):
+            started.set()
+            await finish.wait()
+            return self.original
+
+        self.fetch.side_effect = pause
+        with patch('features.tonight_matching_ui.open_matching', new=AsyncMock()) as matching:
+            selection = asyncio.create_task(self.choose(view, 'GK'))
+            await asyncio.wait_for(started.wait(), 2)
+            try:
+                await view.match_button.callback(i)
+                matching.assert_not_awaited()
+                self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+            finally:
+                finish.set()
+            await selection
+            old = view.positions.controls[0]
+            await view.match_button.callback(self.click(1, view.positions.message_id, True))
+            matching.assert_awaited_once()
+            self.assertTrue(view.is_finished())
+            (await self.act(view, 'CM', control=old)).edit_original_response.assert_not_awaited()
+            self.assertIn('GK × 1', (await self.panel(2))[1])
+
+    async def test_lost_private_edit_does_not_replay_or_hide_committed_choice(self):
+        for value, found in [('GK', True), ('withdraw', False)]:
+            host, _ = await self.panel(1)
+            i = self.click(1, host.positions.message_id, True)
+            i.edit_original_response.side_effect = TimeoutError()
+            item = host.positions.controls[0]
+            i.data = dict(custom_id=item.custom_id, values=[value])
+            await item.callback(i)
+            i.followup.send.assert_awaited_once()
+            self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+            self.assertIn('重新開啟名單', i.followup.send.await_args.args[0])
+            (await self.act(host, 'ST', control=item)).edit_original_response.assert_not_awaited()
+            summary = (await self.panel(2))[1]
+            self.assertEqual('GK ×' in summary, found)
+            self.assertNotIn('ST ×', summary)

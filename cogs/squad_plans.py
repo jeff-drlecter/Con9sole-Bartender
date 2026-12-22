@@ -416,13 +416,14 @@ class PlanView(SafeView):
             from features.plan_positions import PositionsFull, eligible
             from features.plan_positions_ui import PositionPanel, STALE, authorize, destination
             positions = None
-            if (active and p['channel'] == config.FC_WELCOME_PILOT_CHANNEL_ID
-                    and eligible(p, interaction.user.id, self.cog.book.clock()) and destination(interaction.channel)):
+            position_request = (active and p['channel'] == config.FC_WELCOME_PILOT_CHANNEL_ID
+                                and eligible(p, interaction.user.id, self.cog.book.clock())
+                                and destination(interaction.channel))
+            if position_request:
                 if not interaction.response.is_done():
                     await interaction.response.defer(ephemeral=True, thinking=True)
-                reply = interaction.followup.send
                 if not await authorize(self.cog, interaction, p):
-                    await reply(STALE, ephemeral=True, allowed_mentions=NONE)
+                    await interaction.edit_original_response(content=STALE, allowed_mentions=NONE)
                     return
                 try:
                     positions = self.cog.book.positions.apply(self.cog.book, p, interaction.user.id)
@@ -430,7 +431,7 @@ class PlanView(SafeView):
                     pass  # The regular roster and host controls remain available.
                 else:
                     if positions is None:
-                        await reply(STALE, ephemeral=True, allowed_mentions=NONE)
+                        await interaction.edit_original_response(content=STALE, allowed_mentions=NONE)
                         return
             embeds, page, last = roster_page(interaction.guild, p)
             owner = interaction.user.id == p['owner']
@@ -449,15 +450,18 @@ class PlanView(SafeView):
                 ticket, distribution = positions
                 view.positions = PositionPanel(view, interaction.user.id, ticket)
                 summary += '\n\n' + distribution
-                controls['wait'] = True
-            response = await reply(summary, **controls, ephemeral=True, allowed_mentions=NONE)
-            if positions and response.flags.ephemeral:
-                view.positions.message_id = response.id
+            if position_request:
+                # The deferred original retains its guild for the later voice controls.
+                private = await interaction.edit_original_response(content=summary, **controls, allowed_mentions=NONE)
+                if positions and private.flags.ephemeral:
+                    view.positions.message_id = private.id
+            else:
+                response = await reply(summary, **controls, ephemeral=True, allowed_mentions=NONE)
+                private = getattr(response, 'resource', None)
             if active and owner and p['status'] != 'live':
                 # Only this fresh ephemeral reply is editable. Never use the
                 # component's source message (the public recruitment card).
-                private = response if isinstance(response, discord.WebhookMessage) else getattr(response, 'resource', None)
-                if (isinstance(private, (discord.InteractionMessage, discord.WebhookMessage)) and private.flags.ephemeral
+                if (isinstance(private, discord.InteractionMessage) and private.flags.ephemeral
                         and private.id != p['message']):
                     view.watch(private)
             if active and interaction.user.id in p['members']:
@@ -780,6 +784,14 @@ class ManageView(SafeView):
     async def match(self, interaction):
         from features.tonight_matching_ui import open_matching
         if await self.check_rescue(interaction, self.cog.book.get(self.key)):
+            if self.positions:
+                if not self.positions.accepts(interaction) or self.positions.lock.locked():
+                    await interaction.response.send_message('請等名單更新後再開啟配對。', ephemeral=True,
+                                                            allowed_mentions=NONE)
+                    return
+                # Retire the old menu before yielding to the in-place navigation.
+                self.stop()
+                self.positions.remove()
             if hasattr(self, 'private_reply'):
                 self.cog.room_panels.discard(self)
                 self.private_reply = None

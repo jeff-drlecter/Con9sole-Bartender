@@ -105,6 +105,11 @@ class PositionPanel:
         embeds, _, last = roster_page(i.guild, plan)
         if last:
             content += '\n請從原卡開啟分頁名單查看全隊。'
-        await i.edit_original_response(content=content + '\n\n' + summary, view=view,
-                                       embeds=[] if last else embeds, allowed_mentions=NONE)
+        try:
+            await i.edit_original_response(content=content + '\n\n' + summary, view=view,
+                                           embeds=[] if last else embeds, allowed_mentions=NONE)
+        except (discord.HTTPException, discord.RateLimited, OSError):
+            # A lost response must not replay a selection or undo a withdrawal.
+            await i.followup.send('已處理，但未能更新畫面。請從原卡重新開啟名單核對或撤回。',
+                                  ephemeral=True, allowed_mentions=NONE)
         return True
