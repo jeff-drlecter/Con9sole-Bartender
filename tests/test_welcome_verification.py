@@ -251,6 +251,7 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
                             for code in choices]
             body = await self.verify(i)
             self.assertIn('撳「首局指南 (Beta)」' if choices == ('hk',) else '按「首局指南 (Beta)」', body)
+            self.assertIn('揀遊戲，先睇現有招募' if choices == ('hk',) else '選擇遊戲，先查看現有招募', body)
             view = i.edit_original_response.await_args.kwargs['view']
             self.assertEqual(view.children[0].label, expected)
         i.channel = N(permissions_for=lambda user: discord.Permissions(view_channel=True, read_message_history=True))
@@ -297,6 +298,7 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         result = i.edit_original_response.await_args.kwargs
         self.assertTrue(result['view'].beginner)
+        self.assertIn('確認前不會發布', result['embed'].description)
         self.assertEqual(result['allowed_mentions'].to_dict(), {'parse': []})
         self.members[NEW]['roles'].remove(str(VERIFIED))
         i.edit_original_response.reset_mock()
