@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 
 FIRST_GAME_LABEL = '首局指南 (Beta)'
+GUIDE_ENTRY = f'歡迎卡「我是人類」→ 私人回覆「{FIRST_GAME_LABEL}」'
 
 
 def in_first_72h(joined_at, *, now=None):

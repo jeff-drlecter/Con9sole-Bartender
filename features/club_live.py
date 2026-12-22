@@ -17,7 +17,7 @@ from features.club_live_status import PRIORITY, RoomStatus, room_field, room_sta
 from features.game_discovery import compare_game
 from features.language_preferences import language
 from features.menu_actions import is_private_component
-from features.first_72h import FIRST_GAME_LABEL, picker_hint
+from features.first_72h import FIRST_GAME_LABEL, GUIDE_ENTRY, picker_hint
 from features.plan_rescue import RESCUE_LABEL, rescue_reason
 from features.plan_browse_ui import browse, clipped, order_tonight, tonight_pick, words
 from features.squad_plans import PLAY_STYLES, context_line, public_status, tonight_end
@@ -300,7 +300,7 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, verified_guide=F
                        '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽唔會報名或通知')
     entry = '歡迎卡「今晚玩什麼？」' if welcome else '「我的俱樂部 → 即時看板」'
     if verified_guide:
-        entry = f'驗證後的私人回覆「{FIRST_GAME_LABEL}」'
+        entry = GUIDE_ENTRY
     hint = words(i, f'3 分鐘後首次操作只會更新看板。按鈕失效時，請從{entry}重開。',
                     f'3 分鐘後再撳只會更新看板。撳唔到就由{entry}再開。')
     embed.set_footer(text=f'{summary}\n{hint}')

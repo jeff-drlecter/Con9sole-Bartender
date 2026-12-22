@@ -130,6 +130,7 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await steps.interaction_check(self.i))
         await steps.first_game.callback(self.i)
         self.assertIn('先查看現有招募', self.body())
+        self.assertIn('歡迎卡「我是人類」', self.body())
         self.assertFalse(self.result()['view'].welcome)
         self.assertIn('今晚有空', [b.label for b in self.result()['view'].children])
         return self.text(112)
@@ -174,6 +175,7 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         await picker.pick.callback(self.i)
         self.assertIn('重新選擇', self.result()['content'])
         self.assertIn('首局指南', self.result()['content'])
+        self.assertIn('歡迎卡「我是人類」', self.result()['content'])
         fresh = self.result()['view']
         self.assertIsNot(fresh, picker)
         fresh.pick._values = ['112']
@@ -198,6 +200,33 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(self.result()['view'])
             self.assertIn('<id:customize>', self.result()['content'])
             self.assertNotIn('Apex', self.result()['content'])
+        self.assert_private_only()
+
+    async def test_verified_guide_drops_stale_destination_during_final_source_check(self):
+        target = await self.verified_guide()
+        board = self.result()['view']
+        for update in ('view_channel', 'read_message_history', 'send_messages', 'missing', 'foreign', 'other_id'):
+            current = MagicMock(spec=discord.TextChannel)
+            current.id = 113 if update == 'other_id' else target.id
+            current.guild = N(id=999) if update == 'foreign' else self.guild
+            current.name, current.category_id, current.category = target.name, target.category_id, target.category
+            current.permissions_for.return_value = discord.Permissions.all()
+            if update not in ('missing', 'foreign', 'other_id'):
+                setattr(current.permissions_for.return_value, update, False)
+            seen = []
+
+            async def fetch(cid):
+                seen.append(cid)
+                if cid == 100 and 112 in seen:
+                    self.channels[112] = None if update == 'missing' else current
+                return self.channels[cid]
+
+            self.guild.fetch_channel.side_effect = fetch
+            await board.gather.callback(self.i)
+            self.assertEqual(seen, [100, 112, 100])
+            self.assertIsNone(self.result()['view'], update)
+            self.assertNotIn('Apex', self.result()['content'])
+            self.channels[112] = target
         self.assert_private_only()
 
     async def test_verified_guide_rejects_other_member_and_rechecks_before_showing_card(self):
