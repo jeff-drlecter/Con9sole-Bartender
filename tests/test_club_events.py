@@ -38,7 +38,9 @@ class ClubEventsTests(unittest.IsolatedAsyncioTestCase):
         for event, slug, name in zip(WEEKLY, ('tft', 'fc', 'mh'),
                                      ('♟️｜聯盟戰棋 TFT', '⚽｜EA SPORTS FC', '⚔️｜Monster Hunter')):
             ch = MagicMock(spec=discord.TextChannel)
-            ch.id, ch.guild, ch.category_id = event.channel_id, self.guild, 200
+            ch.id, ch.guild = event.channel_id, self.guild
+            ch.category_id = {'tft': 1580883344453931161, 'fc': 1395299532904075386,
+                              'mh': 1464936604907864184}[slug]
             ch.name, ch.category = f'{slug}-吹水組隊💬', SimpleNamespace(name=name)
             ch.permissions_for.return_value = discord.Permissions(
                 view_channel=True, read_message_history=True, send_messages=True, embed_links=True)
@@ -100,6 +102,24 @@ class ClubEventsTests(unittest.IsolatedAsyncioTestCase):
             close = self.click()
             await draft.cancel.callback(close)
             close.response.edit_message.assert_awaited_once_with(content='草稿已取消。', view=None)
+        self.assertEqual(self.cog.book.all(), [])
+
+    async def test_renamed_game_keeps_existing_card_link(self):
+        self.seed()
+        self.tft.name = 'tft-聊天組隊💬'
+        args = await self.select()
+        self.assertIn(f'/{self.tft.id}/555', args['content'])
+        self.assertEqual(len(self.cog.book.all()), 1)
+
+    async def test_renamed_event_rechecks_prefix_and_category_before_creation(self):
+        draft = (await self.select())['view']
+        self.tft.name = 'tft-聊天組隊💬'
+        draft.check_slot_before_write(self.tft, draft.data['start'])
+        for key, value in (('name', 'fc-聊天組隊💬'), ('category_id', 1395299532904075386)):
+            with patch.object(self.tft, key, value):
+                self.assertIsNone((await self.select())['view'])
+                with self.assertRaises(ValueError):
+                    draft.check_slot_before_write(self.tft, draft.data['start'])
         self.assertEqual(self.cog.book.all(), [])
 
     async def test_monthly_forum_handoff_and_clock_rollover(self):

@@ -38,6 +38,7 @@ class ChannelLocatorMenuTests(unittest.IsolatedAsyncioTestCase):
             channel = MagicMock(spec=cls)
             channel.id, channel.name, channel.type = channel_id, name, kind
             channel.guild = self.guild
+            channel.category_id = 1580883344453931161
             channel.jump_url = f"https://discord.com/channels/{config.GUILD_ID}/{channel_id}"
             channel.permissions_for.return_value = discord.Permissions(view_channel=True)
             self.channels[channel_id] = channel
@@ -105,6 +106,17 @@ class ChannelLocatorMenuTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(code=code):
                 message, _ = await self.submit(await self.open_search(code), "TFT", (TALK, NEWS, GUIDE))
                 self.assertIn("吹水組隊" if code == "hk" else "聊天組隊", message)
+
+    async def test_rename_between_open_and_submit_keeps_both_queries_private(self):
+        modal = await self.open_search("hk")
+        self.channels[TALK].name = "tft-聊天組隊💬"
+        message, _ = await self.submit(modal, "TFT 吹水組隊", (TALK,))
+        self.assertIn("[聊天組隊]", message)
+        await self.submit(await self.open_search(), "聊天組隊 TFT", (TALK,))
+        modal = await self.open_search()
+        self.channels[TALK].permissions_for.return_value = discord.Permissions.none()
+        self.assertEqual(await self.submit(modal, "TFT 聊天組隊"),
+                         await self.submit(await self.open_search(), "zzunknown123"))
 
     async def test_specific_destination(self):
         for query, cid in (("TFT 攻略", GUIDE), ("TFT 更新", NEWS)):

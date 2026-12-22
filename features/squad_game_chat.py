@@ -1,6 +1,7 @@
 """Approved text-only recruiting destinations. Never configure voice or subscriptions."""
 import re
 
+from core.channel_names import squad_chat_label
 from core.squad_modes import DOUBLE_UP, PLAN_MODES, TFT
 
 # text channel -> (category, slug, canonical game). No name-based discovery.
@@ -16,6 +17,23 @@ GATHER_ROUTES = {
     1580883346966183936: (1580883344453931161, 'tft', TFT),
 }
 
+# These two still need the administrator's live routing configuration.
+SPORTS = {
+    1564314780989268048: (1395299532904075386, 'fc', 'EA SPORTS FC'),
+    1564314696855724033: (1415844389393010831, '2k', 'NBA 2K'),
+}
+
+
+def routed_chat_label(channel, slug=None):
+    """For pinned destinations, the game prefix and parent must still match the ID."""
+    route = GATHER_ROUTES.get(channel.id) or SPORTS.get(channel.id)
+    if not route:
+        return ''
+    parent, expected, _ = route
+    if channel.category_id != parent or (slug is not None and slug != expected):
+        return ''
+    return squad_chat_label(channel.name, expected)
+
 
 def approved_chat(channel, routes, game):
     expected = GATHER_ROUTES.get(channel.id)
@@ -23,9 +41,7 @@ def approved_chat(channel, routes, game):
     if expected is None:
         return routes.get(category) == channel.id and all(
             parent != channel.category_id for parent, _, _ in GATHER_ROUTES.values())
-    parent, slug, label = expected
-    return (channel.category_id == parent and game == label
-            and channel.name.removesuffix('💬').rstrip() == slug + '-吹水組隊'
+    return (game == expected[2] and bool(routed_chat_label(channel))
             and routes.get(category, channel.id) == channel.id
             and not any(k != category and v == channel.id for k, v in routes.items()))
 

@@ -20,9 +20,13 @@ class ChannelEmojiTests(unittest.TestCase):
             def __init__(self,name,parent=7,category_name='game'):
                 self.name=name;self.category_id=parent;self.category=N(name=category_name)
         with patch('cogs.squad_plans.discord.TextChannel',Text):
-            for name in ('fc-吹水組隊','fc-吹水組隊💬','🏀nba-吹水組隊💬'):
+            for name in ('fc-吹水組隊','fc-吹水組隊💬','🏀nba-吹水組隊💬',
+                         'fc-聊天組隊','fc-聊天組隊 💬','🏀nba-聊天組隊💬'):
                 self.assertTrue(squad_channel(Text(name)))
                 self.assertFalse(squad_channel(Text(name,config.TEMPLATE_CATEGORY_ID)))
+            for name in ('聊天組隊', '-聊天組隊', 'fc-聊天組隊🔒', 'fc-聊天組隊💬💬', 'fc-聊天組隊-archive', '公海聊天'):
+                self.assertFalse(squad_channel(Text(name)))
+            self.assertTrue(squad_channel(Text('公海吹水')))
             self.assertFalse(squad_channel(Text('fc-吹水組隊-archive')))
             self.assertFalse(squad_channel(Text('fc-吹水組隊🔒')))
             self.assertTrue(squad_channel(Text('體驗交流💬',category_name='功能測試區')))
@@ -32,6 +36,10 @@ class ChannelEmojiTests(unittest.TestCase):
         chat=N(id=2,name='fc-吹水組隊💬',position=1,_sorting_bucket=0)
         cat=N(id=7,name='FC',text_channels=[first,chat],channels=[first,chat])
         self.assertEqual(game_entry_moves(N(categories=[cat])),[chat])
+        chat.name='fc-聊天組隊💬'
+        self.assertEqual(game_entry_moves(N(categories=[cat])),[chat])
+        first.name='fc-吹水組隊💬'
+        self.assertEqual(game_entry_moves(N(categories=[cat])),[])
         for name in ('如何加入不同遊戲分區✅','如何加入不同遊戲分區🧭'):
             self.assertIn(plain_channel_name(name),GUIDE_NAMES)
         self.assertEqual(SOURCE_CHANNELS['rules'],SOURCE_CHANNELS['rules📜'])

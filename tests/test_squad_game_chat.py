@@ -97,6 +97,34 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
             self.rules.save(cid, EXAMPLES[game][0], 'interest', None, False, expected=0)
             (await self.receive(EXAMPLES[game][0])).assert_not_awaited()
 
+    async def test_renamed_channels_still_require_exact_routes_and_existing_permissions(self):
+        from features.squad_chat_prompt import SPORTS
+        for cid, (parent, slug, game) in {**GATHER_ROUTES, **SPORTS}.items():
+            with self.subTest(slug=slug):
+                self.configure(cid, parent, slug, game)
+                if cid in SPORTS:
+                    self.channel.name = slug + '-聊天組隊💬'
+                    self.assertFalse(configured_game(self.cog, self.channel))
+                    self.routes[str(parent)] = cid
+                for suffix in ('-聊天組隊', '-聊天組隊 💬', '-聊天組隊💬'):
+                    self.channel.name = slug + suffix
+                    self.assertEqual(configured_game(self.cog, self.channel), game)
+                for key, value in [('id', 34), ('category_id', 2), ('name', 'copy-聊天組隊💬'),
+                                   ('name', '公海吹水'), ('name', slug + '-聊天組隊🔒')]:
+                    with patch.object(self.channel, key, value):
+                        self.assertFalse(configured_game(self.cog, self.channel))
+                with patch.dict(self.routes, {'999': cid}):
+                    self.assertFalse(configured_game(self.cog, self.channel))
+        self.sports()
+        self.channel.name = 'fc-聊天組隊💬'
+        with patch('cogs.squad_plans.can_read', return_value=False):
+            (await self.receive('今晚有冇波')).assert_not_awaited()
+        reply = await self.receive('今晚有冇波')
+        reply.assert_awaited_once()
+        self.assertTrue(reply.await_args.kwargs['silent'])
+        self.assertIsNotNone((await self.preview(reply.await_args.kwargs['view']))['view'])
+        self.channel.send.assert_not_awaited()
+
     async def test_gateway_private_preview_and_silent_publish(self):
         for cid, parent, slug, game, hk, tw, mode in examples():
             with self.subTest(game=game):

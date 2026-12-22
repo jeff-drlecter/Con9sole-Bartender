@@ -12,7 +12,7 @@ import config
 from core.channel_names import is_squad_chat_name, plain_channel_name
 from core.ui import SafeView
 from core.squad_modes import DOUBLE_UP
-from features.squad_game_chat import GATHER_ROUTES, approved_chat, mode_intent
+from features.squad_game_chat import GATHER_ROUTES, SPORTS, approved_chat, mode_intent, routed_chat_label
 from features.squad_natural import natural_intent
 from features.plan_browse_ui import can_pick, clipped, words
 from features.plan_services import AccessError, fresh_source, query
@@ -80,11 +80,6 @@ def intent(content, game=None):
     return None
 
 
-# These two still need the administrator's live routing configuration.
-SPORTS = {
-    1564314780989268048: (1395299532904075386, 'fc', 'EA SPORTS FC'),
-    1564314696855724033: (1415844389393010831, '2k', 'NBA 2K'),
-}
 GAME_CHATS = {**GATHER_ROUTES, **SPORTS}
 
 
@@ -109,9 +104,8 @@ def configured_game(cog, channel):
     if not approved_chat(channel, routes, game_hint(channel)):
         return ''
     if channel.id in SPORTS:
-        parent, slug, game = SPORTS[channel.id]
-        if (channel.category_id != parent or game_hint(channel) != game
-                or channel.name.removesuffix('💬').rstrip() != slug + '-吹水組隊'
+        parent, _, game = SPORTS[channel.id]
+        if (game_hint(channel) != game or not routed_chat_label(channel)
                 or any(k != str(parent) and v == channel.id for k, v in routes.items())):
             return ''
     if channel.id == config.SQUAD_TEST_CHANNEL_ID:

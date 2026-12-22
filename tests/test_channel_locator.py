@@ -45,6 +45,7 @@ class LocatorTests(unittest.TestCase):
         cls = discord.ForumChannel if kind == 15 else discord.TextChannel
         channel = cls(state=self.guild._state, guild=self.guild, data={
             "id": str(cid), "name": name, "type": kind, "position": 0,
+            "parent_id": {CHAT: "1395299532904075386", 1580883346966183936: "1580883344453931161"}.get(cid),
             "permission_overwrites": list(overwrites),
         })
         self.guild._add_channel(channel)
@@ -66,6 +67,19 @@ class LocatorTests(unittest.TestCase):
                 for cid in ids:
                     self.assertIn(f"](<https://discord.com/channels/{GID}/{cid}>)", result)
                 self.assertNotIn("<#", result)
+
+    def test_mixed_names_pin_each_link_to_the_original_channel_and_category(self):
+        self.chat.name = "fc-聊天組隊💬"
+        for alias in ("吹水組隊", "聊天組隊"):
+            self.assertIn(f"[聊天組隊](<https://discord.com/channels/{GID}/{CHAT}>)", self.links("FC27 " + alias))
+            self.assertIn("1580883346966183936", self.links(alias + " TFT"))
+        self.add(888, self.chat.name)
+        for attr, value in (("name", "tft-聊天組隊💬"), ("name", "fc-聊天組隊-archive"),
+                            ("category_id", 1580883344453931161), ("category_id", None), ("id", 888)):
+            with self.subTest(attr=attr), patch.object(self.chat, attr, value):
+                self.assertEqual(self.links(), "")
+        self.guild._remove_channel(self.chat)
+        self.assertEqual(self.links(), "")
 
     def test_no_gta_online_fallback_even_when_visible(self):
         for text in ("GTA VI 更新", "GTA6 聊天", "GTA VI 吹水", "GTA 6 官方更新"):
