@@ -33,3 +33,7 @@ data/*.csv
 # compileall runs on the Actions host before the Linux image build.
 **/__pycache__
 **/*.pyc
+
+# Manual, synthetic NAS recovery drills are never part of the Bot image.
+scripts/nas_lab/
+docs/NAS_LAB.md
