@@ -8,7 +8,7 @@ import logging
 from threading import BoundedSemaphore
 
 import discord
-from PIL import Image, ImageDraw, ImageFont
+import resvg_py
 
 log = logging.getLogger(__name__)
 INK, ROSE, CREAM = "#14283B", "#CA3050", "#FFF9EB"
@@ -18,121 +18,122 @@ WIDTH, HEIGHT = 880, 400
 _slots = BoundedSemaphore(2)
 
 
-def _label(draw, x, y, label, size, color, weight=0):
-    draw.text((2*x, 2*y), label, font=ImageFont.load_default(size=size*2), anchor="mm",
-              fill=color, stroke_width=weight, stroke_fill=color)
+# Draw the fixed label alphabet as paths so slim Linux and desktop builds
+# agree without installing fonts. No caller-supplied text becomes markup.
+_GLYPHS = {
+    "0": "M3 0C-1 0-1 10 3 10S7 0 3 0Z",
+    "1": "M.8 2L3.5 0V10",
+    "2": "M0 2.4C0-1 6-1 6 2.4Q6 4 4 6L0 10H6",
+    "3": "M0 1Q1 0 3 0C7 0 7 4.8 3 4.8H2M3 4.8C7.5 4.8 7 10 3 10Q1 10 0 9",
+    "4": "M5 10V0L0 7H6.5",
+    "5": "M6 0H.7L.3 4.6C7 1.6 8 10 3 10Q1 10 0 9",
+    "6": "M5.6 .6C1-2-1 4 .5 8C2 12 7 10 6 6Q5 3 1 5L0 6",
+    "7": "M0 0H6L1.5 10",
+    "8": "M3 4.7C-.4 4.7-.4 0 3 0S6.4 4.7 3 4.7C-1 4.7-1 10 3 10S7 4.7 3 4.7Z",
+    "9": "M.5 9C5 12 7 6 5.6 2C4-2-1 0 .1 4Q1 7 5 5L6 4",
+    "+": "M0 5H6M3 2V8",
+    "A": "M0 10L3 0L6 10M1.2 6.5H4.8",
+    "C": "M6 1Q0-2 0 5T6 9",
+    "D": "M0 0V10H2Q6 10 6 5T2 0Z",
+    "E": "M6 0H0V10H6M0 5H5",
+    "J": "M1 0H5V7C5 11 0 11 0 8",
+    "K": "M0 0V10M6 0L0 6M2.4 3.6L6 10",
+    "L": "M0 0V10H6",
+    "P": "M0 10V0H3C7 0 7 5.5 3 5.5H0",
+    "Q": "M3 0C-1 0-1 10 3 10S7 0 3 0ZM4 7L7 11",
+    "R": "M0 10V0H3C7 0 7 5 3 5H0M2.5 5L6 10",
+    "S": "M6 1C0-3-2 4 3 5S6 13 0 9",
+    "V": "M0 0L3 10L6 0",
+    "Y": "M0 0L3 5L6 0M3 5V10",
+}
 
 
-def _pip(draw, x, y, suit, scale, color):
-    def xy(a, b):
-        return (round(x + a*scale), round(y + b*scale))
+def _label(x, y, label, height, color):
+    paths = "".join(
+        f'<path transform="translate({(i - (len(label)-1)/2)*9 - 3} -5)" d="{_GLYPHS[ch]}"/>'
+        for i, ch in enumerate(label)
+    )
+    return (f'<g transform="translate({x} {y}) scale({height/10})" fill="none" '
+            f'stroke="{color}" stroke-width="1.48" stroke-linecap="round" '
+            f'stroke-linejoin="round">{paths}</g>')
 
-    def dot(a, b, r):
-        draw.ellipse([xy(a-r, b-r), xy(a+r, b+r)], fill=color)
 
-    def shape(*points):
-        draw.polygon([xy(*pt) for pt in points], fill=color)
+def _png(width, height, body):
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">'
+           f'{body}</svg>')
+    return resvg_py.svg_to_bytes(svg_string=svg, skip_system_fonts=True)
 
-    if suit == "♦":
-        shape((0, -31), (23, 0), (0, 31), (-23, 0))
-    elif suit == "♥":
-        dot(-12, -10, 16)
-        dot(12, -10, 16)
-        shape((-26, -2), (26, -2), (0, 29))
-    else:
-        shape((0, -6), (-5, 21), (-12, 30), (12, 30), (5, 21))
-        if suit == "♣":
-            dot(0, -15, 14)
-            dot(-14, 5, 14)
-            dot(14, 5, 14)
-        else:
-            dot(-12, 4, 15)
-            dot(12, 4, 15)
-            shape((-25, -4), (0, -31), (25, -4))
+
+_SUITS = {
+    "♦": "M0 -31L23 0 0 31 -23 0Z",
+    "♥": "M0 -19C-16 -43 -43 -16 -21 6L0 29 21 6C43 -16 16 -43 0 -19Z",
+    "♠": "M0 -31L-22 -7C-40 15 -11 27 -3 12Q-4 24 -13 30H13Q4 24 3 12C11 27 40 15 22 -7Z",
+    "♣": "M-6 -3A14 14 0 1 1 6 -3A14 14 0 1 1 3 12Q4 24 13 30H-13Q-4 24 -3 12A14 14 0 1 1 -6 -3Z",
+}
+
+
+def _pip(x, y, suit, scale, color):
+    return f'<path transform="translate({x} {y}) scale({scale})" d="{_SUITS[suit]}" fill="{color}"/>'
 
 
 @lru_cache(maxsize=53)
 def _face(card: str | None):
-    face = Image.new("RGBA", (212, 288))
-    d = ImageDraw.Draw(face)
-    d.rounded_rectangle((0, 6, 211, 287), 20, "#082126")
-    d.rounded_rectangle((0, 0, 211, 279), 20, CREAM, "#EDCEA0", 2)
+    border = ('<rect y="4" width="106" height="140" rx="10" fill="#082126"/>'
+              '<rect width="106" height="140" rx="10" fill="#FFF9EB" stroke="#EDCEA0"/>')
     if card is None:
-        d.rounded_rectangle((8, 8, 203, 271), 14, "#192953")
-        for i in range(20, 203, 24):
-            for j in range(20, 268, 24):
-                _pip(d, i, j, "♦", .17, "#42578B")
-        d.rounded_rectangle((15, 15, 196, 264), 10, outline=GOLD, width=2)
-        d.polygon([(106, 51), (180, 140), (106, 229), (32, 140)], "#132343", GOLD, 4)
-        _label(d, 53, 69, "C9", 24, GOLD, 1)
-        for j in (85, 195):
-            _pip(d, 106, j, "♦", .27, GOLD)
-    else:
-        rank, suit = card[:-1], card[-1]
-        color = ROSE if suit in "♥♦" else INK
-        _label(d, 20, 22, rank, 28 if rank != "10" else 24, color, 1)
-        _pip(d, 40, 95, suit, .49, color)
-        _pip(d, 112, 148, suit, 1.6, color)
-        _pip(d, 174, 239, suit, .5, color)
-    return face
+        return (border + '<rect x="4" y="4" width="98" height="132" rx="7" fill="url(#back)"/>'
+                '<rect x="8" y="8" width="90" height="124" rx="5" fill="none" stroke="#FFDA91"/>'
+                '<path d="M53 26L90 70 53 114 16 70Z" fill="#132343" stroke="#FFDA91" stroke-width="2"/>'
+                + _label(53, 70, "C9", 16, GOLD)
+                + _pip(53, 43, "♦", .15, GOLD) + _pip(53, 97, "♦", .15, GOLD))
+    rank, suit = card[:-1], card[-1]
+    if rank not in (*"A23456789JQK", "10") or suit not in _SUITS:
+        raise ValueError("Unknown card")
+    color = ROSE if suit in "♥♦" else INK
+    return (border + _label(20, 22, rank, 19 if rank != "10" else 16, color)
+            + _pip(20, 48, suit, .25, color) + _pip(56, 74, suit, .8, color)
+            + _pip(87, 120, suit, .25, color))
 
 
-def _badge(d, cy, player, color):
-    # Small controller and dealer bow tie, independent of installed emoji fonts.
-    x, y = 119, 2*cy
-    if player:
-        d.rounded_rectangle((x-34, y-17, x+34, y+16), 15, color)
-        d.line((x-23, y, x-7, y), INK, 5)
-        d.line((x-15, y-8, x-15, y+8), INK, 5)
-        for a, b in ((11, 4), (21, -4)):
-            d.ellipse((x+a-4, y+b-4, x+a+4, y+b+4), INK)
-    else:
-        for sign in (-1, 1):
-            d.polygon([(x, y), (x+sign*29, y-16), (x+sign*29, y+16)], color)
-        d.ellipse((x-9, y-9, x+9, y+9), color, INK, 3)
-
-
-@lru_cache(maxsize=1)
-def _felt():
-    # One soft pool of light across the two hands. Keep the outside edge dark.
-    light = Image.radial_gradient("L").resize((WIDTH*2, HEIGHT*2))
-    table = Image.new("RGB", light.size, "#091C27")
-    d = ImageDraw.Draw(table)
-    mask = Image.new("L", table.size)
-    ImageDraw.Draw(mask).rounded_rectangle((12, 12, 1747, 787), 44, 255)
-    tint = Image.new("RGB", table.size, "#062B32")
-    tint.paste("#13584D", (0, 0, *table.size), light.point(lambda p: 245-p*.9))
-    table.paste(tint, (0, 0), mask)
-    d.rounded_rectangle((12, 12, 1747, 787), 44, outline="#BD995F", width=3)
-    d.rounded_rectangle((26, 26, 1733, 773), 34, outline="#3A6960", width=2)
-    d.line((70, 400, 1690, 400), "#4D776B", 2)
-    for x in (70, 1690):
-        _pip(d, x, 400, "♦", .3, GOLD)
-    return table
+_FELT = """
+<defs>
+  <linearGradient id="light" x2="0%" y2="100%">
+    <stop stop-color="#062B32"/><stop offset="0.5" stop-color="#13584D"/><stop offset="1" stop-color="#062B32"/>
+  </linearGradient>
+  <pattern id="back" width="12" height="12" patternUnits="userSpaceOnUse">
+    <rect width="12" height="12" fill="#192953"/>
+    <path d="M6 3L8 6 6 9 4 6Z" fill="#42578B"/>
+  </pattern>
+</defs>
+<rect width="880" height="400" fill="#091C27"/>
+<rect x="6" y="6" width="868" height="388" rx="22" fill="url(#light)" stroke="#BD995F" stroke-width="1.5"/>
+<rect x="13" y="13" width="854" height="374" rx="17" fill="none" stroke="#3A6960"/>
+<path d="M35 200H845 M197 53V159 M197 241V347" stroke="#4D776B"/>
+<path d="M45 55L74 71V55L45 71Z" fill="#FFDA91"/>
+<circle cx="59.5" cy="63" r="4.5" fill="#FFDA91" stroke="#14283B" stroke-width="1.5"/>
+<rect x="42" y="242" width="35" height="18" rx="8" fill="#79F1CE"/>
+<path d="M48 251H56M52 247V255" stroke="#14283B" stroke-width="2.5"/>
+<circle cx="65" cy="253" r="2" fill="#14283B"/><circle cx="70" cy="249" r="2" fill="#14283B"/>
+""" + _pip(35, 200, "♦", .16, GOLD) + _pip(845, 200, "♦", .16, GOLD)
 
 
 def render_table(dealer: tuple[str, ...], player: tuple[str, ...], hidden: bool,
                  dealer_total: int, player_total: int) -> bytes:
-    table = _felt().copy()
-    d = ImageDraw.Draw(table)
-    for is_player, cards, total in ((False, dealer + ((None,) if hidden else ()), dealer_total),
-                                    (True, player, player_total)):
-        cy = 106 if not is_player else 294
-        accent = MINT if is_player else GOLD
-        _badge(d, cy-43, is_player, accent)
-        _label(d, 131, cy-43, "PLAYER" if is_player else "DEALER", 20, accent, 1)
-        _label(d, 106, cy+14, str(total) + ("+" if hidden and not is_player else ""),
-               68, CREAM if total <= 21 else "#FF8F93", 2)
-        d.line((394, cy*2-106, 394, cy*2+106), "#49756A", 2)
+    parts = [_FELT]
+    for name, cards, total, cy, accent in (
+        ("DEALER", dealer + ((None,) if hidden else ()), dealer_total, 106, GOLD),
+        ("PLAYER", player, player_total, 294, MINT),
+    ):
+        if type(total) is not int or not 0 <= total <= 99 or len(cards) > 12:
+            raise ValueError("Invalid blackjack snapshot")
+        parts.append(_label(131, cy-43, name, 14, accent))
+        score = str(total) + ("+" if hidden and name == "DEALER" else "")
+        parts.append(_label(106, cy+14, score, 48, CREAM if total <= 21 else "#FF8F93"))
         gap = min(123, 496 // max(1, len(cards)-1))
         start = 524 - (106 + gap*(len(cards)-1))//2
         for i, card in enumerate(cards):
-            face = _face(card)
-            table.paste(face, (2*(start+i*gap), 2*(cy-70)), face)
-    image = table.resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
-    data = BytesIO()
-    image.save(data, format="PNG", compress_level=3)
-    return data.getvalue()
+            parts.append(f'<g transform="translate({start+i*gap} {cy-70})">{_face(card)}</g>')
+    return _png(WIDTH, HEIGHT, "".join(parts))
 
 
 async def table_file(hand, permissions) -> discord.File | None:
@@ -157,16 +158,15 @@ def render_dice(rolls):
     """Use only the committed rolls, never the RNG, wallet, or player IDs."""
     if len(rolls) not in (2, 3) or any(type(n) is not int or not 1 <= n <= 6 for n in rolls):
         raise ValueError("Expected two or three six-sided dice")
-    table = Image.new("RGB", (720, 220), "#103538")
-    draw = ImageDraw.Draw(table)
-    draw.rounded_rectangle((5, 5, 714, 214), radius=26, outline="#518078", width=2)
+    parts = ['<rect width="720" height="220" fill="#103538"/>',
+             '<rect x="5" y="5" width="710" height="210" rx="26" fill="none" stroke="#518078" stroke-width="2"/>']
     centres = (192, 528) if len(rolls) == 2 else (145, 360, 575)
     if len(rolls) == 2:
-        draw.text((360, 108), "VS", font=ImageFont.load_default(size=25), fill="#A9C7BD", anchor="mm")
+        parts.append(_label(360, 108, "VS", 19, "#A9C7BD"))
     for x, value in zip(centres, rolls):
         winner = len(rolls) == 2 and value > min(rolls)
         fill = GOLD if winner else CREAM
-        draw.rounded_rectangle((x-56, 26, x+56, 138), radius=18, fill=fill)
+        parts.append(f'<rect x="{x-56}" y="26" width="112" height="112" rx="18" fill="{fill}"/>')
         pips = []
         if value % 2:
             pips.append((0, 0))
@@ -177,12 +177,9 @@ def render_dice(rolls):
         if value == 6:
             pips.extend(((-29, 0), (29, 0)))
         for dx, dy in pips:
-            cx, cy = x + dx, 82 + dy
-            draw.ellipse((cx-8, cy-8, cx+8, cy+8), fill=INK)
-        draw.text((x, 174), str(value), font=ImageFont.load_default(size=39), fill=fill, anchor="mm")
-    data = BytesIO()
-    table.save(data, format="PNG")
-    return data.getvalue()
+            parts.append(f'<circle cx="{x+dx}" cy="{82+dy}" r="8" fill="{INK}"/>')
+        parts.append(_label(x, 174, str(value), 28, fill))
+    return _png(720, 220, "".join(parts))
 
 
 async def dice_file(permissions, rolls):
@@ -202,9 +199,15 @@ async def _picture(permissions, filename, description, render, *values):
         except BaseException:
             _slots.release()
             raise
-        # A dismissed interaction must not free its slot while its worker still draws.
-        job.add_done_callback(_release_slot)
-        png = await asyncio.shield(job)
+        try:
+            png = await asyncio.shield(job)
+        finally:
+            # A fast draw can finish before shield yields. Return its slot now,
+            # but keep a cancelled caller's slot until its worker really finishes.
+            if job.done():
+                _release_slot(job)
+            else:
+                job.add_done_callback(_release_slot)
         return discord.File(BytesIO(png), filename=filename, description=description)
     except Exception:
         log.warning("Table illustration unavailable, keeping text only", exc_info=True)

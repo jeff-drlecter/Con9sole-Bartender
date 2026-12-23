@@ -39,6 +39,10 @@
 
 21 點的私人操作卡及指定頻道旁觀卡使用 `features/club_table.py` 離線繪製牌桌，只傳入已公開的手牌、明牌點數與暗牌標記。缺少附加檔案權限或繪圖失敗時保留文字，更新原訊息時清除舊圖。只有明確拒絕上載才改用純文字重試，回應不明時不補發。「牌桌示範」使用固定牌序，可試要牌、停牌及重試，不開局、不扣幣、不建立旁觀卡。繪圖同時最多兩張，忙碌時即時保留文字及按鈕。「規則提示」只回覆持牌者，不執行牌局動作。用 `python scripts/verify.py growth` 驗證。
 
+牌桌和骰子用 `resvg-py` 將固定圖形輸出成 PNG。數字、字母和花色均為內置路徑。只接受既有牌值及骰子點數，無須系統字型、遠端素材或會員輸入的 SVG。九張隨附 JPEG 維持原檔，首次載入會核對每款的 SHA-256 和檔案大小。更換圖片時，先驗內容、尺寸及替代文字，再用 `shasum -a 256 assets/member_cards/*.jpg` 更新 `features/card_art.py` 內對應款式的摘要。未知或損壞檔案只保留文字。
+
+以 `PYTHONPATH=tests python -m unittest test_club_rendering test_club_blackjack_ui test_club_table_lesson test_club_live test_welcome_verification` 驗證附件、權限、牌面、繪圖容量和取消。測試會解碼每張 JPEG，並核對 PNG 結構、尺寸、校驗碼與壓縮內容。使用鎖定的預編譯 wheel。回退時將渲染程式和依賴鎖檔一併還原至通過當前審計的版本，不涉及資料遷移。
+
 買大細及 21 點結算後的「再玩一局」會重新開啟該遊戲，讓玩家自行選擇下一局注碼。鬥大點數由 `features/club_duel_ui.py` 處理邀請及應邀權限，`features/club_duels.py` 保存邀請與兩名玩家共用的結算收據。兩人各擲一顆六面骰，贏家從另一人取得約定注碼，平手維持原餘額。以 `python scripts/verify.py growth` 驗證重複點擊、逾期及錢包一致性。
 
 ## 本機與 CI
