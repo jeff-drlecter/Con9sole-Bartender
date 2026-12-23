@@ -19,6 +19,9 @@ VERSIONS = {
 VERSIONS["fixed"] = (ROOT / "tests/c937_final.py", "e899ca51a6443e574e1cd96946d76f3282d1fe6ed6a09a2c766f7b70c21df541")
 
 
+VERSIONS["efficient"] = (ROOT / "tests/c937_efficient.py", "be74dc7dda57ff7dc2aedd85b27a77115bf28dcf7a484d905e37c76474971fdc")
+
+
 def memory(pid):
     # Only read our own parent process and its short-lived, unreaped draw children.
     rows = Path(f"/proc/{pid}/status").read_text().splitlines()
@@ -72,6 +75,8 @@ async def measure(mode):
         from features import club_table as render
     elif mode == 'draft':
         import c937_drawing as render
+    elif mode == 'efficient':
+        import c937_efficient as render
     else:
         import c937_final as render
     src, digest = VERSIONS[mode]
@@ -118,10 +123,28 @@ async def measure(mode):
 
 
 class IsolatedTiming(unittest.TestCase):
+    def test_comparable_traffic(self):
+        if sys.platform != 'linux':
+            self.skipTest('Linux fixtures only')
+        import itertools
+        from features import club_table as old
+        import c937_efficient as new
+        rolls = [r for n in (2,3) for r in itertools.product(range(1,7), repeat=n)]
+        before = [len(old.render_dice(r)) for r in rolls]
+        after = [len(new.render_dice(r)) for r in rolls]
+        print("C937_TRAFFIC", len(rolls), sum(before), sum(after), max(a-b for a,b in zip(after,before)), flush=True)
+        self.assertTrue(all(a <= b for a,b in zip(after,before)))
+        hands = [(('2♥',),('8♦','6♦'),True,2,14),(('10♠','9♠'),('A♣','K♥'),False,19,21),(('A♥','2♦','4♣'),('2♥','2♣','3♦','4♣','K♦'),False,17,21),(('10♥',)*12,('10♥',)*12,False,99,99)]
+        for hand in hands:
+            base, result = len(old.render_table(*hand)), len(new.render_table(*hand))
+            print("C937_TABLE", base, result, flush=True)
+            self.assertLess(result,base)
+
+
     def test_measurement(self):
         if sys.platform != 'linux':
             self.skipTest('Linux process metrics only')
-        for mode in ('main','draft','fixed','main'):
+        for mode in ('main','fixed','efficient','main'):
             subprocess.run([sys.executable,'-IB',str(Path(__file__).resolve()), mode], check=True, timeout=30, env={})
 
 
