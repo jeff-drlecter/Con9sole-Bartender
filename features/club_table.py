@@ -5,6 +5,8 @@ import asyncio
 from functools import lru_cache
 from io import BytesIO
 import logging
+import subprocess
+import sys
 from threading import BoundedSemaphore
 
 import discord
@@ -58,10 +60,35 @@ def _label(x, y, label, height, color):
             f'stroke-linejoin="round">{paths}</g>')
 
 
-def _png(width, height, body):
-    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">'
-           f'{body}</svg>')
-    return resvg_py.svg_to_bytes(svg_string=svg, skip_system_fonts=True)
+# Native table rendering holds the interpreter lock even in an executor.
+# A short-lived isolated interpreter keeps the Discord loop responsive.
+# Only fixed artwork goes over stdin. No shell, Bot environment or files.
+_TABLE_WORKER = """
+import sys
+import resvg_py
+
+svg = sys.stdin.buffer.read(65537)
+if not svg or len(svg) > 65536:
+    raise SystemExit(2)
+sys.stdout.buffer.write(resvg_py.svg_to_bytes(svg_string=svg.decode('ascii'), skip_system_fonts=True))
+"""
+
+
+def _table_png(svg):
+    result = subprocess.run(
+        [sys.executable, "-IB", "-c", _TABLE_WORKER],
+        input=svg.encode("ascii"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env={}, timeout=2, check=True,
+    )
+    png = result.stdout
+    if not png.startswith(b"\x89PNG\r\n\x1a\n") or not png.endswith(b"IEND\xaeB\x60\x82"):
+        raise ValueError("Invalid table image")
+    return png
+
+
+def _svg(width, height, body):
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">'
+            f'{body}</svg>')
 
 
 _SUITS = {
@@ -133,7 +160,7 @@ def render_table(dealer: tuple[str, ...], player: tuple[str, ...], hidden: bool,
         start = 524 - (106 + gap*(len(cards)-1))//2
         for i, card in enumerate(cards):
             parts.append(f'<g transform="translate({start+i*gap} {cy-70})">{_face(card)}</g>')
-    return _png(WIDTH, HEIGHT, "".join(parts))
+    return _table_png(_svg(WIDTH, HEIGHT, "".join(parts)))
 
 
 async def table_file(hand, permissions) -> discord.File | None:
@@ -179,7 +206,7 @@ def render_dice(rolls):
         for dx, dy in pips:
             parts.append(f'<circle cx="{x+dx}" cy="{82+dy}" r="8" fill="{INK}"/>')
         parts.append(_label(x, 174, str(value), 28, fill))
-    return _png(720, 220, "".join(parts))
+    return resvg_py.svg_to_bytes(svg_string=_svg(720, 220, "".join(parts)), skip_system_fonts=True)
 
 
 async def dice_file(permissions, rolls):

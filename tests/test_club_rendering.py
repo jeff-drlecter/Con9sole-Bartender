@@ -2,6 +2,8 @@ import asyncio
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -52,10 +54,41 @@ class TablePictures(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(faces), 52)
         self.assertNotEqual(picture("10♥"), picture("10♥", False))
         self.assertEqual(picture("10♥"), picture("10♥"))
-        with patch.object(club_table.resvg_py, "svg_to_bytes") as render:
+        with patch.object(club_table, "_table_png") as render:
             with self.assertRaises(ValueError):
                 picture("bad♥")
             render.assert_not_called()
+
+    async def test_table_worker_has_only_visible_art_and_failure_is_text_only(self):
+        perms = discord.Permissions.all()
+        with patch.object(club_table.subprocess, "run", side_effect=subprocess.TimeoutExpired("draw", 2)) as run:
+            with self.assertLogs("features.club_table", level="WARNING"):
+                self.assertIsNone(await club_table.illustrated_file(perms, ("2♥",), ("8♦", "6♦"), True, 2, 14))
+            run.assert_called_once()
+            args, options = run.call_args
+            self.assertEqual(args[0], [sys.executable, "-IB", "-c", club_table._TABLE_WORKER])
+            self.assertEqual(options["env"], {})
+            self.assertFalse(options.get("shell"))
+            self.assertEqual(options["timeout"], 2)
+            self.assertTrue(options["check"])
+            self.assertTrue(options["input"].startswith(b"<svg "))
+            self.assertNotIn(b"<image", options["input"])
+            self.assertNotIn(b"href", options["input"])
+        with patch.object(club_table.subprocess, "run") as run:
+            run.return_value.stdout = b"not a PNG"
+            with self.assertRaises(ValueError):
+                club_table.render_table(("2♥",), ("8♦", "6♦"), True, 2, 14)
+
+    async def test_two_real_workers_match_reference(self):
+        args = (("2♥",), ("8♦", "6♦"), True, 2, 14)
+        perms = discord.Permissions.all()
+        with patch.object(club_table, "_table_png", side_effect=lambda svg: club_table.resvg_py.svg_to_bytes(
+                svg_string=svg, skip_system_fonts=True)):
+            reference = club_table.render_table(*args)
+        files = await asyncio.gather(*(club_table.illustrated_file(perms, *args) for _ in range(2)))
+        for file in files:
+            self.assertEqual(file.fp.getvalue(), reference)
+            file.close()
 
     async def test_dice_delivery_and_denial(self):
         perms = discord.Permissions.all()
