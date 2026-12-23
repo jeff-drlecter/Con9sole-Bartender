@@ -90,7 +90,25 @@ class TablePictures(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(file.fp.getvalue(), reference)
             file.close()
 
+    def test_largest_table_stays_within_worker_input_limit(self):
+        cards = ("10♥",) * 12
+        with patch.object(club_table, "_table_png", side_effect=lambda svg: svg.encode("ascii")):
+            self.assertLessEqual(len(club_table.render_table(cards, cards, False, 99, 99)), 65536)
+
+    def test_dice_cache_checks_values_and_preserves_order(self):
+        club_table._dice_png.cache_clear()
+        self.addCleanup(club_table._dice_png.cache_clear)
+        first = club_table.render_dice((1, 2))
+        self.assertIs(first, club_table.render_dice([1, 2]))
+        for invalid in ((True, 2), (1.0, 2)):
+            with self.assertRaises(ValueError):
+                club_table.render_dice(invalid)
+        self.assertNotEqual(first, club_table.render_dice((2, 1)))
+        self.assertLessEqual(club_table._dice_png.cache_info().maxsize, 48)
+
     async def test_dice_delivery_and_denial(self):
+        club_table._dice_png.cache_clear()
+        self.addCleanup(club_table._dice_png.cache_clear)
         perms = discord.Permissions.all()
         for rolls in ((3, 3), (6, 1), (1, 6), (2, 4, 5)):
             file = await club_table.dice_file(perms, rolls)

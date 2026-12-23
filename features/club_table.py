@@ -122,18 +122,28 @@ def _face(card: str | None):
             + _pip(87, 120, suit, .25, color))
 
 
+def _felt_light():
+    # A native full-surface gradient dominates draw time on a shared CPU.
+    # Precompute the same three stops as mirrored, opaque two-pixel strips.
+    strips = []
+    for y in range(28, HEIGHT // 2, 2):
+        level = (y + 1 - 6) / (HEIGHT // 2 - 6)
+        color = "".join(f"{round(base + rise * level):02x}"
+                        for base, rise in ((6, 13), (43, 45), (50, 27)))
+        strips.append(f'<path d="M7 {y}h866v2H7Z M7 {HEIGHT-y-2}h866v2H7Z" fill="#{color}"/>')
+    return "".join(strips)
+
+
 _FELT = """
 <defs>
-  <linearGradient id="light" x2="0%" y2="100%">
-    <stop stop-color="#062B32"/><stop offset="0.5" stop-color="#13584D"/><stop offset="1" stop-color="#062B32"/>
-  </linearGradient>
   <pattern id="back" width="12" height="12" patternUnits="userSpaceOnUse">
     <rect width="12" height="12" fill="#192953"/>
     <path d="M6 3L8 6 6 9 4 6Z" fill="#42578B"/>
   </pattern>
 </defs>
 <rect width="880" height="400" fill="#091C27"/>
-<rect x="6" y="6" width="868" height="388" rx="22" fill="url(#light)" stroke="#BD995F" stroke-width="1.5"/>
+<rect x="6" y="6" width="868" height="388" rx="22" fill="#072F34" stroke="#BD995F" stroke-width="1.5"/>
+""" + _felt_light() + """
 <rect x="13" y="13" width="854" height="374" rx="17" fill="none" stroke="#3A6960"/>
 <path d="M35 200H845 M197 53V159 M197 241V347" stroke="#4D776B"/>
 <path d="M45 55L74 71V55L45 71Z" fill="#FFDA91"/>
@@ -183,10 +193,17 @@ async def illustrated_file(permissions, dealer, player, hidden, dealer_total, pl
 
 def render_dice(rolls):
     """Use only the committed rolls, never the RNG, wallet, or player IDs."""
+    rolls = tuple(rolls)
     if len(rolls) not in (2, 3) or any(type(n) is not int or not 1 <= n <= 6 for n in rolls):
         raise ValueError("Expected two or three six-sided dice")
-    parts = ['<rect width="720" height="220" fill="#103538"/>',
-             '<rect x="5" y="5" width="710" height="210" rx="26" fill="none" stroke="#518078" stroke-width="2"/>']
+    # Validate before keying the cache: True and 1 have the same hash.
+    return _dice_png(rolls)
+
+
+@lru_cache(maxsize=48)
+def _dice_png(rolls):
+    parts = ['<g shape-rendering="crispEdges"><rect width="720" height="220" fill="#103538"/>',
+             '<rect x="5" y="5" width="710" height="210" rx="20" fill="none" stroke="#518078" stroke-width="2"/>']
     centres = (192, 528) if len(rolls) == 2 else (145, 360, 575)
     if len(rolls) == 2:
         parts.append(_label(360, 108, "VS", 19, "#A9C7BD"))
@@ -206,6 +223,7 @@ def render_dice(rolls):
         for dx, dy in pips:
             parts.append(f'<circle cx="{x+dx}" cy="{82+dy}" r="8" fill="{INK}"/>')
         parts.append(_label(x, 174, str(value), 28, fill))
+    parts.append("</g>")
     return resvg_py.svg_to_bytes(svg_string=_svg(720, 220, "".join(parts)), skip_system_fonts=True)
 
 
