@@ -16,16 +16,47 @@ VERSIONS = {
     'main': (ROOT / 'features/club_table.py', '12d9f39b95385b1705c2e04333ee737830f868595fe117d597aceb4f5882c96a'),
     'draft': (ROOT / 'tests/c937_drawing.py', '4ef61cb093823922dc70df02887a98e2b498a57134561198c52367f4bbe22e46'),
 }
-CHILD = """import sys,resvg_py
-svg=sys.stdin.buffer.read(65536).decode('ascii')
-sys.stdout.buffer.write(resvg_py.svg_to_bytes(svg_string=svg, skip_system_fonts=True))
-"""
+VERSIONS["fixed"] = (ROOT / "tests/c937_final.py", "e899ca51a6443e574e1cd96946d76f3282d1fe6ed6a09a2c766f7b70c21df541")
 
 
-def isolated(*, svg_string, skip_system_fonts):
-    assert skip_system_fonts
-    return subprocess.run([sys.executable, '-IB', '-c', CHILD], env={}, input=svg_string.encode('ascii'),
-                          capture_output=True, timeout=3, check=True).stdout
+def memory(pid):
+    # Only read our own parent process and its short-lived, unreaped draw children.
+    rows = Path(f"/proc/{pid}/status").read_text().splitlines()
+    return {row.split(":")[0]: int(row.split()[1]) for row in rows if row.startswith(("VmHWM:", "VmRSS:"))}
+
+
+async def measure_memory(batch, count, mode):
+    # Separate from timings. Record parent HWM after exec (ru_maxrss can include
+    # the larger launching harness). Summed RSS is sampled and double-counts shared pages.
+    from unittest.mock import patch
+    active = set()
+    child_highs = {}
+    class Tracked(subprocess.Popen):
+        def communicate(self, *args, **kwargs):
+            active.add(self.pid)
+            try:
+                return super().communicate(*args, **kwargs)
+            finally:
+                active.discard(self.pid)
+
+    combined = []
+    with patch.object(subprocess, "Popen", Tracked):
+        task = asyncio.create_task(batch(count))
+        while not task.done():
+            total = memory("self")["VmRSS"]
+            for pid in active.copy():
+                try:
+                    record = memory(pid)
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                # Child peaks are observations, not a bound on near-exit transients.
+                if "VmHWM" in record and record["VmRSS"] > 0:
+                    child_highs[pid] = max(child_highs.get(pid, 0), record["VmHWM"])
+                    total += record["VmRSS"]
+            combined.append(total)
+            await asyncio.sleep(.001)
+        await task
+    return memory("self")["VmHWM"], sorted(child_highs.values()), max(combined)
 
 
 def usage(kind):
@@ -39,11 +70,11 @@ async def measure(mode):
     from discord import Permissions
     if mode == 'main':
         from features import club_table as render
-    else:
+    elif mode == 'draft':
         import c937_drawing as render
-        if mode == 'trial':
-            render.resvg_py.svg_to_bytes = isolated
-    src, digest = VERSIONS['main' if mode == 'main' else 'draft']
+    else:
+        import c937_final as render
+    src, digest = VERSIONS[mode]
     assert Path(render.__file__).resolve() == src and sha256(src.read_bytes()).hexdigest() == digest
     perms = Permissions.all()
 
@@ -79,15 +110,18 @@ async def measure(mode):
             await asyncio.sleep(.004)
         used, peak = usage(0)
         worker, child_peak = usage(-1)
+        peak, child_peak, sampled = await measure_memory(batch, count, mode)
         print('C937_REPORT', json.dumps(dict(py=sys.version.split()[0], mode=mode, count=count,
               ms=round(statistics.median(wall),2), tick=round(statistics.median(gaps),2),
               worst=round(max(gaps),2), cpu=round(1000*(used+worker-cpu)/8,2),
-              rss=peak, child_peak=child_peak, digest=reference)), flush=True)
+              rss=peak, child_peak=child_peak, combined=sampled, digest=reference)), flush=True)
 
 
 class IsolatedTiming(unittest.TestCase):
     def test_measurement(self):
-        for mode in ('main','draft','trial','main'):
+        if sys.platform != 'linux':
+            self.skipTest('Linux process metrics only')
+        for mode in ('main','draft','fixed','main'):
             subprocess.run([sys.executable,'-IB',str(Path(__file__).resolve()), mode], check=True, timeout=30, env={})
 
 
