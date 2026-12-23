@@ -328,12 +328,13 @@ class RegistryMenuView(BaseMenuView):
 
 
 class QuickBarView(RegistryMenuView):
-    def __init__(self, cog: object, *, include_admin: bool = False) -> None:
+    def __init__(self, cog: object, *, include_admin: bool = False, private_home: bool = False) -> None:
         super().__init__(cog, "quick")
-        if not include_admin:
-            for button in list(self.children):
-                if button.item.admin_only:
-                    self.remove_item(button)
+        for button in list(self.children):
+            if not include_admin and button.item.admin_only:
+                self.remove_item(button)
+            elif private_home and button.item.id == "menu_search":
+                button.label = "搜尋功能或遊戲頻道"
 
 
 class HomeMenuView(RegistryMenuView):
