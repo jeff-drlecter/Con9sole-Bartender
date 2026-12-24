@@ -222,3 +222,34 @@ class LegacyScheduledDraftTests(InterestFixture, unittest.IsolatedAsyncioTestCas
         await draft.publish.callback(self.interaction(channel_id=cid))
         self.channel.send.assert_awaited_once()
         self.assertEqual([p['channel'] for p in self.book.all()], [cid])
+
+    async def test_rebook_keeps_the_matched_destination_when_rebuilding_form(self):
+        from core.private_source import Source
+        from features.squad_reunion import RebookEntry
+        for when, name, valid in [('before', '公海吹水', False), ('during', '公海吹水', False),
+                                  ('during', 'other-吹水組隊', False), ('during', 'fc-吹水組隊', True)]:
+            with self.subTest(when=when, name=name):
+                self.channel.name = 'fc-吹水組隊💬'
+                source = Source(self.owner.id, self.guild.id, self.channel.id, 300)
+                seed = dict(game='EA SPORTS FC', mode='Clubs 球會', party=1)
+                context = AsyncMock(return_value=(self.cog, self.channel, seed))
+                entry = RebookEntry(SimpleNamespace(source=source, rebook_context=context), self.cog, self.channel)
+                if when == 'before':
+                    self.channel.name = name
+                click = self.private()
+                await entry.fill.callback(click)
+                form = click.response.send_modal.await_args.args[0]
+                form.start._value = '明天 21:00'
+                self.channel.name = name
+                submit = self.interaction()
+                submit.response.is_done = lambda: bool(submit.response.defer.await_count)
+                await form.on_submit(submit)
+                context.assert_awaited_once_with(submit)
+                reply = submit.edit_original_response.await_args.kwargs
+                if valid:
+                    self.assertIsInstance(reply['view'], Draft)
+                else:
+                    self.assertIsNone(reply['view'])
+                    self.assertIn('重新選擇', reply['content'])
+                self.channel.send.assert_not_awaited()
+                self.assertFalse(self.book.all())

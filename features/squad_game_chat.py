@@ -70,8 +70,9 @@ def chat_identity(channel):
     return None
 
 
-def carry_chat(view, initial):
-    if initial and initial.strict:
+def carry_chat(view, initial, *, scheduled=False):
+    # Scheduled forms also need the original legacy prefix across rebuilds.
+    if initial and (initial.strict or scheduled):
         view.initial_chat = initial
     return view
 
