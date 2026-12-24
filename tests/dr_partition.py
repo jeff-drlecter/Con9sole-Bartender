@@ -35,8 +35,8 @@ def handoff(db, expected, proof, now):
     require(type(proof['checked']) is int and type(proof['valid_until']) is int)
     require(proof['checked'] <= now < proof['valid_until'] <= proof['checked'] + 5)
     return apply(db, None, dict(action='grant', target=NEW, expected=expected['status'],
-                               replica=expected['status']['checkpoint'], stopped=True,
-                               restart_blocked=True, healthy=True))
+                               replica=proof['replica'], stopped=True,
+                               restart_blocked=True, healthy=proof['healthy']))
 
 
 def seed(db):
@@ -61,12 +61,15 @@ def transfer(db):
     expected = dict(machine='fixture', revision='v1', generation=1, status=original)
     proof = dict(machine='fixture', revision='v1', generation=1, state='stopped', restart='no',
                  start_blocked=True, deploy_blocked=True, external_fence=True,
-                 checked=100, valid_until=105)
+                 checked=100, valid_until=105, healthy=True,
+                 replica=digest([(1, 1, 'example-a')]))
     cases = [dict(state='started', restart='on-failure'), dict(state='started'),
              dict(state='unknown'), dict(restart='on-failure'), dict(restart='always'),
              dict(start_blocked=False), dict(deploy_blocked=False), dict(external_fence=False),
              dict(machine='other'), dict(revision='v2'), dict(generation=2),
-             dict(checked=102), dict(checked=96, valid_until=101), dict(valid_until=106)]
+             dict(checked=102), dict(checked=96, valid_until=101), dict(valid_until=106),
+             dict(healthy=False), dict(healthy=1), dict(replica='stale'),
+             dict(replica=digest([(1, 1, 'example-b')]))]
     invalid = [dict(proof, **changes) for changes in cases]
     invalid.extend({k: v for k, v in proof.items() if k != field} for field in proof)
     for sample in invalid:
@@ -109,6 +112,19 @@ def step_visible(data, run, attempt, sha, name, step):
     return bool(matches and matches[0]['status'] == 'completed' and matches[0]['conclusion'] == 'success')
 
 
+def public_endpoint(addresses):
+    for address in addresses:
+        ip = ipaddress.IPv4Address(address)
+        if ip.is_global and not ip.is_multicast and not ip.is_reserved:
+            return (str(ip), 443)
+    raise Held('no public relay address')
+
+
+def isolate(sock):
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'lo\0')
+    require(sock.getsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, 16).rstrip(b'\0') == b'lo')
+
+
 class Relay:
     def __init__(self):
         require(os.environ['GITHUB_REPOSITORY'] == REPO and sys.platform == 'linux')
@@ -117,27 +133,43 @@ class Relay:
         self.sha = os.environ['HEAD_SHA']
         require(re.fullmatch('[a-f0-9]{40}', self.sha))
         self.path = f'/repos/{REPO}/actions/runs/{self.run}/attempts/{self.attempt}/jobs'
-        self.address = socket.getaddrinfo(HOST, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4]
-        require(ipaddress.ip_address(self.address[0]).is_global)
+        self.address = None
 
-    def read(self):
+    def read(self, cut=False):
         # HTTPS, fixed public path, no auth headers, no redirects.
+        if self.address is None:
+            answers = socket.getaddrinfo(HOST, 443, socket.AF_INET, socket.SOCK_STREAM)
+            self.address = public_endpoint(row[4][0] for row in answers)
         with socket.socket() as sock, closing(HTTPSConnection(HOST, timeout=6)) as conn:
             sock.settimeout(6)
             sock.connect(self.address)
             conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=HOST)
-            conn.request('GET', self.path, headers={'User-Agent': 'Con9sole-DR-lab',
-                                                   'Cache-Control': 'no-cache'})
+            headers = {'User-Agent': 'Con9sole-DR-lab', 'Cache-Control': 'no-cache'}
+            conn.request('GET', self.path, headers=headers)
             with conn.getresponse() as response:
                 require(response.status == 200)
-                return json.loads(response.read(512000))
+                data = json.loads(response.read(512000))
+            if cut:
+                # Interrupt the very same established TLS session. Do not reconnect.
+                require(conn.sock is not None)
+                conn.auto_open = False
+                conn.sock.settimeout(3)
+                isolate(conn.sock)
+                try:
+                    conn.request('GET', self.path, headers=headers)
+                    with conn.getresponse() as reply:
+                        raise AssertionError(f'isolated session replied: {reply.status}')
+                except (TimeoutError, ConnectionError, OSError) as exc:
+                    require(isinstance(exc, TimeoutError) or exc.errno in
+                            (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ETIMEDOUT))
+                    print('established_tls_interrupted', type(exc).__name__, flush=True)
+            return data
 
     def interrupted(self):
         # The kernel confines this one data socket to loopback. No host changes.
         with socket.socket() as sock:
             sock.settimeout(2)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, b'lo\0')
-            require(sock.getsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, 16).rstrip(b'\0') == b'lo')
+            isolate(sock)
             try:
                 code = sock.connect_ex(self.address)
             except TimeoutError:
@@ -175,13 +207,14 @@ def main(mode):
             seed(db)
     elif mode == 'cut':
         channel.wait(['witness'], 'Seed ledger')
+        require(step_visible(channel.read(cut=True), channel.run, channel.attempt,
+                             channel.sha, 'witness', 'Seed ledger'))
         channel.interrupted()
         # Hold the destination fixed across the outage and subsequent recovery.
         (root/'lab-address').write_text(channel.address[0])
     elif mode in ('down', 'restore'):
         address = (root/'lab-address').read_text()
-        require(ipaddress.ip_address(address).is_global)
-        channel.address = (address, 443)
+        channel.address = public_endpoint([address])
         if mode == 'down':
             for _ in range(8):
                 channel.interrupted()
