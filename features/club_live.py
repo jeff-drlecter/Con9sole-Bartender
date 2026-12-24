@@ -205,7 +205,15 @@ async def check_rooms(cog, i, cards, beginner, ranks, *, channel_id=None, game=N
     return checked
 
 
-def current_rooms(cog, cards, checked, beginner, member):
+def unique_room_card(cards, key, snapshot):
+    # Include rooms outside the viewer's filters, permissions and lookup cap.
+    owners = [(other, session.get('id')) for other, session in cards.state['sessions'].items()
+              if session.get('ended') is None and session.get('destination') == snapshot.destination
+              and session.get('message') == snapshot.message]
+    return owners == [(key, snapshot.session)]
+
+
+def current_rooms(cog, cards, checked, beginner, member, *, for_board=False):
     if not cog.bot.is_ready() or cog.bot.get_cog('SquadCards') is not cards:
         return None
     rooms = []
@@ -228,13 +236,19 @@ def current_rooms(cog, cards, checked, beginner, member):
         if (room(cog, voice, session, beginner) == snapshot and accessible(voice, member)
                 and room(cog, fetched, session, beginner) == snapshot):
             _, dest, message, game, mode, style, status, preferences = snapshot
-            rooms.append(dict(game=game, mode=mode, play_style=style, channel=dest, preferences=preferences,
-                              **status._asdict(),
-                              url=f'https://discord.com/channels/{config.GUILD_ID}/{dest}/{message}'))
+            if for_board and not unique_room_card(cards, key, snapshot):
+                rooms.append(dict(availability='unverified'))
+                continue
+            item = dict(game=game, mode=mode, play_style=style, channel=dest, preferences=preferences,
+                        **status._asdict(), url=f'https://discord.com/channels/{config.GUILD_ID}/{dest}/{message}')
+            if for_board:
+                item['source'] = (key, snapshot)
+            rooms.append(item)
     return rooms
 
 
-def board(i, beginner, rows, rooms, tip=None, *, welcome=False, verified_guide=False, all_games=False, selected=False):
+def board(i, beginner, rows, rooms, tip=None, *, welcome=False, verified_guide=False, all_games=False,
+          selected=False, numbered_rooms=()):
     intro = words(i, '先看時間和名額，再到原卡決定是否報名。', '先睇時間同名額，再去原卡決定報唔報名。')
     if beginner:
         intro = words(i, '只列明確標示「新手友善」的局。第一次玩可在原卡選「我參加」或「只報名」，也可退出。',
@@ -279,9 +293,14 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, verified_guide=F
             embed.add_field(name=section, inline=False, value=words(i,
                 '這次未找到合適推薦。', '今次未搵到合適推薦。'))
         else:
-            for item in items[:3]:
+            for position, item in enumerate(items[:3], 1):
+                if item.get('availability') == 'unverified':
+                    embed.add_field(name=section, inline=False, value=words(i,
+                        '暫時無法核對房況，請重新整理。', '暫時核對唔到房況，請重新整理。'))
+                    continue
                 if 'start' not in item:
-                    name, value = room_field(i, item)
+                    number = position if position in numbered_rooms else None
+                    name, value = room_field(i, item, number=number)
                     if item.get('preferences'):
                         value += '\n' + item['preferences']
                     embed.add_field(name=name, value=value, inline=False)
@@ -392,9 +411,8 @@ class LiveBoard(SafeView):
                     ranks = ALL_GAMES if all_games else priorities(cog, member, channel)
                     rows = current_plans(cog, i, rows, end, member, ranks, evidence)
                     tip = host_tip(cog, i, channel, member, own, rows)
-                snapshots = rooms or []
                 if rooms is not None:
-                    rooms = current_rooms(cog, cards, rooms, beginner, member)
+                    rooms = current_rooms(cog, cards, rooms, beginner, member, for_board=True)
         except FAILURES:
             error = words(i, '時段已變更或暫時無法核對權限，請從主選單重新開啟。',
                              '時段已變更或者暫時核對唔到權限，請由主選單重新開啟。')
@@ -407,8 +425,8 @@ class LiveBoard(SafeView):
         view = LiveBoard(cog, self.source, beginner, welcome=self.welcome,
                          verified_guide=self.verified_guide, all_games=all_games)
         view.refresh_at = min(end, cog.book.clock() + SNAPSHOT_LIFETIME)
-        add_checks(view, i, rooms, snapshots)
-        embed = board(i, beginner, rows, rooms, tip, welcome=self.welcome,
+        numbered_rooms = add_checks(view, i, rooms)
+        embed = board(i, beginner, rows, rooms, tip, welcome=self.welcome, numbered_rooms=numbered_rooms,
                       verified_guide=self.verified_guide, all_games=all_games, selected=bool(ranks.selected))
         art = banner_file(embed, 'harbour', i) if getattr(getattr(i, "app_permissions", None), "embed_links", True) else None
         notice = words(i, '看板已過期，已更新資料。請重新選擇操作。',
