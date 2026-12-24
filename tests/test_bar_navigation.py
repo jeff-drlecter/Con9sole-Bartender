@@ -94,7 +94,7 @@ class BarNavigationTests(IsolatedAsyncioTestCase):
         await self.go('guild_cards')
         self.assertIn('2／2', (await self.go('下一頁'))['embed'].footer.text)
         await self.go('返回主選單', art=True)
-        self.assertEqual(self.find('menu_search').label, '搜尋功能／頻道')
+        self.assertEqual(self.find('menu_search').label, '功能／頻道')
         await self.go('news')
         await self.go('返回主選單', art=True)
         for _ in range(2):
