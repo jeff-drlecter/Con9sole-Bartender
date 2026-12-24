@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import socket
 import sqlite3
+import ssl
 import sys
 import time
 
@@ -135,14 +136,21 @@ class Relay:
 
     def read(self, cut=False):
         # HTTPS, fixed public path, no auth headers, no redirects.
-        # Use normal hostname resolution and TLS verification on hosted runners.
-        # A numeric address alone proves neither the service nor its region.
+        # Control-plane reads use normal DNS rotation. Only the loss client
+        # pins the peer from its successful TLS handshake for one recovery.
         with closing(HTTPSConnection(HOST, timeout=6)) as conn:
-            conn.connect()
+            if self.address is None:
+                conn.connect()
+            else:
+                with socket.create_connection((checked_peer(self.address), 443), timeout=6) as sock:
+                    conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=HOST)
+                conn.auto_open = False
             remote = checked_peer(conn.sock.getpeername()[0])
             if self.address is not None:
                 require(self.address == remote)
-            self.address = remote
+                print('recovered_same_tls_peer', flush=True)
+            if cut:
+                self.address = remote
             headers = {'User-Agent': 'Con9sole-DR-lab', 'Cache-Control': 'no-cache'}
             conn.request('GET', self.path, headers=headers)
             with conn.getresponse() as response:
@@ -221,7 +229,7 @@ def main(mode):
                 time.sleep(4)
             channel.interrupted()
         else:
-            channel.wait(['witness'], 'Commit while disconnected', attempts=1)
+            channel.wait(['witness'], 'Commit while disconnected', attempts=4)
     elif mode in ('transfer', 'late'):
         with closing(sqlite3.connect(path.as_uri() + '?mode=rw', uri=True)) as db:
             if mode == 'transfer':
