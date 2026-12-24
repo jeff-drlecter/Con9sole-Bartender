@@ -90,7 +90,8 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
     if not i.response.is_done():await i.response.defer(ephemeral=True)
     unavailable=False
     try:
-        rows=await query(cog,i.guild,i.user.id,mine=mine,game=game,tonight=tonight,beginner=beginner,one_away=tonight)
+        rows=await query(cog,i.guild,i.user.id,mine=mine,game=game,tonight=tonight,beginner=beginner,
+                         one_away=tonight,fc_platform=tonight)
     except (AccessError,discord.HTTPException,OSError):
         rows=[];unavailable=True
     if space:
@@ -146,6 +147,8 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
             badges.append(PREFERENCES['mic'])
         if badges:
             suffix += ' · '.join(badges) + '\n'
+        if tonight and r.get('server'):
+            suffix += f"伺服器／跨平台（自報） · {r['server']}\n"
         link_label='前往原卡報名' if can_pick(cog,r,i.user.id) else '查看原卡'
         suffix += f"[{link_label}]({r['url']})" if r['url'] else states.get(r['availability'],'來源目前無法使用')
         # Reserve the complete link and badges before clipping the mode on a ten-row page.
