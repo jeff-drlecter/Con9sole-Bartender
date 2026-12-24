@@ -871,8 +871,10 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
             self.voice(vid, game='Apex Legends')
         add = club_room_check.add_checks
 
-        def missing_middle(view, i, rooms, snapshots):
-            return add(view, i, rooms, [s for s in reversed(snapshots) if s[1].message != 701])
+        def missing_middle(view, i, rooms):
+            items = [dict(room) for room in rooms]
+            items[1].pop('source')
+            return add(view, i, items)
 
         with patch.object(club_room_check, 'add_checks', missing_middle):
             for language, label in [('香港', '睇房況'), ('台灣', '核對房況')]:
@@ -888,6 +890,25 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
                 self.assertIn('/102/702)', reply.args[0])
                 self.assertNotIn('加入語音', reply.args[0])
                 self.i.followup.send.reset_mock()
+
+    async def test_shared_middle_room_has_no_number_and_recovery_restores_it(self):
+        for vid in (200, 201, 202):
+            self.voice(vid, game='Apex Legends', mode=f'Mode {vid}')
+        # The fourth room shares the second card but is beyond the lookup cap.
+        self.voice(203, game='Apex Legends', message=701)
+        await self.open()
+        fields, buttons = self.assert_room_numbers([1, 3])
+        self.assertIn('Mode 202', fields[1].value)
+        self.assertNotIn('/102/701', self.body())
+        self.assertNotIn('Mode 201', self.body())
+        self.assertEqual(self.body().count('暫時無法核對房況'), 1)
+        await buttons[1].callback(self.i)
+        self.assertIn('/102/702)', self.i.followup.send.await_args.args[0])
+        self.i.followup.send.reset_mock()
+        self.sessions['203']['ended'] = self.now
+        await self.click('重新整理')
+        fields, _ = self.assert_room_numbers([1, 2, 3])
+        self.assertIn('Mode 201', fields[1].value)
 
     async def test_private_recheck_open_full_replaced_and_revoked(self):
         self.enterContext(patch.object(config, 'FC_WELCOME_PILOT_CHANNEL_ID', 102))
@@ -908,6 +929,96 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sent.kwargs['allowed_mentions'].to_dict(), {'parse': []})
         self.assertEqual(self.i.edit_original_response.await_count, 1)
         self.assertFalse(self.book.all())
+
+    def fc_room(self, vid, **kwargs):
+        voice = self.voice(vid, game='EA SPORTS FC', fc_drop_in=True, missing=2, **kwargs)
+        voice.category = N(name='EA SPORTS FC')
+        return voice
+
+    def room_buttons(self):
+        return {b.label: b for b in self.result()['view'].children if b.row == 2}
+
+    async def test_shared_card_hides_both_actions_and_keeps_third_room_position(self):
+        self.enterContext(patch.object(config, 'FC_WELCOME_PILOT_CHANNEL_ID', 102))
+        self.enterContext(patch('features.welcome_fc_pilot.pilot_active', return_value=True))
+        self.fc_room(201, mode='Clubs Rush', message=700)
+        self.fc_room(200, mode='Clubs 球會')
+        self.fc_room(202, mode='Clubs Rush')
+        await self.open()
+        self.assertNotIn('/102/700', self.body())
+        self.assertEqual(self.body().count('暫時無法核對房況'), 2)
+        self.assert_room_numbers([3])
+        self.assertEqual(list(self.room_buttons()), ['核對房況 · 3'])
+        await self.room_buttons()['核對房況 · 3'].callback(self.i)
+        self.assertIn('/202)', self.i.followup.send.await_args.args[0])
+        self.assert_private_only()
+
+    async def test_shared_card_outside_filter_and_lookup_cap_still_blocks_link(self):
+        self.voice(200, play_style='beginner')
+        self.voice(201, play_style='beginner')
+        self.voice(202, play_style='beginner')
+        self.voice(203, message=700, mode='Hidden')
+        await self.open(beginner=True)
+        self.assertNotIn('Hidden', self.body())
+        self.assertNotIn('/102/700', self.body())
+        self.assertEqual(list(self.room_buttons()), ['核對房況 · 2', '核對房況 · 3'])
+        await self.open()
+        self.assertNotIn('/102/700', self.body())
+        self.sessions['203']['ended'] = self.now
+        await self.click('重新整理')
+        self.assertIn('/102/700', self.body())
+        self.assertIn('核對房況 · 1', self.room_buttons())
+
+    async def test_room_check_after_reorder_and_late_duplicate(self):
+        self.enterContext(patch.object(config, 'FC_WELCOME_PILOT_CHANNEL_ID', 102))
+        self.enterContext(patch('features.welcome_fc_pilot.pilot_active', return_value=True))
+        self.fc_room(200, mode='Clubs Rush')
+        self.fc_room(201, mode='Clubs 球會')
+        await self.open()
+        self.sessions['200'] = self.sessions.pop('200')
+        await self.click('重新整理')
+        buttons = self.room_buttons()
+        self.sessions['201'] = self.sessions.pop('201')
+        await buttons['核對房況 · 2'].callback(self.i)
+        self.assertIn('/200)', self.i.followup.send.await_args.args[0])
+        self.sessions['201']['message'] = 700
+        for button in buttons.values():
+            await button.callback(self.i)
+            sent = self.i.followup.send.await_args
+            self.assertNotIn('https://', sent.args[0])
+            self.assertIn('重新整理', sent.args[0])
+            self.assertTrue(sent.kwargs['ephemeral'])
+        self.assert_private_only()
+
+    async def test_shared_card_during_ask_recheck_suppresses_original_link(self):
+        self.voice(200)
+        self.voice(201)
+        await self.open()
+        button = self.room_buttons()['核對房況 · 2']
+        async def duplicate(mid):
+            self.sessions['200']['message'] = 701
+            return N(author=self.bot.user)
+        self.text(102).fetch_message.side_effect = duplicate
+        await button.callback(self.i)
+        reply = self.i.followup.send.await_args.args[0]
+        self.assertIn('重新整理', reply)
+        self.assertNotIn('https://', reply)
+
+    async def test_hidden_first_room_does_not_disambiguate_shared_card(self):
+        hidden = self.voice(200, mode='Hidden')
+        hidden.permissions_for.return_value.connect = False
+        self.voice(201, message=700)
+        self.text(103)
+        self.voice(202, destination=103, message=700)
+        await self.open()
+        self.assertNotIn('Hidden', self.body())
+        self.assertNotIn('/102/700', self.body())
+        self.assertIn('/103/700', self.body())
+        self.assertEqual(list(self.room_buttons()), ['核對房況 · 2'])
+        await self.room_buttons()['核對房況 · 2'].callback(self.i)
+        reply = self.i.followup.send.await_args.args[0]
+        self.assertIn('/103/700)', reply)
+        self.assertNotIn('/202)', reply)
 
     async def test_ask_first_has_no_direct_join(self):
         self.voice()
