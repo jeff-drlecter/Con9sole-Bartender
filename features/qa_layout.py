@@ -1,7 +1,6 @@
 """Fixed QA channel identities. No name-based discovery or production fallback."""
 
 GUILD_ID = 1585382402430075093
-MENU_CHANNEL_ID = 1585382403013087265  # QA general
 HUB_CATEGORY_ID = 1585752721754038453
 ACTIVE_CATEGORY_ID = 1585760788113788958
 HUBS = {

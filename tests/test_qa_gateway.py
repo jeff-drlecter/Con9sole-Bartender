@@ -13,7 +13,12 @@ import discord
 import config
 from bot import Bot
 from features.qa_guard import single_write, UnsafeWrite
-from features.qa_layout import ACTIVE_CATEGORY_ID, GUILD_ID, HUB_CATEGORY_ID, HUBS, MENU_CHANNEL_ID, SAMPLE_IDS
+from features.qa_layout import (
+    ACTIVE_CATEGORY_ID, CHAT_CATEGORY_ID, CHAT_HUBS, GAME_ROLES, GUILD_ID, HUB_CATEGORY_ID, HUBS, SAMPLE_IDS,
+)
+
+MENU_CHANNEL_ID = next(iter(CHAT_HUBS))
+OPEN = 106
 
 BOT, USER, COMMAND = 101, 102, 103
 ACCESS = discord.Permissions(view_channel=True, connect=True, use_application_commands=True)
@@ -25,17 +30,22 @@ def account(uid):
 
 
 def member(uid):
-    return dict(user=account(uid), roles=["505"] if uid == BOT else [], flags=0,
+    return dict(user=account(uid), roles=["505"] if uid == BOT else [str(r) for r in GAME_ROLES.values()], flags=0,
                 permissions=str(ACCESS.value), joined_at="2026-01-01T00:00:00+00:00")
 
 
 def channel(cid, name, kind=2, parent=None):
     grants = []
     if cid in (HUB_CATEGORY_ID, ACTIVE_CATEGORY_ID) or parent in (HUB_CATEGORY_ID, ACTIVE_CATEGORY_ID):
-        grants = [
-            dict(id=str(USER), type=1, allow=str(discord.Permissions(connect=True).value), deny="0"),
-            dict(id=str(BOT), type=1, allow=str((MANAGE | ACCESS).value), deny="0"),
-        ]
+        grants = [dict(id=str(BOT), type=1, allow=str(discord.Permissions(
+            view_channel=True, connect=True, move_members=True, manage_channels=True).value), deny="0")]
+        if cid in HUBS or parent == ACTIVE_CATEGORY_ID:
+            hub = cid if cid in HUBS else next(h for h, title in HUBS.items() if name.startswith(title + "｜"))
+            connect = str(discord.Permissions(connect=True).value)
+            grants.append(dict(id=str(GAME_ROLES[hub]), type=0, allow=connect, deny="0"))
+            if parent == ACTIVE_CATEGORY_ID:
+                grants.append(dict(id=str(GUILD_ID), type=0, allow=str(discord.Permissions(
+                    view_channel=True).value), deny=connect))
     return dict(id=str(cid), name=name, type=kind, position=1, parent_id=parent,
                 bitrate=64000, user_limit=0, permission_overwrites=grants)
 
@@ -43,13 +53,20 @@ def channel(cid, name, kind=2, parent=None):
 def snapshot():
     return dict(id=str(GUILD_ID), owner_id="104", member_count=2, voice_states=[],
                 members=[member(BOT), member(USER)],
-                roles=[dict(id=str(GUILD_ID), name="@everyone", permissions=str(discord.Permissions(view_channel=True).value)),
-                       dict(id="505", name="qa", permissions="0")],
-                channels=[channel(MENU_CHANNEL_ID, "general", 0),
+                roles=[dict(id=str(GUILD_ID), name="@everyone", permissions=str(discord.Permissions(view_channel=True, use_application_commands=True).value)),
+                       dict(id="505", name="qa", permissions="0"),
+                       *[dict(id=str(role), name="game", permissions="0") for role in GAME_ROLES.values()]],
+                channels=[channel(CHAT_CATEGORY_ID, "聊天組隊", 4),
+                          *[channel(c, "chat", 0, CHAT_CATEGORY_ID) for c in CHAT_HUBS],
                           channel(HUB_CATEGORY_ID, "開個 Call", 4),
                           channel(ACTIVE_CATEGORY_ID, "🟢｜進行中", 4),
                           *[channel(i, game + " 開房", parent=HUB_CATEGORY_ID) for i, game in HUBS.items()],
                           channel(min(SAMPLE_IDS), "⚽ FC27｜小隊 1", parent=ACTIVE_CATEGORY_ID)])
+
+
+def opening(cid=MENU_CHANNEL_ID):
+    return dict(menu(), data=dict(type=1, name="開房", id=str(OPEN)),
+                channel=dict(id=str(cid), type=0))
 
 
 def menu():
@@ -72,8 +89,8 @@ class QATests(unittest.IsolatedAsyncioTestCase):
         self.state.user = discord.ClientUser(state=self.state, data=account(BOT))
         self.state.application_id = BOT
         self.qa = self.bot.qa
-        self.bot.http.upsert_guild_command = AsyncMock(return_value=dict(
-            guild_id=str(GUILD_ID), id=str(COMMAND), application_id=str(BOT), type=1, name="menu"))
+        self.bot.http.upsert_guild_command = AsyncMock(side_effect=lambda app, guild, spec: dict(
+            spec, guild_id=str(guild), id=str(COMMAND if spec["name"] == "menu" else OPEN), application_id=str(app)))
         self.state.dispatch = Mock()
         self.parsers = self.state.parsers
         self.bot._ready.set()
@@ -88,8 +105,9 @@ class QATests(unittest.IsolatedAsyncioTestCase):
             await task
 
     async def test_only_the_qa_command_is_registered_and_private(self):
-        self.bot.http.upsert_guild_command.assert_awaited_once_with(
-            BOT, GUILD_ID, {"name": "menu", "type": 1, "description": "QA 私人選單・開個 Call 同進行中"})
+        calls = self.bot.http.upsert_guild_command.await_args_list
+        self.assertEqual([(c.args[:2], c.args[2]["name"]) for c in calls],
+                         [((BOT, GUILD_ID), "menu"), ((BOT, GUILD_ID), "開房")])
         with patch.object(discord.InteractionResponse, "send_message", new_callable=AsyncMock) as send:
             self.parsers["INTERACTION_CREATE"](menu())
             await self.drain()
@@ -105,6 +123,63 @@ class QATests(unittest.IsolatedAsyncioTestCase):
         self.state.dispatch.assert_not_called()
         self.assertIsNone(self.bot.get_guild(GUILD_ID))
         self.assertIsNone(self.bot.get_channel(MENU_CHANNEL_ID))
+
+    async def test_chat_opens_private_game_room_and_never_moves_the_caller(self):
+        self.assertEqual(set(CHAT_HUBS.values()), set(HUBS))
+        self.assertEqual(len(set(GAME_ROLES.values())), 11)
+        self.assertEqual(len(CHAT_HUBS), 11)
+        for i, (cid, hub) in enumerate(CHAT_HUBS.items()):
+            uid = 600 + i
+            person = dict(member(uid), roles=[str(GAME_ROLES[hub])])
+            self.parsers["GUILD_MEMBER_ADD"](dict(person, guild_id=str(GUILD_ID)))
+            target = 800 + i
+            async def create(gid, kind, **kwargs):
+                self.assertEqual(gid, GUILD_ID)
+                self.assertEqual(int(kwargs["parent_id"]), ACTIVE_CATEGORY_ID)
+                self.assertTrue(kwargs["name"].startswith(HUBS[hub] + "｜小隊 "))
+                self.assertEqual({int(x["id"]) for x in kwargs["permission_overwrites"]},
+                                 {BOT, GUILD_ID, GAME_ROLES[hub]})
+                return dict(channel(target, kwargs["name"], parent=ACTIVE_CATEGORY_ID),
+                            permission_overwrites=kwargs["permission_overwrites"])
+            self.bot.http.create_channel = AsyncMock(side_effect=create)
+            self.bot.http.edit_member = AsyncMock()
+            with (patch.object(discord.InteractionResponse, "defer", new_callable=AsyncMock) as defer,
+                  patch.object(discord.Interaction, "edit_original_response", new_callable=AsyncMock) as edit):
+                for _ in range(2):
+                    self.parsers["INTERACTION_CREATE"](dict(opening(cid), member=person))
+                    await self.drain()
+                    self.assertTrue(defer.await_args.kwargs["ephemeral"])
+                    self.assertIn(f"<#{target}>", edit.await_args.kwargs["content"])
+                self.assertEqual(edit.await_count, 2)
+            self.bot.http.create_channel.assert_awaited_once()
+            self.bot.http.edit_member.assert_not_called()
+        self.state.dispatch.assert_not_called()
+
+    async def test_chat_rejects_wrong_role_and_rechecks_after_deferral(self):
+        self.bot.http.create_channel = AsyncMock()
+        with (patch.object(discord.InteractionResponse, "send_message", new_callable=AsyncMock) as send,
+              patch.object(discord.InteractionResponse, "defer", new_callable=AsyncMock) as defer,
+              patch.object(discord.Interaction, "edit_original_response", new_callable=AsyncMock) as edit):
+            self.parsers["INTERACTION_CREATE"](dict(opening(), member=dict(member(USER), roles=[])))
+            await self.drain()
+            self.assertTrue(send.await_args.kwargs["ephemeral"])
+            self.assertNotIn("<#", send.await_args.args[0])
+            for frame in (opening(next(iter(HUBS))), dict(opening(), channel_id="123"),
+                          dict(opening(), data=dict(type=1, name="開房", id=str(COMMAND))),
+                          dict(opening(), member=dict(member(USER), permissions="0"))):
+                self.parsers["INTERACTION_CREATE"](frame)
+            await self.drain()
+            defer.assert_not_awaited()
+
+            async def move_chat(**kwargs):
+                self.parsers["CHANNEL_UPDATE"](dict(channel(MENU_CHANNEL_ID, "chat", 0, 555),
+                                                    guild_id=str(GUILD_ID)))
+            defer.side_effect = move_chat
+            self.parsers["INTERACTION_CREATE"](opening())
+            await self.drain()
+            defer.assert_awaited_once()
+            self.assertNotIn("<#", edit.await_args.kwargs["content"])
+            self.bot.http.create_channel.assert_not_called()
 
     async def test_no_production_components_or_unapproved_commands(self):
         with (patch.object(self.bot.tree, "_from_interaction") as tree,
@@ -196,11 +271,11 @@ class QATests(unittest.IsolatedAsyncioTestCase):
     async def test_reconnect_during_registration_cannot_arm_old_session(self):
         self.parsers["GUILD_DELETE"]({"id": str(GUILD_ID)})
         release = asyncio.Event()
-        original = self.bot.http.upsert_guild_command.return_value
+        original = self.bot.http.upsert_guild_command.side_effect
 
         async def late(*args):
             await release.wait()
-            return original
+            return original(*args)
 
         self.bot.http.upsert_guild_command.side_effect = late
         self.parsers["GUILD_CREATE"](snapshot())
@@ -209,7 +284,7 @@ class QATests(unittest.IsolatedAsyncioTestCase):
         release.set()
         await self.drain()
         self.assertFalse(self.qa.enabled)
-        self.assertIsNone(self.qa.command_id)
+        self.assertFalse(self.qa.command_ids)
 
     async def test_incomplete_snapshot_or_wrong_command_receipt_blocks_start(self):
         self.parsers["GUILD_DELETE"]({"id": str(GUILD_ID)})
@@ -218,7 +293,9 @@ class QATests(unittest.IsolatedAsyncioTestCase):
         self.parsers["GUILD_CREATE"](bad)
         await self.drain()
         self.assertFalse(self.qa.enabled)
-        self.bot.http.upsert_guild_command.return_value["guild_id"] = str(config.GUILD_ID)
+        self.bot.http.upsert_guild_command.side_effect = lambda app, guild, spec: dict(
+            spec, guild_id=str(guild if spec["name"] == "menu" else config.GUILD_ID),
+            application_id=str(app), id=str(COMMAND))
         self.parsers["GUILD_CREATE"](snapshot())
         await self.drain()
         self.assertFalse(self.qa.enabled)
@@ -245,18 +322,16 @@ class QATests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.qa.enabled)
         self.state.dispatch.assert_not_called()
 
-    async def test_explicit_single_member_and_category_revocation(self):
-        outsider = member(333)
+    async def test_unauthorized_and_category_grant_drift(self):
+        outsider = dict(member(333), permissions="0")
         self.parsers["GUILD_MEMBER_ADD"](dict(outsider, guild_id=str(GUILD_ID)))
         self.bot.http.create_channel = AsyncMock()
         with patch.object(discord.InteractionResponse, "send_message", new_callable=AsyncMock) as send:
             self.parsers["INTERACTION_CREATE"](dict(menu(), member=outsider))
-            for changes in ([], [dict(id="333", type=1, allow=str(ACCESS.value), deny="0")]):
+            for changes in ([dict(id=str(GUILD_ID), type=0, allow=str(ACCESS.value), deny="0")],
+                            [dict(id="333", type=1, allow=str(ACCESS.value), deny="0")]):
                 category = channel(ACTIVE_CATEGORY_ID, "🟢｜進行中", 4)
-                if changes:
-                    category["permission_overwrites"].extend(changes)
-                else:
-                    category["permission_overwrites"].clear()
+                category["permission_overwrites"].extend(changes)
                 self.parsers["CHANNEL_UPDATE"](dict(category, guild_id=str(GUILD_ID)))
                 self.parsers["INTERACTION_CREATE"](menu())
                 self.parsers["VOICE_STATE_UPDATE"](dict(guild_id=str(GUILD_ID), user_id=str(USER),
