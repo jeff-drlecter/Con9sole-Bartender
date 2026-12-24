@@ -458,7 +458,8 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         expected = []
         for cid, (parent, slug, game) in GATHER_ROUTES.items():
             ch = self.text(cid)
-            ch.name, ch.category_id = slug + '-吹水組隊💬', parent
+            ch.name, ch.category_id = 'latest-開黑', parent
+            ch.type = discord.ChannelType.text
             ch.category = N(id=parent, name=game)
             self.guild.text_channels.append(ch)
             if game == 'GTA':

@@ -13,7 +13,7 @@ import config
 from cogs.squad_plans import PlanView, card, update_room_panels
 from features.plan_positions import FC, TTL
 from features.plan_positions_ui import STALE, authorize
-from features.squad_chat_prompt import SPORTS
+from features.squad_game_chat import SPORTS
 from features.squad_plans import PlanBook, deadline
 
 
@@ -30,6 +30,8 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
             'roles': [dict(id=str(gid), name='@everyone', permissions='0'),
                       dict(id=str(config.VERIFIED_ROLE_ID), name='Verified', permissions=str(
                           discord.Permissions(view_channel=True, read_message_history=True, send_messages=True).value))]})
+        self.guild._add_channel(discord.CategoryChannel(state=self.state, guild=self.guild, data=dict(
+            id=str(SPORTS[FC][0]), name='EA SPORTS FC', type=4, position=0)))
         self.channel = discord.TextChannel(state=self.state, guild=self.guild, data=dict(
             id=str(FC), name='fc-吹水組隊💬', type=0, position=0, parent_id=SPORTS[FC][0]))
         self.guild._add_channel(self.channel)
@@ -201,7 +203,7 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         for obj, attr, replacement in (
                 (self.original, 'id', 42), (self.original, 'author', N(id=11)),
                 (self.original, 'webhook_id', 17), (self.channel, 'category_id', 111),
-                (self.channel, 'name', 'other-吹水組隊💬'),
+                (self.channel, 'id', FC + 1),
                 (self.fresh, 'side_effect', lambda uid: self.member(3)),
                 (self.fresh, 'side_effect', lambda uid: self.member(uid, False)),
                 (self.roles, 'return_value', [self.guild.default_role]),
@@ -322,15 +324,13 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('ST ×', await self.choose(first))
 
     async def test_fc_rename_requires_the_exact_active_chat_on_both_checks(self):
-        parent = discord.CategoryChannel(state=self.state, guild=self.guild, data=dict(
-            id=str(SPORTS[FC][0]), name='EA SPORTS FC', type=4, position=0))
-        self.guild._add_channel(parent)
+        parent = self.channel.category
         plan = self.book.get(self.key)
-        for name in ('fc-吹水組隊💬', 'fc-聊天組隊💬'):
+        for name in ('fc-吹水組隊💬', 'fc-聊天組隊💬', '搵人開黑🎮'):
             self.channel.name = name
             self.assertTrue(await authorize(self.cog, self.click(1), plan))
         other = discord.TextChannel(state=self.state, guild=self.guild, data=dict(
-            id=str(FC), name='fc-copy-聊天組隊💬', type=0, position=0, parent_id=parent.id))
+            id=str(FC + 1), name=self.channel.name, type=0, position=0, parent_id=parent.id))
         self.route.return_value = other
         self.assertFalse(await authorize(self.cog, self.click(1), plan))
         self.route.return_value = self.channel

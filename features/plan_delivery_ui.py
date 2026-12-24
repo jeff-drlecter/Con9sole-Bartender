@@ -1,13 +1,11 @@
 """Owner-bound preview and settings for the existing plan flow."""
-from functools import partial
-
 import discord
 import config
 from core.ui import SafeView, SafeModal
 from features.language_preferences import language
 from features.plan_delivery import options
 from features.plan_community import add_draft_picker, draft_line
-from features.squad_game_chat import GATHER_ROUTES, SPORTS, carry_chat, chat_identity
+from features.squad_game_chat import carry_chat, chat_identity
 from features.squad_plans import PLAY_STYLES, validate_context, validate_play_style
 from features.team_context import add_context, preview_line
 
@@ -56,19 +54,6 @@ class Draft(SafeView):
         add_context(self, self.data, owner.id)
         if not data.get('instant'):
             self.add_item(PlayStyle(self.data.get('play_style')))
-
-    def check_legacy_destination(self, guild, channel, _start):
-        # The REST copy predates the role and bot permission reads. Reconcile
-        # with gateway updates under PlanForm's writer lock, without awaiting.
-        from cogs.squad_plans import squad_channel
-        lookup = getattr(guild, 'get_channel', None)
-        if lookup is None:
-            lookup = getattr(getattr(self.cog, 'bot', None), 'get_channel', None)
-        cached = lookup(self.initial_chat.destination[0]) if lookup else None
-        for current in (channel, cached):
-            if (not squad_channel(current, self.cog) or current.guild.id != guild.id
-                    or chat_identity(current) != self.initial_chat):
-                raise ValueError('組隊頻道已變更，請重新選擇。')
 
     def summary(self):
         preview = summary(self.owner, self.data, self.settings) + draft_line(self.cog, self.data)
@@ -131,15 +116,15 @@ class Draft(SafeView):
                     play_style=self.data.get('play_style'))
         if not self.data.get('instant'):
             seed['start'] = datetime.fromtimestamp(self.data['start'], HK).strftime('%Y-%m-%d %H:%M')
-            if self.initial_chat is not None and self.pre_create is None:
-                cid = self.initial_chat.destination[0]
-                if cid not in GATHER_ROUTES and cid not in SPORTS:
-                    self.pre_create = partial(self.check_legacy_destination, i.guild)
         form = PlanForm(self.cog, self.channel, instant=self.data.get('instant', False), seed=seed,
                         confirmed=True, delivery_options=self.settings, assembly_host=self.assembly_host,
                         community_key=self.data.get('community_key'), pre_create=self.pre_create,
                         recruit_rank=getattr(self, 'recruit_rank', None), team_context=self.team_context)
-        carry_chat(form, self.initial_chat)
+        if self.initial_chat is not None and not self.data.get('instant'):
+            # The channel on this view may have mutated since the preview.
+            form.initial_chat = self.initial_chat
+        else:
+            carry_chat(form, self.initial_chat)
         await form.on_submit(i)
 
     @discord.ui.button(label='成局／最高人數')

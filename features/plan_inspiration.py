@@ -43,8 +43,9 @@ def ranked_games(rss, user_id):
 
 def lobby(i):
     from cogs.squad_plans import allowed, can_read, squad_channel
+    from features.squad_game_chat import GAME_CHATS
     choices = [c for c in i.guild.text_channels
-               if plain_channel_name(c.name) == '公海吹水' and squad_channel(c)
+               if c.id not in GAME_CHATS and plain_channel_name(c.name) == '公海吹水' and squad_channel(c)
                and can_read(i, c) and allowed(i, c)
                and all(getattr(c.permissions_for(i.guild.me), p) for p in
                        ('view_channel', 'send_messages', 'read_message_history', 'embed_links'))]

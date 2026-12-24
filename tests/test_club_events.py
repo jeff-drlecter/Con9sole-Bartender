@@ -41,12 +41,16 @@ class ClubEventsTests(unittest.IsolatedAsyncioTestCase):
             ch.id, ch.guild = event.channel_id, self.guild
             ch.category_id = {'tft': 1580883344453931161, 'fc': 1395299532904075386,
                               'mh': 1464936604907864184}[slug]
-            ch.name, ch.category = f'{slug}-吹水組隊💬', SimpleNamespace(name=name)
+            ch.name, ch.category = f'{slug}-吹水組隊💬', SimpleNamespace(id=ch.category_id, name=name)
+            ch.type = discord.ChannelType.text
             ch.permissions_for.return_value = discord.Permissions(
                 view_channel=True, read_message_history=True, send_messages=True, embed_links=True)
             ch.fetch_message.return_value = SimpleNamespace(author=self.guild.me)
             self.channels[ch.id] = ch
         self.guild.fetch_channel = AsyncMock(side_effect=self.channels.__getitem__)
+        self.routes = {'1395299532904075386': WEEKLY[1].channel_id}
+        cards = SimpleNamespace(state={'settings': {'routes': self.routes}})
+        self.cog.bot.get_cog = lambda name: cards if name == 'SquadCards' else None
         self.tft = self.channels[WEEKLY[0].channel_id]
         self.addCleanup(self.guild.create_scheduled_event.assert_not_awaited)
         for ch in self.channels.values():
@@ -106,16 +110,16 @@ class ClubEventsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_renamed_game_keeps_existing_card_link(self):
         self.seed()
-        self.tft.name = 'tft-聊天組隊💬'
+        self.tft.name = 'tft-contest'
         args = await self.select()
         self.assertIn(f'/{self.tft.id}/555', args['content'])
         self.assertEqual(len(self.cog.book.all()), 1)
 
-    async def test_renamed_event_rechecks_prefix_and_category_before_creation(self):
+    async def test_renamed_event_rechecks_identity_and_category_before_creation(self):
         draft = (await self.select())['view']
-        self.tft.name = 'tft-聊天組隊💬'
+        self.tft.name = 'tft-contest'
         draft.check_slot_before_write(self.tft, draft.data['start'])
-        for key, value in (('name', 'fc-聊天組隊💬'), ('category_id', 1395299532904075386)):
+        for key, value in (('id', 123), ('category_id', 1395299532904075386)):
             with patch.object(self.tft, key, value):
                 self.assertIsNone((await self.select())['view'])
                 with self.assertRaises(ValueError):
@@ -145,6 +149,18 @@ class ClubEventsTests(unittest.IsolatedAsyncioTestCase):
         await first.callback(self.click())
         self.guild.fetch_channel.assert_not_awaited()
         self.assertEqual((await self.events())[0].label[:6], '01月09日')
+
+    async def test_fc_route_revoked_after_rename_blocks_event_and_pending_draft(self):
+        channel = self.channels[WEEKLY[1].channel_id]
+        channel.name = '週末開波'
+        draft = (await self.select(1))['view']
+        self.assertIsInstance(draft, Draft)
+        channel.name = 'fc-吹水組隊💬'
+        self.routes.clear()
+        self.assertIsNone((await self.select(1))['view'])
+        with patch.object(self.cog.book, 'create') as create:
+            await draft.publish.callback(self.click())
+            create.assert_not_called()
 
     async def test_source_and_route_denials_do_not_offer_a_draft(self):
         self.channels[WEEKLY[1].channel_id].category.name = 'NBA 2K'

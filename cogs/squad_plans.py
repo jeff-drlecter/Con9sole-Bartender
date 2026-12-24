@@ -14,8 +14,11 @@ from discord.ext import commands, tasks
 import config
 from core import squad_modes
 from core.card_navigation import MainMenuButton, MainMenuView
-from core.channel_names import plain_channel_name, squad_chat_label
-from features.squad_game_chat import SPORTS, carry_chat, chat_identity, excluded_chat_category, routed_chat_label
+from core.channel_names import plain_channel_name
+from features.squad_game_chat import (
+    GAME_CHATS, GAME_PARENTS, SPORTS, carry_chat, chat_identity,
+    game_chat_destination, pinned_chat,
+)
 from features.wording import modal_copy as wording_modal, view_copy as wording_view
 from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
 from core.storage_paths import DATA_DIR
@@ -79,8 +82,8 @@ def game_hint(channel):
     return squad_modes.category_game(channel)
 
 
-def _rename_destination(cog, channel):
-    if not routed_chat_label(channel):
+def _pinned_destination(cog, channel):
+    if not pinned_chat(channel):
         return False
     if channel.id not in SPORTS:
         return True
@@ -91,25 +94,30 @@ def _rename_destination(cog, channel):
 def squad_channel(channel, cog=None):
     if not isinstance(channel, discord.TextChannel) or getattr(channel, 'category_id', None) == config.TEMPLATE_CATEGORY_ID:
         return False
-    label = squad_chat_label(channel.name)
-    if label == '吹水組隊' or plain_channel_name(channel.name) == '公海吹水':
+    if channel.id in GAME_CHATS or channel.category_id in GAME_PARENTS:
+        return _pinned_destination(cog, channel)
+    if game_chat_destination(channel) or plain_channel_name(channel.name) == '公海吹水':
         return True
-    if label == '聊天組隊':
-        return _rename_destination(cog, channel)
     return ('測試' in getattr(getattr(channel, 'category', None), 'name', '')
             and plain_channel_name(channel.name).endswith('體驗交流'))
 
 
-def same_chat_destination(cog, initial, channel):
+def same_chat_destination(cog, initial, channel, *, scheduled_guild=None):
+    # Legacy scheduled chats depend on their original prefix. The REST copy
+    # can predate a gateway update during role or bot permission reads.
+    if scheduled_guild is not None and initial and not initial.strict:
+        lookup = getattr(scheduled_guild, 'get_channel', None)
+        if lookup is None:
+            lookup = getattr(getattr(cog, 'bot', None), 'get_channel', None)
+        cached = lookup(initial.destination[0]) if lookup else None
+        return all(squad_channel(ch, cog) and ch.guild.id == scheduled_guild.id
+                   and chat_identity(ch) == initial for ch in (channel, cached))
     current = chat_identity(channel)
-    if not any(route and route.label == '聊天組隊' for route in (initial, current)):
+    if not any(route and route.strict for route in (initial, current)):
         return True
-    # Only the label may change, including when rolling back to the legacy name.
-    if not initial or not current or initial.destination != current.destination or excluded_chat_category(channel):
+    if not initial or not current or initial.destination != current.destination:
         return False
-    if not isinstance(channel, discord.TextChannel) or channel.category_id == config.TEMPLATE_CATEGORY_ID:
-        return False
-    return _rename_destination(cog, channel)
+    return _pinned_destination(cog, channel)
 
 
 class PlanChannelView(SafeView):
@@ -132,7 +140,8 @@ class PlanChannelView(SafeView):
                 cid = int(select.values[0])
                 channel = interaction.guild.get_channel(cid) if interaction.guild else None
                 if (cid not in destinations or not squad_channel(channel, self.cog) or channel.id != cid
-                        or not same_chat_destination(self.cog, destinations[cid], channel)
+                        or not same_chat_destination(self.cog, destinations[cid], channel,
+                                                     scheduled_guild=None if instant else interaction.guild)
                         or not allowed(interaction, channel)):
                     await interaction.response.send_message('此頻道已無法使用，請重新開啟 /menu。', ephemeral=True)
                     return
@@ -245,6 +254,10 @@ class PlanForm(SafeModal):
         self.add_item(discord.ui.Label(text='已有人數（包括自己）', component=self.party))
         self.add_item(discord.ui.Label(text='尚欠人數（選填，留空不限）', component=self.missing))
 
+    def destination_valid(self, guild, channel):
+        return same_chat_destination(self.cog, self.initial_chat, channel,
+                                     scheduled_guild=None if self.instant else guild)
+
     async def on_submit(self, interaction):
         from features.plan_services import fresh_source, source, AccessError
         if not interaction.response.is_done():
@@ -286,7 +299,7 @@ class PlanForm(SafeModal):
             await interaction.edit_original_response(content=str(exc), view=None)
             return
         if not self.plan_id and not self.confirmed:
-            if not same_chat_destination(self.cog, self.initial_chat, channel):
+            if not self.destination_valid(interaction.guild, channel):
                 await interaction.edit_original_response(content='組隊頻道已變更，請重新選擇。', view=None)
                 return
             from features.plan_delivery_ui import Draft
@@ -328,7 +341,7 @@ class PlanForm(SafeModal):
                         if (not describe(rank, ladder(game, changes['mode']))
                                 or (game_hint(channel) and game_hint(channel) != game)):
                             raise ValueError('排位與遊戲或玩法不符，請重新開啟招募。')
-                    if not same_chat_destination(self.cog, self.initial_chat, channel):
+                    if not self.destination_valid(interaction.guild, channel):
                         raise ValueError('組隊頻道已變更，請重新選擇。')
                     if self.pre_create is not None:
                         self.pre_create(channel, start)
@@ -618,7 +631,7 @@ class ScheduledChoices(SafeView):
         async def choose(i):
             channel = i.guild.get_channel(self.channel_id) if i.guild else None
             if (i.user.id != self.owner or not squad_channel(channel, self.cog) or self.game != game_hint(channel)
-                    or not same_chat_destination(self.cog, self.initial_chat, channel)
+                    or not same_chat_destination(self.cog, self.initial_chat, channel, scheduled_guild=i.guild)
                     or not can_read(i, channel) or not allowed(i, channel)):
                 await i.response.send_message(private_copy(i.user, '請重新開啟自己的約局選單。'), ephemeral=True)
                 return
@@ -643,7 +656,8 @@ class GameModeChoices(SafeView):
 
             async def choose(i, mode=mode):
                 if (i.user.id != owner or not allowed(i, channel) or game_hint(channel) != game
-                        or not same_chat_destination(cog, self.initial_chat, channel)
+                        or not same_chat_destination(cog, self.initial_chat, channel,
+                                                     scheduled_guild=None if instant else i.guild)
                         or ((starts or setup) and not can_read(i, channel))):
                     await i.response.send_message(private_copy(i.user, '請重新開啟自己的約局選單。'), ephemeral=True)
                     return

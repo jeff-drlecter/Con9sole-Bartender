@@ -6,16 +6,14 @@ import discord
 from features.menu_actions import is_private_component
 from features.plan_positions import FC, POSITIONS, WITHDRAW, eligible
 from features.plan_services import AccessError, fresh_source
-from features.squad_game_chat import SPORTS, game_chat_destination
+from features.squad_game_chat import pinned_chat
 
 NONE = discord.AllowedMentions.none()
 STALE = '未能核對本局、報名或權限，請從原卡重新開啟名單。'
 
 
 def destination(channel):
-    return (isinstance(channel, discord.TextChannel) and channel.id == FC
-            and channel.category_id == SPORTS[FC][0] and channel.name.startswith('fc-')
-            and game_chat_destination(channel))
+    return pinned_chat(channel, 'fc') and channel.id == FC
 
 
 async def authorize(cog, interaction, plan):

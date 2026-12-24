@@ -58,7 +58,8 @@ async def main():
         assert i.response.send_message.call_args.kwargs['ephemeral']
 
         renamed = channel(1580883346966183936, 'tft-聊天組隊💬')
-        renamed.category_id, renamed.category = 1580883344453931161, N(name='聯盟戰棋 TFT')
+        renamed.category_id, renamed.category = 1580883344453931161, N(id=1580883344453931161, name='聯盟戰棋 TFT')
+        renamed.type = discord.ChannelType.text
         copies = [channel(888, 'copy-聊天組隊💬'), channel(889, 'fc-聊天組隊💬'), channel(892, 'test-聊天組隊💬')]
         for ch, title in zip(copies, ('一般', '封存', '功能測試區')):
             ch.category_id, ch.category = 777, N(name=title)
@@ -77,10 +78,9 @@ async def main():
                 select._values = [str(renamed.id)]
                 with patch.object(renamed, 'category_id', 777):
                     await select.callback(interaction(source, guild))
-                with patch.object(renamed, 'name', 'fc-吹水組隊💬'):
-                    await select.callback(interaction(source, guild))
                 create.assert_not_awaited()
-                await select.callback(interaction(source, guild))
+                with patch.object(renamed, 'name', '搵人開黑🎮'):
+                    await select.callback(interaction(source, guild))
                 create.assert_awaited_once()
                 assert create.await_args.args[2] is renamed
 

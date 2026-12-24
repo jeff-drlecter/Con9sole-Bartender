@@ -12,7 +12,7 @@ import config
 from core.channel_names import plain_channel_name, squad_chat_label
 from core.ui import SafeView
 from core.squad_modes import DOUBLE_UP
-from features.squad_game_chat import GATHER_ROUTES, SPORTS, approved_chat, mode_intent, routed_chat_label
+from features.squad_game_chat import GAME_CHATS, approved_chat, mode_intent
 from features.squad_natural import natural_intent
 from features.plan_browse_ui import can_pick, clipped, words
 from features.plan_services import AccessError, fresh_source, query
@@ -80,9 +80,6 @@ def intent(content, game=None):
     return None
 
 
-GAME_CHATS = {**GATHER_ROUTES, **SPORTS}
-
-
 def channel_intent(text, channel_id, game):
     route = GAME_CHATS.get(channel_id)
     return intent(text, game if route and route[2] == game else None)
@@ -101,23 +98,18 @@ def configured_game(cog, channel):
     routes = dict(settings.get('routes', {}))
     if 'category' in settings:
         routes.setdefault(str(settings['category']), settings.get('destination'))
-    if not approved_chat(channel, routes, game_hint(channel)):
+    game = game_hint(channel)
+    if not approved_chat(channel, routes, game):
         return ''
-    if channel.id in SPORTS:
-        parent, _, game = SPORTS[channel.id]
-        if (game_hint(channel) != game or not routed_chat_label(channel)
-                or any(k != str(parent) and v == channel.id for k, v in routes.items())):
-            return ''
+    if channel.id in GAME_CHATS:
+        return game
     if channel.id == config.SQUAD_TEST_CHANNEL_ID:
         if (plain_channel_name(channel.name) == '體驗交流'
                 and plain_channel_name(getattr(channel.category, 'name', '')) == '功能測試區'
                 and not channel.permissions_for(channel.guild.default_role).view_channel):
             return '測試遊戲'
         return ''
-    label = squad_chat_label(channel.name)
-    if label == '聊天組隊' and channel.id not in GAME_CHATS:
-        return ''
-    return game_hint(channel) if label else ''
+    return game if squad_chat_label(channel.name) == '吹水組隊' else ''
 
 
 def eligible(cog, guild, channel, member):
