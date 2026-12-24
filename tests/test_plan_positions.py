@@ -12,7 +12,7 @@ import discord
 import config
 from cogs.squad_plans import PlanView, card, update_room_panels
 from features.plan_positions import FC, TTL
-from features.plan_positions_ui import STALE
+from features.plan_positions_ui import STALE, authorize
 from features.squad_chat_prompt import SPORTS
 from features.squad_plans import PlanBook, deadline
 
@@ -320,6 +320,22 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         await self.choose(other, 'ST')
         self.original.id = 88
         self.assertNotIn('ST ×', await self.choose(first))
+
+    async def test_fc_rename_requires_the_exact_active_chat_on_both_checks(self):
+        parent = discord.CategoryChannel(state=self.state, guild=self.guild, data=dict(
+            id=str(SPORTS[FC][0]), name='EA SPORTS FC', type=4, position=0))
+        self.guild._add_channel(parent)
+        plan = self.book.get(self.key)
+        for name in ('fc-吹水組隊💬', 'fc-聊天組隊💬'):
+            self.channel.name = name
+            self.assertTrue(await authorize(self.cog, self.click(1), plan))
+        other = discord.TextChannel(state=self.state, guild=self.guild, data=dict(
+            id=str(FC), name='fc-copy-聊天組隊💬', type=0, position=0, parent_id=parent.id))
+        self.route.return_value = other
+        self.assertFalse(await authorize(self.cog, self.click(1), plan))
+        self.route.return_value = self.channel
+        parent.name = '封存 FC'
+        self.assertFalse(await authorize(self.cog, self.click(1), plan))
 
     async def test_open_denied_on_wrong_original_or_fresh_category_and_at_start_race(self):
         i = await self.manage(1, message=999)
