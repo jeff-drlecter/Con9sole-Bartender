@@ -97,9 +97,37 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
             self.rules.save(cid, EXAMPLES[game][0], 'interest', None, False, expected=0)
             (await self.receive(EXAMPLES[game][0])).assert_not_awaited()
 
-    def test_renamed_legacy_route_needs_settings_and_correct_game(self):
-        from cogs.squad_plans import squad_channel
-        self.configure(30, 50, 'fc', 'EA SPORTS FC')
+    async def test_custom_routes_keep_old_name_but_cannot_opt_into_rename(self):
+        from cogs.squad_plans import squad_channel, same_chat_destination
+        from features.squad_game_chat import chat_identity
+        for slug, game in [('fc', 'EA SPORTS FC'), ('tft', TFT), ('2k27', 'NBA 2K')]:
+            with self.subTest(slug=slug):
+                self.configure(30, 50, slug, game)
+                self.assertTrue(squad_channel(self.channel, self.cog))
+                self.assertEqual(configured_game(self.cog, self.channel), game)
+                old = chat_identity(self.channel)
+                self.channel.name = slug + '-聊天組隊💬'
+                self.assertFalse(configured_game(self.cog, self.channel))
+                self.assertFalse(squad_channel(self.channel, self.cog))
+                self.assertFalse(same_chat_destination(self.cog, old, self.channel))
+                (await self.receive('今晚？')).assert_not_awaited()
+                renamed = chat_identity(self.channel)
+                self.channel.name = slug + '-吹水組隊💬'
+                self.assertFalse(same_chat_destination(self.cog, renamed, self.channel))
+
+    def test_renamed_sports_route_needs_settings_and_correct_game(self):
+        from cogs.squad_plans import squad_channel, same_chat_destination
+        from features.squad_game_chat import chat_identity
+        for slug in ('fc', '2k'):
+            cid = self.sports(slug)
+            self.channel.name = slug + '-聊天組隊💬'
+            initial = chat_identity(self.channel)
+            self.assertTrue(same_chat_destination(self.cog, initial, self.channel))
+            for routes in ({}, {**self.routes, '999': cid}):
+                with self.subTest(slug=slug, routes=routes), patch.dict(self.routes, routes, clear=True):
+                    self.assertFalse(squad_channel(self.channel, self.cog))
+                    self.assertFalse(same_chat_destination(self.cog, initial, self.channel))
+        self.sports()
         self.channel.name = 'fc-聊天組隊💬'
         self.assertTrue(squad_channel(self.channel, self.cog))
         self.assertEqual(configured_game(self.cog, self.channel), 'EA SPORTS FC')
@@ -168,19 +196,41 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
 
     async def test_scheduled_confirm_rechecks_admin_route_and_mutable_channel(self):
         from features.plan_delivery_ui import Draft
-        self.configure(30, 50, 'fc', 'EA SPORTS FC')
+        cid = self.sports()
         data = dict(game='EA SPORTS FC', mode='Clubs 球會', party=1, capacity=2, start=int(self.now + 3600))
         with patch('cogs.squad_plans.parse_start', return_value=data['start']), \
                 patch.object(self.book, 'create', side_effect=ValueError('stop before send')) as create:
             self.channel.name = 'fc-聊天組隊💬'
             draft = Draft(self.cog, self.channel, self.owner, data)
             with patch.dict(self.routes, clear=True):
-                await draft.publish.callback(self.interaction())
+                await draft.publish.callback(self.interaction(channel_id=cid))
             draft = Draft(self.cog, self.channel, self.owner, data)
             self.channel.name = 'fc-聊天組隊🔒'
-            await draft.publish.callback(self.interaction())
+            await draft.publish.callback(self.interaction(channel_id=cid))
             create.assert_not_called()
         self.channel.send.assert_not_awaited()
+
+    async def test_sports_both_drafts_recheck_live_route_before_creation(self):
+        from features.plan_browse_ui import InstantDraft
+        from features.plan_delivery_ui import Draft
+        self.enterContext(patch('features.plan_browse_ui.fresh_source', side_effect=self.fresh_source))
+        for slug, game, mode in [('fc', 'EA SPORTS FC', 'Clubs 球會'), ('2k', 'NBA 2K', 'REC')]:
+            cid = self.sports(slug)
+            self.channel.name = slug + '-聊天組隊💬'
+            seed = dict(game=game, mode=mode, party=1, missing=1)
+            data = dict(game=game, mode=mode, party=1, capacity=2, start=int(self.now + 3600))
+            for instant in (False, True):
+                for valid in (False, True):
+                    draft = (InstantDraft(self.cog, self.channel, self.owner.id, seed.copy(), self.owner)
+                             if instant else Draft(self.cog, self.channel, self.owner, data.copy()))
+                    with self.subTest(slug=slug, instant=instant, valid=valid), \
+                            patch.dict(self.routes, clear=not valid), \
+                            patch('cogs.squad_plans.parse_start', return_value=data['start']), \
+                            patch.object(self.book, 'create', side_effect=ValueError('stop before send')) as create:
+                        await draft.publish.callback(self.interaction(channel_id=cid))
+                        self.assertEqual(create.call_count, int(valid))
+            self.channel.send.assert_not_awaited()
+        self.assertFalse(self.book.all())
 
     async def test_route_changes_inside_mode_and_instant_menus(self):
         from cogs.squad_plans import GameModeChoices, InstantChoices, ScheduledChoices

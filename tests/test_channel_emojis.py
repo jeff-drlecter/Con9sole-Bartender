@@ -19,14 +19,18 @@ class ChannelEmojiTests(unittest.TestCase):
         class Text:
             def __init__(self,name,parent=1395299532904075386,category_name='EA SPORTS FC'):
                 self.id=config.FC_WELCOME_PILOT_CHANNEL_ID
+                self.guild=N(id=config.GUILD_ID)
                 self.name=name;self.category_id=parent;self.category=N(name=category_name)
+        settings = {'routes': {'1395299532904075386': config.FC_WELCOME_PILOT_CHANNEL_ID}}
+        cog = N(bot=N(get_cog=lambda name: N(state={'settings': settings}) if name == 'SquadCards' else None))
         with patch('cogs.squad_plans.discord.TextChannel',Text):
             for name in ('fc-吹水組隊','fc-吹水組隊💬','🏀nba-吹水組隊💬',
                          'fc-聊天組隊','fc-聊天組隊 💬','fc-聊天組隊💬'):
-                self.assertTrue(squad_channel(Text(name)))
-                self.assertFalse(squad_channel(Text(name,config.TEMPLATE_CATEGORY_ID)))
+                self.assertTrue(squad_channel(Text(name), cog))
+                self.assertFalse(squad_channel(Text(name,config.TEMPLATE_CATEGORY_ID), cog))
+            self.assertFalse(squad_channel(Text('fc-聊天組隊💬')))
             for name in ('聊天組隊', '-聊天組隊', 'fc-聊天組隊🔒', 'fc-聊天組隊💬💬', 'fc-聊天組隊-archive', '公海聊天', 'copy-聊天組隊💬'):
-                self.assertFalse(squad_channel(Text(name)))
+                self.assertFalse(squad_channel(Text(name), cog))
             self.assertTrue(squad_channel(Text('公海吹水')))
             self.assertFalse(squad_channel(Text('fc-吹水組隊-archive')))
             self.assertFalse(squad_channel(Text('fc-吹水組隊🔒')))
