@@ -330,3 +330,43 @@ class QATests(unittest.IsolatedAsyncioTestCase):
             empty = False
             with self.assertRaises(UnsafeWrite):
                 await trace.on_request_headers_sent.send(None, None, params)
+
+    async def test_visit_during_pending_delete_restarts_full_idle_period(self):
+        hub = next(iter(HUBS))
+        self.bot.http.create_channel = AsyncMock(return_value=channel(
+            999, "⚽ FC27｜小隊 2", parent=ACTIVE_CATEGORY_ID))
+        self.bot.http.edit_member = AsyncMock(return_value=member(USER))
+        trace = self.bot.http.http_trace
+        trace.freeze()
+        attempts = []
+
+        def voice(cid):
+            self.parsers["VOICE_STATE_UPDATE"](dict(guild_id=str(GUILD_ID), user_id=str(USER),
+                                                    channel_id=cid, session_id="fixture"))
+
+        async def pending_delete(*args, **kwargs):
+            params = NS(method="DELETE", url=urlparse("https://example.invalid/channels/999"))
+            await trace.on_request_start.send(None, None, params)
+            voice("999")
+            voice(None)
+            await trace.on_request_headers_sent.send(None, None, params)
+            attempts.append(999)
+
+        self.bot.http.delete_channel = AsyncMock(side_effect=pending_delete)
+        voice(str(hub))
+        await self.drain()
+        voice("999")
+        await self.drain()
+        voice(None)
+        await self.drain()
+        old = self.qa.rooms._timers[999]
+        with (patch("features.qa_rooms.EMPTY_SECONDS", 0),
+              self.assertLogs("features.qa_rooms", level="WARNING")):
+            old.cancel()
+            record = self.qa.rooms._rooms[USER]
+            self.qa.rooms._watch(self.guild, record)
+            await self.qa.rooms._timers[999]
+        await self.drain()
+        self.assertEqual(attempts, [])
+        self.assertIn(999, self.qa.rooms._timers)
+        self.assertFalse(self.qa.rooms._timers[999].done())

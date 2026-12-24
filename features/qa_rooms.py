@@ -70,6 +70,7 @@ class QARooms:
         self._lock = asyncio.Lock()
         self._timers: dict[int, asyncio.Task] = {}
         self._opening: set[int] = set()
+        self._visits: dict[int, int] = {}
 
     def _load(self) -> dict[int, _Room]:
         if self._path.parent.is_symlink() or self._path.is_symlink():
@@ -123,6 +124,7 @@ class QARooms:
         for task in self._timers.values():
             task.cancel()
         self._timers.clear()
+        self._visits.clear()
 
     async def close(self) -> None:
         self._closed = True
@@ -176,15 +178,24 @@ class QARooms:
             and any(not occupant.bot for occupant in channel.members)
         ]
 
+    def note_activity(self, before, after):
+        """Run synchronously at dispatch, even while a REST call holds the lock."""
+        if before.channel == after.channel:
+            return
+        for channel in (before.channel, after.channel):
+            if channel and channel.id in self._visits:
+                self._visits[channel.id] += 1
+
     def _watch(self, guild, room):
         timer = self._timers.pop(room.channel, None)
         if timer:
             timer.cancel()
         channel = self._target(guild, room)
         if channel and not channel.voice_states and not channel.members:
-            self._timers[room.channel] = asyncio.create_task(self._cleanup(guild, room))
+            visits = self._visits.setdefault(room.channel, 0)
+            self._timers[room.channel] = asyncio.create_task(self._cleanup(guild, room, visits))
 
-    async def _cleanup(self, guild, room):
+    async def _cleanup(self, guild, room, visits):
         await asyncio.sleep(EMPTY_SECONDS)
         async with self._lock:
             if self._timers.get(room.channel) is not asyncio.current_task():
@@ -194,8 +205,10 @@ class QARooms:
                 return
             channel = self._target(guild, room)
             category = _category(guild, ACTIVE_CATEGORY_ID)
+
             def empty():
-                return (self._live(guild) and channel and category and not channel.voice_states
+                return (self._visits.get(room.channel) == visits and self._live(guild)
+                        and channel and category and not channel.voice_states
                         and not channel.members and self._target(guild, room) is channel
                         and _category(guild, ACTIVE_CATEGORY_ID) is category
                         and _bot_can(category, manage=True) and _bot_can(channel, manage=True))
@@ -211,6 +224,7 @@ class QARooms:
             except (UnsafeWrite, discord.HTTPException, OSError):
                 log.warning("Could not confirm QA room deletion")
                 return
+            self._visits.pop(room.channel, None)
             del self._rooms[room.owner]
             await self._save()
 

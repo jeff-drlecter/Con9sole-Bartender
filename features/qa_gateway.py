@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from copy import copy
 from functools import partial
 
 import discord
@@ -131,6 +132,8 @@ class QAGateway:
     def _verify_voice(guild, item, *, initial):
         # A missing channel can be decoded as a departure by discord.py.
         # Never let that turn an occupied room into an empty-room decision.
+        if not guild.get_member(int(item["user_id"])):
+            raise ValueError("Unknown QA voice member")
         state = guild._voice_states.get(int(item["user_id"]))
         if item["channel_id"] is None:
             if initial or state is not None:
@@ -184,7 +187,10 @@ class QAGateway:
         elif event in ("guild_available", "guild_join") and self.online:
             self._activate()
         elif self.enabled and event == "voice_state_update":
-            self._start(self.rooms.voice_update(*args))
+            member, before, after = args
+            self.rooms.note_activity(before, after)
+            # discord.py mutates after in place on subsequent voice updates.
+            self._start(self.rooms.voice_update(member, before, copy(after)))
 
     def pause(self):
         self.generation += 1
