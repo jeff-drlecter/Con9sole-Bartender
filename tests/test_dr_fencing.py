@@ -271,6 +271,37 @@ class FenceDrill(unittest.TestCase):
         self.assertEqual(self.open_peer('recover',latest).hello,HELD)
 
 
+class RelayEvidence(unittest.TestCase):
+    def test_synthetic_fly_start_paths_and_reconnect(self):
+        from dr_partition import seed, transfer, late
+        from dr_fencing import start
+        from contextlib import closing
+        with tempfile.TemporaryDirectory() as tmp:
+            db, _ = start(Path(tmp).resolve() / 'lab.sqlite', True, None)
+            with closing(db):
+                seed(db)
+                transfer(db)
+                late(db)
+
+    def test_relay_rejects_wrong_attempt_revision_or_incomplete_step(self):
+        from dr_partition import Held, step_visible
+        step = dict(name='Cut data link', status='completed', conclusion='success')
+        peer = dict(run_id=9, run_attempt=2, name='loss-a', head_sha='candidate', steps=[step])
+
+        def visible(*jobs):
+            return step_visible(dict(jobs=jobs), 9, 2, 'candidate', 'loss-a', 'Cut data link')
+
+        self.assertTrue(visible(peer))
+        for jobs in ([], [dict(peer, name='wrong')], [dict(peer, steps=[])],
+                     [dict(peer, steps=[dict(step, conclusion='failure')])],
+                     [dict(peer, steps=[dict(step, status='in_progress')])]):
+            self.assertFalse(visible(*jobs))
+        for jobs in ([peer, peer], [dict(peer, run_id=8)], [dict(peer, run_attempt=1)],
+                     [dict(peer, head_sha='previous')], [dict(peer, steps=[step, step])]):
+            with self.assertRaises(Held):
+                visible(*jobs)
+
+
 class BatchEvidence(unittest.TestCase):
     def test_boot_evidence_must_be_complete_and_distinct(self):
         from dr_site_replay import boot_marker, check_boots

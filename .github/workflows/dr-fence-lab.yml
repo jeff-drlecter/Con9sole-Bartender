@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/dr-fence-lab.yml'
       - 'tests/dr_fencing.py'
+      - 'tests/dr_partition.py'
       - 'tests/test_dr_fencing.py'
       - 'tests/dr_site_replay.py'
       - 'docs/DR_FENCING_LAB.md'
@@ -13,6 +14,51 @@ permissions:
   contents: read
 
 jobs:
+  witness:
+    if: github.event.repository.private == false && github.repository == 'jeff-drlecter/Con9sole-Bartender' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/peter/c932-fencing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check candidate
+        run: test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+      - name: Seed ledger
+        run: python3 -B -S tests/dr_partition.py seed
+      - name: Commit while disconnected
+        run: python3 -B -S tests/dr_partition.py transfer
+      - name: Reject late writes after both clients recover
+        run: python3 -B -S tests/dr_partition.py late
+
+  loss:
+    name: loss-${{ matrix.side }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [a, b]
+    if: github.event.repository.private == false && github.repository == 'jeff-drlecter/Con9sole-Bartender' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/peter/c932-fencing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check candidate
+        run: test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+      - name: Cut data link
+        run: python3 -B -S tests/dr_partition.py cut
+      - name: Stay disconnected
+        run: python3 -B -S tests/dr_partition.py down
+      - name: Receive committed result
+        run: python3 -B -S tests/dr_partition.py restore
+
   primary:
     if: github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/peter/c932-fencing'
     runs-on: ubuntu-latest
