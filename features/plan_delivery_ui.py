@@ -5,7 +5,7 @@ from core.ui import SafeView, SafeModal
 from features.language_preferences import language
 from features.plan_delivery import options
 from features.plan_community import add_draft_picker, draft_line
-from features.squad_game_chat import carry_chat, chat_identity
+from features.squad_game_chat import GATHER_ROUTES, SPORTS, carry_chat, chat_identity
 from features.squad_plans import PLAY_STYLES, validate_context, validate_play_style
 from features.team_context import add_context, preview_line
 
@@ -45,6 +45,9 @@ class Draft(SafeView):
         self.settings = settings or options(data['party'], data['capacity'], instant=data.get('instant', False))
         self.used = False
         self.pre_create = None
+        if (not data.get('instant') and self.initial_chat is not None
+                and channel.id not in GATHER_ROUTES and channel.id not in SPORTS):
+            self.pre_create = self.check_legacy_destination
         self.auto.disabled = bool(data.get('instant') or self.settings['minimum'] is None)
         self.publish.label = text(owner, '確認發起', '確認發起')
         self.notice.label = text(owner, '切換報名提醒', '切換報名提醒')
@@ -54,6 +57,13 @@ class Draft(SafeView):
         add_context(self, self.data, owner.id)
         if not data.get('instant'):
             self.add_item(PlayStyle(self.data.get('play_style')))
+
+    def check_legacy_destination(self, channel, start):
+        # PlanForm calls this under its writer lock, after the last permission read.
+        # The cached channel on the view may already have been renamed in place.
+        from cogs.squad_plans import squad_channel
+        if chat_identity(channel) != self.initial_chat or not squad_channel(channel, self.cog):
+            raise ValueError('組隊頻道已變更，請重新選擇。')
 
     def summary(self):
         preview = summary(self.owner, self.data, self.settings) + draft_line(self.cog, self.data)
