@@ -23,12 +23,15 @@ class ChannelEmojiTests(unittest.TestCase):
             ch.id, ch.guild, ch.type = cid, N(id=config.GUILD_ID), discord.ChannelType.text
             ch.name, ch.category_id, ch.category = name, parent, N(id=parent, name=category_name)
             return ch
+        settings = {'routes': {'1395299532904075386': config.FC_WELCOME_PILOT_CHANNEL_ID}}
+        cog = N(bot=N(get_cog=lambda name: N(state={'settings': settings}) if name == 'SquadCards' else None))
         for name in ('fc-吹水組隊', 'fc-吹水組隊💬', '🏀nba-吹水組隊💬', '搵人開黑🎮',
                      'fc-聊天組隊', 'fc-聊天組隊 💬', 'fc-聊天組隊💬'):
-            self.assertTrue(squad_channel(text(name)))
-            self.assertFalse(squad_channel(text(name, config.TEMPLATE_CATEGORY_ID)))
-            self.assertFalse(squad_channel(text(name, cid=111)))
-            self.assertFalse(squad_channel(text(name, category_name='功能測試區')))
+            self.assertTrue(squad_channel(text(name), cog))
+            self.assertFalse(squad_channel(text(name)))
+            self.assertFalse(squad_channel(text(name, config.TEMPLATE_CATEGORY_ID), cog))
+            self.assertFalse(squad_channel(text(name, cid=111), cog))
+            self.assertFalse(squad_channel(text(name, category_name='功能測試區'), cog))
         for name in ('聊天組隊', '-聊天組隊', 'fc-聊天組隊🔒', 'fc-聊天組隊💬💬', 'fc-聊天組隊-archive',
                      '公海聊天', 'copy-聊天組隊💬', 'fc-吹水組隊-archive', 'fc-吹水組隊🔒', '體驗交流💬'):
             self.assertFalse(squad_channel(text(name, 7, cid=112)))

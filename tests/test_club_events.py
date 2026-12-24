@@ -48,6 +48,9 @@ class ClubEventsTests(unittest.IsolatedAsyncioTestCase):
             ch.fetch_message.return_value = SimpleNamespace(author=self.guild.me)
             self.channels[ch.id] = ch
         self.guild.fetch_channel = AsyncMock(side_effect=self.channels.__getitem__)
+        self.routes = {'1395299532904075386': WEEKLY[1].channel_id}
+        cards = SimpleNamespace(state={'settings': {'routes': self.routes}})
+        self.cog.bot.get_cog = lambda name: cards if name == 'SquadCards' else None
         self.tft = self.channels[WEEKLY[0].channel_id]
         self.addCleanup(self.guild.create_scheduled_event.assert_not_awaited)
         for ch in self.channels.values():
@@ -146,6 +149,18 @@ class ClubEventsTests(unittest.IsolatedAsyncioTestCase):
         await first.callback(self.click())
         self.guild.fetch_channel.assert_not_awaited()
         self.assertEqual((await self.events())[0].label[:6], '01月09日')
+
+    async def test_fc_route_revoked_after_rename_blocks_event_and_pending_draft(self):
+        channel = self.channels[WEEKLY[1].channel_id]
+        channel.name = '週末開波'
+        draft = (await self.select(1))['view']
+        self.assertIsInstance(draft, Draft)
+        channel.name = 'fc-吹水組隊💬'
+        self.routes.clear()
+        self.assertIsNone((await self.select(1))['view'])
+        with patch.object(self.cog.book, 'create') as create:
+            await draft.publish.callback(self.click())
+            create.assert_not_called()
 
     async def test_source_and_route_denials_do_not_offer_a_draft(self):
         self.channels[WEEKLY[1].channel_id].category.name = 'NBA 2K'

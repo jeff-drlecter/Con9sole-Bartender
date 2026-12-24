@@ -11,8 +11,8 @@ import discord
 import config
 from core.channel_names import plain_channel_name, squad_chat_label
 from core.ui import SafeView
-from core.squad_modes import DOUBLE_UP, GAME_LABELS
-from features.squad_game_chat import GAME_CHATS, approved_chat, excluded_chat_category, mode_intent
+from core.squad_modes import DOUBLE_UP
+from features.squad_game_chat import GAME_CHATS, approved_chat, mode_intent
 from features.squad_natural import natural_intent
 from features.plan_browse_ui import can_pick, clipped, words
 from features.plan_services import AccessError, fresh_source, query
@@ -80,10 +80,6 @@ def intent(content, game=None):
     return None
 
 
-_GAME_PREFIXES = {game: slug for slug, game in GAME_LABELS.items()}
-_GAME_PREFIXES.update({game: slug for _, slug, game in GAME_CHATS.values()})
-
-
 def channel_intent(text, channel_id, game):
     route = GAME_CHATS.get(channel_id)
     return intent(text, game if route and route[2] == game else None)
@@ -113,14 +109,7 @@ def configured_game(cog, channel):
                 and not channel.permissions_for(channel.guild.default_role).view_channel):
             return '測試遊戲'
         return ''
-    label = squad_chat_label(channel.name)
-    if label == '聊天組隊':
-        # A legacy admin route may not borrow another game's prefix or pinned parent.
-        slug = _GAME_PREFIXES.get(game)
-        if (not slug or not squad_chat_label(channel.name, slug) or excluded_chat_category(channel)
-                or any(k != str(channel.category_id) and v == channel.id for k, v in routes.items())):
-            return ''
-    return game if label else ''
+    return game if squad_chat_label(channel.name) == '吹水組隊' else ''
 
 
 def eligible(cog, guild, channel, member):

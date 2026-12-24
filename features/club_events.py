@@ -65,9 +65,9 @@ def matches(plan, event, start):
     return '新手同行' in mode or plan.get('play_style') == 'beginner'
 
 
-def eligible(i, member, channel, event):
+def eligible(i, member, channel, event, *, cog=None):
     actor = SimpleNamespace(guild_id=i.guild_id, user=member)
-    return (squad_channel(channel) and channel.id == event.channel_id
+    return (squad_channel(channel, cog) and channel.id == event.channel_id
             and pinned_chat(channel) and not test_channel(channel)
             and game_hint(channel) == event.game and can_read(actor, channel)
             and allowed(actor, channel) and allowed(i, channel)
@@ -83,7 +83,7 @@ async def check_slot(cog, i, event, start):
         member, channel = await source(cog, i.guild, i.user.id, plan)
     else:
         member, channel = await fresh_source(i.guild, i.user.id, event.channel_id)
-    if not eligible(i, member, channel, event) or start <= cog.book.clock():
+    if not eligible(i, member, channel, event, cog=cog) or start <= cog.book.clock():
         raise AccessError('stale')
     # If this changed during REST reads, never present an unchecked replacement.
     current = next((p for p in cog.book.all() if matches(p, event, start)), None)

@@ -14,9 +14,9 @@ from discord.ext import commands, tasks
 import config
 from core import squad_modes
 from core.card_navigation import MainMenuButton, MainMenuView
-from core.channel_names import plain_channel_name, squad_chat_label
+from core.channel_names import plain_channel_name
 from features.squad_game_chat import (
-    GAME_CHATS, GAME_PARENTS, carry_chat, chat_identity, excluded_chat_category,
+    GAME_CHATS, GAME_PARENTS, SPORTS, carry_chat, chat_identity,
     game_chat_destination, pinned_chat,
 )
 from features.wording import modal_copy as wording_modal, view_copy as wording_view
@@ -82,17 +82,22 @@ def game_hint(channel):
     return squad_modes.category_game(channel)
 
 
+def _pinned_destination(cog, channel):
+    if not pinned_chat(channel):
+        return False
+    if channel.id not in SPORTS:
+        return True
+    from features.squad_chat_prompt import configured_game
+    return bool(getattr(cog, 'bot', None) and configured_game(cog, channel))
+
+
 def squad_channel(channel, cog=None):
     if not isinstance(channel, discord.TextChannel) or getattr(channel, 'category_id', None) == config.TEMPLATE_CATEGORY_ID:
         return False
     if channel.id in GAME_CHATS or channel.category_id in GAME_PARENTS:
-        return pinned_chat(channel)
+        return _pinned_destination(cog, channel)
     if game_chat_destination(channel) or plain_channel_name(channel.name) == '公海吹水':
         return True
-    if squad_chat_label(channel.name) == '聊天組隊' and getattr(cog, 'bot', None):
-        # Non-pinned games need a pre-existing admin route and a recognised game.
-        from features.squad_chat_prompt import configured_game
-        return bool(configured_game(cog, channel))
     return ('測試' in getattr(getattr(channel, 'category', None), 'name', '')
             and plain_channel_name(channel.name).endswith('體驗交流'))
 
@@ -103,13 +108,7 @@ def same_chat_destination(cog, initial, channel):
         return True
     if not initial or not current or initial.destination != current.destination:
         return False
-    if initial.destination[0] in GAME_CHATS:
-        return pinned_chat(channel)
-    if (not isinstance(channel, discord.TextChannel) or channel.category_id == config.TEMPLATE_CATEGORY_ID
-            or excluded_chat_category(channel)):
-        return False
-    from features.squad_chat_prompt import configured_game
-    return bool(getattr(cog, 'bot', None) and configured_game(cog, channel))
+    return _pinned_destination(cog, channel)
 
 
 class PlanChannelView(SafeView):
