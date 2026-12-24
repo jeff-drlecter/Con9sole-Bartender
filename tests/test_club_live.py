@@ -374,13 +374,12 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
 
     def test_four_compact_cards_with_alt_text(self):
         from features.card_art import banner_file
-        from PIL import Image
+        from tests.image_checks import check_jpeg
         for key in ('arena', 'jade', 'lounge', 'harbour'):
             art = banner_file(discord.Embed(), key, discord.Permissions.all())
             self.assertTrue(art.description)
             self.assertLess(len(art.fp.getvalue()), 100_000)
-            with Image.open(art.fp) as image:
-                self.assertEqual(image.size, (1200, 300))
+            check_jpeg(self, art.fp.getvalue(), 1200, 300)
             self.assertIsNone(banner_file(discord.Embed(), key, discord.Permissions.none()))
 
     def game_route(self):
