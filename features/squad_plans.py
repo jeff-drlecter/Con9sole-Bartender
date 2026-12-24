@@ -158,6 +158,8 @@ def counts(party, missing):
 class PlanBook(InterestState):
     def __init__(self, path, clock=time.time):
         self.path, self.clock, self.lock = Path(path), clock, RLock()
+        from features.plan_positions import Positions
+        self.positions = Positions()
         self.delivery_boot = uuid.uuid4().hex
         # Existing reservations must never be silently replaced with an empty book.
         raw = self.path.read_bytes() if self.path.exists() else None
@@ -251,6 +253,8 @@ class PlanBook(InterestState):
                 plans[key] = dict(plan, capacity=fallback, closed_at_party=[plan['party'], plan['revision']])
         atomic_write_json(self.path, dict(state, plans=plans))
         self.state = state
+        if self.positions.entries:
+            self.positions.prune(plans, self.clock())
 
     def get(self, key):
         with self.lock:
@@ -754,6 +758,8 @@ class PlanBook(InterestState):
                     changed = True
             if changed:
                 self._write(state)
+            elif self.positions.entries:
+                self.positions.prune(state['plans'], now)
 
 
 def reminder_recipients(plan):
