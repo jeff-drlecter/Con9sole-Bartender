@@ -43,15 +43,14 @@ def _can_join(channel, member, category):
     return perms.view_channel and perms.connect
 
 
-def menu_text(guild, member, rooms, roles):
+def menu_text(guild, member, rooms):
     hubs = []
-    visible = {cid for cid, rid in GAME_ROLES.items() if guild.get_role(rid) in roles}
     for cid in HUBS:
         channel = guild.get_channel(cid)
-        if cid in visible and can_open(guild, member, cid) and _can_join(channel, member, HUB_CATEGORY_ID):
+        if can_open(guild, member, cid) and _can_join(channel, member, HUB_CATEGORY_ID):
             hubs.append(f"<#{cid}>")
     active = [
-        f"<#{room.id}>" for room in rooms.active(guild, member, visible_hubs=visible)
+        f"<#{room.id}>" for room in rooms.active(guild, member)
         if _can_join(room, member, ACTIVE_CATEGORY_ID)
     ]
     return "\n".join([
@@ -182,13 +181,25 @@ class QAGateway:
         if not source():
             return
         mentions = discord.AllowedMentions.none()
+        def consistent():
+            # Compare all role IDs, including ones not yet resolved by this
+            # gateway. A non-game role can deny a hub or confer elevated access.
+            actor = interaction.user
+            return (isinstance(actor, discord.Member) and actor.guild is guild and not actor.bot
+                    and not actor.is_timed_out() and actor._roles == member._roles
+                    and all(guild.get_role(rid) is not None for rid in actor._roles))
+
+        if not consistent():
+            await interaction.response.send_message(
+                "角色資料更新中，請稍後再試。", ephemeral=True, allowed_mentions=mentions)
+            return
         if interaction.data["name"] == "menu":
             await interaction.response.send_message(
-                menu_text(guild, member, self.rooms, interaction.user.roles), ephemeral=True, allowed_mentions=mentions)
+                menu_text(guild, member, self.rooms), ephemeral=True, allowed_mentions=mentions)
             return
 
         def authorized():
-            return (source() and can_open(guild, member, hub_id)
+            return (source() and consistent() and can_open(guild, member, hub_id)
                     and guild.get_role(GAME_ROLES[hub_id]) in interaction.user.roles)
 
         if not authorized():

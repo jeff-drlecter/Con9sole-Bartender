@@ -155,6 +155,31 @@ class QATests(unittest.IsolatedAsyncioTestCase):
             self.bot.http.edit_member.assert_not_called()
         self.state.dispatch.assert_not_called()
 
+    async def test_new_denial_admin_connect_and_unknown_roles_stop_both_commands(self):
+        self.bot.http.create_channel = AsyncMock()
+        hub = next(iter(HUBS))
+        updated = channel(hub, HUBS[hub] + " 開房", parent=HUB_CATEGORY_ID)
+        updated["permission_overwrites"].append(dict(
+            id="710", type=0, allow="0", deny=str(discord.Permissions(view_channel=True).value)))
+        self.parsers["CHANNEL_UPDATE"](dict(updated, guild_id=str(GUILD_ID)))
+        for rid, grants in ((710, {}), (711, {"administrator": True}), (712, {"connect": True})):
+            self.parsers["GUILD_ROLE_CREATE"](dict(guild_id=str(GUILD_ID), role=dict(
+                id=str(rid), name="extra", permissions=str(discord.Permissions(**grants).value))))
+        with (patch.object(discord.InteractionResponse, "send_message", new_callable=AsyncMock) as send,
+              patch.object(discord.InteractionResponse, "defer", new_callable=AsyncMock) as defer):
+            for extra in ("710", "711", "712", "713"):
+                person = member(USER)
+                person["roles"].append(extra)
+                for cmd in (menu(), opening()):
+                    send.reset_mock()
+                    self.parsers["INTERACTION_CREATE"](dict(cmd, member=person))
+                    await self.drain()
+                    send.assert_awaited_once()
+                    self.assertTrue(send.await_args.kwargs["ephemeral"])
+                    self.assertNotIn("<#", send.await_args.args[0])
+            defer.assert_not_awaited()
+            self.bot.http.create_channel.assert_not_called()
+
     async def test_chat_rejects_wrong_role_and_rechecks_after_deferral(self):
         self.bot.http.create_channel = AsyncMock()
         with (patch.object(discord.InteractionResponse, "send_message", new_callable=AsyncMock) as send,

@@ -167,14 +167,13 @@ class QARooms:
             return _voice(guild, room.channel, ACTIVE_CATEGORY_ID, room.name)
         return None
 
-    def active(self, guild: discord.Guild, member: discord.Member, *, visible_hubs=None) -> list[discord.VoiceChannel]:
+    def active(self, guild: discord.Guild, member: discord.Member) -> list[discord.VoiceChannel]:
         if not self._live(guild) or getattr(member, "guild", None) is not guild:
             return []
         viewer = guild.get_member(member.id)
         return [
             channel for room in self._rooms.values()
-            if (visible_hubs is None or room.hub in visible_hubs)
-            and qa_guard.can_open(guild, viewer, room.hub)
+            if qa_guard.can_open(guild, viewer, room.hub)
             and (channel := self._target(guild, room)) is not None
             and qa_guard.secure_room(channel, room.hub)
             and _connect(channel, viewer) and _connect(channel, guild.me)
