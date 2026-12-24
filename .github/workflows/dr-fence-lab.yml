@@ -1,0 +1,141 @@
+name: Cold standby lab
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/dr-fence-lab.yml'
+      - 'tests/dr_fencing.py'
+      - 'tests/test_dr_fencing.py'
+      - 'tests/dr_site_replay.py'
+      - 'docs/DR_FENCING_LAB.md'
+
+permissions:
+  contents: read
+
+jobs:
+  primary:
+    if: github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/peter/c932-fencing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    outputs:
+      frame: ${{ steps.client.outputs.frame }}
+      instance: ${{ steps.identity.outputs.instance }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Bind to the candidate and this Linux boot
+        id: identity
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          instance=$(cat /proc/sys/kernel/random/boot_id | sha256sum | cut -d ' ' -f 1)
+          echo "instance=$instance" >> "$GITHUB_OUTPUT"
+      - name: Break the primary process link after queuing a write
+        id: client
+        run: |
+          frame=$(python -B -S tests/dr_site_replay.py disconnect)
+          echo "frame=$frame" >> "$GITHUB_OUTPUT"
+
+  standby:
+    if: github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/peter/c932-fencing'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    outputs:
+      frame: ${{ steps.client.outputs.frame }}
+      instance: ${{ steps.identity.outputs.instance }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Bind to the candidate and this Linux boot
+        id: identity
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          instance=$(cat /proc/sys/kernel/random/boot_id | sha256sum | cut -d ' ' -f 1)
+          echo "instance=$instance" >> "$GITHUB_OUTPUT"
+      - name: Prepare standby intents
+        id: client
+        run: |
+          frame=$(python -B -S tests/dr_site_replay.py standby)
+          echo "frame=$frame" >> "$GITHUB_OUTPUT"
+
+  reboot:
+    if: github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/peter/c932-fencing'
+    needs: primary
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    outputs:
+      frame: ${{ steps.client.outputs.frame }}
+      instance: ${{ steps.identity.outputs.instance }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Bind to the candidate and this Linux boot
+        id: identity
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          instance=$(cat /proc/sys/kernel/random/boot_id | sha256sum | cut -d ' ' -f 1)
+          echo "instance=$instance" >> "$GITHUB_OUTPUT"
+      - name: Restart the primary role with a fresh identity
+        id: client
+        run: |
+          frame=$(python -B -S tests/dr_site_replay.py primary)
+          echo "frame=$frame" >> "$GITHUB_OUTPUT"
+
+  arbiter:
+    if: github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/peter/c932-fencing'
+    needs: [primary, standby, reboot]
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - name: Bind to the candidate and this Linux boot
+        id: identity
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          instance=$(cat /proc/sys/kernel/random/boot_id | sha256sum | cut -d ' ' -f 1)
+          echo "instance=$instance" >> "$GITHUB_OUTPUT"
+      - name: Require four different Linux boots and replay across jobs
+        env:
+          BOOTS: ${{ needs.primary.outputs.instance }} ${{ needs.standby.outputs.instance }} ${{ needs.reboot.outputs.instance }} ${{ steps.identity.outputs.instance }}
+          PRIMARY: ${{ needs.primary.outputs.frame }}
+          STANDBY: ${{ needs.standby.outputs.frame }}
+          REBOOT: ${{ needs.reboot.outputs.frame }}
+        run: |
+          python -B -S - <<'PY'
+          import os, re
+          boots = os.environ['BOOTS'].split()
+          if len(boots) != 4 or len(set(boots)) != 4 or not all(re.fullmatch('[0-9a-f]{64}', b) for b in boots):
+              raise SystemExit('missing or reused Linux boot')
+          print('distinct_linux_boots=4')
+          PY
+          python -B -S tests/dr_site_replay.py decide
+      - name: Exercise local link loss, contention and arbiter recovery on Linux
+        run: python -B -S tests/test_dr_fencing.py -v

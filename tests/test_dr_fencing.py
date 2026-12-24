@@ -272,6 +272,13 @@ class FenceDrill(unittest.TestCase):
 
 
 class BatchEvidence(unittest.TestCase):
+    def test_lost_primary_link_and_new_identity(self):
+        from dr_site_replay import client_frames, decide, disconnected_primary
+        old = disconnected_primary()
+        outcome = decide(old, client_frames('standby'), client_frames('primary'))
+        self.assertTrue(outcome['old_and_restarted_blocked'])
+        self.assertEqual(outcome['duplicate_effects'], 0)
+
     def test_valid_and_invalid_frames(self):
         from dr_fencing import Held
         from dr_site_replay import client_frames, decide

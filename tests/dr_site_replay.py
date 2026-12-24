@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 from tempfile import TemporaryDirectory
 
@@ -28,6 +29,28 @@ def client_frames(site):
     return frames(site, os.urandom(16).hex())
 
 
+def disconnected_primary():
+    """Retain only intents actually produced before losing the private link."""
+    with TemporaryDirectory(prefix='fence-') as d:
+        peer = Peer(Path(d), 'primary')
+        try:
+            result = dict(sender=peer.hello, replica=digest([]),
+                          write=peer.ask(dict(epoch=1, event=1)),
+                          queued=peer.ask(dict(epoch=1, event=2)))
+            require(peer.process.poll() is None)
+            peer.link.shutdown(socket.SHUT_RDWR)
+            try:
+                peer.ask(dict(epoch=1, event=3))
+            except OSError:
+                pass
+            else:
+                raise AssertionError('lost link still usable')
+            require(peer.process.wait(timeout=3) == 0)
+            return result
+        finally:
+            peer.close()
+
+
 def decide(primary, standby, reboot):
     for data, site in ((primary, 'primary'), (standby, 'standby'), (reboot, 'primary')):
         # A malformed packet being rejected does not exercise a stale writer.
@@ -46,10 +69,16 @@ def decide(primary, standby, reboot):
             require(call([old, primary['write']]) == {'result':'applied', 'event':1})
             frozen = call([None, {'action':'status'}])
             require(call(approval(frozen, other, stopped=None)) == HELD)
+            require(call(approval(frozen, other, restart_blocked=None)) == HELD)
             require(call([other, standby['write']]) == HELD)
+            require(call([restarted, reboot['queued']]) == HELD)
+            require(call([restarted, primary['queued']]) == HELD)
+            require(call([None, {'action':'status'}]) == frozen)
             require(call(approval(frozen, other, replica=standby['replica']))['epoch'] == 2)
             require(call([old, primary['queued']]) == HELD)
             require(call([restarted, reboot['queued']]) == HELD)
+            require(call([restarted, primary['queued']]) == HELD)
+            require(call([None, {'action':'status'}])['checkpoint'] == frozen['checkpoint'])
             require(call([other, standby['write']]) == {'result':'applied', 'event':2})
             require(call([other, standby['write']]) == {'result':'duplicate', 'event':2})
             end = call([None, {'action':'status'}])
@@ -65,6 +94,8 @@ if __name__ == '__main__':
     action, = sys.argv[1:]
     if action == 'decide':
         result = decide(*(json.loads(os.environ[k]) for k in ('PRIMARY','STANDBY','REBOOT')))
+    elif action == 'disconnect':
+        result = disconnected_primary()
     elif action == 'local':
         result = decide(client_frames('primary'),client_frames('standby'),client_frames('primary'))
     else:
