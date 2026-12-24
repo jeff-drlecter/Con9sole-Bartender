@@ -141,6 +141,10 @@ class MemberEntry(commands.Cog):
         self.card_actions = message_apps.CardActions()
 
     async def menu_from_message(self, interaction: discord.Interaction, message: discord.Message):
+        if (self.bot.user is not None and message.author.id != self.bot.user.id
+                and not getattr(message.author, "bot", True)):
+            from features.message_wording import offer
+            return await offer(interaction, message)
         if (self.bot.user is None or message.author.id != self.bot.user.id
                 or message.channel.id != interaction.channel_id):
             await interaction.response.send_message('請選擇本助手在此頻道的訊息。', ephemeral=True)
