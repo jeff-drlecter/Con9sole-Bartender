@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from cogs.squad_plans import SquadPlans
 from features.plan_delivery_ui import Draft
-from features.plan_services import AccessError
+from features.plan_services import AccessError, fresh_source
 from test_squad_interest_card import InterestFixture
 
 
@@ -84,6 +84,35 @@ class LegacyScheduledDraftTests(InterestFixture, unittest.IsolatedAsyncioTestCas
         self.guild.fetch_member.side_effect = changed
         await self.assert_blocked(draft)
         self.guild.fetch_member.assert_awaited_once()
+
+    async def test_gateway_change_after_rest_snapshot_blocks_creation(self):
+        for phase in ('roles', 'bot', 'deleted'):
+            with self.subTest(phase=phase):
+                draft = await self.preview()
+                cached = copy(self.channel)
+
+                async def roles():
+                    if phase == 'roles':
+                        cached.name = '一般'
+                    return []
+
+                async def member(uid):
+                    if uid == self.owner.id:
+                        return self.owner
+                    if phase == 'bot':
+                        cached.name = '一般'
+                    return self.guild.me
+
+                self.guild.fetch_roles = AsyncMock(side_effect=roles)
+                self.guild.fetch_member = AsyncMock(side_effect=member)
+                self.guild.fetch_channel = AsyncMock(return_value=self.channel)
+                latest = None if phase == 'deleted' else cached
+                with patch('features.plan_services.fresh_source', new=fresh_source), \
+                        patch.object(self.guild, 'get_channel', return_value=latest), \
+                        patch.object(self.bot, 'get_channel', return_value=latest):
+                    await self.assert_blocked(draft)
+                    self.guild.fetch_roles.assert_awaited_once()
+                    self.assertEqual(self.channel.name, 'fc-吹水組隊💬')
 
     async def test_revoked_access_and_retry_cannot_publish(self):
         draft = await self.preview()
