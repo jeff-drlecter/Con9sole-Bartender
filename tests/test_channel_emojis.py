@@ -1,7 +1,8 @@
 from copy import deepcopy
 from types import SimpleNamespace as N
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock
+import discord
 import config
 from core.channel_names import plain_channel_name, is_squad_chat_name
 from scripts.apply_channel_emojis import build_plan,GUILD
@@ -16,22 +17,24 @@ def channel(cid,name,kind=0,parent='7'):
 
 class ChannelEmojiTests(unittest.TestCase):
     def test_squad_eligibility_old_and_new_names_keep_same_gates(self):
-        class Text:
-            def __init__(self,name,parent=1395299532904075386,category_name='EA SPORTS FC'):
-                self.id=config.FC_WELCOME_PILOT_CHANNEL_ID
-                self.name=name;self.category_id=parent;self.category=N(name=category_name)
-        with patch('cogs.squad_plans.discord.TextChannel',Text):
-            for name in ('fc-吹水組隊','fc-吹水組隊💬','🏀nba-吹水組隊💬',
-                         'fc-聊天組隊','fc-聊天組隊 💬','fc-聊天組隊💬'):
-                self.assertTrue(squad_channel(Text(name)))
-                self.assertFalse(squad_channel(Text(name,config.TEMPLATE_CATEGORY_ID)))
-            for name in ('聊天組隊', '-聊天組隊', 'fc-聊天組隊🔒', 'fc-聊天組隊💬💬', 'fc-聊天組隊-archive', '公海聊天', 'copy-聊天組隊💬'):
-                self.assertFalse(squad_channel(Text(name)))
-            self.assertTrue(squad_channel(Text('公海吹水')))
-            self.assertFalse(squad_channel(Text('fc-吹水組隊-archive')))
-            self.assertFalse(squad_channel(Text('fc-吹水組隊🔒')))
-            self.assertTrue(squad_channel(Text('體驗交流💬',category_name='功能測試區')))
-            self.assertFalse(squad_channel(Text('體驗交流💬')))
+        def text(name, parent=1395299532904075386, category_name='EA SPORTS FC',
+                 cid=config.FC_WELCOME_PILOT_CHANNEL_ID):
+            ch = MagicMock(spec=discord.TextChannel)
+            ch.id, ch.guild, ch.type = cid, N(id=config.GUILD_ID), discord.ChannelType.text
+            ch.name, ch.category_id, ch.category = name, parent, N(id=parent, name=category_name)
+            return ch
+        for name in ('fc-吹水組隊', 'fc-吹水組隊💬', '🏀nba-吹水組隊💬', '搵人開黑🎮',
+                     'fc-聊天組隊', 'fc-聊天組隊 💬', 'fc-聊天組隊💬'):
+            self.assertTrue(squad_channel(text(name)))
+            self.assertFalse(squad_channel(text(name, config.TEMPLATE_CATEGORY_ID)))
+            self.assertFalse(squad_channel(text(name, cid=111)))
+            self.assertFalse(squad_channel(text(name, category_name='功能測試區')))
+        for name in ('聊天組隊', '-聊天組隊', 'fc-聊天組隊🔒', 'fc-聊天組隊💬💬', 'fc-聊天組隊-archive',
+                     '公海聊天', 'copy-聊天組隊💬', 'fc-吹水組隊-archive', 'fc-吹水組隊🔒', '體驗交流💬'):
+            self.assertFalse(squad_channel(text(name, 7, cid=112)))
+        self.assertTrue(squad_channel(text('公海吹水', 7, cid=config.PUBLIC_CHAT_CHANNEL_ID)))
+        self.assertTrue(squad_channel(text('體驗交流💬', 7, '功能測試區', config.SQUAD_TEST_CHANNEL_ID)))
+
     def test_game_order_and_existing_guides_remain_recognized(self):
         first=N(id=1,name='official',position=0,_sorting_bucket=0)
         chat=N(id=2,name='fc-吹水組隊💬',position=1,_sorting_bucket=0)
@@ -39,6 +42,10 @@ class ChannelEmojiTests(unittest.TestCase):
         self.assertEqual(game_entry_moves(N(categories=[cat])),[chat])
         chat.name='fc-聊天組隊💬'
         self.assertEqual(game_entry_moves(N(categories=[cat])),[])
+        chat = MagicMock(spec=discord.TextChannel)
+        chat.name, chat.position, chat._sorting_bucket = '搵人開黑🎮', 1, 0
+        chat.guild, chat.type = N(id=config.GUILD_ID), discord.ChannelType.text
+        cat.text_channels = cat.channels = [first, chat]
         chat.id=config.FC_WELCOME_PILOT_CHANNEL_ID
         chat.category_id=cat.id=1395299532904075386
         chat.category=cat

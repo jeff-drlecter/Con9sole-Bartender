@@ -27,6 +27,10 @@ class LocatorTests(unittest.TestCase):
         self.user = self.member()
         self.guild._add_member(self.user)
         self.event = SimpleNamespace(guild=self.guild, guild_id=GID, user=self.user)
+        for parent in (1395299532904075386, 1580883344453931161):
+            self.guild._add_channel(discord.CategoryChannel(state=state, guild=self.guild, data={
+                "id": str(parent), "name": "遊戲區", "type": 4, "position": 0,
+            }))
         self.chat = self.add(CHAT, "fc-吹水組隊💬")
         self.add(1424226055446593556, "官方更新-fc📢", 5)
         self.add(FORUM, "fc27-攻略情報庫🗂️", 15)
@@ -74,8 +78,7 @@ class LocatorTests(unittest.TestCase):
             self.assertIn(f"[聊天組隊](<https://discord.com/channels/{GID}/{CHAT}>)", self.links("FC27 " + alias))
             self.assertIn("1580883346966183936", self.links(alias + " TFT"))
         self.add(888, self.chat.name)
-        for attr, value in (("name", "tft-聊天組隊💬"), ("name", "fc-聊天組隊-archive"),
-                            ("category_id", 1580883344453931161), ("category_id", None), ("id", 888)):
+        for attr, value in (("category_id", 1580883344453931161), ("category_id", None), ("id", 888)):
             with self.subTest(attr=attr), patch.object(self.chat, attr, value):
                 self.assertEqual(self.links(), "")
         self.guild._remove_channel(self.chat)
@@ -116,7 +119,14 @@ class LocatorTests(unittest.TestCase):
         self.add(888, self.chat.name)
         self.guild._remove_channel(self.chat)
         self.assertEqual(self.links(), "")
+        self.add(CHAT, "搵人開黑🎮")
+        self.assertIn("[搵人開黑🎮]", self.links())
         self.add(CHAT, "staff @everyone")
+        self.assertNotIn("@everyone", self.links())
+        self.add(CHAT, "chat](https://invalid.example)[x")
+        self.assertNotIn("invalid.example", self.links())
+        self.assertIn(str(CHAT), self.links())
+        self.add(CHAT, self.chat.name, 5)
         self.assertEqual(self.links(), "")
         self.add(CHAT, self.chat.name, 15)
         self.assertEqual(self.links(), "")

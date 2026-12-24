@@ -43,7 +43,8 @@ def game_entry_moves(guild):
     for category in guild.categories:
         if category.id == config.TEMPLATE_CATEGORY_ID or plain_channel_name(category.name) in {'封存', 'sample-template'}:
             continue
-        chats = [c for c in category.text_channels if is_squad_chat_name(c.name)]
+        # Keep the admin ordering preview conservative when another chat looks similar.
+        chats = [c for c in category.text_channels if game_chat_destination(c) or is_squad_chat_name(c.name)]
         if len(chats) != 1 or not game_chat_destination(chats[0]):
             continue
         chat = chats[0]
@@ -209,7 +210,8 @@ class MemberEntry(commands.Cog):
                 if not is_server_admin(await interaction.guild.fetch_member(interaction.user.id)):
                     break
                 fresh = await interaction.guild.fetch_channel(channel.id)
-                if fresh.category_id != channel.category_id or fresh.name != channel.name:
+                if (fresh.id != channel.id or fresh.category_id != channel.category_id
+                        or fresh.name != channel.name or not game_chat_destination(fresh)):
                     break
                 await channel.move(beginning=True, reason='Place game squad entry before reference channels')
                 updated += 1

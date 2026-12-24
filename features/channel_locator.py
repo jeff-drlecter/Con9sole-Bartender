@@ -5,8 +5,8 @@ import discord
 
 import config
 from core import gta_translation as updates
-from core.channel_names import SQUAD_CHAT_LABELS
-from features.squad_game_chat import GATHER_ROUTES, routed_chat_label
+from core.channel_names import SQUAD_CHAT_LABELS, squad_chat_label
+from features.squad_game_chat import GATHER_ROUTES, pinned_chat
 
 
 _GAMES = {
@@ -81,12 +81,20 @@ def _visible_label(guild, members, cid, expected, use, code):
     if channel.guild is not guild or channel.id != cid:
         return ""
     if use == "chat":
-        # Resolve the label at submission, even if the channel changed while the menu was open.
-        label = routed_chat_label(channel, expected)
-        if not label:
+        if not pinned_chat(channel, expected):
             return ""
-        if code != "hk":
-            label = "聊天組隊"
+        # Retain localized short labels for the two historic names. A rename
+        # changes the visible caption only, never the ID or the search aliases.
+        label = squad_chat_label(channel.name, expected)
+        if label:
+            label = label if code == "hk" else "聊天組隊"
+        else:
+            # Do not embed link syntax, mentions or control characters in a link caption.
+            name = channel.name
+            if not name.isprintable() or any(ch in name for ch in "[]<>@:/"):
+                label = "聊天組隊"
+            else:
+                label = discord.utils.escape_markdown(name, ignore_links=False)
     else:
         if channel.name != expected:
             return ""

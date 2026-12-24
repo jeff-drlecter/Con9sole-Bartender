@@ -14,7 +14,7 @@ from features.plan_browse_ui import words
 from features.plan_delivery import options
 from features.plan_delivery_ui import Draft
 from features.plan_services import AccessError, fresh_source, source
-from features.squad_game_chat import routed_chat_label
+from features.squad_game_chat import pinned_chat
 from features.squad_plans import ACTIVE, HK, confirmed
 
 
@@ -68,7 +68,7 @@ def matches(plan, event, start):
 def eligible(i, member, channel, event):
     actor = SimpleNamespace(guild_id=i.guild_id, user=member)
     return (squad_channel(channel) and channel.id == event.channel_id
-            and bool(routed_chat_label(channel)) and not test_channel(channel)
+            and pinned_chat(channel) and not test_channel(channel)
             and game_hint(channel) == event.game and can_read(actor, channel)
             and allowed(actor, channel) and allowed(i, channel)
             and channel.permissions_for(i.guild.me).is_superset(
@@ -126,7 +126,7 @@ class EventDraft(Draft):
 
     def check_slot_before_write(self, channel, start):
         if (channel.id != self.event.channel_id or game_hint(channel) != self.event.game
-                or not routed_chat_label(channel)
+                or not pinned_chat(channel)
                 or start != self.data['start'] or start <= self.cog.book.clock()
                 or any(matches(p, self.event, start) for p in self.cog.book.all())):
             raise ValueError('時段已變更或已有約局，請重新開啟活動提案查看。')

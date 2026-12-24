@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 import discord
 from core.squad_modes import DOUBLE_UP, PLAN_MODES, TFT
 from features.squad_chat_prompt import Prompts, configured_game, intent
-from features.squad_game_chat import GATHER_ROUTES, MODES
+from features.squad_game_chat import GATHER_ROUTES, MODES, SPORTS
 from features.squad_phrase_rules import PhraseRules
 from test_squad_interest_card import InterestFixture
 
@@ -42,7 +42,8 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
 
     def configure(self, cid, parent, slug, game):
         self.channel.id, self.channel.category_id = cid, parent
-        self.channel.name, self.channel.category = slug + '-吹水組隊💬', N(name='🎮｜' + game)
+        self.channel.name, self.channel.category = slug + '-吹水組隊💬', N(id=parent, name='🎮｜' + game)
+        self.channel.type = discord.ChannelType.text
         self.cog.chat_prompts = Prompts(clock=lambda: self.now)
 
     async def receive(self, text):
@@ -82,11 +83,49 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
                 self.channel.send.assert_not_awaited()
                 self.assertFalse(self.book.interests())
 
+    async def test_opaque_names_across_all_private_previews(self):
+        from cogs.squad_plans import squad_channel
+        from cogs.member_entry import game_entry_moves
+        for cid, (parent, slug, game) in {**GATHER_ROUTES, **SPORTS}.items():
+            with self.subTest(game=game):
+                self.configure(cid, parent, slug, game)
+                self.channel.name = '搵人開黑🎮'
+                if cid in SPORTS:
+                    self.assertFalse(configured_game(self.cog, self.channel))
+                    self.routes[str(parent)] = cid
+                    text = {'fc': '今晚有冇人踢 Clubs', '2k': '今晚REC差一個'}[slug]
+                else:
+                    text = EXAMPLES[game][0]
+                self.assertEqual(configured_game(self.cog, self.channel), game)
+                self.assertTrue(squad_channel(self.channel, self.cog))
+                self.channel.position, self.channel._sorting_bucket = 2, 0
+                first = N(id=12, name='一般', position=1, _sorting_bucket=0, category_id=parent)
+                cat = self.channel.category
+                cat.channels = cat.text_channels = [first, self.channel]
+                self.assertEqual(game_entry_moves(N(categories=[cat])), [self.channel])
+                result = await self.receive(text)
+                result.assert_awaited_once()
+                self.channel.name = '夜更-集合'
+                self.assertIsNotNone((await self.preview(result.await_args.kwargs['view']))['view'])
+                self.channel.send.assert_not_awaited()
+                with patch.dict(self.routes, {str(parent): 999}):
+                    self.assertFalse(configured_game(self.cog, self.channel))
+                for key, value in [('category_id', 123), ('type', discord.ChannelType.news),
+                                   ('category', None), ('guild', N(id=888)),
+                                   ('category', N(id=parent, name='封存 ' + game))]:
+                    with patch.object(self.channel, key, value):
+                        self.assertFalse(squad_channel(self.channel, self.cog))
+                        self.assertFalse(configured_game(self.cog, self.channel))
+                for name in ('搵人開黑🎮', slug + '-吹水組隊💬', slug + '-聊天組隊💬'):
+                    with patch.multiple(self.channel, id=888, name=name):
+                        self.assertFalse(squad_channel(self.channel, self.cog))
+                        self.assertFalse(configured_game(self.cog, self.channel))
+
     async def test_existing_settings_and_category_checks(self):
         for cid, parent, slug, game, *_ in examples():
             self.configure(cid, parent, slug, game)
             self.assertEqual(configured_game(self.cog, self.channel), game)
-            for key, value in [('id', 34), ('name', 'copy-吹水組隊'), ('category_id', 2),
+            for key, value in [('id', 34), ('category', N(id=parent, name='封存 ' + game)), ('category_id', 2),
                                ('category', N(name='🧩｜sample-template'))]:
                 with patch.object(self.channel, key, value):
                     self.assertFalse(configured_game(self.cog, self.channel))
@@ -112,7 +151,6 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(configured_game(self.cog, self.channel))
 
     async def test_renamed_channels_still_require_exact_routes_and_existing_permissions(self):
-        from features.squad_chat_prompt import SPORTS
         for cid, (parent, slug, game) in {**GATHER_ROUTES, **SPORTS}.items():
             with self.subTest(slug=slug):
                 self.configure(cid, parent, slug, game)
@@ -123,8 +161,7 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
                 for suffix in ('-聊天組隊', '-聊天組隊 💬', '-聊天組隊💬'):
                     self.channel.name = slug + suffix
                     self.assertEqual(configured_game(self.cog, self.channel), game)
-                for key, value in [('id', 34), ('category_id', 2), ('name', 'copy-聊天組隊💬'),
-                                   ('name', '公海吹水'), ('name', slug + '-聊天組隊🔒')]:
+                for key, value in [('id', 34), ('category_id', 2), ('category', N(id=parent, name='測試 ' + game))]:
                     with patch.object(self.channel, key, value):
                         self.assertFalse(configured_game(self.cog, self.channel))
                 with patch.dict(self.routes, {'999': cid}):
@@ -145,12 +182,12 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
         self.configure(cid, *GATHER_ROUTES[cid])
         data = dict(game=TFT, mode=DOUBLE_UP, party=1, capacity=2, start=int(self.now + 3600))
         for before, after, change, valid in (
-            ('聊天', 'fc-聊天組隊💬', {}, False),
+            ('聊天', 'fc-聊天組隊💬', {}, True),
             ('聊天', 'tft-聊天組隊💬', {'category_id': 778}, False),
             ('聊天', 'tft-聊天組隊💬', {'category': N(name='封存')}, False),
             ('聊天', 'tft-聊天組隊💬', {'id': 888}, False),
-            ('聊天', '一般', {}, False),
-            ('聊天', 'fc-吹水組隊💬', {}, False),
+            ('聊天', '一般', {}, True),
+            ('聊天', '搵人開黑🎮', {}, True),
             ('吹水', 'tft-聊天組隊💬', {}, True),
             ('聊天', 'tft-吹水組隊💬', {}, True),
         ):
@@ -192,8 +229,8 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
         args = (self.cog, self.channel, self.owner.id)
         for view in (GameModeChoices(*args, False, TFT), InstantChoices(*args),
                      ScheduledChoices(*args, [], {}, personal=False)):
-            for invalid in ('一般', 'fc-吹水組隊💬'):
-                with self.subTest(view=type(view).__name__, name=invalid), patch.object(self.channel, 'name', invalid):
+            for key, invalid in (('category_id', 99), ('category', None)):
+                with self.subTest(view=type(view).__name__, key=key), patch.object(self.channel, key, invalid):
                     i = self.interaction(channel_id=cid)
                     await view.children[0].callback(i)
                     i.response.send_modal.assert_not_awaited()
@@ -208,11 +245,11 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
                     modal = i.response.send_modal.await_args.args[0]
                     await modal.on_submit(i)
                     draft = i.response.send_message.await_args.kwargs['view']
-                with patch.object(self.channel, 'name', 'fc-吹水組隊💬'):
+                with patch.object(self.channel, 'category_id', 999):
                     await draft.publish.callback(self.interaction(channel_id=cid))
                 create.assert_not_called()
             draft = InstantDraft(*args, seed, self.owner)
-            with patch.object(self.channel, 'name', 'tft-吹水組隊💬'):
+            with patch.object(self.channel, 'name', '搵人開黑🎮'):
                 await draft.publish.callback(self.interaction(channel_id=cid))
             create.assert_called_once()
         self.channel.send.assert_not_awaited()
@@ -262,7 +299,6 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
                 self.channel.send.assert_awaited_once()
 
     def sports(self, slug='fc'):
-        from features.squad_chat_prompt import SPORTS
         cid, (parent, slug, game) = next((k, v) for k, v in SPORTS.items() if v[1] == slug)
         self.configure(cid, parent, slug, game)
         self.routes[str(parent)] = cid
@@ -283,7 +319,7 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
                 (await self.receive(text)).assert_not_awaited()
             with patch.dict(self.routes, {'999': cid}):
                 (await self.receive(text)).assert_not_awaited()
-            with patch.object(self.channel, 'name', 'other-吹水組隊'):
+            with patch.object(self.channel, 'category_id', 999):
                 (await self.receive(text)).assert_not_awaited()
             result = await self.receive(text)
             self.assertTrue(result.await_args.kwargs['silent'])
