@@ -101,20 +101,24 @@ class QARooms:
                 channels.add(room.channel)
         return rooms
 
-    def _save(self) -> None:
+    def _write(self) -> None:
         data = {"guild": GUILD_ID, "bot": self._bot_id, "rooms": [asdict(r) for r in self._rooms.values()]}
+        if self._path.parent.is_symlink() or self._path.is_symlink():
+            raise OSError("Unsafe QA room path")
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=self._path.parent, mode="w", delete=False) as tmp:
+            try:
+                json.dump(data, tmp)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                os.replace(tmp.name, self._path)
+            finally:
+                Path(tmp.name).unlink(missing_ok=True)
+
+    async def _save(self) -> None:
+        # Hold the QA lock while persisting, never block the shared gateway.
         try:
-            if self._path.parent.is_symlink() or self._path.is_symlink():
-                raise OSError("Unsafe QA room path")
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=self._path.parent, mode="w", delete=False) as tmp:
-                try:
-                    json.dump(data, tmp)
-                    tmp.flush()
-                    os.fsync(tmp.fileno())
-                    os.replace(tmp.name, self._path)
-                finally:
-                    Path(tmp.name).unlink(missing_ok=True)
+            await asyncio.to_thread(self._write)
         except OSError:
             self.pause()
             log.error("QA rooms paused: could not persist ownership")
@@ -134,23 +138,26 @@ class QARooms:
         async with self._lock:  # Drain any REST call already in flight.
             self._rooms.clear()
 
-    async def ready(self, guild: discord.Guild) -> None:
+    async def ready(self, guild: discord.Guild) -> bool:
         if not guild or guild.id != GUILD_ID or self._closed:
-            return
+            return False
         self.pause()
         epoch = self._epoch
         async with self._lock:
             if self._epoch != epoch or not _allowed(guild):
-                return
+                return False
             self._bot_id = guild.me.id
             try:
-                self._rooms = self._load()
+                self._rooms = await asyncio.to_thread(self._load)
             except (OSError, ValueError, TypeError):
                 log.error("QA rooms paused: cannot verify ownership ledger")
-                return
+                return False
+            if self._epoch != epoch or not _allowed(guild):
+                return False
             self._guild = guild
             for room in self._rooms.values():
                 self._watch(guild, room)
+            return True
 
     def _live(self, guild) -> bool:
         return self._guild is guild and _allowed(guild) and guild.me.id == self._bot_id
@@ -203,7 +210,7 @@ class QARooms:
                 log.warning("Could not confirm QA room deletion")
                 return
             del self._rooms[room.owner]
-            self._save()
+            await self._save()
 
     def _entry(self, guild, owner, hub_id):
         if not self._live(guild):
@@ -226,14 +233,17 @@ class QARooms:
         while room.name in names:
             room = replace(room, number=room.number + 1)
         self._rooms[owner] = room
-        self._save()
-        if not self._live(guild):
+        await self._save()
+        entry = self._entry(guild, owner, hub_id)
+        if not entry or entry[1] is not category:
+            del self._rooms[owner]
+            await self._save()
             return
         try:
             channel = await guild.create_voice_channel(room.name, category=category, reason="QA voice hub")
         except (discord.Forbidden, discord.NotFound):
             del self._rooms[owner]
-            self._save()
+            await self._save()
             return
         except (discord.HTTPException, OSError):
             log.warning("Unconfirmed QA room creation; reservation retained")
@@ -244,7 +254,7 @@ class QARooms:
             log.warning("Unconfirmed QA room identity; reservation retained")
             return
         self._rooms[owner] = replace(room, channel=channel.id)
-        self._save()
+        await self._save()
 
     async def voice_update(
         self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState

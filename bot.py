@@ -18,6 +18,7 @@ from core.live_voice import LiveVoice
 from core.voice_recovery import VoiceRecovery
 from core.storage_paths import DATA_DIR
 from features.welcome_verification import VERIFY_BUTTON
+from features.qa_gateway import QAGateway
 
 configure_logging()
 if config.GAME_DISCOVERY_ENABLED:
@@ -55,6 +56,7 @@ class Bot(commands.Bot):
             intents=intents,
             tree_cls=Con9soleCommandTree,
         )
+        self.qa = QAGateway(self, DATA_DIR / "qa-bartender")
         self.command_sync = CommandSync(self.tree, DATA_DIR)
         self._reported_release_ready = False
         self._voice_monitor = None
@@ -94,6 +96,8 @@ class Bot(commands.Bot):
                     return
             except Exception:
                 monitor.invalidate()
+        if event in ("disconnect", "ready", "resumed"):
+            self.qa.lifecycle(event)
         super().dispatch(event, *args, **kwargs)
 
     async def close(self):
@@ -105,6 +109,7 @@ class Bot(commands.Bot):
                 await server.close()
             except Exception:
                 log.warning("Voice comparison shutdown incomplete")
+        await self.qa.close()
         await super().close()
 
     async def setup_hook(self) -> None:
