@@ -43,7 +43,7 @@ def room_status(voice, session, game, plan):
     return RoomStatus(availability, humans, len(occupants), limit, missing, bool(plan))
 
 
-def room_field(i, item):
+def room_field(i, item, *, number=None):
     """Return a private field for an already authorized current_rooms result."""
     state = item['availability']
     room_full = item['limit'] and item['occupied'] >= item['limit']
@@ -74,4 +74,5 @@ def room_field(i, item):
             people += ' · ' + places
     action = words(i, '查看原卡', '睇原卡')
     link = f"[{action}]({item['url']})"
-    return f'🎧 語音房進行中 · {game} · {label}', '\n'.join(filter(None, (info, people, link)))
+    prefix = f'{number} · ' if number is not None else ''
+    return f'🎧 {prefix}語音房進行中 · {game} · {label}', '\n'.join(filter(None, (info, people, link)))
