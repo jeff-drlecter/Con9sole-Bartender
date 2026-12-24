@@ -171,6 +171,28 @@ class ChannelLocatorMenuTests(unittest.IsolatedAsyncioTestCase):
                     self.guild.get_member.side_effect = {}.get
                 self.assertEqual(await self.submit(modal, "聯盟戰棋 TFT 攻略"), miss)
 
+    async def test_teamfight_does_not_open_instagram(self):
+        for code in ("neutral", "hk", "tw"):
+            for query, targets in (
+                ("Teamfight Tactics", (TALK, NEWS, GUIDE)),
+                ("Teamfight Tactics 攻略", (GUIDE,)),
+                ("攻略庫 ＴＥＡＭＦＩＧＨＴ Ｔａｃｔｉｃｓ", (GUIDE,)),
+                ("teamfight tactics 更新", (NEWS,)),
+                ("聊天 TeamFightTactics", (TALK,)),
+            ):
+                with self.subTest(code=code, query=query):
+                    message, _ = await self.submit(await self.open_search(code), query, targets)
+                    self.assertIn("**TFT**", message)
+                    self.assertNotIn("IG", message)
+            message, _ = await self.submit(await self.open_search(code), "Teamfight Tactics IG")
+            self.assertIn("→ IG", message)
+
+    async def test_teamfight_hidden_guide_does_not_fall_back_to_instagram(self):
+        miss = await self.submit(await self.open_search(), "zzunknown123")
+        modal = await self.open_search()
+        self.channels[GUIDE].permissions_for.return_value = discord.Permissions.none()
+        self.assertEqual(await self.submit(modal, "Teamfight Tactics 攻略"), miss)
+
     async def test_specific_destination(self):
         for query, cid in (("TFT 攻略", GUIDE), ("TFT 更新", NEWS)):
             with self.subTest(query=query):

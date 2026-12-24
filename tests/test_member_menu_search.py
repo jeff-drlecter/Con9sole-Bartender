@@ -23,6 +23,15 @@ class SearchTests(unittest.TestCase):
             self.assertIn(" → ", find_paths("語言設定", code)[0])
             self.assertLessEqual(len(find_paths("排", code)), 4)
 
+    def test_ig_is_not_an_english_word_fragment(self):
+        for code in ("neutral", "hk", "tw"):
+            for query in ("Teamfight Tactics", "big", "DIGITAL", "night", "fight", "FC27 Teamfight Tactics"):
+                with self.subTest(code=code, query=query):
+                    self.assertEqual(find_paths(query, code), [])
+            for query in ("IG", "ｉＧ", "搵IG", "IG連結", "Con9sole IG", "Teamfight Tactics / ig"):
+                with self.subTest(code=code, query=query):
+                    self.assertEqual(find_paths(query, code), ["社群資訊 → IG"])
+
     def test_excludes_admin_and_navigation_and_does_not_echo(self):
         for query in ("管理工具", "調整俱樂部幣", "權限審核", "返回主選單", "!!!", "everyone", ""):
             self.assertEqual(find_paths(query, "hk"), [])
