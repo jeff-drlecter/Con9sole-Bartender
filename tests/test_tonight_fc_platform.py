@@ -39,24 +39,24 @@ class TonightPlatform(IsolatedAsyncioTestCase):
         self.guild.fetch_channel = AsyncMock(return_value=self.channel)
         self.guild.fetch_roles = AsyncMock(return_value=[verified])
         self.guild.fetch_member = AsyncMock(return_value=self.user)
-        self.guild.get_channel = {30: self.channel}.get
+        self.guild.get_channel = lambda cid: self.channel if self.channel.id == cid else None
         self.guild.get_member = {2: self.user}.get
 
-    def plan(self, server='FC27 限PS5', mode='Clubs 球會', game='EA SPORTS FC', start=10100):
+    def plan(self, server='FC27 限PS5', mode='Clubs 球會', game='EA SPORTS FC', start=10100, mid=None):
         n = len(self.messages)
         context = dict(tags=['mic'], voice='either')
         if server is not None:
             context['server'] = server
-        p = self.book.create(guild=self.guild.id, channel=30, owner=100+n, game=game, mode=mode,
+        p = self.book.create(guild=self.guild.id, channel=self.channel.id, owner=100+n, game=game, mode=mode,
                              start=start, party=4, capacity=6, play_style='beginner',
                              delivery_options=options(4, 6, minimum=5), team_context=context)
-        mid = 901+n
+        mid = mid or 901+n
         self.book.publish(p['id'], mid)
         self.messages[mid] = N(id=mid, channel=self.channel, author=self.bot.user, embeds=[card(self.book.get(p['id']))])
         return p['id']
 
     async def show(self, entry='quick', **kwargs):
-        i = N(user=self.user, guild=self.guild, guild_id=self.guild.id, channel_id=30, channel=self.channel,
+        i = N(user=self.user, guild=self.guild, guild_id=self.guild.id, channel_id=self.channel.id, channel=self.channel,
               client=N(get_cog={'SquadPlans': self.cog}.get), response=N(defer=AsyncMock(), send_message=AsyncMock()),
               edit_original_response=AsyncMock())
         i.response.is_done = lambda: bool(i.response.defer.await_count)
@@ -191,19 +191,23 @@ class TonightPlatform(IsolatedAsyncioTestCase):
 
     async def test_ten_rows_keep_links_and_labels_when_paging(self):
         server = 'PC／PS5＋Xbox Series'
+        self.now = 1786492800
+        self.channel.id = 1234567890123456789
+        first_id = 1234567890123456700
+        self.user.roles.append(N(name='語境偏好｜香港', managed=False, permissions=discord.Permissions.none()))
         for n in range(11):
-            self.plan(server, start=10100+n)
+            self.plan(server, start=self.now+100+n, mid=first_id+n)
         with patch.dict(PLAY_STYLES, beginner='新手友善'*60):
             embed, view = await self.show()
             self.assertLessEqual(len(embed), 6000)
             self.assertEqual(len(embed.fields), 10)
             for n, field in enumerate(embed.fields):
                 self.assertLessEqual(len(field.value), 440)
-                for item in ('5 人成局', '尚有 2 個名額', '可不開麥', LABEL + server):
+                for item in ('Clubs 球會', '差你一個', '5 人成局', '尚有 2 個名額', '新手友善', '可不開麥', LABEL + server):
                     self.assertIn(item, field.value)
-                self.assertTrue(field.value.endswith(f'/30/{901+n})'))
+                self.assertTrue(field.value.endswith(f'/{self.channel.id}/{first_id+n})'))
             second, view = await self.show(next(b for b in view.children if b.label == '下一頁'))
             self.assertIn(LABEL + server, second.fields[0].value)
-            self.assertTrue(second.fields[0].value.endswith('/30/911)'))
+            self.assertTrue(second.fields[0].value.endswith(f'/{self.channel.id}/{first_id+10})'))
             first, _ = await self.show(next(b for b in view.children if b.label == '上一頁'))
             self.assertEqual(first.fields, embed.fields)

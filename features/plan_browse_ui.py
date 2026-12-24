@@ -140,17 +140,21 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
         elif r['status'] in {'open','due','gathering'} and r.get('url'):
             detail+='報名狀態待核對\n'
         suffix = f" · {states.get(r['status'], '狀態待核對')}\n"
-        badges = []
-        if r.get('play_style') in PLAY_STYLES:
-            badges.append(PLAY_STYLES[r['play_style']])
-        if tonight and r.get('mic_optional'):
-            badges.append(PREFERENCES['mic'])
-        if badges:
-            suffix += ' · '.join(badges) + '\n'
-        if tonight and r.get('server'):
-            suffix += f"伺服器／跨平台（自報） · {r['server']}\n"
         link_label='前往原卡報名' if can_pick(cog,r,i.user.id) else '查看原卡'
-        suffix += f"[{link_label}]({r['url']})" if r['url'] else states.get(r['availability'],'來源目前無法使用')
+        link = f"[{link_label}]({r['url']})" if r['url'] else states.get(r['availability'],'來源目前無法使用')
+        style = PLAY_STYLES.get(r.get('play_style'))
+        mic = PREFERENCES['mic'] if tonight and r.get('mic_optional') else ''
+        platform = f"伺服器／跨平台（自報） · {r['server']}\n" if tonight and r.get('server') else ''
+        if platform and style:
+            # A longer translation must not displace the FC mode, mic or link.
+            fixed = detail + r['mode'] + suffix + (' · ' + mic if mic else '') + '\n' + platform + link
+            budget = 440 - len(fixed)
+            if len(style) > budget:
+                style = style[:budget-1] + '…' if budget > 0 else ''
+        badges = ' · '.join(filter(None, (style, mic)))
+        if badges:
+            suffix += badges + '\n'
+        suffix += platform + link
         # Reserve the complete link and badges before clipping the mode on a ten-row page.
         mode_limit = min(160, 440 - len(detail) - len(suffix))
         mode = clipped(r['mode'], mode_limit) if mode_limit > 0 else ''
