@@ -272,12 +272,12 @@ class FenceDrill(unittest.TestCase):
 
 
 class RelayEvidence(unittest.TestCase):
-    def test_relay_destination_must_be_public(self):
-        from dr_partition import public_endpoint, Held
-        for invalid in ([], ['127.0.0.1'], ['10.0.0.1', '224.0.0.1'], ['192.0.2.1']):
+    def test_relay_must_be_a_remote_unicast_peer(self):
+        from dr_partition import checked_peer, Held
+        for invalid in ('127.0.0.1', '169.254.1.1', '224.0.0.1', '0.0.0.0', '::1', '::ffff:127.0.0.1'):
             with self.assertRaises(Held):
-                public_endpoint(invalid)
-        self.assertEqual(public_endpoint(['127.0.0.1', '1.1.1.1']), ('1.1.1.1', 443))
+                checked_peer(invalid)
+        self.assertEqual(checked_peer('192.0.2.1'), '192.0.2.1')
 
     def test_synthetic_fly_start_paths_and_reconnect(self):
         from dr_partition import seed, transfer, late

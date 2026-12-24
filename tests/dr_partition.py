@@ -13,7 +13,6 @@ from pathlib import Path
 import re
 import socket
 import sqlite3
-import ssl
 import sys
 import time
 
@@ -112,12 +111,11 @@ def step_visible(data, run, attempt, sha, name, step):
     return bool(matches and matches[0]['status'] == 'completed' and matches[0]['conclusion'] == 'success')
 
 
-def public_endpoint(addresses):
-    for address in addresses:
-        ip = ipaddress.IPv4Address(address)
-        if ip.is_global and not ip.is_multicast and not ip.is_reserved:
-            return (str(ip), 443)
-    raise Held('no public relay address')
+def checked_peer(address):
+    ip = ipaddress.ip_address(address)
+    require(not (ip.is_unspecified or ip.is_loopback or ip.is_link_local or
+                 ip.is_reserved or ip.is_multicast or getattr(ip, 'ipv4_mapped', None)))
+    return str(ip)
 
 
 def isolate(sock):
@@ -137,13 +135,14 @@ class Relay:
 
     def read(self, cut=False):
         # HTTPS, fixed public path, no auth headers, no redirects.
-        if self.address is None:
-            answers = socket.getaddrinfo(HOST, 443, socket.AF_INET, socket.SOCK_STREAM)
-            self.address = public_endpoint(row[4][0] for row in answers)
-        with socket.socket() as sock, closing(HTTPSConnection(HOST, timeout=6)) as conn:
-            sock.settimeout(6)
-            sock.connect(self.address)
-            conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=HOST)
+        # Use normal hostname resolution and TLS verification on hosted runners.
+        # A numeric address alone proves neither the service nor its region.
+        with closing(HTTPSConnection(HOST, timeout=6)) as conn:
+            conn.connect()
+            remote = checked_peer(conn.sock.getpeername()[0])
+            if self.address is not None:
+                require(self.address == remote)
+            self.address = remote
             headers = {'User-Agent': 'Con9sole-DR-lab', 'Cache-Control': 'no-cache'}
             conn.request('GET', self.path, headers=headers)
             with conn.getresponse() as response:
@@ -159,7 +158,7 @@ class Relay:
                     conn.request('GET', self.path, headers=headers)
                     with conn.getresponse() as reply:
                         raise AssertionError(f'isolated session replied: {reply.status}')
-                except (TimeoutError, ConnectionError, OSError) as exc:
+                except OSError as exc:
                     require(isinstance(exc, TimeoutError) or exc.errno in
                             (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ETIMEDOUT))
                     print('established_tls_interrupted', type(exc).__name__, flush=True)
@@ -167,11 +166,12 @@ class Relay:
 
     def interrupted(self):
         # The kernel confines this one data socket to loopback. No host changes.
-        with socket.socket() as sock:
+        family = socket.AF_INET6 if ':' in self.address else socket.AF_INET
+        with socket.socket(family) as sock:
             sock.settimeout(2)
             isolate(sock)
             try:
-                code = sock.connect_ex(self.address)
+                code = sock.connect_ex((self.address, 443))
             except TimeoutError:
                 code = errno.ETIMEDOUT
             require(code in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ETIMEDOUT, errno.EAGAIN))
@@ -211,10 +211,10 @@ def main(mode):
                              channel.sha, 'witness', 'Seed ledger'))
         channel.interrupted()
         # Hold the destination fixed across the outage and subsequent recovery.
-        (root/'lab-address').write_text(channel.address[0])
+        (root/'lab-address').write_text(channel.address)
     elif mode in ('down', 'restore'):
         address = (root/'lab-address').read_text()
-        channel.address = public_endpoint([address])
+        channel.address = checked_peer(address)
         if mode == 'down':
             for _ in range(8):
                 channel.interrupted()
