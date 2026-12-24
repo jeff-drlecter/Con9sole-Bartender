@@ -102,6 +102,8 @@ class AccessTests(unittest.TestCase):
             hub._fill_overwrites(dict(permission_overwrites=entries))
             self.assertFalse(can_open(guild, member, HUB), entries)
         hub._fill_overwrites(dict(permission_overwrites=[grant(BOT, 1, BOT_ALLOW), grant(ROLE, 0, CONNECT)]))
+        self.assertFalse(can_open(guild, member, HUB))  # no explicit everyone deny
+        hub._fill_overwrites(dict(permission_overwrites=acl()))
         self.assertTrue(can_open(guild, member, HUB))
         hub.category_id = ACTIVE_CATEGORY_ID
         self.assertFalse(can_open(guild, member, HUB))

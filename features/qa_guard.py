@@ -20,8 +20,7 @@ def limited_bot(guild):
             or guild.me.guild is not guild or not guild.default_role or guild.default_role.guild is not guild):
         return False
     perms = guild.me.guild_permissions
-    return not (perms.administrator or perms.manage_channels or perms.move_members
-                or perms.manage_roles or perms.manage_guild)
+    return not (perms.connect or perms.value & _PRIVILEGED.value)
 
 
 def _raw_overwrites(channel):
@@ -41,6 +40,8 @@ def _connect_scope(channel, role=None):
         return False
     grants = [(ow.type, ow.id) for ow in raw if ow.allow & _CONNECT]
     if role is not None:
+        if not any(ow.type == 0 and ow.id == guild.id and ow.deny & _CONNECT for ow in raw):
+            return False
         if (0, role.id) not in grants:
             return False
         grants.remove((0, role.id))

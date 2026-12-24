@@ -24,8 +24,7 @@ class Guild:
         self.unavailable = False
         self.people = {}
         self.me = self.member(100, bot=True)
-        self.me.guild_permissions = NS(administrator=False, manage_channels=False, move_members=False,
-                                       manage_roles=False, manage_guild=False)
+        self.me.guild_permissions = discord.Permissions.none()
         self.channels = []
         self.active = self.category(qa.ACTIVE_CATEGORY_ID)
         self.lobby = self.category(qa.HUB_CATEGORY_ID)
@@ -308,7 +307,7 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         await self.enter(self.guild.me)
         await self.enter(hub=self.guild.voice(8001, self.hub.name, self.guild.lobby))
         for obj, key, value in (
-            (self.guild.me.guild_permissions, "administrator", True),
+            (self.guild.me, "guild_permissions", discord.Permissions(administrator=True)),
             (self.guild, "unavailable", True),
             (self.hub, "category_id", qa.ACTIVE_CATEGORY_ID),
             (self.hub, "name", "wrong"),
@@ -343,7 +342,7 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
     async def test_member_and_bot_revocation_during_creation(self):
         self.guild.on_create = lambda ch: setattr(self.hub.permissions_for(self.owner), "connect", False)
         await self.enter()
-        self.guild.on_create = lambda ch: setattr(self.guild.me.guild_permissions, "administrator", True)
+        self.guild.on_create = lambda ch: setattr(self.guild.me, "guild_permissions", discord.Permissions(administrator=True))
         await self.enter(self.other)
         self.assertEqual(len(self.guild.created), 2)
         self.owner.move_to.assert_not_awaited()
@@ -362,7 +361,7 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.rooms.active(self.guild, self.owner), [room])
         with patch.object(room.permissions_for(self.other), "connect", False):
             self.assertEqual(self.rooms.active(self.guild, self.other), [])
-        with patch.object(self.guild.me.guild_permissions, "administrator", True):
+        with patch.object(self.guild.me, "guild_permissions", discord.Permissions(administrator=True)):
             self.assertEqual(self.rooms.active(self.guild, self.other), [])
         with patch.object(room, "members", [self.guild.me]):
             self.assertEqual(self.rooms.active(self.guild, self.other), [])
@@ -399,7 +398,7 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
                 (room.permissions_for(self.guild.me), "manage_channels", False),
                 (self.guild.active.permissions_for(self.guild.me), "manage_channels", False),
                 (self.guild, "unavailable", True),
-                (self.guild.me.guild_permissions, "administrator", True),
+                (self.guild.me, "guild_permissions", discord.Permissions(administrator=True)),
             ):
                 await self.rooms.ready(self.guild)
                 with patch.object(obj, key, value):

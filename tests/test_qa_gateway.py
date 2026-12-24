@@ -43,7 +43,7 @@ def channel(cid, name, kind=2, parent=None):
             hub = cid if cid in HUBS else next(h for h, title in HUBS.items() if name.startswith(title + "｜"))
             connect = str(discord.Permissions(connect=True).value)
             grants.append(dict(id=str(GAME_ROLES[hub]), type=0, allow=connect, deny="0"))
-            if parent == ACTIVE_CATEGORY_ID:
+            if parent in (ACTIVE_CATEGORY_ID, HUB_CATEGORY_ID):
                 grants.append(dict(id=str(GUILD_ID), type=0, allow=str(discord.Permissions(
                     view_channel=True).value), deny=connect))
     return dict(id=str(cid), name=name, type=kind, position=1, parent_id=parent,
@@ -249,6 +249,9 @@ class QATests(unittest.IsolatedAsyncioTestCase):
             self.parsers["INTERACTION_CREATE"](menu())
             await self.drain()
             self.assertIn("<#999>", send.await_args.args[0])
+            self.parsers["INTERACTION_CREATE"](dict(menu(), member=dict(member(USER), roles=[])))
+            await self.drain()
+            self.assertNotIn("<#", send.await_args.args[0])
             self.parsers["CHANNEL_UPDATE"](dict(room, guild_id=str(GUILD_ID), permission_overwrites=[
                 dict(id=str(USER), type=1, allow="0", deny=str(ACCESS.value))]))
             self.parsers["INTERACTION_CREATE"](menu())
@@ -256,6 +259,55 @@ class QATests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("<#999>", send.await_args.args[0])
         self.state.dispatch.assert_not_called()
         self.assertEqual([p.name for p in self.root.iterdir()], ["qa-bartender"])
+
+    async def test_gateway_revocation_before_post_result_is_preserved(self):
+        room = channel(999, "⚽ FC27｜小隊 2", parent=ACTIVE_CATEGORY_ID)
+        async def changed(*args, **kwargs):
+            self.parsers["CHANNEL_CREATE"](dict(room, guild_id=str(GUILD_ID)))
+            self.parsers["CHANNEL_UPDATE"](dict(room, guild_id=str(GUILD_ID), permission_overwrites=[]))
+            return room
+        self.bot.http.create_channel = AsyncMock(side_effect=changed)
+        self.bot.http.edit_member = AsyncMock()
+        self.parsers["VOICE_STATE_UPDATE"](dict(guild_id=str(GUILD_ID), user_id=str(USER),
+                                                channel_id=str(next(iter(HUBS))), session_id="fixture"))
+        await self.drain()
+        self.assertFalse(self.guild.get_channel(999).overwrites)
+        self.bot.http.edit_member.assert_not_awaited()
+
+    async def test_deleted_channel_is_not_resurrected_for_chat(self):
+        room = channel(999, "⚽ FC27｜小隊 2", parent=ACTIVE_CATEGORY_ID)
+        async def deleted(*args, **kwargs):
+            self.parsers["CHANNEL_CREATE"](dict(room, guild_id=str(GUILD_ID)))
+            self.parsers["CHANNEL_DELETE"](dict(room, guild_id=str(GUILD_ID)))
+            return room
+        self.bot.http.create_channel = AsyncMock(side_effect=deleted)
+        with (patch.object(discord.InteractionResponse, "defer", new_callable=AsyncMock),
+              patch.object(discord.Interaction, "edit_original_response", new_callable=AsyncMock) as edit):
+            self.parsers["INTERACTION_CREATE"](opening())
+            await self.drain()
+            self.assertNotIn("<#", edit.await_args.kwargs["content"])
+        self.assertIsNone(self.guild.get_channel(999))
+
+    async def test_identical_gateway_echo_during_move_preserves_authorization(self):
+        room = channel(999, "⚽ FC27｜小隊 2", parent=ACTIVE_CATEGORY_ID)
+        self.bot.http.create_channel = AsyncMock(return_value=room)
+        trace = self.bot.http.http_trace
+        trace.freeze()
+        attempts = []
+
+        async def delayed(*args, **kwargs):
+            params = NS(method="PATCH", url=urlparse(f"https://example.invalid/guilds/{GUILD_ID}/members/{USER}"))
+            await trace.on_request_start.send(None, None, params)
+            self.parsers["CHANNEL_CREATE"](dict(room, guild_id=str(GUILD_ID)))
+            await trace.on_request_headers_sent.send(None, None, params)
+            attempts.append(999)
+            return member(USER)
+
+        self.bot.http.edit_member = AsyncMock(side_effect=delayed)
+        self.parsers["VOICE_STATE_UPDATE"](dict(guild_id=str(GUILD_ID), user_id=str(USER),
+                                                channel_id=str(next(iter(HUBS))), session_id="fixture"))
+        await self.drain()
+        self.assertEqual(attempts, [999])
 
     async def test_pause_resume_and_guild_removal(self):
         self.qa.lifecycle("disconnect")
@@ -343,7 +395,9 @@ class QATests(unittest.IsolatedAsyncioTestCase):
             self.bot.http.create_channel.assert_not_awaited()
 
     async def test_broad_guild_grants_do_not_arm_qa(self):
-        for scope in ("manage_channels", "move_members", "manage_roles", "manage_guild", "administrator"):
+        for scope in ("manage_channels", "move_members", "manage_roles", "manage_guild", "administrator",
+                      "connect", "kick_members", "ban_members", "manage_messages", "manage_webhooks",
+                      "moderate_members", "manage_threads"):
             data = snapshot()
             data["roles"][1]["permissions"] = str(discord.Permissions(**{scope: True}).value)
             self.parsers["GUILD_CREATE"](data)

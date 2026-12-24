@@ -73,6 +73,8 @@ class QARooms:
         self._timers: dict[int, asyncio.Task] = {}
         self._opening: set[int] = set()
         self._visits: dict[int, int] = {}
+        self._creating_in = None
+        self._observed = {}
 
     def _load(self) -> dict[int, _Room]:
         if self._path.parent.is_symlink() or self._path.is_symlink():
@@ -165,13 +167,14 @@ class QARooms:
             return _voice(guild, room.channel, ACTIVE_CATEGORY_ID, room.name)
         return None
 
-    def active(self, guild: discord.Guild, member: discord.Member) -> list[discord.VoiceChannel]:
+    def active(self, guild: discord.Guild, member: discord.Member, *, visible_hubs=None) -> list[discord.VoiceChannel]:
         if not self._live(guild) or getattr(member, "guild", None) is not guild:
             return []
         viewer = guild.get_member(member.id)
         return [
             channel for room in self._rooms.values()
-            if qa_guard.can_open(guild, viewer, room.hub)
+            if (visible_hubs is None or room.hub in visible_hubs)
+            and qa_guard.can_open(guild, viewer, room.hub)
             and (channel := self._target(guild, room)) is not None
             and qa_guard.secure_room(channel, room.hub)
             and _connect(channel, viewer) and _connect(channel, guild.me)
@@ -247,6 +250,12 @@ class QARooms:
             return None
         return member, category
 
+    def observe_channel(self, guild, cid):
+        # The lock serialises POSTs. Keep even a missing channel (deletion or
+        # unknown update) so an earlier REST snapshot cannot resurrect it.
+        if guild is not None and guild is self._creating_in:
+            self._observed[cid] = guild.get_channel(cid)
+
     async def _create(self, guild, category, owner, hub_id, authorized):
         overwrites = qa_guard.room_overwrites(guild, hub_id)
         if not overwrites:
@@ -270,10 +279,20 @@ class QARooms:
             await self._save()
             return
         try:
+            self._creating_in = guild
             with single_write("POST", f"/guilds/{GUILD_ID}/channels", creatable):
                 channel = await guild.create_voice_channel(
                     room.name, category=category, overwrites=overwrites, reason="QA voice hub",
                 )
+            # discord.py 2.7.1 unconditionally inserts its REST result into
+            # Guild._channels immediately before returning. Restore the newer
+            # gateway view synchronously, before any user of the cache runs.
+            if channel.id in self._observed and guild.get_channel(channel.id) is channel:
+                latest = self._observed[channel.id]
+                if latest is None:
+                    guild._remove_channel(channel)
+                else:
+                    guild._add_channel(latest)
         except (discord.Forbidden, discord.NotFound):
             del self._rooms[owner]
             await self._save()
@@ -281,6 +300,9 @@ class QARooms:
         except (UnsafeWrite, discord.HTTPException, OSError):
             log.warning("Unconfirmed QA room creation; reservation retained")
             return
+        finally:
+            self._creating_in = None
+            self._observed.clear()
         if (not isinstance(channel, discord.VoiceChannel) or channel.guild is not guild
                 or channel.id in existing or channel.id in HUBS or channel.id in SAMPLE_IDS
                 or channel.category_id != ACTIVE_CATEGORY_ID or channel.name != room.name):
@@ -310,10 +332,11 @@ class QARooms:
 
         def available():
             now = self._entry(guild, owner, hub_id, authorized)
-            return (now and now[0] is current and now[1] is category and self._target(guild, room) is channel
-                    and qa_guard.secure_room(channel, hub_id)
-                    and _bot_can(channel, manage=True) and _connect(channel, current)
-                    and (not channel.user_limit or len(channel.voice_states) < channel.user_limit))
+            latest = self._target(guild, room)
+            return (now and now[0] is current and now[1] is category and latest is not None
+                    and latest.id == channel.id and qa_guard.secure_room(latest, hub_id)
+                    and _bot_can(latest, manage=True) and _connect(latest, current)
+                    and (not latest.user_limit or len(latest.voice_states) < latest.user_limit))
 
         if not available():
             return None

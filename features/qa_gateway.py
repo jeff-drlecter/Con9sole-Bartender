@@ -43,14 +43,15 @@ def _can_join(channel, member, category):
     return perms.view_channel and perms.connect
 
 
-def menu_text(guild, member, rooms):
+def menu_text(guild, member, rooms, roles):
     hubs = []
+    visible = {cid for cid, rid in GAME_ROLES.items() if guild.get_role(rid) in roles}
     for cid in HUBS:
         channel = guild.get_channel(cid)
-        if can_open(guild, member, cid) and _can_join(channel, member, HUB_CATEGORY_ID):
+        if cid in visible and can_open(guild, member, cid) and _can_join(channel, member, HUB_CATEGORY_ID):
             hubs.append(f"<#{cid}>")
     active = [
-        f"<#{room.id}>" for room in rooms.active(guild, member)
+        f"<#{room.id}>" for room in rooms.active(guild, member, visible_hubs=visible)
         if _can_join(room, member, ACTIVE_CATEGORY_ID)
     ]
     return "\n".join([
@@ -117,6 +118,8 @@ class QAGateway:
                         raise ValueError("Incomplete QA voice snapshot")
                     for item in data["voice_states"]:
                         self._verify_voice(guild, item, initial=True)
+                elif name in ("CHANNEL_CREATE", "CHANNEL_UPDATE", "CHANNEL_DELETE"):
+                    self.rooms.observe_channel(self.state._get_guild(GUILD_ID), int(data["id"]))
                 elif name == "VOICE_STATE_UPDATE":
                     self._verify_voice(self.state._get_guild(GUILD_ID), data, initial=False)
             elif name == "INTERACTION_CREATE" and self._is_command(data):
@@ -181,7 +184,7 @@ class QAGateway:
         mentions = discord.AllowedMentions.none()
         if interaction.data["name"] == "menu":
             await interaction.response.send_message(
-                menu_text(guild, member, self.rooms), ephemeral=True, allowed_mentions=mentions)
+                menu_text(guild, member, self.rooms, interaction.user.roles), ephemeral=True, allowed_mentions=mentions)
             return
 
         def authorized():
