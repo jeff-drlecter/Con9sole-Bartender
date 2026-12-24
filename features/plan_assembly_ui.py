@@ -1,4 +1,6 @@
 """Controls shared by the original reservation and its scheduled assembly reminder."""
+import math
+from datetime import datetime
 from types import SimpleNamespace
 
 import discord
@@ -6,7 +8,7 @@ import discord
 from core.card_navigation import MainMenuButton
 from core.ui import SafeView
 from features.plan_services import AccessError, source
-from features.squad_plans import ACTIVE, confirmed, deadline
+from features.squad_plans import ACTIVE, HK, confirmed, deadline
 
 
 def voice_link(plan, *, row):
@@ -72,6 +74,13 @@ def add_preference_button(view, cog, plan, member):
     view.add_item(button)
 
 
+def nudge_label(start):
+    # Match the 300-second eligibility check, even on a late render or fractional start.
+    earliest = datetime.fromtimestamp(math.ceil(start + 300), HK)
+    clock = earliest.strftime('%H:%M:%S' if earliest.second else '%H:%M')
+    return f'🔔 香港時間 {clock} 起可提醒發起人開局'
+
+
 def add_assembly_buttons(view, cog, plan, *, surface):
     from features.plan_assembly_state import unopened
 
@@ -81,12 +90,10 @@ def add_assembly_buttons(view, cog, plan, *, surface):
         return
     assembly = plan['assembly']
     row = 2 if surface == 'card' else 0
-    for action, label in [('start', '🎙️ 確認開局'), ('wait', '🙋 我到咗'), ('nudge', '🔔 提醒發起人開局')]:
-        if action == 'nudge':
-            if not assembly['host']:
-                continue
-            if assembly['nudge']:
-                label = '已處理催開'
+    actions = [('start', '🎙️ 確認開局'), ('wait', '🙋 我到咗')]
+    if assembly['host']:
+        actions.append(('nudge', '已處理催開' if assembly['nudge'] else nudge_label(plan['start'])))
+    for action, label in actions:
         button = discord.ui.Button(label=label, row=row,
             style=discord.ButtonStyle.primary if action == 'start' else discord.ButtonStyle.secondary,
             disabled=action == 'nudge' and bool(assembly['nudge']),

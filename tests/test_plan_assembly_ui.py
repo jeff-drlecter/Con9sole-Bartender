@@ -19,6 +19,10 @@ def button(view, label):
     return next(item for item in view.children if item.label == label)
 
 
+def nudges(view):
+    return [item for item in view.children if (item.custom_id or '').endswith(':nudge')]
+
+
 class AssemblyReplay(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -64,6 +68,20 @@ class AssemblyReplay(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.book.assembly_receipt(self.key, 1, 'due', None, 'sending'))
         self.assertTrue(self.book.assembly_receipt(self.key, 1, 'due', 'sending', 'sent', message=101))
 
+    async def test_nudge_time_uses_scheduled_start_on_both_surfaces(self):
+        self.due()
+        for start, expected in ((46800, '21:05'), (57480, '00:03'),
+                                (46801, '21:05:01'), (46800.1, '21:05:01')):
+            self.now = start + 180  # Render three minutes late.
+            plan = dict(self.plan(), start=start)
+            for cls, surface, row in ((PlanView, 'card', 2), (AssemblyView, 'notice', 0)):
+                with self.subTest(start=start, surface=surface):
+                    control, = nudges(cls(self.cog, plan))
+                    self.assertEqual(control.label, f'🔔 香港時間 {expected} 起可提醒發起人開局')
+                    self.assertEqual(control.custom_id, f'assembly:{self.key}:1:{surface}:nudge')
+                    self.assertEqual(control.row, row)
+                    self.assertFalse(control.disabled)
+
     async def test_only_host_opens_once_both_public_surfaces_link_same_room(self):
         self.due()
         original, notice = PlanView(self.cog, self.plan()), AssemblyView(self.cog, self.plan())
@@ -78,7 +96,7 @@ class AssemblyReplay(unittest.IsolatedAsyncioTestCase):
         for cls in (PlanView, AssemblyView):
             view = cls(self.cog, self.plan())
             self.assertEqual(button(view, '🎧 加入語音').url, f'https://discord.com/channels/{self.guild.id}/300')
-            self.assertNotIn('🔔 提醒發起人開局', [b.label for b in view.children])
+            self.assertFalse(nudges(view))
         self.assertIsNone(self.plan().get('session'))
         self.assertEqual(self.plan()['status'], 'gathering')
 
@@ -104,15 +122,40 @@ class AssemblyReplay(unittest.IsolatedAsyncioTestCase):
         self.assertIn('等候開局 2 人', str(card(p).to_dict()))
         self.assertNotIn('<@', str(card(p).to_dict()))
         self.assertIsNone(p.get('session'))
-        nudge = button(view, '🔔 提醒發起人開局')
+        nudge, = nudges(view)
+        card_nudge, = nudges(PlanView(self.cog, p))
         self.now += 299
         await nudge.callback(self.interaction(3, 101))
         self.assertFalse(self.plan()['assembly']['nudge'])
         self.now += 1
-        await asyncio.gather(*(nudge.callback(self.interaction(uid, 101)) for uid in (3, 2)))
+        first, second = self.interaction(3, 101), self.interaction(2)
+        await asyncio.gather(nudge.callback(first), card_nudge.callback(second))
+        self.assertCountEqual([i.followup.send.await_args.args[0] for i in (first, second)],
+                              ['已登記提醒發起人的要求。每局只會催一次。', '這次約局已有人提出提醒。'])
+        for cls in (PlanView, AssemblyView):
+            handled, = nudges(cls(self.cog, self.plan()))
+            self.assertTrue(handled.disabled)
+            self.assertEqual(handled.label, '已處理催開')
         self.assertEqual(self.plan()['assembly']['nudge']['state'], 'requested')
         self.assertIn(self.plan()['assembly']['nudge']['actor'], (2, 3))
         self.assertFalse(self.room_calls)
+
+    async def test_nudge_rechecks_access_and_rejects_previous_occurrence(self):
+        self.book.act(self.key, 2, 'join_only', generation=1)
+        self.due()
+        old, = nudges(PlanView(self.cog, self.plan()))
+        self.now += 300
+        with patch('features.plan_assembly_ui.source', side_effect=AccessError('denied')):
+            await old.callback(self.interaction(2))
+        self.assertFalse(self.plan()['assembly']['nudge'])
+        self.book.act(self.key, 1, 'edit', changes=dict(self.data, start=self.now + 100))
+        self.now += 400
+        self.book.expire()
+        await old.callback(self.interaction(2))
+        self.assertFalse(self.plan()['assembly']['nudge'])
+        current, = nudges(PlanView(self.cog, self.plan()))
+        self.assertNotEqual(old.custom_id, current.custom_id)
+        self.assertNotEqual(old.label, current.label)
 
     async def test_cancel_reschedule_revoked_source_and_old_private_controls(self):
         self.book.act(self.key, 2, 'join_only', generation=1)
@@ -187,7 +230,8 @@ class AssemblyReplay(unittest.IsolatedAsyncioTestCase):
         await toggle.callback(self.interaction(1))
         self.assertFalse(self.plan()['assembly']['host'])
         self.due()
-        self.assertNotIn('🔔 提醒發起人開局', [b.label for b in AssemblyView(self.cog, self.plan()).children])
+        for cls in (PlanView, AssemblyView):
+            self.assertFalse(nudges(cls(self.cog, self.plan())))
 
     async def test_restart_restores_scoped_views_and_cache_miss_keeps_room(self):
         self.due()
