@@ -145,3 +145,25 @@ class OffsiteBackupTests(unittest.TestCase):
         snapshot.chmod(0o755)
         with self.assertRaises(ValueError):
             self.copy()
+
+    def test_never_add_to_an_unrelated_backup_or_a_nested_store(self):
+        from scripts.backup_runtime import verified_backup_bytes
+        other, _ = backup(self.root / 'data', 'c' * 40, environ={})
+        other_after = verified_backup_bytes(other)
+        for parent in (other, other / 'stores', other / 'stores/games'):
+            parent.chmod(0o700)
+            with self.subTest(parent=parent), patch.object(transfer.tempfile, 'TemporaryDirectory') as stage:
+                with self.assertRaises(ValueError):
+                    transfer.replicate(self.source, parent, **self.pins)
+                with self.assertRaises(ValueError):
+                    transfer.restore(self.source, parent / 'recovery', **self.pins)
+                stage.assert_not_called()
+                self.assertEqual(verified_backup_bytes(other), other_after)
+
+    def test_library_restore_also_requires_private_parent(self):
+        parent = self.root / 'shared'
+        parent.mkdir()
+        parent.chmod(0o755)
+        with self.assertRaises(ValueError):
+            transfer.restore(self.source, parent / 'recovery', **self.pins)
+        self.assertEqual(list(parent.iterdir()), [])

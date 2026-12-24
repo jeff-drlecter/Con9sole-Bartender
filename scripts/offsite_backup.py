@@ -87,6 +87,15 @@ def _transfer(source, final, target, digest, *, replica):
         raise ValueError('Expected a complete snapshot name and both full pins.')
     root = _directory(source)
     parent = _directory(final.parent)
+    _private(parent)
+    project = Path(__file__).resolve().parents[1]
+    for path in (root, parent / final.name):
+        if path.is_relative_to('/data') or path.is_relative_to(project):
+            raise ValueError('Offline paths required.')
+    # A new child also invalidates an unrelated backup's exact inventory.
+    for ancestor in (parent, *parent.parents):
+        if BACKUP_NAME.fullmatch(ancestor.name) or ancestor.name.startswith('.partial-'):
+            raise ValueError('Destination within a release snapshot.')
     if parent.is_relative_to(root) or (parent / final.name) == root:
         raise ValueError('Transfer cannot target its own source.')
     files = _checked(source, target, digest)
@@ -126,7 +135,6 @@ def _transfer(source, final, target, digest, *, replica):
 
 def replicate(source: Path, vault: Path, *, target_sha: str, manifest_sha256: str) -> Path:
     """Publish once, or verify the existing same-name snapshot against both pins."""
-    _private(vault)
     return _transfer(source, vault / source.name, target_sha, manifest_sha256, replica=True)
 
 
@@ -147,11 +155,6 @@ def main(argv=None):
     parser.add_argument('--manifest-sha256', required=True)
     args = parser.parse_args(argv)
     try:
-        parent = args.destination if args.action == 'replicate' else args.destination.parent
-        _private(parent)
-        for path in (args.snapshot, args.destination):
-            if path.resolve().is_relative_to('/data') or path.resolve().is_relative_to(Path(__file__).resolve().parents[1]):
-                raise ValueError('Offline paths required.')
         operation = replicate if args.action == 'replicate' else restore
         operation(args.snapshot, args.destination, target_sha=args.target_sha,
                   manifest_sha256=args.manifest_sha256)
