@@ -106,6 +106,36 @@ class ChannelLocatorMenuTests(unittest.IsolatedAsyncioTestCase):
                 message, _ = await self.submit(await self.open_search(code), "TFT", (TALK, NEWS, GUIDE))
                 self.assertIn("吹水組隊" if code == "hk" else "聊天組隊", message)
 
+    async def test_tft_recruitment_name_finds_only_the_requested_destinations(self):
+        for code in ("neutral", "hk", "tw"):
+            for query, targets in (
+                ("聯盟戰棋 TFT 攻略", (GUIDE,)),
+                ("攻略庫 聯盟戰棋 TFT", (GUIDE,)),
+                ("聯盟戰棋 ＴＦＴ 攻略情報庫", (GUIDE,)),
+                ("聯盟戰棋 TFT", (TALK, NEWS, GUIDE)),
+                ("聯盟戰棋 tft 更新", (NEWS,)),
+                ("聊天 聯盟戰棋 TFT", (TALK,)),
+            ):
+                with self.subTest(code=code, query=query):
+                    message, _ = await self.submit(await self.open_search(code), query, targets)
+                    self.assertIn("**TFT**", message)
+                    if TALK in targets:
+                        self.assertIn("吹水組隊" if code == "hk" else "聊天組隊", message)
+
+    async def test_full_tft_name_does_not_reveal_uncertain_destinations(self):
+        miss = await self.submit(await self.open_search(), "zzunknown123")
+        for query in ("攻略", "FC27 TFT 攻略", "FC27 聯盟戰棋 TFT 攻略"):
+            self.assertEqual(await self.submit(await self.open_search(), query), miss)
+        for change in ("revoked", "renamed", "missing_member"):
+            with self.subTest(change=change):
+                modal = await self.open_search()
+                forum = self.channels[GUIDE]
+                forum.name = "renamed" if change == "renamed" else "tft-攻略情報庫🗂️"
+                forum.permissions_for.return_value = discord.Permissions(view_channel=change != "revoked")
+                if change == "missing_member":
+                    self.guild.get_member.side_effect = {}.get
+                self.assertEqual(await self.submit(modal, "聯盟戰棋 TFT 攻略"), miss)
+
     async def test_specific_destination(self):
         for query, cid in (("TFT 攻略", GUIDE), ("TFT 更新", NEWS)):
             with self.subTest(query=query):
