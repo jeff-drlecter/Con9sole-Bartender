@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import discord
-from PIL import Image
+from tests.image_checks import check_jpeg
 
 import config
 from cogs.member_entry import MemberEntry, MemberEntryView
@@ -156,9 +156,7 @@ class VerifyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(picture.filename, 'con9sole-welcome.jpg')
         for item in ('香港', '台北', '天星小輪'):
             self.assertIn(item, picture.description)
-        with Image.open(picture.fp) as image:
-            self.assertEqual(image.width, 8 * image.height)
-            image.load()
+        check_jpeg(self, picture.fp.getvalue(), 856, 107)
         for flag in ('attach_files', 'embed_links'):
             with self.subTest(missing=flag):
                 setattr(permissions, flag, False)

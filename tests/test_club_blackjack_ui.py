@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
@@ -7,7 +6,7 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
-from PIL import Image
+from tests.image_checks import check_png
 
 import config
 from cogs.daily_checkin import DailyCheckin
@@ -56,9 +55,7 @@ class BlackjackMenuTests(unittest.IsolatedAsyncioTestCase):
         picture, = payload["attachments"]
         self.assertEqual(picture.filename, "con9sole-21.png")
         self.assertNotIn("7♦", picture.description)
-        with Image.open(BytesIO(picture.fp.getvalue())) as image:
-            self.assertEqual((image.format, image.size, image.info), ("PNG", (880, 400), {}))
-            image.verify()
+        check_png(self, picture.fp.getvalue(), 880, 400)
         view = payload["view"]
         help_click = self.interaction(42)
         await view.rules.callback(help_click)
