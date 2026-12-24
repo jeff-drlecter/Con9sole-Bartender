@@ -4,7 +4,8 @@ import math
 from types import SimpleNamespace
 import discord
 import config
-from features.squad_plans import ACTIVE, confirmed, deadline, public_status, tonight_end
+from features.squad_plans import (ACTIVE, confirmed, context_line, deadline, public_status,
+                                  tonight_end, validate_context)
 
 
 class AccessError(Exception):
@@ -37,7 +38,7 @@ async def fresh_source(guild, actor, channel_id, *, community_staff=False):
     except (discord.HTTPException, OSError): raise AccessError('temporary_failure')
 
 
-async def source(cog, guild, actor, plan, *, community_staff=False):
+async def source(cog, guild, actor, plan, *, community_staff=False, check_platform=False):
     if not plan or plan['guild'] != guild.id: raise AccessError('not_found')
     member, channel = await fresh_source(guild, actor, plan['channel'], **({'community_staff': True} if community_staff else {}))
     if not plan.get('message'): raise AccessError('unknown_result')
@@ -47,7 +48,66 @@ async def source(cog, guild, actor, plan, *, community_staff=False):
     except discord.NotFound: raise AccessError('card_deleted')
     except discord.Forbidden: raise AccessError('denied')
     except (discord.HTTPException, OSError): raise AccessError('temporary_failure')
+    if check_platform:
+        return member, channel, _posted_platform(plan, message)
     return member, channel
+
+
+def _fc_platform(plan):
+    """Bind a validated self-report to the exact game, mode and plan revision."""
+    game, mode = plan['game'], plan['mode']
+    context = plan.get('team_context')
+    if (game not in ('EA SPORTS FC', 'FC', 'FC27', 'EA SPORTS FC 27')
+            or mode not in ('Clubs 球會', 'Clubs Rush')
+            or plan.get('recruit_scope') != [game, mode]
+            or type(plan.get('revision')) is not int or plan['revision'] < 0
+            or not isinstance(context, dict) or 'server' not in context):
+        return None
+    try:
+        validate_context(context, game, plan.get('play_style'))
+    except ValueError:
+        return None
+    return game, mode, plan['revision'], plan['start'], context['server']
+
+
+def _posted_platform(plan, message):
+    # Use the card already fetched for authorization. Never copy arbitrary
+    # embed text, or show a preference not yet published on the original.
+    expected = _fc_platform(plan)
+    if (not expected or getattr(message, 'id', None) != plan['message']
+            or getattr(getattr(message, 'channel', None), 'id', None) != plan['channel']
+            or len(getattr(message, 'embeds', ())) != 1):
+        return None
+    embed = message.embeds[0]
+    if (not (embed.title or '').startswith(f"📅 {plan['game']} · ")
+            or not (embed.description or '').startswith(f"🕙 <t:{plan['start']}:F> · ")
+            or f"🎮 平台／模式：{plan['mode']}" not in (embed.description or '').splitlines()
+            or [f.value for f in embed.fields if f.name == '組隊偏好'] != [context_line(plan)]):
+        return None
+    return expected
+
+
+def _still_readable(guild, actor, viewer, channel, channel_id):
+    """Recheck the latest viewer and cached overwrites after later card lookups."""
+    from cogs.squad_plans import can_read
+    try:
+        current = guild.get_channel(channel_id)
+        member = guild.get_member(actor)
+        if (guild.unavailable is not False or current.guild is not guild or member.guild is not guild
+                or channel.guild.id != guild.id or viewer.guild.id != guild.id
+                or channel.id != channel_id or current.id != channel_id):
+            return False
+        for person in (member, viewer):
+            if person.id != actor or person.bot is not False or person.pending is not False:
+                return False
+            for source_channel in (channel, current):
+                target = copy(source_channel)
+                target.guild = person.guild
+                if not can_read(SimpleNamespace(guild_id=guild.id, user=person, channel=target)):
+                    return False
+        return True
+    except (KeyError, AttributeError, TypeError, ValueError, RuntimeError, discord.DiscordException):
+        return False
 
 
 def contract(p):
@@ -197,7 +257,8 @@ def one_away_minimum(plan, total, guild, actor, viewer, source_channel):
         return None
 
 
-async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, tonight=False, beginner=False, one_away=False):
+async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, tonight=False, beginner=False,
+                one_away=False, fc_platform=False):
     needle = (game or "").casefold()
     now = cog.book.clock() if tonight and not mine else None
     end = tonight_end(now) if now is not None else None
@@ -232,9 +293,14 @@ async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, toni
             if not matches(plan):
                 continue
         availability = 'available'
+        platform = None
         try:
-            snapshot = await source(cog, guild, actor, plan)
-            if end is not None and one_away:
+            if end is not None and fc_platform and _fc_platform(plan):
+                member, channel, platform = await source(cog, guild, actor, plan, check_platform=True)
+                snapshot = (member, channel)
+            else:
+                snapshot = await source(cog, guild, actor, plan)
+            if end is not None and (one_away or fc_platform):
                 if isinstance(snapshot, tuple) and len(snapshot) == 2:
                     viewer, access[plan['channel']] = snapshot
                 else:
@@ -248,7 +314,7 @@ async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, toni
             if not mine or error.reason in {'denied', 'wrong_guild', 'not_found'}:
                 continue
             availability = error.reason
-        checked.append((plan['id'], plan['channel'], plan.get('message'), availability))
+        checked.append((plan['id'], plan['channel'], plan.get('message'), availability, platform))
 
     def involved(old):
         return (old.guild_id == guild.id and actor in {old.leader_id, *old.join_now, *old.join_later}
@@ -280,7 +346,7 @@ async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, toni
     rows = []
     if end is not None:
         now = checked_time()
-    for key, source_channel_id, message_id, availability in checked:
+    for key, source_channel_id, message_id, availability, platform in checked:
         plan = cog.book.get(key)
         if not matches(plan) or (plan['channel'], plan.get('message')) != (source_channel_id, message_id):
             continue
@@ -298,8 +364,12 @@ async def query(cog, guild, actor, *, mine=False, game='', channel_id=None, toni
                    url=f"https://discord.com/channels/{guild.id}/{source_channel_id}/{message_id}"
                    if availability == 'available' else None)
         if end is not None and row['url']:
-            tags = (plan.get('team_context') or {}).get('tags')
+            context = plan.get('team_context')
+            tags = context.get('tags') if isinstance(context, dict) else None
             row['mic_optional'] = isinstance(tags, list) and 'mic' in tags
+            if (platform and platform == _fc_platform(plan)
+                    and _still_readable(guild, actor, viewer, access.get(source_channel_id), source_channel_id)):
+                row['server'] = platform[-1]
             if one_away:
                 minimum = one_away_minimum(plan, total, guild, actor, viewer, access.get(source_channel_id))
                 if minimum is not None:
