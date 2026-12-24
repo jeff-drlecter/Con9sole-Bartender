@@ -811,6 +811,7 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
                           missing=2, play_style='beginner')
         room.category = N(name='EA SPORTS FC')
         await self.open()
+        self.assert_room_numbers([1, 2, None])
         body = self.body()
         self.assertLess(body.index('可中途加入'), body.index('請先向房主確認'))
         self.assertLess(body.index('請先向房主確認'), body.index('暫不接受中途加入'))
@@ -823,6 +824,70 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.text(102).send.assert_not_awaited()
         self.assertFalse(self.book.all())
         self.assertFalse(tonight_matching.STATS_DB.exists())
+
+    def assert_room_numbers(self, expected, label='核對房況'):
+        result = self.result()
+        rooms = [f for f in result['embed'].fields if f.name.startswith('🎧')]
+        self.assertEqual(len(rooms), len(expected))
+        for field, number in zip(rooms, expected):
+            prefix = f'{number} · ' if number else ''
+            self.assertTrue(field.name.startswith(f'🎧 {prefix}語音房進行中 · '), field.name)
+        buttons = [b for b in result['view'].children if b.row == 2]
+        self.assertEqual([b.label for b in buttons], [f'{label} · {n}' for n in expected if n])
+        return rooms, buttons
+
+    async def test_room_numbers_follow_visible_order_and_expiry(self):
+        await self.open()
+        self.assert_room_numbers([])
+        first = self.voice(200, game='Apex Legends', mode='Ranked')
+        await self.click('重新整理')
+        self.assert_room_numbers([1])
+        self.voice(201, game='Apex Legends', mode='Casual')
+        await self.click('全部遊戲')
+        fields, buttons = self.assert_room_numbers([1, 2])
+        self.assertIn('Casual', fields[1].value)
+        await buttons[1].callback(self.i)
+        reply = self.i.followup.send.await_args
+        self.assertTrue(reply.kwargs['ephemeral'])
+        self.assertIn('/102/701)', reply.args[0])
+        self.assertNotIn('/102/700)', reply.args[0])
+        self.assertNotIn('加入語音', reply.args[0])
+        self.i.followup.send.reset_mock()
+        first.user_limit = 1
+        self.voice(202, game='Apex Legends', fc_drop_in=False)
+        self.now += 180
+        await buttons[0].callback(self.i)
+        fields, _ = self.assert_room_numbers([1, None, None])
+        self.assertIn('已過期', self.result()['content'])
+        self.assertIn('Casual', fields[0].value)
+        self.assertIn('暫不接受', fields[1].name)
+        self.assertIn('已滿', fields[2].name)
+
+    async def test_missing_middle_binding_keeps_original_room_and_card_numbers(self):
+        from features import club_room_check
+
+        self.plan('Upcoming')
+        for vid in (200, 201, 202):
+            self.voice(vid, game='Apex Legends')
+        add = club_room_check.add_checks
+
+        def missing_middle(view, i, rooms, snapshots):
+            return add(view, i, rooms, [s for s in reversed(snapshots) if s[1].message != 701])
+
+        with patch.object(club_room_check, 'add_checks', missing_middle):
+            for language, label in [('香港', '睇房況'), ('台灣', '核對房況')]:
+                self.i.user.roles[1:] = [N(id=55, managed=False, permissions=discord.Permissions.none(),
+                                            name='語境偏好｜' + language)]
+                await self.open()
+                self.assertIn('📅 今晚約局 · Upcoming', self.body())
+                fields, buttons = self.assert_room_numbers([1, None, 3], label)
+                self.assertIn('/102/702)', fields[2].value)
+                await buttons[1].callback(self.i)
+                reply = self.i.followup.send.await_args
+                self.assertTrue(reply.kwargs['ephemeral'])
+                self.assertIn('/102/702)', reply.args[0])
+                self.assertNotIn('加入語音', reply.args[0])
+                self.i.followup.send.reset_mock()
 
     async def test_private_recheck_open_full_replaced_and_revoked(self):
         self.enterContext(patch.object(config, 'FC_WELCOME_PILOT_CHANNEL_ID', 102))

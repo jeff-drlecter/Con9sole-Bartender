@@ -8,7 +8,8 @@ NONE = discord.AllowedMentions.none()
 
 
 def add_checks(view, i, rooms, snapshots):
-    """Bind each button to this displayed snapshot, never a replacement room."""
+    """Bind each button to its snapshot and return the displayed positions with buttons."""
+    numbered = set()
     for idx, item in enumerate((rooms or [])[:3], 1):
         if item['availability'] not in ('ask', 'open'):
             continue
@@ -25,6 +26,8 @@ def add_checks(view, i, rooms, snapshots):
 
         button.callback = check
         view.add_item(button)
+        numbered.add(idx)
+    return numbered
 
 
 async def recheck(view, i, room_key, original):

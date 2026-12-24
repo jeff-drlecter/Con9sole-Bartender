@@ -234,7 +234,8 @@ def current_rooms(cog, cards, checked, beginner, member):
     return rooms
 
 
-def board(i, beginner, rows, rooms, tip=None, *, welcome=False, verified_guide=False, all_games=False, selected=False):
+def board(i, beginner, rows, rooms, tip=None, *, welcome=False, verified_guide=False, all_games=False,
+          selected=False, numbered_rooms=()):
     intro = words(i, '先看時間和名額，再到原卡決定是否報名。', '先睇時間同名額，再去原卡決定報唔報名。')
     if beginner:
         intro = words(i, '只列明確標示「新手友善」的局。第一次玩可在原卡選「我參加」或「只報名」，也可退出。',
@@ -279,9 +280,10 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, verified_guide=F
             embed.add_field(name=section, inline=False, value=words(i,
                 '這次未找到合適推薦。', '今次未搵到合適推薦。'))
         else:
-            for item in items[:3]:
+            for position, item in enumerate(items[:3], 1):
                 if 'start' not in item:
-                    name, value = room_field(i, item)
+                    number = position if position in numbered_rooms else None
+                    name, value = room_field(i, item, number=number)
                     if item.get('preferences'):
                         value += '\n' + item['preferences']
                     embed.add_field(name=name, value=value, inline=False)
@@ -407,8 +409,8 @@ class LiveBoard(SafeView):
         view = LiveBoard(cog, self.source, beginner, welcome=self.welcome,
                          verified_guide=self.verified_guide, all_games=all_games)
         view.refresh_at = min(end, cog.book.clock() + SNAPSHOT_LIFETIME)
-        add_checks(view, i, rooms, snapshots)
-        embed = board(i, beginner, rows, rooms, tip, welcome=self.welcome,
+        numbered_rooms = add_checks(view, i, rooms, snapshots)
+        embed = board(i, beginner, rows, rooms, tip, welcome=self.welcome, numbered_rooms=numbered_rooms,
                       verified_guide=self.verified_guide, all_games=all_games, selected=bool(ranks.selected))
         art = banner_file(embed, 'harbour', i) if getattr(getattr(i, "app_permissions", None), "embed_links", True) else None
         notice = words(i, '看板已過期，已更新資料。請重新選擇操作。',
