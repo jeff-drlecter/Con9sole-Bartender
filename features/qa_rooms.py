@@ -12,6 +12,7 @@ from pathlib import Path
 
 import discord
 
+from features.qa_guard import UnsafeWrite, designated, limited_bot, single_write
 from features.qa_layout import ACTIVE_CATEGORY_ID, GUILD_ID, HUB_CATEGORY_ID, HUBS, SAMPLE_IDS
 
 log = logging.getLogger(__name__)
@@ -30,13 +31,6 @@ class _Room:
     @property
     def name(self) -> str:
         return f"{HUBS[self.hub]}｜小隊 {self.number}"
-
-
-def _allowed(guild: discord.Guild) -> bool:
-    return bool(
-        guild and guild.id == GUILD_ID and not guild.unavailable and guild.me
-        and guild.me.bot and guild.me.guild is guild and not guild.me.guild_permissions.administrator
-    )
 
 
 def _category(guild, category_id):
@@ -144,7 +138,7 @@ class QARooms:
         self.pause()
         epoch = self._epoch
         async with self._lock:
-            if self._epoch != epoch or not _allowed(guild):
+            if self._epoch != epoch or not limited_bot(guild):
                 return False
             self._bot_id = guild.me.id
             try:
@@ -152,7 +146,7 @@ class QARooms:
             except (OSError, ValueError, TypeError):
                 log.error("QA rooms paused: cannot verify ownership ledger")
                 return False
-            if self._epoch != epoch or not _allowed(guild):
+            if self._epoch != epoch or not limited_bot(guild):
                 return False
             self._guild = guild
             for room in self._rooms.values():
@@ -160,7 +154,7 @@ class QARooms:
             return True
 
     def _live(self, guild) -> bool:
-        return self._guild is guild and _allowed(guild) and guild.me.id == self._bot_id
+        return self._guild is guild and limited_bot(guild) and guild.me.id == self._bot_id
 
     def _target(self, guild, room):
         if room.channel and room.channel not in HUBS and self._rooms.get(room.owner) == room:
@@ -171,12 +165,14 @@ class QARooms:
         if not self._live(guild) or getattr(member, "guild", None) is not guild:
             return []
         viewer = guild.get_member(member.id)
-        if not viewer or viewer.guild is not guild or viewer.bot:
+        if not designated(guild, viewer):
             return []
         return [
             channel for room in self._rooms.values()
             if (channel := self._target(guild, room)) is not None
             and _connect(channel, viewer) and _connect(channel, guild.me)
+            and (not channel.user_limit or len(channel.voice_states) < channel.user_limit
+                 or viewer.id in channel.voice_states)
             and any(not occupant.bot for occupant in channel.members)
         ]
 
@@ -198,15 +194,21 @@ class QARooms:
                 return
             channel = self._target(guild, room)
             category = _category(guild, ACTIVE_CATEGORY_ID)
-            if (not channel or not category or channel.voice_states or channel.members
-                    or not _bot_can(category, manage=True) or not _bot_can(channel, manage=True)):
+            def empty():
+                return (self._live(guild) and channel and category and not channel.voice_states
+                        and not channel.members and self._target(guild, room) is channel
+                        and _category(guild, ACTIVE_CATEGORY_ID) is category
+                        and _bot_can(category, manage=True) and _bot_can(channel, manage=True))
+
+            if not empty():
                 return
             try:
-                await channel.delete(reason="QA empty voice room")
+                with single_write("DELETE", f"/channels/{channel.id}", empty):
+                    await channel.delete(reason="QA empty voice room")
             except discord.NotFound as exc:
                 if exc.code != 10003:  # Only Unknown Channel proves it is gone.
                     return
-            except (discord.HTTPException, OSError):
+            except (UnsafeWrite, discord.HTTPException, OSError):
                 log.warning("Could not confirm QA room deletion")
                 return
             del self._rooms[room.owner]
@@ -218,7 +220,7 @@ class QARooms:
         member = guild.get_member(owner)
         hub = _voice(guild, hub_id, HUB_CATEGORY_ID, f"{HUBS[hub_id]} 開房")
         category = _category(guild, ACTIVE_CATEGORY_ID)
-        if (not member or member.guild is not guild or member.bot or not member.voice
+        if (not designated(guild, member) or not member.voice
                 or not hub or not category or member.voice.channel is not hub
                 or not _connect(hub, member) or not _connect(category, member)
                 or not _bot_can(hub) or not _bot_can(category, manage=True)):
@@ -240,12 +242,17 @@ class QARooms:
             await self._save()
             return
         try:
-            channel = await guild.create_voice_channel(room.name, category=category, reason="QA voice hub")
+            def authorized():
+                now = self._entry(guild, owner, hub_id)
+                return now and now[1] is category and not any(c.name == room.name for c in category.channels)
+
+            with single_write("POST", f"/guilds/{GUILD_ID}/channels", authorized):
+                channel = await guild.create_voice_channel(room.name, category=category, reason="QA voice hub")
         except (discord.Forbidden, discord.NotFound):
             del self._rooms[owner]
             await self._save()
             return
-        except (discord.HTTPException, OSError):
+        except (UnsafeWrite, discord.HTTPException, OSError):
             log.warning("Unconfirmed QA room creation; reservation retained")
             return
         if (not isinstance(channel, discord.VoiceChannel) or channel.guild is not guild
@@ -296,12 +303,19 @@ class QARooms:
                 if not entry or not channel:
                     return
                 current, _ = entry
-                if (not _bot_can(channel, manage=True) or not _connect(channel, current)
-                        or (channel.user_limit and len(channel.voice_states) >= channel.user_limit)):
+
+                def movable():
+                    now = self._entry(guild, owner, hub_id)
+                    return (now and now[0] is current and self._target(guild, room) is channel
+                            and _bot_can(channel, manage=True) and _connect(channel, current)
+                            and (not channel.user_limit or len(channel.voice_states) < channel.user_limit))
+
+                if not movable():
                     return
                 try:
-                    await current.move_to(channel, reason="QA voice hub")
-                except (discord.HTTPException, OSError):
+                    with single_write("PATCH", f"/guilds/{GUILD_ID}/members/{owner}", movable):
+                        await current.move_to(channel, reason="QA voice hub")
+                except (UnsafeWrite, discord.HTTPException, OSError):
                     log.warning("Could not confirm QA room move")
         finally:
             if entering:

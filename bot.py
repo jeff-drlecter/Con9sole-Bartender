@@ -19,6 +19,7 @@ from core.voice_recovery import VoiceRecovery
 from core.storage_paths import DATA_DIR
 from features.welcome_verification import VERIFY_BUTTON
 from features.qa_gateway import QAGateway
+from features.qa_guard import qa_trace
 
 configure_logging()
 if config.GAME_DISCOVERY_ENABLED:
@@ -55,6 +56,7 @@ class Bot(commands.Bot):
             command_prefix=commands.when_mentioned_or("/"),
             intents=intents,
             tree_cls=Con9soleCommandTree,
+            http_trace=qa_trace(),
         )
         self.qa = QAGateway(self, DATA_DIR / "qa-bartender")
         self.command_sync = CommandSync(self.tree, DATA_DIR)

@@ -23,6 +23,8 @@ class Guild:
         self.unavailable = False
         self.people = {}
         self.me = self.member(100, bot=True)
+        self.me.guild_permissions = NS(administrator=False, manage_channels=False, move_members=False,
+                                       manage_roles=False, manage_guild=False)
         self.channels = []
         self.active = self.category(qa.ACTIVE_CATEGORY_ID)
         self.lobby = self.category(qa.HUB_CATEGORY_ID)
@@ -74,6 +76,12 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        # Exercise room contention independently from the single-person ACL.
+        # Real SDK member overwrites are covered by test_qa_gateway.
+        acl = patch.object(qa, "designated", side_effect=lambda g, m: bool(
+            m and m.guild is g and not m.bot and g.get_member(m.id) is m))
+        acl.start()
+        self.addCleanup(acl.stop)
         self.path = Path(tmp.name)
         self.guild = Guild()
         self.owner = self.guild.member(1)
@@ -197,6 +205,9 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         unrelated.members.append(self.other)
         await self.restart()
         self.assertEqual(self.rooms.active(self.guild, self.other), [room])
+        with patch.object(room, "user_limit", 1):
+            self.assertEqual(self.rooms.active(self.guild, self.other), [])
+            self.assertEqual(self.rooms.active(self.guild, self.owner), [room])
         with patch.object(room.permissions_for(self.other), "connect", False):
             self.assertEqual(self.rooms.active(self.guild, self.other), [])
         with patch.object(self.guild.me.guild_permissions, "administrator", True):

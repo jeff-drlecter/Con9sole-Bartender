@@ -16,6 +16,7 @@ from features.qa_layout import (
     ACTIVE_CATEGORY_ID, GUILD_ID, HUB_CATEGORY_ID, HUBS, MENU_CHANNEL_ID, SAMPLE_IDS,
 )
 from features.qa_rooms import QARooms
+from features.qa_guard import designated, limited_bot
 
 log = logging.getLogger(__name__)
 _GUILD_EVENTS = {"GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE"}
@@ -108,6 +109,14 @@ class QAGateway:
                 self.state.application_id = self.bot.application_id
             if name in _CACHE_EVENTS:
                 self.state.parsers[name](data)
+                if name == "GUILD_CREATE":
+                    guild = self.state._get_guild(GUILD_ID)
+                    if len(guild._voice_states) != len(data["voice_states"]):
+                        raise ValueError("Incomplete QA voice snapshot")
+                    for item in data["voice_states"]:
+                        self._verify_voice(guild, item, initial=True)
+                elif name == "VOICE_STATE_UPDATE":
+                    self._verify_voice(self.state._get_guild(GUILD_ID), data, initial=False)
             elif name == "INTERACTION_CREATE" and self._is_menu(data):
                 interaction = discord.Interaction(data=data, state=self.state)
                 self._start(self._reply(interaction, self.generation))
@@ -117,6 +126,18 @@ class QAGateway:
             self.pause()
             self.state.clear()
             log.warning("QA event rejected, waiting for a fresh snapshot")
+
+    @staticmethod
+    def _verify_voice(guild, item, *, initial):
+        # A missing channel can be decoded as a departure by discord.py.
+        # Never let that turn an occupied room into an empty-room decision.
+        state = guild._voice_states.get(int(item["user_id"]))
+        if item["channel_id"] is None:
+            if initial or state is not None:
+                raise ValueError("Unconfirmed QA departure")
+        elif (state is None or not isinstance(state.channel, (discord.VoiceChannel, discord.StageChannel))
+              or state.channel.id != int(item["channel_id"]) or state.channel.guild is not guild):
+            raise ValueError("Unknown QA room")
 
     def _is_menu(self, data):
         command = data.get("data") or {}
@@ -137,10 +158,9 @@ class QAGateway:
             return
         channel = guild.get_channel(MENU_CHANNEL_ID)
         member = guild.get_member(interaction.user.id)
-        if (member is None or member.bot or not isinstance(channel, discord.TextChannel)
+        if (not designated(guild, member) or not isinstance(channel, discord.TextChannel)
                 or interaction.channel is not channel or not channel.permissions_for(member).view_channel
-                or not interaction.permissions.view_channel or guild.me is None
-                or guild.me.guild_permissions.administrator):
+                or not interaction.permissions.view_channel):
             return
         await interaction.response.send_message(
             menu_text(guild, member, self.rooms), ephemeral=True,
@@ -182,7 +202,7 @@ class QAGateway:
     def _activate(self):
         guild = self.state._get_guild(GUILD_ID)
         if (self.closed or not self.bot.is_ready() or not self.bot.intents.voice_states or guild is None
-                or guild.unavailable or guild.me is None or guild.me.guild_permissions.administrator):
+                or not limited_bot(guild)):
             return
         self.pause()
         self._start(self._ready(guild, self.generation))

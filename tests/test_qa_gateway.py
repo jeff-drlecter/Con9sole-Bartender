@@ -1,6 +1,9 @@
 """Replay QA events through the installed SDK parsers. No login or network."""
 import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace as NS
+from urllib.parse import urlparse
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -9,6 +12,7 @@ import discord
 
 import config
 from bot import Bot
+from features.qa_guard import single_write, UnsafeWrite
 from features.qa_layout import ACTIVE_CATEGORY_ID, GUILD_ID, HUB_CATEGORY_ID, HUBS, MENU_CHANNEL_ID, SAMPLE_IDS
 
 BOT, USER, COMMAND = 101, 102, 103
@@ -26,15 +30,21 @@ def member(uid):
 
 
 def channel(cid, name, kind=2, parent=None):
+    grants = []
+    if cid in (HUB_CATEGORY_ID, ACTIVE_CATEGORY_ID) or parent in (HUB_CATEGORY_ID, ACTIVE_CATEGORY_ID):
+        grants = [
+            dict(id=str(USER), type=1, allow=str(discord.Permissions(connect=True).value), deny="0"),
+            dict(id=str(BOT), type=1, allow=str((MANAGE | ACCESS).value), deny="0"),
+        ]
     return dict(id=str(cid), name=name, type=kind, position=1, parent_id=parent,
-                bitrate=64000, user_limit=0, permission_overwrites=[])
+                bitrate=64000, user_limit=0, permission_overwrites=grants)
 
 
 def snapshot():
     return dict(id=str(GUILD_ID), owner_id="104", member_count=2, voice_states=[],
                 members=[member(BOT), member(USER)],
-                roles=[dict(id=str(GUILD_ID), name="@everyone", permissions=str(ACCESS.value)),
-                       dict(id="505", name="qa", permissions=str(MANAGE.value))],
+                roles=[dict(id=str(GUILD_ID), name="@everyone", permissions=str(discord.Permissions(view_channel=True).value)),
+                       dict(id="505", name="qa", permissions="0")],
                 channels=[channel(MENU_CHANNEL_ID, "general", 0),
                           channel(HUB_CATEGORY_ID, "開個 Call", 4),
                           channel(ACTIVE_CATEGORY_ID, "🟢｜進行中", 4),
@@ -234,3 +244,89 @@ class QATests(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         self.assertFalse(self.qa.enabled)
         self.state.dispatch.assert_not_called()
+
+    async def test_explicit_single_member_and_category_revocation(self):
+        outsider = member(333)
+        self.parsers["GUILD_MEMBER_ADD"](dict(outsider, guild_id=str(GUILD_ID)))
+        self.bot.http.create_channel = AsyncMock()
+        with patch.object(discord.InteractionResponse, "send_message", new_callable=AsyncMock) as send:
+            self.parsers["INTERACTION_CREATE"](dict(menu(), member=outsider))
+            for changes in ([], [dict(id="333", type=1, allow=str(ACCESS.value), deny="0")]):
+                category = channel(ACTIVE_CATEGORY_ID, "🟢｜進行中", 4)
+                if changes:
+                    category["permission_overwrites"].extend(changes)
+                else:
+                    category["permission_overwrites"].clear()
+                self.parsers["CHANNEL_UPDATE"](dict(category, guild_id=str(GUILD_ID)))
+                self.parsers["INTERACTION_CREATE"](menu())
+                self.parsers["VOICE_STATE_UPDATE"](dict(guild_id=str(GUILD_ID), user_id=str(USER),
+                                                        channel_id=str(next(iter(HUBS)))))
+                await self.drain()
+                self.parsers["VOICE_STATE_UPDATE"](dict(guild_id=str(GUILD_ID), user_id=str(USER), channel_id=None))
+                await self.drain()
+            send.assert_not_awaited()
+            self.bot.http.create_channel.assert_not_awaited()
+
+    async def test_broad_guild_grants_do_not_arm_qa(self):
+        for scope in ("manage_channels", "move_members", "manage_roles", "manage_guild", "administrator"):
+            data = snapshot()
+            data["roles"][1]["permissions"] = str(discord.Permissions(**{scope: True}).value)
+            self.parsers["GUILD_CREATE"](data)
+            await self.drain()
+            self.assertFalse(self.qa.enabled, scope)
+
+    async def test_unknown_voice_state_stops_until_complete_snapshot(self):
+        unknown = dict(guild_id=str(GUILD_ID), user_id=str(USER), channel_id="99999")
+        with self.assertLogs("features.qa_gateway", level="WARNING"):
+            self.parsers["VOICE_STATE_UPDATE"](unknown)
+        self.assertFalse(self.qa.enabled)
+        self.assertIsNone(self.qa.state._get_guild(GUILD_ID))
+        with self.assertLogs("features.qa_gateway", level="WARNING"):
+            self.parsers["GUILD_CREATE"](dict(snapshot(), voice_states=[unknown]))
+        await self.drain()
+        self.assertFalse(self.qa.enabled)
+        self.parsers["GUILD_CREATE"](snapshot())
+        await self.drain()
+        self.assertTrue(self.qa.enabled)
+
+    async def test_502_and_socket_retries_are_stopped_before_second_write(self):
+        http = self.bot.http
+        http._global_over = asyncio.Event()
+        http._global_over.set()
+        trace = http.http_trace
+        trace.freeze()
+        requests = []
+
+        @asynccontextmanager
+        async def request(method, url, **kwargs):
+            params = NS(method=method, url=urlparse(url))
+            await trace.on_request_start.send(None, None, params)
+            await trace.on_request_headers_sent.send(None, None, params)
+            requests.append(params)
+            yield NS(status=502, headers={}, text=AsyncMock(return_value="fixture"))
+
+        for method, route in [("POST", "/guilds/{guild_id}/channels"),
+                              ("PATCH", "/guilds/{guild_id}/members/102"),
+                              ("DELETE", "/channels/999")]:
+            target = discord.http.Route(method, route, guild_id=GUILD_ID)
+            requests.clear()
+            with (patch.object(http, "_HTTPClient__session", NS(request=request)),
+                  patch("discord.http.asyncio.sleep", new_callable=AsyncMock),
+                  single_write(method, route.format(guild_id=GUILD_ID), lambda: True)):
+                with self.assertRaises(UnsafeWrite):
+                    await http.request(target)
+                self.assertEqual(len(requests), 1)
+                with self.assertRaises(UnsafeWrite):
+                    await trace.on_request_headers_sent.send(None, None, requests[0])
+            await trace.on_request_start.send(None, None, requests[0])  # unrelated tasks unaffected
+
+    async def test_recheck_just_before_transport(self):
+        trace = self.bot.http.http_trace
+        trace.freeze()
+        params = NS(method="DELETE", url=urlparse("https://example.invalid/channels/999"))
+        empty = True
+        with single_write("DELETE", "/channels/999", lambda: empty):
+            await trace.on_request_start.send(None, None, params)
+            empty = False
+            with self.assertRaises(UnsafeWrite):
+                await trace.on_request_headers_sent.send(None, None, params)
