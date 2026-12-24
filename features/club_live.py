@@ -17,7 +17,7 @@ from features.club_live_status import PRIORITY, RoomStatus, room_field, room_sta
 from features.game_discovery import compare_game
 from features.language_preferences import language
 from features.menu_actions import is_private_component
-from features.first_72h import FIRST_GAME_LABEL
+from features.first_72h import FIRST_GAME_LABEL, GUIDE_ENTRY, picker_hint
 from features.plan_rescue import RESCUE_LABEL, rescue_reason
 from features.plan_browse_ui import browse, clipped, order_tonight, tonight_pick, words
 from features.squad_plans import PLAY_STYLES, context_line, public_status, tonight_end
@@ -234,7 +234,7 @@ def current_rooms(cog, cards, checked, beginner, member):
     return rooms
 
 
-def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False, selected=False):
+def board(i, beginner, rows, rooms, tip=None, *, welcome=False, verified_guide=False, all_games=False, selected=False):
     intro = words(i, '先看時間和名額，再到原卡決定是否報名。', '先睇時間同名額，再去原卡決定報唔報名。')
     if beginner:
         intro = words(i, '只列明確標示「新手友善」的局。第一次玩可在原卡選「我參加」或「只報名」，也可退出。',
@@ -259,7 +259,9 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False,
         lines.append(words(i, '按「先揪人，時間再夾」選擇遊戲，先看看有沒有現成的意向卡。',
                               '撳「先揪人，時間再夾」揀遊戲，先睇吓有冇現成嘅意向卡。'))
     else:
-        if rows == [] and rooms == []:
+        if verified_guide:
+            lines.append(picker_hint(language(i.user) == 'hk'))
+        elif rows == [] and rooms == []:
             lines.append(words(i,
                 '時間未定？可在遊戲組隊頻道選「先揪人，時間再夾」，確認後才會靜音發布。',
                 '未定時間？喺遊戲組隊頻道揀「先揪人，時間再夾」，確認後先會靜音出卡。'))
@@ -297,23 +299,28 @@ def board(i, beginner, rows, rooms, tip=None, *, welcome=False, all_games=False,
     summary = words(i, '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽不會報名或通知',
                        '截至下個 04:00（UTC+8）· 各選最多三項 · 瀏覽唔會報名或通知')
     entry = '歡迎卡「今晚玩什麼？」' if welcome else '「我的俱樂部 → 即時看板」'
+    if verified_guide:
+        entry = GUIDE_ENTRY
     hint = words(i, f'3 分鐘後首次操作只會更新看板。按鈕失效時，請從{entry}重開。',
                     f'3 分鐘後再撳只會更新看板。撳唔到就由{entry}再開。')
     embed.set_footer(text=f'{summary}\n{hint}')
     return embed
 
 
-async def open_live(cog, i, *, beginner=False, welcome=False):
-    view = LiveBoard(cog, Source(i.user.id, i.guild_id, i.channel_id), beginner, welcome=welcome)
+async def open_live(cog, i, *, beginner=False, welcome=False, verified_guide=False):
+    view = LiveBoard(cog, Source(i.user.id, i.guild_id, i.channel_id), beginner,
+                     welcome=welcome, verified_guide=verified_guide)
     await view.show(i, first=True)
 
 
 class LiveBoard(SafeView):
-    def __init__(self, cog, source, beginner, *, welcome=False, all_games=False):
+    def __init__(self, cog, source, beginner, *, welcome=False, verified_guide=False, all_games=False):
         super().__init__(timeout=PRIVATE_VIEW_TIMEOUT)
         self.refresh_at = None
         self.cog, self.source, self.beginner = cog, source, beginner
         self.welcome, self.all_games = welcome, all_games
+        # Private verification replies share only the picker, never the public entry guard.
+        self.verified_guide = verified_guide and source.channel == config.WELCOME_CHANNEL_ID
         if not config.GAME_DISCOVERY_ENABLED:
             self.remove_item(self.discover)
         if welcome:
@@ -397,11 +404,12 @@ class LiveBoard(SafeView):
             await i.edit_original_response(content=error, embed=None, view=None, attachments=[], allowed_mentions=NONE)
             return
         from features.club_room_check import add_checks
-        view = LiveBoard(cog, self.source, beginner, welcome=self.welcome, all_games=all_games)
+        view = LiveBoard(cog, self.source, beginner, welcome=self.welcome,
+                         verified_guide=self.verified_guide, all_games=all_games)
         view.refresh_at = min(end, cog.book.clock() + SNAPSHOT_LIFETIME)
         add_checks(view, i, rooms, snapshots)
         embed = board(i, beginner, rows, rooms, tip, welcome=self.welcome,
-                      all_games=all_games, selected=bool(ranks.selected))
+                      verified_guide=self.verified_guide, all_games=all_games, selected=bool(ranks.selected))
         art = banner_file(embed, 'harbour', i) if getattr(getattr(i, "app_permissions", None), "embed_links", True) else None
         notice = words(i, '看板已過期，已更新資料。請重新選擇操作。',
                           '看板過咗期，已更新資料。請再揀一次。') if expired else None
@@ -448,9 +456,9 @@ class LiveBoard(SafeView):
     @discord.ui.button(label='先揪人，時間再夾', row=1)
     async def gather(self, i, button):
         if await self.interaction_check(i):
-            if self.welcome:
+            if self.welcome or self.verified_guide:
                 from features.welcome_board import gather
-                await gather(self.cog, i, self.source)
+                await gather(self.cog, i, self.source, verified_guide=self.verified_guide)
                 return
             from features.club_gather import preview
             await preview(self.cog, i, self.source)

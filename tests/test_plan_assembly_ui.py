@@ -77,7 +77,7 @@ class AssemblyReplay(unittest.IsolatedAsyncioTestCase):
             for cls, surface, row in ((PlanView, 'card', 2), (AssemblyView, 'notice', 0)):
                 with self.subTest(start=start, surface=surface):
                     control, = nudges(cls(self.cog, plan))
-                    self.assertEqual(control.label, f'🔔 香港時間 {expected} 起可提醒發起人開局')
+                    self.assertEqual(control.label, f'{expected} 起提醒開局')
                     self.assertEqual(control.custom_id, f'assembly:{self.key}:1:{surface}:nudge')
                     self.assertEqual(control.row, row)
                     self.assertFalse(control.disabled)

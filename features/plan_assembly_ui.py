@@ -78,7 +78,7 @@ def nudge_label(start):
     # Match the 300-second eligibility check, even on a late render or fractional start.
     earliest = datetime.fromtimestamp(math.ceil(start + 300), HK)
     clock = earliest.strftime('%H:%M:%S' if earliest.second else '%H:%M')
-    return f'🔔 香港時間 {clock} 起可提醒發起人開局'
+    return f'{clock} 起提醒開局'
 
 
 def add_assembly_buttons(view, cog, plan, *, surface):
