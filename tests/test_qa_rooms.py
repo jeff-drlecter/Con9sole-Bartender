@@ -20,6 +20,7 @@ def permissions():
 class Guild:
     def __init__(self):
         self.id = qa.GUILD_ID
+        self.default_role = NS(id=self.id, guild=self)
         self.unavailable = False
         self.people = {}
         self.me = self.member(100, bot=True)
@@ -80,11 +81,11 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         # Isolate room lifecycles from real SDK game-role checks in qa_guard.
         self.overwrites = {hub: {Mock(spec=discord.Role): discord.PermissionOverwrite(connect=True)}
                            for hub in qa.HUBS}
-        self.enterContext(patch.object(qa.qa_guard, "can_open", create=True, side_effect=lambda g, m, h: bool(
+        self.enterContext(patch.object(qa.qa_guard, "can_open", side_effect=lambda g, m, h: bool(
             m and m.guild is g and not m.bot and g.get_member(m.id) is m and h in m.hubs)))
-        self.enterContext(patch.object(qa.qa_guard, "room_overwrites", create=True,
+        self.enterContext(patch.object(qa.qa_guard, "room_overwrites",
                                        side_effect=lambda g, h: self.overwrites.get(h)))
-        self.enterContext(patch.object(qa.qa_guard, "secure_room", create=True, side_effect=lambda ch, h:
+        self.enterContext(patch.object(qa.qa_guard, "secure_room", side_effect=lambda ch, h:
                                        bool(ch.overwrites) and ch.overwrites == self.overwrites.get(h)))
         self.path = Path(tmp.name)
         self.guild = Guild()
@@ -189,7 +190,7 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.rooms._rooms, {})
 
     async def test_changed_game_grants_after_reservation_abort_before_creation(self):
-        with patch.object(qa.qa_guard, "room_overwrites", create=True,
+        with patch.object(qa.qa_guard, "room_overwrites",
                           side_effect=[self.overwrites[FIRST], self.overwrites[SECOND]]):
             self.assertIsNone(await self.chat())
         self.assertEqual(self.guild.created, [])
