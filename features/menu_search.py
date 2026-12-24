@@ -1,4 +1,5 @@
 """Private local search over active member-facing menu paths. No action is run by a search."""
+import re
 import unicodedata
 from typing import NamedTuple
 
@@ -53,7 +54,8 @@ class SearchMatch(NamedTuple):
 
 
 def _matches(text, code):
-    query = _key(text[:80])
+    text = text[:80]
+    query = _key(text)
     if not query:
         return []
     matches = []
@@ -65,6 +67,11 @@ def _matches(text, code):
             path = (*parent, menu_text(item.label, code))
             score = _strength(query, (item.label, path[-1], menu_text(item.label, "tw"),
                                       *ALIASES.get(item.id, ())))
+            # Preserve boundaries for IG inside longer queries: 搵IG and IG link, not Teamfight.
+            if item.id == "instagram" and score == 1:
+                normalized = unicodedata.normalize("NFKC", text).casefold()
+                if not re.search(r"(?<![a-z0-9])ig(?![a-z0-9])", normalized):
+                    score = 0
             # Only offer direct buttons that open a private page. Other matches
             # guide the player to their top-level section, as before.
             button = section_button
