@@ -7,13 +7,13 @@ from features.plan_browse_ui import words
 NONE = discord.AllowedMentions.none()
 
 
-def add_checks(view, i, rooms, snapshots):
-    """Bind each button to this displayed snapshot, never a replacement room."""
+def add_checks(view, i, rooms):
+    """Bind each button to its snapshot and return the displayed positions with buttons."""
+    numbered = set()
     for idx, item in enumerate((rooms or [])[:3], 1):
         if item['availability'] not in ('ask', 'open'):
             continue
-        source = next(((key, snap) for key, snap, _, _ in snapshots
-                       if item['url'].endswith(f'/{snap.destination}/{snap.message}')), None)
+        source = item.get('source')
         if source is None:
             continue
         label = words(i, '核對房況', '睇房況')
@@ -25,6 +25,8 @@ def add_checks(view, i, rooms, snapshots):
 
         button.callback = check
         view.add_item(button)
+        numbered.add(idx)
+    return numbered
 
 
 async def recheck(view, i, room_key, original):
@@ -37,12 +39,14 @@ async def recheck(view, i, room_key, original):
             await view.entry(i)
             cog = view.cog
             cards = cog.bot.get_cog('SquadCards')
+            if cards is None or not live.unique_room_card(cards, room_key, original):
+                raise live.plans.AccessError('source_changed')
             checked = await live.check_rooms(cog, i, cards, view.beginner, live.ALL_GAMES,
                                               channel_id=original.destination, game=original.game)
             matching = [row for row in checked if row[0] == room_key and row[1] == original]
             member, _ = await view.entry(i)
-            current = live.current_rooms(cog, cards, matching, view.beginner, member)
-            if current and not view.is_finished():
+            current = live.current_rooms(cog, cards, matching, view.beginner, member, for_board=True)
+            if current and current[0].get('source') == (room_key, original) and not view.is_finished():
                 result = current[0]
     except live.FAILURES:
         pass
