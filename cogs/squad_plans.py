@@ -413,6 +413,26 @@ class PlanView(SafeView):
         if action == 'manage':
             active = p['status'] in ACTIVE
             from features.plan_roster import RosterPages, roster_page
+            from features.plan_positions import PositionsFull, eligible
+            from features.plan_positions_ui import PositionPanel, STALE, authorize, destination
+            positions = None
+            position_request = (active and p['channel'] == config.FC_WELCOME_PILOT_CHANNEL_ID
+                                and eligible(p, interaction.user.id, self.cog.book.clock())
+                                and destination(interaction.channel))
+            if position_request:
+                if not interaction.response.is_done():
+                    await interaction.response.defer(ephemeral=True, thinking=True)
+                if not await authorize(self.cog, interaction, p):
+                    await interaction.edit_original_response(content=STALE, allowed_mentions=NONE)
+                    return
+                try:
+                    positions = self.cog.book.positions.apply(self.cog.book, p, interaction.user.id)
+                except PositionsFull:
+                    pass  # The regular roster and host controls remain available.
+                else:
+                    if positions is None:
+                        await interaction.edit_original_response(content=STALE, allowed_mentions=NONE)
+                        return
             embeds, page, last = roster_page(interaction.guild, p)
             owner = interaction.user.id == p['owner']
             rescue = None
@@ -426,11 +446,21 @@ class PlanView(SafeView):
             summary = roster_summary(p, owner)
             if rescue:
                 summary += '\n' + rescue.prompt(interaction.user)
-            response = await reply(summary, **controls, ephemeral=True, allowed_mentions=NONE)
+            if positions:
+                ticket, distribution = positions
+                view.positions = PositionPanel(view, interaction.user.id, ticket)
+                summary += '\n\n' + distribution
+            if position_request:
+                # The deferred original retains its guild for the later voice controls.
+                private = await interaction.edit_original_response(content=summary, **controls, allowed_mentions=NONE)
+                if positions and private.flags.ephemeral:
+                    view.positions.message_id = private.id
+            else:
+                response = await reply(summary, **controls, ephemeral=True, allowed_mentions=NONE)
+                private = getattr(response, 'resource', None)
             if active and owner and p['status'] != 'live':
                 # Only this fresh ephemeral reply is editable. Never use the
                 # component's source message (the public recruitment card).
-                private = getattr(response, 'resource', None)
                 if (isinstance(private, discord.InteractionMessage) and private.flags.ephemeral
                         and private.id != p['message']):
                     view.watch(private)
@@ -641,6 +671,7 @@ class ManageView(SafeView):
         # Leave the host enough time to connect and wait for voice qualification.
         super().__init__(timeout=600 if owner and linked(plan) else 120)
         self.cog, self.key = cog, key
+        self.positions = None
         self.community_staff = community_staff
         self.edit.disabled = not owner
         self.cancel.disabled = not (owner or admin)
@@ -707,6 +738,14 @@ class ManageView(SafeView):
             self.private_reply = None
 
     async def refresh_private(self, private):
+        if self.positions:
+            async with self.positions.lock:
+                self.positions.remove()
+                await self._refresh_private(private)
+        else:
+            await self._refresh_private(private)
+
+    async def _refresh_private(self, private):
         from features.plan_roster import RosterPages, roster_page
         from features.plan_services import AccessError, source
         plan = self.cog.book.get(self.key)
@@ -745,6 +784,14 @@ class ManageView(SafeView):
     async def match(self, interaction):
         from features.tonight_matching_ui import open_matching
         if await self.check_rescue(interaction, self.cog.book.get(self.key)):
+            if self.positions:
+                if not self.positions.accepts(interaction) or self.positions.lock.locked():
+                    await interaction.response.send_message('請等名單更新後再開啟配對。', ephemeral=True,
+                                                            allowed_mentions=NONE)
+                    return
+                # Retire the old menu before yielding to the in-place navigation.
+                self.stop()
+                self.positions.remove()
             if hasattr(self, 'private_reply'):
                 self.cog.room_panels.discard(self)
                 self.private_reply = None
@@ -752,6 +799,8 @@ class ManageView(SafeView):
 
     async def interaction_check(self, interaction):
         p = self.cog.book.get(self.key)
+        if self.positions and self.positions.handles(interaction):
+            return bool(self.positions.accepts(interaction))
         if self.initial and not self.current_panel(p):
             await interaction.response.send_message('本局已變更，請重新確認房控。', ephemeral=True)
             return False
