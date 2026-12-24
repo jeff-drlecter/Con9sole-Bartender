@@ -1,6 +1,8 @@
 """Approved text-only recruiting destinations. Never configure voice or subscriptions."""
 import re
+from typing import NamedTuple
 
+from core.channel_names import squad_chat_label
 from core.squad_modes import DOUBLE_UP, PLAN_MODES, TFT
 
 # text channel -> (category, slug, canonical game). No name-based discovery.
@@ -16,6 +18,60 @@ GATHER_ROUTES = {
     1580883346966183936: (1580883344453931161, 'tft', TFT),
 }
 
+# These two still need the administrator's live routing configuration.
+SPORTS = {
+    1564314780989268048: (1395299532904075386, 'fc', 'EA SPORTS FC'),
+    1564314696855724033: (1415844389393010831, '2k', 'NBA 2K'),
+}
+
+
+def excluded_chat_category(channel):
+    title = getattr(getattr(channel, 'category', None), 'name', '')
+    return isinstance(title, str) and any(word in title.casefold() for word in (
+        '封存', '存檔', '隱藏區域', '模板', '測試', 'sample-template', 'sandbox', 'test'))
+
+
+class ChatIdentity(NamedTuple):
+    destination: tuple[int, int | None, str]
+    label: str
+
+
+def chat_identity(channel):
+    # Snapshot scalar values before a private preview, not a mutable cached channel.
+    name = getattr(channel, 'name', '')
+    label = squad_chat_label(name) if isinstance(name, str) else ''
+    if not label:
+        return None
+    return ChatIdentity((channel.id, getattr(channel, 'category_id', None), name.rpartition('-')[0]), label)
+
+
+def carry_chat(view, initial):
+    # Retain a new-name route through every step, even after a legitimate rollback.
+    if initial and initial.label == '聊天組隊':
+        view.initial_chat = initial
+    return view
+
+
+def game_chat_destination(channel):
+    """Keep legacy discovery, but never offer a new-name lookalike by suffix alone."""
+    label = squad_chat_label(channel.name)
+    return label == '吹水組隊' or (label == '聊天組隊' and bool(routed_chat_label(channel)))
+
+
+def routed_chat_label(channel, slug=None):
+    """For pinned destinations, the game prefix and parent must still match the ID."""
+    cid = getattr(channel, 'id', None)
+    route = GATHER_ROUTES.get(cid) or SPORTS.get(cid)
+    if not route:
+        return ''
+    parent, expected, _ = route
+    if channel.category_id != parent or (slug is not None and slug != expected):
+        return ''
+    label = squad_chat_label(channel.name, expected)
+    if label == '聊天組隊' and excluded_chat_category(channel):
+        return ''
+    return label
+
 
 def approved_chat(channel, routes, game):
     expected = GATHER_ROUTES.get(channel.id)
@@ -23,9 +79,7 @@ def approved_chat(channel, routes, game):
     if expected is None:
         return routes.get(category) == channel.id and all(
             parent != channel.category_id for parent, _, _ in GATHER_ROUTES.values())
-    parent, slug, label = expected
-    return (channel.category_id == parent and game == label
-            and channel.name.removesuffix('💬').rstrip() == slug + '-吹水組隊'
+    return (game == expected[2] and bool(routed_chat_label(channel))
             and routes.get(category, channel.id) == channel.id
             and not any(k != category and v == channel.id for k, v in routes.items()))
 

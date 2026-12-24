@@ -488,7 +488,7 @@ class FootprintView(SafeView):
             await interaction.response.send_message('預約功能暫時未能使用，請稍後再試。', ephemeral=True)
             return
         from cogs.squad_plans import allowed, squad_channel, PlanForm
-        if not squad_channel(interaction.channel) or not allowed(interaction):
+        if not squad_channel(interaction.channel, plans) or not allowed(interaction):
             await plans.menu_entry(interaction)
             return
         form = PlanForm(plans, interaction.channel)

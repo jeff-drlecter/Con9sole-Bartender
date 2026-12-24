@@ -11,5 +11,16 @@ def plain_channel_name(name):
     return name
 
 
+SQUAD_CHAT_LABELS = ('吹水組隊', '聊天組隊')
+
+
+def squad_chat_label(name, slug=None):
+    # Only the established speech bubble may decorate a game chat.
+    prefix, _, label = name.removesuffix('💬').rstrip().rpartition('-')
+    if not prefix.strip() or (slug is not None and prefix != slug):
+        return ''
+    return label if label in SQUAD_CHAT_LABELS else ''
+
+
 def is_squad_chat_name(name):
-    return name.removesuffix('💬').rstrip().endswith('-吹水組隊')
+    return bool(squad_chat_label(name))

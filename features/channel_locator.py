@@ -5,7 +5,8 @@ import discord
 
 import config
 from core import gta_translation as updates
-from features.squad_game_chat import GATHER_ROUTES
+from core.channel_names import SQUAD_CHAT_LABELS
+from features.squad_game_chat import GATHER_ROUTES, routed_chat_label
 
 
 _GAMES = {
@@ -14,7 +15,7 @@ _GAMES = {
     "gta": ("GTA VI", "GTA 6", "Grand Theft Auto VI", "Grand Theft Auto 6", "俠盜獵車手6"),
 }
 _USES = {
-    "chat": ("吹水", "聊天", "組隊", "吹水組隊"),
+    "chat": ("吹水", "聊天", "組隊", *SQUAD_CHAT_LABELS),
     "news": ("官方更新", "更新"),
     "guide": ("攻略", "攻略庫", "攻略情報庫"),
 }
@@ -58,27 +59,39 @@ def _routes(game):
         chat = ids[0] if len(ids) == 1 else None
     news = _NEWS.get(game)
     return {
-        "chat": (chat, f"{game}-吹水組隊💬"),
+        "chat": (chat, game),
         "news": (news, f"官方更新-{game}📢"),
         "guide": forum,
     }
 
 
-def _visible(guild, members, cid, name, use):
+def _visible_label(guild, members, cid, expected, use, code):
     if use == "news" and cid not in updates.OFFICIAL_UPDATE_CHANNELS:
-        return False
+        return ""
     if use == "guide" and cid not in config.GAME_GUIDE_FORUM_IDS:
-        return False
+        return ""
     channel = guild.get_channel(cid)
     if use == "guide":
         if not isinstance(channel, discord.ForumChannel) or channel.type != discord.ChannelType.forum:
-            return False
+            return ""
     elif not isinstance(channel, discord.TextChannel) or channel.type not in (
         discord.ChannelType.text, discord.ChannelType.news
     ):
-        return False
-    return (channel.guild is guild and channel.id == cid and channel.name == name
-            and all(channel.permissions_for(member).view_channel is True for member in members))
+        return ""
+    if channel.guild is not guild or channel.id != cid:
+        return ""
+    if use == "chat":
+        # Resolve the label at submission, even if the channel changed while the menu was open.
+        label = routed_chat_label(channel, expected)
+        if not label:
+            return ""
+        if code != "hk":
+            label = "聊天組隊"
+    else:
+        if channel.name != expected:
+            return ""
+        label = "官方更新" if use == "news" else "攻略情報庫"
+    return label if all(channel.permissions_for(m).view_channel is True for m in members) else ""
 
 
 def channel_links(interaction, text, code):
@@ -102,16 +115,15 @@ def channel_links(interaction, text, code):
             return ""
         routes = {slug: _routes(slug) for slug in _GAMES}
         ids = [cid for group in routes.values() for cid, _ in group.values()]
-        labels = {"chat": "吹水組隊" if code == "hk" else "聊天組隊",
-                  "news": "官方更新", "guide": "攻略情報庫"}
         links = []
-        for use, (cid, name) in routes[game].items():
+        for use, (cid, expected) in routes[game].items():
             if target and use != target:
                 continue
             if type(cid) is not int or cid <= 0 or ids.count(cid) != 1:
                 continue
-            if _visible(guild, members, cid, name, use):
-                links.append(f"[{labels[use]}](<https://discord.com/channels/{guild.id}/{cid}>)")
+            label = _visible_label(guild, members, cid, expected, use, code)
+            if label:
+                links.append(f"[{label}](<https://discord.com/channels/{guild.id}/{cid}>)")
         return f"**{_GAMES[game][0]}**　" + " · ".join(links) if links else ""
     except (AttributeError, LookupError, TypeError, ValueError, RuntimeError, discord.DiscordException):
         # Indeterminate access must look identical to a query with no result.

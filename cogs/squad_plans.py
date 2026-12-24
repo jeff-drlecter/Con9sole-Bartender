@@ -14,7 +14,8 @@ from discord.ext import commands, tasks
 import config
 from core import squad_modes
 from core.card_navigation import MainMenuButton, MainMenuView
-from core.channel_names import plain_channel_name, is_squad_chat_name
+from core.channel_names import plain_channel_name, squad_chat_label
+from features.squad_game_chat import SPORTS, carry_chat, chat_identity, excluded_chat_category, routed_chat_label
 from features.wording import modal_copy as wording_modal, view_copy as wording_view
 from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
 from core.storage_paths import DATA_DIR
@@ -78,12 +79,37 @@ def game_hint(channel):
     return squad_modes.category_game(channel)
 
 
-def squad_channel(channel):
-    return isinstance(channel, discord.TextChannel) and getattr(channel, 'category_id', None) != config.TEMPLATE_CATEGORY_ID and (
-        is_squad_chat_name(channel.name) or plain_channel_name(channel.name) == '公海吹水'
-        or ('測試' in getattr(getattr(channel, 'category', None), 'name', '')
+def _rename_destination(cog, channel):
+    if not routed_chat_label(channel):
+        return False
+    if channel.id not in SPORTS:
+        return True
+    from features.squad_chat_prompt import configured_game
+    return bool(getattr(cog, 'bot', None) and configured_game(cog, channel))
+
+
+def squad_channel(channel, cog=None):
+    if not isinstance(channel, discord.TextChannel) or getattr(channel, 'category_id', None) == config.TEMPLATE_CATEGORY_ID:
+        return False
+    label = squad_chat_label(channel.name)
+    if label == '吹水組隊' or plain_channel_name(channel.name) == '公海吹水':
+        return True
+    if label == '聊天組隊':
+        return _rename_destination(cog, channel)
+    return ('測試' in getattr(getattr(channel, 'category', None), 'name', '')
             and plain_channel_name(channel.name).endswith('體驗交流'))
-    )
+
+
+def same_chat_destination(cog, initial, channel):
+    current = chat_identity(channel)
+    if not any(route and route.label == '聊天組隊' for route in (initial, current)):
+        return True
+    # Only the label may change, including when rolling back to the legacy name.
+    if not initial or not current or initial.destination != current.destination or excluded_chat_category(channel):
+        return False
+    if not isinstance(channel, discord.TextChannel) or channel.category_id == config.TEMPLATE_CATEGORY_ID:
+        return False
+    return _rename_destination(cog, channel)
 
 
 class PlanChannelView(SafeView):
@@ -91,6 +117,7 @@ class PlanChannelView(SafeView):
     def __init__(self, cog, owner_id, channels, *, instant=False, frequent=()):
         super().__init__(timeout=180)
         self.cog, self.owner_id = cog, owner_id
+        destinations = {ch.id: chat_identity(ch) for ch in channels}
         # Discord permits 25 options per select; use separate rows if needed.
         for offset in range(0, len(channels), 25):
             select = discord.ui.Select(placeholder='選擇組隊頻道', options=[
@@ -102,11 +129,14 @@ class PlanChannelView(SafeView):
                 if interaction.user.id != self.owner_id:
                     await interaction.response.send_message('請用 /menu 開啟自己的約局選單。', ephemeral=True)
                     return
-                channel = interaction.guild.get_channel(int(select.values[0])) if interaction.guild else None
-                if not squad_channel(channel) or not allowed(interaction, channel):
+                cid = int(select.values[0])
+                channel = interaction.guild.get_channel(cid) if interaction.guild else None
+                if (cid not in destinations or not squad_channel(channel, self.cog) or channel.id != cid
+                        or not same_chat_destination(self.cog, destinations[cid], channel)
+                        or not allowed(interaction, channel)):
                     await interaction.response.send_message('此頻道已無法使用，請重新開啟 /menu。', ephemeral=True)
                     return
-                await open_creation(interaction, self.cog, channel, instant=instant)
+                await open_creation(interaction, self.cog, channel, instant=instant, initial=destinations[cid])
             select.callback = choose
             self.add_item(select)
 
@@ -184,6 +214,7 @@ class PlanForm(SafeModal):
         self.rescue = rescue
         super().__init__(title='約一局' if plan is None else '修改約局')
         self.cog, self.channel_id, self.plan_id = cog, channel.id, plan and plan['id']
+        self.initial_chat = chat_identity(channel)
         self.instant = instant or bool(plan and plan.get('instant'))
         self.confirmed, self.delivery_options = confirmed, delivery_options
         self.assembly_host = assembly_host
@@ -255,9 +286,13 @@ class PlanForm(SafeModal):
             await interaction.edit_original_response(content=str(exc), view=None)
             return
         if not self.plan_id and not self.confirmed:
+            if not same_chat_destination(self.cog, self.initial_chat, channel):
+                await interaction.edit_original_response(content='組隊頻道已變更，請重新選擇。', view=None)
+                return
             from features.plan_delivery_ui import Draft
             view = Draft(self.cog, channel, interaction.user,
                          dict(changes, instant=self.instant, play_style=self.play_style), self.delivery_options)
+            carry_chat(view, self.initial_chat)
             await interaction.edit_original_response(content=view.summary(), view=view, allowed_mentions=NONE)
             return
         async with self.cog.lock:
@@ -293,6 +328,8 @@ class PlanForm(SafeModal):
                         if (not describe(rank, ladder(game, changes['mode']))
                                 or (game_hint(channel) and game_hint(channel) != game)):
                             raise ValueError('排位與遊戲或玩法不符，請重新開啟招募。')
+                    if not same_chat_destination(self.cog, self.initial_chat, channel):
+                        raise ValueError('組隊頻道已變更，請重新選擇。')
                     if self.pre_create is not None:
                         self.pre_create(channel, start)
                     p = self.cog.book.create(guild=interaction.guild_id, channel=channel.id,
@@ -527,23 +564,24 @@ class ReminderView(SafeView):
             self.add_item(button)
 
 
-async def open_creation(interaction, cog, channel, *, instant=False):
+async def open_creation(interaction, cog, channel, *, instant=False, initial=None):
     game = game_hint(channel)
     starts, setup = (), None
     if not instant and can_read(interaction, channel):
         starts, setup = cog.book.start_suggestions(interaction.guild_id, channel.id, interaction.user.id, game=game)
     if game in squad_modes.PLAN_MODES:
         view = GameModeChoices(cog, channel, interaction.user.id, instant, game, starts=starts, setup=setup)
+        carry_chat(view, initial)
         content = f"{game} · 選擇組隊玩法" + personal_hint(interaction.user, setup)
         await interaction.response.send_message(content, view=view, ephemeral=True, allowed_mentions=NONE)
     elif instant:
         await interaction.response.send_message(private_copy(interaction.user, '選擇尚欠人數；下一步可修改遊戲、平台／模式及原有人數。'),
-            view=InstantChoices(cog, channel, interaction.user.id), ephemeral=True)
+            view=carry_chat(InstantChoices(cog, channel, interaction.user.id), initial), ephemeral=True)
     elif starts or setup:
         seed = dict(game=setup[0], mode=setup[1]) if setup else {}
-        await scheduled_choices(interaction, cog, channel, starts, seed, setup=setup)
+        await scheduled_choices(interaction, cog, channel, starts, seed, setup=setup, initial=initial)
     else:
-        await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(cog, channel)))
+        await interaction.response.send_modal(wording_modal(interaction.user, carry_chat(PlanForm(cog, channel), initial)))
 
 
 def personal_hint(member, setup):
@@ -553,9 +591,10 @@ def personal_hint(member, setup):
     return '\n' + private_copy(member, '你的常用玩法（可修改）') + f'：{details}'
 
 
-async def scheduled_choices(interaction, cog, channel, starts, seed, *, setup=None):
+async def scheduled_choices(interaction, cog, channel, starts, seed, *, setup=None, initial=None):
     content = private_copy(interaction.user, '選擇常用選項，或自行填寫。時間為香港／台灣時間。確認後才會發布。')
     view = ScheduledChoices(cog, channel, interaction.user.id, starts, seed, personal=bool(setup))
+    carry_chat(view, initial)
     await interaction.response.send_message(content + personal_hint(interaction.user, setup),
                                             view=view, ephemeral=True, allowed_mentions=NONE)
 
@@ -564,6 +603,7 @@ class ScheduledChoices(SafeView):
     def __init__(self, cog, channel, owner, starts, seed, *, personal):
         super().__init__(timeout=180)
         self.cog, self.channel_id, self.owner = cog, channel.id, owner
+        self.initial_chat = chat_identity(channel)
         self.game = game_hint(channel)
         for start in starts:
             # Pin the date on display; a click after midnight cannot change it.
@@ -577,11 +617,13 @@ class ScheduledChoices(SafeView):
 
         async def choose(i):
             channel = i.guild.get_channel(self.channel_id) if i.guild else None
-            if (i.user.id != self.owner or not squad_channel(channel) or self.game != game_hint(channel)
+            if (i.user.id != self.owner or not squad_channel(channel, self.cog) or self.game != game_hint(channel)
+                    or not same_chat_destination(self.cog, self.initial_chat, channel)
                     or not can_read(i, channel) or not allowed(i, channel)):
                 await i.response.send_message(private_copy(i.user, '請重新開啟自己的約局選單。'), ephemeral=True)
                 return
-            await i.response.send_modal(wording_modal(i.user, PlanForm(self.cog, channel, seed=seed)))
+            form = carry_chat(PlanForm(self.cog, channel, seed=seed), self.initial_chat)
+            await i.response.send_modal(wording_modal(i.user, form))
 
         button.callback = choose
         self.add_item(button)
@@ -590,6 +632,7 @@ class ScheduledChoices(SafeView):
 class GameModeChoices(SafeView):
     def __init__(self, cog, channel, owner, instant, game, *, starts=(), setup=None):
         super().__init__(timeout=180)
+        self.initial_chat = chat_identity(channel)
         modes = [(mode, mode) for mode in squad_modes.PLAN_MODES[game]]
         if setup and setup[1] not in squad_modes.PLAN_MODES[game]:
             modes.append(("我的常用玩法", setup[1]))
@@ -600,20 +643,21 @@ class GameModeChoices(SafeView):
 
             async def choose(i, mode=mode):
                 if (i.user.id != owner or not allowed(i, channel) or game_hint(channel) != game
+                        or not same_chat_destination(cog, self.initial_chat, channel)
                         or ((starts or setup) and not can_read(i, channel))):
                     await i.response.send_message(private_copy(i.user, '請重新開啟自己的約局選單。'), ephemeral=True)
                     return
                 duo = game == squad_modes.TFT and mode == squad_modes.DOUBLE_UP
                 if instant and not duo:
-                    view = InstantChoices(cog, channel, owner, mode=mode)
+                    view = carry_chat(InstantChoices(cog, channel, owner, mode=mode), self.initial_chat)
                     await i.response.send_message("選擇尚欠人數", view=view, ephemeral=True)
                     return
                 seed = dict(game=game, mode=mode, party=1,
                             missing=1 if duo else "")
                 if starts:
-                    await scheduled_choices(i, cog, channel, starts, seed)
+                    await scheduled_choices(i, cog, channel, starts, seed, initial=self.initial_chat)
                     return
-                form = PlanForm(cog, channel, instant=instant, seed=seed)
+                form = carry_chat(PlanForm(cog, channel, instant=instant, seed=seed), self.initial_chat)
                 await i.response.send_modal(wording_modal(i.user, form))
 
             button.callback = choose
@@ -623,19 +667,22 @@ class GameModeChoices(SafeView):
 class InstantChoices(SafeView):
     def __init__(self, cog, channel, owner, *, mode=""):
         super().__init__(timeout=180)
+        self.initial_chat = chat_identity(channel)
         for missing in (1, 2, 3, None):
             button = discord.ui.Button(label=f'欠 {missing} 人' if missing else '自訂')
             async def callback(i, missing=missing):
-                if i.user.id != owner or not allowed(i, channel):
+                if (i.user.id != owner or not allowed(i, channel)
+                        or not same_chat_destination(cog, self.initial_chat, channel)):
                     await i.response.send_message(private_copy(i.user, '請重新開啟自己的約局選單。'), ephemeral=True)
                     return
                 seed = dict(game=game_hint(channel), mode=mode, party=1, missing=missing or '')
                 if missing is None:
                     from features.plan_browse_ui import draft_form
-                    await i.response.send_modal(wording_modal(i.user, draft_form(cog,channel,owner,seed)))
+                    form = carry_chat(draft_form(cog, channel, owner, seed), self.initial_chat)
+                    await i.response.send_modal(wording_modal(i.user, form))
                 else:
                     from features.plan_browse_ui import InstantDraft
-                    view=InstantDraft(cog,channel,owner,seed,i.user)
+                    view = carry_chat(InstantDraft(cog, channel, owner, seed, i.user), self.initial_chat)
                     await i.response.send_message(view.summary(),view=view,ephemeral=True)
             button.callback = callback
             self.add_item(button)
@@ -1064,11 +1111,11 @@ class SquadPlans(commands.Cog):
         if not can_read(interaction):
             await interaction.response.send_message('請在可查看的社群文字頻道開啟自己的約局選單。', ephemeral=True)
             return
-        if squad_channel(interaction.channel) and allowed(interaction):
+        if squad_channel(interaction.channel, self) and allowed(interaction):
             await open_creation(interaction, self, interaction.channel, instant=instant)
             return
         channels = [channel for channel in interaction.guild.text_channels
-                    if squad_channel(channel) and allowed(interaction, channel)
+                    if squad_channel(channel, self) and allowed(interaction, channel)
                     and all(getattr(channel.permissions_for(interaction.guild.me), name)
                             for name in ('view_channel', 'send_messages', 'embed_links', 'read_message_history'))]
         if not channels:
@@ -1243,7 +1290,7 @@ class SquadPlans(commands.Cog):
                     await message.edit(content=PANEL_COPY, view=PlanEntry(self), allowed_mentions=NONE)
                     updated += 1
             for channel in interaction.guild.text_channels:
-                if not squad_channel(channel):
+                if not squad_channel(channel, self):
                     continue
                 try:
                     async for message in channel.pins():

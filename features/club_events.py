@@ -8,13 +8,13 @@ import discord
 import config
 from cogs.squad_plans import NONE, allowed, can_read, game_hint, squad_channel
 from core import squad_modes
-from core.channel_names import is_squad_chat_name
 from core.ui import SafeView
 from features.community_outcomes import test_channel
 from features.plan_browse_ui import words
 from features.plan_delivery import options
 from features.plan_delivery_ui import Draft
 from features.plan_services import AccessError, fresh_source, source
+from features.squad_game_chat import routed_chat_label
 from features.squad_plans import ACTIVE, HK, confirmed
 
 
@@ -65,10 +65,10 @@ def matches(plan, event, start):
     return '新手同行' in mode or plan.get('play_style') == 'beginner'
 
 
-def eligible(i, member, channel, event):
+def eligible(i, member, channel, event, *, cog=None):
     actor = SimpleNamespace(guild_id=i.guild_id, user=member)
-    return (squad_channel(channel) and channel.id == event.channel_id
-            and is_squad_chat_name(channel.name) and not test_channel(channel)
+    return (squad_channel(channel, cog) and channel.id == event.channel_id
+            and bool(routed_chat_label(channel)) and not test_channel(channel)
             and game_hint(channel) == event.game and can_read(actor, channel)
             and allowed(actor, channel) and allowed(i, channel)
             and channel.permissions_for(i.guild.me).is_superset(
@@ -83,7 +83,7 @@ async def check_slot(cog, i, event, start):
         member, channel = await source(cog, i.guild, i.user.id, plan)
     else:
         member, channel = await fresh_source(i.guild, i.user.id, event.channel_id)
-    if not eligible(i, member, channel, event) or start <= cog.book.clock():
+    if not eligible(i, member, channel, event, cog=cog) or start <= cog.book.clock():
         raise AccessError('stale')
     # If this changed during REST reads, never present an unchecked replacement.
     current = next((p for p in cog.book.all() if matches(p, event, start)), None)
@@ -126,6 +126,7 @@ class EventDraft(Draft):
 
     def check_slot_before_write(self, channel, start):
         if (channel.id != self.event.channel_id or game_hint(channel) != self.event.game
+                or not routed_chat_label(channel)
                 or start != self.data['start'] or start <= self.cog.book.clock()
                 or any(matches(p, self.event, start) for p in self.cog.book.all())):
             raise ValueError('時段已變更或已有約局，請重新開啟活動提案查看。')

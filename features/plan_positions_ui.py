@@ -3,11 +3,10 @@ import asyncio
 
 import discord
 
-from core.channel_names import is_squad_chat_name
 from features.menu_actions import is_private_component
 from features.plan_positions import FC, POSITIONS, WITHDRAW, eligible
 from features.plan_services import AccessError, fresh_source
-from features.squad_chat_prompt import SPORTS
+from features.squad_game_chat import SPORTS, game_chat_destination
 
 NONE = discord.AllowedMentions.none()
 STALE = '未能核對本局、報名或權限，請從原卡重新開啟名單。'
@@ -16,7 +15,7 @@ STALE = '未能核對本局、報名或權限，請從原卡重新開啟名單�
 def destination(channel):
     return (isinstance(channel, discord.TextChannel) and channel.id == FC
             and channel.category_id == SPORTS[FC][0] and channel.name.startswith('fc-')
-            and is_squad_chat_name(channel.name))
+            and game_chat_destination(channel))
 
 
 async def authorize(cog, interaction, plan):

@@ -9,7 +9,7 @@ import sys
 import time
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import config
-from core.channel_names import plain_channel_name, is_squad_chat_name
+from core.channel_names import plain_channel_name, squad_chat_label
 from core.json_storage import atomic_write_json
 from scripts.apply_approved_community import API, GUILD, digest, channel_guard, apply
 
@@ -45,7 +45,8 @@ def build_plan(snapshot,scope):
         if c['name']==name:plan['unchanged']+=1;return
         plan['actions'].append(dict(kind=kind,channel=str(c['id']),body=dict(name=name),before_channel=channel_guard(c)))
     for c in eligible:
-        if scope in ('chats','all') and c['type']==0 and is_squad_chat_name(c['name']):
+        # Keep this maintenance tool limited to the original emoji rollout.
+        if scope in ('chats','all') and c['type']==0 and squad_chat_label(c['name'])=='吹水組隊':
             plan['matched_chats']+=1
             add(c,c['name'].removesuffix('💬').rstrip()+'💬','squad_chat')
     if scope=='official':
