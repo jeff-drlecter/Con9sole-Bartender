@@ -107,14 +107,14 @@ class ClubEventsTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_renamed_game_keeps_existing_card_link(self):
         self.seed()
-        self.tft.name = '搵人開黑🎮'
+        self.tft.name = 'tft-contest'
         args = await self.select()
         self.assertIn(f'/{self.tft.id}/555', args['content'])
         self.assertEqual(len(self.cog.book.all()), 1)
 
     async def test_renamed_event_rechecks_identity_and_category_before_creation(self):
         draft = (await self.select())['view']
-        self.tft.name = '搵人開黑🎮'
+        self.tft.name = 'tft-contest'
         draft.check_slot_before_write(self.tft, draft.data['start'])
         for key, value in (('id', 123), ('category_id', 1395299532904075386)):
             with patch.object(self.tft, key, value):

@@ -121,6 +121,19 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
                         self.assertFalse(squad_channel(self.channel, self.cog))
                         self.assertFalse(configured_game(self.cog, self.channel))
 
+    def test_test_markers_do_not_override_a_verified_game_channel_id(self):
+        from features.community_outcomes import test_channel
+        for cid, (parent, slug, game) in {**GATHER_ROUTES, **SPORTS}.items():
+            self.configure(cid, parent, slug, game)
+            for name in ('latest-開黑', 'tft-contest', 'sandbox', '測試組合'):
+                with self.subTest(game=game, name=name):
+                    self.channel.name = name
+                    self.assertFalse(test_channel(self.channel))
+                    with patch.object(self.channel, 'id', 888):
+                        self.assertTrue(test_channel(self.channel))
+                    with patch.object(self.channel, 'category', N(id=parent, name='功能測試區')):
+                        self.assertTrue(test_channel(self.channel))
+
     async def test_existing_settings_and_category_checks(self):
         for cid, parent, slug, game, *_ in examples():
             self.configure(cid, parent, slug, game)
@@ -188,6 +201,7 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
             ('聊天', 'tft-聊天組隊💬', {'id': 888}, False),
             ('聊天', '一般', {}, True),
             ('聊天', '搵人開黑🎮', {}, True),
+            ('聊天', 'latest-開黑', {}, True),
             ('吹水', 'tft-聊天組隊💬', {}, True),
             ('聊天', 'tft-吹水組隊💬', {}, True),
         ):
@@ -200,6 +214,8 @@ class GameSections(InterestFixture, unittest.IsolatedAsyncioTestCase):
                         patch.object(self.book, 'create', side_effect=ValueError('stop before send')) as create:
                     await draft.publish.callback(self.interaction(channel_id=cid))
                     self.assertEqual(create.call_count, int(valid))
+                    if valid:
+                        self.assertFalse(create.call_args.kwargs['analytics_test'])
         self.channel.send.assert_not_awaited()
         self.assertFalse(self.book.all())
 
