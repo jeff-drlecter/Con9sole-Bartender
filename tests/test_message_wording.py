@@ -35,7 +35,7 @@ class MessageWording(unittest.IsolatedAsyncioTestCase):
         self.guild.fetch_member = AsyncMock(return_value=self.author)
         self.msg = N(id=401, author=self.author, guild=self.guild, channel=self.channel, content=HK,
                      type=discord.MessageType.default, webhook_id=None, edited_at=None, attachments=[],
-                     flags=discord.MessageFlags(), message_snapshots=[])
+                     flags=discord.MessageFlags(), message_snapshots=[], reference=None)
         self.i.data = {"target_id": "401"}
         self.channel.fetch_message = AsyncMock(return_value=copy(self.msg))
         self.channel.send = AsyncMock()
@@ -133,7 +133,9 @@ class MessageWording(unittest.IsolatedAsyncioTestCase):
         for change in ({"guild": None}, {"id": 402}, {"author": member(23, bot=True)},
                        {"webhook_id": 1}, {"type": discord.MessageType.pins_add},
                        {"content": "", "attachments": [object()]}, {"message_snapshots": [object()]},
-                       {"channel": N(id=300)}, {"flags": discord.MessageFlags(ephemeral=True)}):
+                       {"channel": N(id=300)}, {"flags": discord.MessageFlags(ephemeral=True)},
+                       {"flags": discord.MessageFlags(forwarded=True)},
+                       {"reference": N(type=discord.MessageReferenceType.forward)}):
             msg = copy(self.msg)
             vars(msg).update(change)
             await self.entry.message_menu.callback(self.i, msg)
@@ -147,7 +149,9 @@ class MessageWording(unittest.IsolatedAsyncioTestCase):
         from core.private_source import SourceUnavailable
         for change in ({"content": "edit"}, {"edited_at": 1}, {"id": 403}, {"guild": None},
                        {"channel": N(id=999)}, {"author": member(45)}, {"webhook_id": 100},
-                       {"type": discord.MessageType.reply}, {"message_snapshots": [object()]}):
+                       {"type": discord.MessageType.reply}, {"message_snapshots": [object()]},
+                       {"flags": discord.MessageFlags(forwarded=True)},
+                       {"reference": N(type=discord.MessageReferenceType.forward)}):
             self.channel.fetch_message.return_value = copy(self.msg)
             vars(self.channel.fetch_message.return_value).update(change)
             self.assertNotIn("embed", await self.run_button())
@@ -226,6 +230,16 @@ class MessageWording(unittest.IsolatedAsyncioTestCase):
 
 
 class PhraseTests(unittest.TestCase):
+    def test_overlapping_code_ids_and_destinations_stay_untouched(self):
+        from features.message_wording import convert
+        for keep in ("遊戲ID是 差一隻腳", "ID係 差一隻腳", "Game Tag: 差一隻腳",
+                     "ID：\n差一隻腳", "ID： ```\n差一隻腳\n```",
+                     "[團隊](https://example.org/(test)/9點差一隻腳.foo)",
+                     "https://example.org/(test)/9點差一隻腳.foo",
+                     "遊戲名稱：要開咪", "PSN ID is 差一隻腳", "ID 係 唔開咪都得"):
+            with self.subTest(keep=keep):
+                self.assertEqual(convert(keep + "\n" + HK, "tw"), keep + "\n" + TW)
+
     def test_protected_text_and_negation(self):
         from features.message_wording import convert
         for keep in ("<@100> <#200> @everyone 21:00 FC Clubs EA_07#TW",

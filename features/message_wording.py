@@ -40,35 +40,42 @@ _TERM = re.compile(
     + "(?:" + "|".join(map(re.escape, sorted(_INDEX, key=len, reverse=True))) + ")"
     + r"(?=$|" + _BOUNDARY + ")"
 )
-# Skip whole code spans (also unclosed ones), quoted lines, links, markup and ID fields.
-_PROTECTED = re.compile(
-    r"(?m)^ *>[^\n]*|(`{1,3})[\s\S]*?(?:\1|\Z)"
-    r"|\|\|[\s\S]*?(?:\|\||\Z)|<[^>\n]*>|\[[^\]\n]*\]\([^\n]*?\)"
-    r"|(?i:https?://|www\.|discord\.gg/)\S+"
-    r"|(?i:(?:game[ ]*id|id|riot|steam|psn|ea|xbox|switch|battletag|遊戲名稱|角色名|玩家名)"
-    r"(?:[ ]*[:：=]|[ ]+))[^\n]*"
+# Scan independently so a labelled ID can't consume the start of a fenced code block,
+# or the first closing parenthesis of a Markdown link expose the rest of its URL.
+_PROTECTED = (
+    re.compile(r"(`{1,3})[\s\S]*?(?:\1|\Z)"),
+    re.compile(r"(?m)^ *>[^\n]*|<[^>\n]*>"),
+    re.compile(r"\|\|[\s\S]*?(?:\|\||\Z)"),
+    re.compile(r"\[[^\]\n]*\]\([^\n]*\)"),
+    re.compile(r"\b(?:[a-z][a-z0-9+.-]{0,31}://|[a-z0-9.-]+\.[a-z]{2,}/)\S+", re.I | re.ASCII),
+    re.compile(
+        r"(?<![a-z])(?:game[ ]*(?:id|tag)|id|riot|steam|psn|ea|xbox|switch|battletag|遊戲名稱|角色名|玩家名)"
+        r"(?:[ \t]*(?:[:：=]|係|是|為|叫|is\b)|\s)\s*[^\n]*", re.I),
 )
 UNAVAILABLE = "無法核對這則文字訊息或目前的讀取權限，請重新選擇。"
 
 
 def convert(text, locale):
     column, _ = _LOCALES[locale]
+    protected = bytearray(len(text))
+    for pattern in _PROTECTED:
+        for part in pattern.finditer(text):
+            protected[part.start():part.end()] = b"\x01" * (part.end() - part.start())
 
     def replace(match):
+        if any(protected[match.start():match.end()]):
+            return match[0]
         row = _INDEX[match[0]]
         return match[0] if match[0] in _LOCAL_VARIANTS.get(locale, ()) else row[column]
 
-    result = []
-    start = 0
-    for part in _PROTECTED.finditer(text):
-        result.extend((_TERM.sub(replace, text[start:part.start()]), part[0]))
-        start = part.end()
-    return "".join(result) + _TERM.sub(replace, text[start:])
+    return _TERM.sub(replace, text)
 
 
 def revision(message):
     if (message.type not in (discord.MessageType.default, discord.MessageType.reply)
-            or message.flags.ephemeral or message.message_snapshots or not message.content.strip()):
+            or message.flags.ephemeral or message.flags.forwarded or message.message_snapshots
+            or (message.reference and message.reference.type == discord.MessageReferenceType.forward)
+            or not message.content.strip()):
         raise SourceUnavailable()
     return message.type, message.edited_at, hashlib.sha256(message.content.encode()).digest()
 
