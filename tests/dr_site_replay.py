@@ -4,6 +4,7 @@ Client jobs can run on independent hosts. The arbiter job alone accepts or
 rejects writes. Batch delivery deliberately models late, missing and repeated
 requests. This is not a live cross-host network or a real controller.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,20 @@ from tempfile import TemporaryDirectory
 
 from dr_fencing import digest, intent, require
 from test_dr_fencing import HELD, Peer, approval
+
+
+def boot_marker(raw):
+    """Only fingerprint a complete canonical nonzero Linux boot UUID."""
+    require(re.fullmatch(rb'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\n?', raw))
+    value = raw.rstrip(b'\n')
+    require(value != b'00000000-0000-0000-0000-000000000000')
+    return hashlib.sha256(value).hexdigest()
+
+
+def check_boots(values):
+    require(len(values) == len(set(values)) == 4)
+    invalid = {hashlib.sha256(s).hexdigest() for s in (b'', b'\n')}
+    require(all(re.fullmatch('[0-9a-f]{64}', v) and v not in invalid for v in values))
 
 
 def frames(site, boot):
@@ -94,6 +109,13 @@ if __name__ == '__main__':
     action, = sys.argv[1:]
     if action == 'decide':
         result = decide(*(json.loads(os.environ[k]) for k in ('PRIMARY','STANDBY','REBOOT')))
+    elif action == 'boot':
+        print(boot_marker(Path('/proc/sys/kernel/random/boot_id').read_bytes()))
+        sys.exit(0)
+    elif action == 'check-boots':
+        check_boots(os.environ['BOOTS'].split())
+        print('distinct_linux_boots=4')
+        sys.exit(0)
     elif action == 'disconnect':
         result = disconnected_primary()
     elif action == 'local':

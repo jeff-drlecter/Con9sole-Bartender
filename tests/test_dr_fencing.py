@@ -272,6 +272,24 @@ class FenceDrill(unittest.TestCase):
 
 
 class BatchEvidence(unittest.TestCase):
+    def test_boot_evidence_must_be_complete_and_distinct(self):
+        from dr_site_replay import boot_marker, check_boots
+        from dr_fencing import Held
+        import hashlib
+
+        raw = b'12345678-1234-4123-b123-123456789ab'
+        boots = [boot_marker(raw + digit) for digit in (b'1', b'2', b'3', b'4')]
+        check_boots(boots)
+        self.assertEqual(boot_marker(raw + b'1\n'), boots[0])
+        for invalid in (b'', b'\n', raw, raw + b'z', raw + b'1\n\n', raw + b'1 extra',
+                        b'00000000-0000-0000-0000-000000000000\n'):
+            with self.assertRaises(Held):
+                boot_marker(invalid)
+        for invalid in ([], [boots[0]], ['bad'], [''], boots,
+                        [hashlib.sha256(b'').hexdigest()], [hashlib.sha256(b'\n').hexdigest()]):
+            with self.assertRaises(Held):
+                check_boots(boots[:3] + invalid)
+
     def test_lost_primary_link_and_new_identity(self):
         from dr_site_replay import client_frames, decide, disconnected_primary
         old = disconnected_primary()

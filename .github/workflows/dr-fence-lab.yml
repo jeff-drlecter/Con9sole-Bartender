@@ -34,7 +34,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-          instance=$(cat /proc/sys/kernel/random/boot_id | sha256sum | cut -d ' ' -f 1)
+          instance=$(python -B -S tests/dr_site_replay.py boot)
           echo "instance=$instance" >> "$GITHUB_OUTPUT"
       - name: Break the primary process link after queuing a write
         id: client
@@ -63,7 +63,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-          instance=$(cat /proc/sys/kernel/random/boot_id | sha256sum | cut -d ' ' -f 1)
+          instance=$(python -B -S tests/dr_site_replay.py boot)
           echo "instance=$instance" >> "$GITHUB_OUTPUT"
       - name: Prepare standby intents
         id: client
@@ -93,7 +93,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-          instance=$(cat /proc/sys/kernel/random/boot_id | sha256sum | cut -d ' ' -f 1)
+          instance=$(python -B -S tests/dr_site_replay.py boot)
           echo "instance=$instance" >> "$GITHUB_OUTPUT"
       - name: Restart the primary role with a fresh identity
         id: client
@@ -120,7 +120,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
-          instance=$(cat /proc/sys/kernel/random/boot_id | sha256sum | cut -d ' ' -f 1)
+          instance=$(python -B -S tests/dr_site_replay.py boot)
           echo "instance=$instance" >> "$GITHUB_OUTPUT"
       - name: Require four different Linux boots and replay across jobs
         env:
@@ -129,13 +129,7 @@ jobs:
           STANDBY: ${{ needs.standby.outputs.frame }}
           REBOOT: ${{ needs.reboot.outputs.frame }}
         run: |
-          python -B -S - <<'PY'
-          import os, re
-          boots = os.environ['BOOTS'].split()
-          if len(boots) != 4 or len(set(boots)) != 4 or not all(re.fullmatch('[0-9a-f]{64}', b) for b in boots):
-              raise SystemExit('missing or reused Linux boot')
-          print('distinct_linux_boots=4')
-          PY
+          python -B -S tests/dr_site_replay.py check-boots
           python -B -S tests/dr_site_replay.py decide
       - name: Exercise local link loss, contention and arbiter recovery on Linux
         run: python -B -S tests/test_dr_fencing.py -v
