@@ -96,18 +96,21 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         button = next(b for b in self.result()['view'].children if b.label == label)
         await button.callback(self.i)
 
-    async def welcome_click(self):
-        from cogs.member_entry import MemberEntryView
+    def welcome_context(self):
         self.enterContext(patch.object(config, 'WELCOME_CHANNEL_ID', 100))
-        self.enterContext(patch.object(config, 'FC_WELCOME_PILOT_START', 0))
-        self.i.message.flags = discord.MessageFlags(ephemeral=False)
-        self.i.message.author, self.i.message.webhook_id = self.bot.user, None
         self.i.client = self.bot
         self.i.app_permissions = discord.Permissions.all()
         self.bot.get_cog = {'SquadCards': self.cards, 'SquadPlans': self.cog}.get
         self.cog.lock = asyncio.Lock()
         self.people[500] = N(id=500, bot=True, pending=False)
         self.guild.fetch_member = AsyncMock(side_effect=self.people.__getitem__)
+
+    async def welcome_click(self):
+        from cogs.member_entry import MemberEntryView
+        self.welcome_context()
+        self.enterContext(patch.object(config, 'FC_WELCOME_PILOT_START', 0))
+        self.i.message.flags = discord.MessageFlags(ephemeral=False)
+        self.i.message.author, self.i.message.webhook_id = self.bot.user, None
         panel = MemberEntryView(welcome=True)
         self.assertEqual(len(panel.children), 8)
         button = next(b for b in panel.children if b.custom_id == 'entry:fc-tonight:v1')
@@ -116,6 +119,135 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
         self.i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         self.i.message.flags = discord.MessageFlags(ephemeral=True)
         return button
+
+    async def verified_guide(self):
+        from features.welcome_verification import VerifiedSteps
+        self.welcome_context()
+        self.game_route()
+        self.i.channel.permissions_for.return_value = discord.Permissions(view_channel=True, read_message_history=True)
+        self.assertFalse(self.i.user.guild_permissions.administrator)
+        steps = VerifiedSteps(self.i.user.id, False, newcomer=True)
+        self.assertTrue(await steps.interaction_check(self.i))
+        await steps.first_game.callback(self.i)
+        self.assertIn('先查看現有招募', self.body())
+        self.assertIn('歡迎卡「我是人類」', self.body())
+        self.assertFalse(self.result()['view'].welcome)
+        self.assertIn('今晚有空', [b.label for b in self.result()['view'].children])
+        return self.text(112)
+
+    def assert_private_only(self):
+        self.assertFalse(self.book.interests())
+        self.assertFalse(tonight_matching.STATS_DB.exists())
+        for ch in self.channels.values():
+            ch.send.assert_not_awaited()
+        self.i.user.send.assert_not_awaited()
+        self.i.message.edit.assert_not_awaited()
+        self.i.response.edit_message.assert_not_awaited()
+        self.assertTrue(all(c.kwargs['ephemeral'] for c in self.i.response.defer.await_args_list))
+
+    async def test_verified_guide_finds_existing_non_beginner_card_without_signup(self):
+        plan = self.plan('Apex Legends', 112)
+        before = self.book.path.read_bytes()
+        ch = await self.verified_guide()
+        self.assertNotIn('/112/', self.body())
+        await self.click('先揪人，時間再夾')
+        picker = self.result()['view']
+        self.assertEqual([o.label for o in picker.pick.options], ['Apex Legends'])
+        picker.pick._values = ['112']
+        await picker.pick.callback(self.i)
+        ch.fetch_message.assert_awaited_with(plan['message'])
+        self.assertIn(f"https://discord.com/channels/{self.guild.id}/112/{plan['message']}", self.body())
+        self.assertIsNone(self.result()['view'])
+        self.assertEqual(before, self.book.path.read_bytes())
+        self.assert_private_only()
+
+    async def test_verified_guide_expiry_refreshes_only_then_empty_game_previews_privately(self):
+        await self.verified_guide()
+        await self.click('全部遊戲')
+        self.now += 180
+        await self.click('先揪人，時間再夾')
+        self.assertIn('已過期', self.result()['content'])
+        self.assertIn('先查看現有招募', self.body())
+        await self.click('先揪人，時間再夾')
+        picker = self.result()['view']
+        self.now += 180
+        picker.pick._values = ['112']
+        await picker.pick.callback(self.i)
+        self.assertIn('重新選擇', self.result()['content'])
+        self.assertIn('首局指南', self.result()['content'])
+        self.assertIn('歡迎卡「我是人類」', self.result()['content'])
+        fresh = self.result()['view']
+        self.assertIsNot(fresh, picker)
+        fresh.pick._values = ['112']
+        self.i.message.id = 9901
+        self.i.edit_original_response.return_value = N(id=9901)
+        await fresh.pick.callback(self.i)
+        self.assertIn('私人預覽', self.result()['content'])
+        self.assertIn('<#112>', self.result()['content'])
+        self.assertIsNotNone(self.result()['view'].confirm)
+        self.assertFalse(self.book.all())
+        self.assert_private_only()
+
+    async def test_verified_guide_filters_unavailable_destinations(self):
+        ch = await self.verified_guide()
+        board = self.result()['view']
+        for perms, test_id in [(discord.Permissions.none(), 0),
+                               (discord.Permissions(view_channel=True, read_message_history=True), 0),
+                               (discord.Permissions.all(), 112)]:
+            ch.permissions_for.return_value = perms
+            with patch.object(config, 'SQUAD_TEST_CHANNEL_ID', test_id):
+                await board.gather.callback(self.i)
+            self.assertIsNone(self.result()['view'])
+            self.assertIn('<id:customize>', self.result()['content'])
+            self.assertNotIn('Apex', self.result()['content'])
+        self.assert_private_only()
+
+    async def test_verified_guide_drops_stale_destination_during_final_source_check(self):
+        target = await self.verified_guide()
+        board = self.result()['view']
+        for update in ('view_channel', 'read_message_history', 'send_messages', 'missing', 'foreign', 'other_id'):
+            current = MagicMock(spec=discord.TextChannel)
+            current.id = 113 if update == 'other_id' else target.id
+            current.guild = N(id=999) if update == 'foreign' else self.guild
+            current.name, current.category_id, current.category = target.name, target.category_id, target.category
+            current.permissions_for.return_value = discord.Permissions.all()
+            if update not in ('missing', 'foreign', 'other_id'):
+                setattr(current.permissions_for.return_value, update, False)
+            seen = []
+
+            async def fetch(cid):
+                seen.append(cid)
+                if cid == 100 and 112 in seen:
+                    self.channels[112] = None if update == 'missing' else current
+                return self.channels[cid]
+
+            self.guild.fetch_channel.side_effect = fetch
+            await board.gather.callback(self.i)
+            self.assertEqual(seen, [100, 112, 100])
+            self.assertIsNone(self.result()['view'], update)
+            self.assertNotIn('Apex', self.result()['content'])
+            self.channels[112] = target
+        self.assert_private_only()
+
+    async def test_verified_guide_rejects_other_member_and_rechecks_before_showing_card(self):
+        self.plan('Apex Legends', 112)
+        ch = await self.verified_guide()
+        await self.click('先揪人，時間再夾')
+        picker = self.result()['view']
+        picker.pick._values = ['112']
+        self.i.edit_original_response.reset_mock()
+        with patch.object(self.i, 'user', self.people[11]):
+            await picker.pick.callback(self.i)
+        self.i.edit_original_response.assert_not_awaited()
+        self.assertTrue(self.i.response.send_message.await_args.kwargs['ephemeral'])
+        for revoked in (self.i.channel, ch):
+            with patch.object(revoked, 'permissions_for', return_value=discord.Permissions.none()):
+                await picker.pick.callback(self.i)
+            self.assertIsNone(self.result()['view'])
+            self.assertIsNone(self.result()['embed'])
+            self.assertNotIn('/112/', self.result()['content'])
+        ch.fetch_message.assert_not_awaited()
+        self.assert_private_only()
 
     async def test_expired_private_board_refreshes_only_and_keeps_filters(self):
         self.i.user.roles.append(N(id=55, managed=False, permissions=discord.Permissions.none(), name='語境偏好｜香港'))
@@ -520,7 +652,7 @@ class ClubLive(unittest.IsolatedAsyncioTestCase):
             gather = AsyncMock()
             with patch.dict('sys.modules', {'features.welcome_board': N(gather=gather)}):
                 await self.click('先揪人，時間再夾')
-                gather.assert_awaited_once_with(self.cog, self.i, self.source)
+                gather.assert_awaited_once_with(self.cog, self.i, self.source, verified_guide=False)
             self.i.user.pending = True
             await self.click('重新整理')
             self.assertIn('我是人類', self.result()['content'])
