@@ -271,5 +271,32 @@ class FenceDrill(unittest.TestCase):
         self.assertEqual(self.open_peer('recover',latest).hello,HELD)
 
 
+class BatchEvidence(unittest.TestCase):
+    def test_valid_and_invalid_frames(self):
+        from dr_fencing import Held
+        from dr_site_replay import client_frames, decide
+        from copy import deepcopy
+
+        frames = [client_frames(site) for site in ('primary','standby','primary')]
+        self.assertEqual(decide(*frames), dict(records=2, simulated_notices=2, duplicate_effects=0,
+                                              old_and_restarted_blocked=True, real_dispatches=0))
+        for index in range(3):
+            for action in ('write', 'queued'):
+                source = frames[index][action]
+                for invalid in ({}, dict(source, sender=frames[(index+1)%3]['sender']),
+                                dict(source, epoch=9), dict(source, epoch=True),
+                                dict(source, change=[9,1,'example-a']),
+                                dict(source, change=[source['change'][0],2,'example-a']),
+                                dict(source, change=[source['change'][0],1,'example-b']),
+                                dict(source, abort_fixture=True)):
+                    with self.subTest(site=index, action=action, invalid=invalid):
+                        altered = deepcopy(frames)
+                        altered[index][action] = invalid
+                        with self.assertRaises(Held):
+                            decide(*altered)
+        with self.assertRaises(Held):
+            decide(frames[0],frames[1],frames[0])
+
+
 if __name__ == '__main__':
     unittest.main()

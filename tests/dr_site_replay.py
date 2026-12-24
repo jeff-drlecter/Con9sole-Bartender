@@ -7,6 +7,7 @@ requests. This is not a live cross-host network or a real controller.
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from tempfile import TemporaryDirectory
 
@@ -14,8 +15,8 @@ from dr_fencing import digest, intent, require
 from test_dr_fencing import HELD, Peer, approval
 
 
-def client_frames(site):
-    sender = [site, os.urandom(16).hex()]
+def frames(site, boot):
+    sender = [site, boot]
     phase = 1 if site == 'primary' else 2
     # The two sites independently calculate their expected replica contents.
     before = [] if phase == 1 else [(1, 1, 'example-a')]
@@ -23,9 +24,18 @@ def client_frames(site):
                 write=intent(sender, phase, phase), queued=intent(sender, phase, phase+1))
 
 
+def client_frames(site):
+    return frames(site, os.urandom(16).hex())
+
+
 def decide(primary, standby, reboot):
     for data, site in ((primary, 'primary'), (standby, 'standby'), (reboot, 'primary')):
-        require(data['sender'][0] == site)
+        # A malformed packet being rejected does not exercise a stale writer.
+        require(isinstance(data, dict) and type(data.get('sender')) is list)
+        sender = data['sender']
+        require(len(sender) == 2 and sender[0] == site and isinstance(sender[1], str)
+                and re.fullmatch('[0-9a-f]{32}', sender[1]))
+        require(digest(data) == digest(frames(site, sender[1])))
     require(len({data['sender'][1] for data in (primary, standby, reboot)}) == 3)
     old, other, restarted = (s['sender'] for s in (primary, standby, reboot))
     with TemporaryDirectory(prefix='fence-') as d:
@@ -39,7 +49,7 @@ def decide(primary, standby, reboot):
             require(call([other, standby['write']]) == HELD)
             require(call(approval(frozen, other, replica=standby['replica']))['epoch'] == 2)
             require(call([old, primary['queued']]) == HELD)
-            require(call([restarted, reboot['write']]) == HELD)
+            require(call([restarted, reboot['queued']]) == HELD)
             require(call([other, standby['write']]) == {'result':'applied', 'event':2})
             require(call([other, standby['write']]) == {'result':'duplicate', 'event':2})
             end = call([None, {'action':'status'}])
