@@ -282,3 +282,5 @@ class LanguageAsyncTests(unittest.IsolatedAsyncioTestCase):
                          RoleAuditReason(10, 'self', 'language_revoke'))
         self.assertIn(unrelated, fresh.roles)
         self.assertEqual(interaction.followup.send.await_args.args[0], '已切換為台灣用語。')
+        home = interaction.followup.send.await_args.kwargs['view']
+        self.assertEqual(next(b.label for b in home.children if b.item.id == 'menu_search'), '功能／頻道')

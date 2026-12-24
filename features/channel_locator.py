@@ -11,7 +11,7 @@ from features.squad_game_chat import GATHER_ROUTES, routed_chat_label
 
 _GAMES = {
     "fc": ("FC27", "EA FC 27", "EA SPORTS FC 27"),
-    "tft": ("TFT", "聯盟戰棋", "Teamfight Tactics"),
+    "tft": ("TFT", "聯盟戰棋", "Teamfight Tactics", "聯盟戰棋 TFT"),
     "gta": ("GTA VI", "GTA 6", "Grand Theft Auto VI", "Grand Theft Auto 6", "俠盜獵車手6"),
 }
 _USES = {

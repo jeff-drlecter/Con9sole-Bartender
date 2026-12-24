@@ -1,10 +1,12 @@
 """A permanent public entry to a private board. No implicit signups or posts."""
 import asyncio
+from copy import copy
 
 import discord
 import config
 from core.ui import SafeView
 from features.community_outcomes import test_channel
+from features.first_72h import GUIDE_ENTRY
 from features.language_preferences import language
 from features.menu_actions import is_private_component
 from features.club_live_preferences import priorities
@@ -42,7 +44,20 @@ async def reject(i):
                                   ephemeral=True, allowed_mentions=NONE)
 
 
-async def gather(cog, i, source, *, refresh=False):
+def eligible_game(cog, channel, member):
+    if (not isinstance(channel, discord.TextChannel) or channel.guild.id != member.guild.id
+            or channel.id == config.SQUAD_TEST_CHANNEL_ID or test_channel(channel)):
+        return ''
+    # Resolve overwrites against the last role snapshot without modifying the cache.
+    snapshot = copy(channel)
+    snapshot.guild = member.guild
+    perms = snapshot.permissions_for(member)
+    if not (perms.view_channel and perms.read_message_history and perms.send_messages):
+        return ''
+    return configured_game(cog, snapshot)
+
+
+async def gather(cog, i, source, *, refresh=False, verified_guide=False):
     # Some guilds contain channel kinds unknown to discord.py. Never deserialize
     # the entire guild for this picker. Re-fetch only configured text destinations.
     if not valid(i, source):
@@ -73,12 +88,16 @@ async def gather(cog, i, source, *, refresh=False):
                 raise plan_services.AccessError('unavailable')
             choices = {}
             for ch in channels:
-                ch.guild = member.guild
-                game = configured_game(cog, ch)
-                perms = ch.permissions_for(member)
-                if (game and ch.id != config.SQUAD_TEST_CHANNEL_ID and not test_channel(ch)
-                        and perms.view_channel and perms.read_message_history and perms.send_messages):
-                    choices[ch.id] = game
+                game = eligible_game(cog, ch, member)
+                if not game:
+                    continue
+                if verified_guide:
+                    # Access may change while the other destinations are being fetched.
+                    current = cog.bot.get_channel(ch.id)
+                    if (not isinstance(current, discord.TextChannel) or current.id != ch.id
+                            or eligible_game(cog, current, member) != game):
+                        continue
+                choices[ch.id] = game
     except FAILURES + (discord.InvalidData,):
         await i.edit_original_response(content=words(i, '暫時無法核對組隊頻道，請稍後重試。',
             '暫時核對唔到組隊頻道，請遲啲再試。'), view=None, allowed_mentions=NONE)
@@ -93,17 +112,19 @@ async def gather(cog, i, source, *, refresh=False):
         prompt = '選擇遊戲，先看看有沒有人在揪團。確認前不會發文。'
     if refresh:
         prompt = words(i, '遊戲清單已更新，請重新選擇。', '遊戲清單更新咗，請再揀一次。') + '\n' + prompt
-    prompt += '\n' + words(i, '3 分鐘後首次操作只會更新清單。選單失效時，請從歡迎卡「今晚玩什麼？」重開。',
-                             '3 分鐘後再撳只會更新清單。揀唔到就由歡迎卡「今晚玩什麼？」再開。')
+    entry = GUIDE_ENTRY if verified_guide else '歡迎卡「今晚玩什麼？」'
+    prompt += '\n' + words(i, f'3 分鐘後首次操作只會更新清單。選單失效時，請從{entry}重開。',
+                             f'3 分鐘後再撳只會更新清單。揀唔到就由{entry}再開。')
     await i.edit_original_response(content=prompt, allowed_mentions=NONE,
-                                   view=GamePicker(cog, source, choices, i, ranks))
+                                   view=GamePicker(cog, source, choices, i, ranks, verified_guide=verified_guide))
 
 
 class GamePicker(SafeView):
-    def __init__(self, cog, source, choices, i, ranks):
+    def __init__(self, cog, source, choices, i, ranks, *, verified_guide=False):
         from features.club_live import PRIVATE_VIEW_TIMEOUT, SNAPSHOT_LIFETIME
         super().__init__(timeout=PRIVATE_VIEW_TIMEOUT)
         self.cog, self.source = cog, source
+        self.verified_guide = verified_guide
         now = cog.book.clock()
         self.refresh_at = min(tonight_end(now), now + SNAPSHOT_LIFETIME)
         self.choices = dict(sorted(choices.items(), key=lambda item: (ranks.rank(item[0]), item[1]))[:25])
@@ -119,6 +140,6 @@ class GamePicker(SafeView):
             await reject(i)
             return
         if self.cog.book.clock() >= self.refresh_at:
-            await gather(self.cog, i, self.source, refresh=True)
+            await gather(self.cog, i, self.source, refresh=True, verified_guide=self.verified_guide)
             return
         await preview(self.cog, i, self.source, target=cid, selected=self.choices[cid])
