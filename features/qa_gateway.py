@@ -14,10 +14,10 @@ import discord
 from discord.state import ConnectionState
 
 from features.qa_layout import (
-    ACTIVE_CATEGORY_ID, GUILD_ID, HUB_CATEGORY_ID, HUBS, MENU_CHANNEL_ID, SAMPLE_IDS,
+    ACTIVE_CATEGORY_ID, CHAT_CATEGORY_ID, CHAT_HUBS, GAME_ROLES, GUILD_ID, HUB_CATEGORY_ID, HUBS, SAMPLE_IDS,
 )
 from features.qa_rooms import QARooms
-from features.qa_guard import designated, limited_bot
+from features.qa_guard import can_open, designated, limited_bot
 
 log = logging.getLogger(__name__)
 _GUILD_EVENTS = {"GUILD_CREATE", "GUILD_UPDATE", "GUILD_DELETE"}
@@ -27,6 +27,7 @@ _CACHE_EVENTS = _GUILD_EVENTS | {
     "CHANNEL_CREATE", "CHANNEL_UPDATE", "CHANNEL_DELETE", "VOICE_STATE_UPDATE",
 }
 _MENU = {"name": "menu", "type": 1, "description": "QA 私人選單・開個 Call 同進行中"}
+_OPEN = {"name": "開房", "type": 1, "description": "喺呢個遊戲嘅聊天組隊頻道開 Call，私人回覆入房連結"}
 
 
 def _qa_id(value):
@@ -44,9 +45,9 @@ def _can_join(channel, member, category):
 
 def menu_text(guild, member, rooms):
     hubs = []
-    for cid, game in HUBS.items():
+    for cid in HUBS:
         channel = guild.get_channel(cid)
-        if _can_join(channel, member, HUB_CATEGORY_ID) and channel.name == game + " 開房":
+        if can_open(guild, member, cid) and _can_join(channel, member, HUB_CATEGORY_ID):
             hubs.append(f"<#{cid}>")
     active = [
         f"<#{room.id}>" for room in rooms.active(guild, member)
@@ -54,7 +55,7 @@ def menu_text(guild, member, rooms):
     ]
     return "\n".join([
         "**QA・開個 Call**",
-        "揀遊戲並加入語音，就會移到「進行中」嘅小隊房。",
+        "加入遊戲語音入口會自動移到「進行中」。亦可以喺對應聊天組隊頻道用 /開房。",
         *(hubs or ["暫時冇可連接嘅開房入口。"]),
         "", "**🟢 進行中**", *(active or ["暫時冇可加入嘅小隊。"]),
         "再用 /menu 更新房況。示範房唔列入房況。",
@@ -75,7 +76,7 @@ class QAGateway:
         self.generation = 0
         self.online = False
         self.enabled = False
-        self.command_id = None
+        self.command_ids = {}
         self.closed = False
         # DiscordWebSocket takes this table from the client on each connect.
         # Keep socket events, sequence accounting and the release veto intact.
@@ -90,7 +91,7 @@ class QAGateway:
             self.online = False
             self.pause()
             self.state.clear()
-            self.command_id = None
+            self.command_ids = {}
             # Never add even an unavailable QA guild to production's guilds.
             if any(_qa_id(g["id"]) for g in data["guilds"]):
                 data = dict(data, guilds=[g for g in data["guilds"] if not _qa_id(g["id"])])
@@ -116,9 +117,11 @@ class QAGateway:
                         raise ValueError("Incomplete QA voice snapshot")
                     for item in data["voice_states"]:
                         self._verify_voice(guild, item, initial=True)
+                elif name in ("CHANNEL_CREATE", "CHANNEL_UPDATE", "CHANNEL_DELETE"):
+                    self.rooms.observe_channel(self.state._get_guild(GUILD_ID), int(data["id"]))
                 elif name == "VOICE_STATE_UPDATE":
                     self._verify_voice(self.state._get_guild(GUILD_ID), data, initial=False)
-            elif name == "INTERACTION_CREATE" and self._is_menu(data):
+            elif name == "INTERACTION_CREATE" and self._is_command(data):
                 interaction = discord.Interaction(data=data, state=self.state)
                 self._start(self._reply(interaction, self.generation))
         except Exception:
@@ -142,33 +145,73 @@ class QAGateway:
               or state.channel.id != int(item["channel_id"]) or state.channel.guild is not guild):
             raise ValueError("Unknown QA room")
 
-    def _is_menu(self, data):
+    def _is_command(self, data):
         command = data.get("data") or {}
+        channel = data.get("channel") or {}
+        cid = channel.get("id")
         return (
-            self.enabled and self.command_id is not None
-            and data.get("type") == 2 and command.get("type") == 1
-            and command.get("name") == "menu" and not command.get("options")
-            and str(command.get("id")) == self.command_id
+            self.enabled and data.get("type") == 2 and command.get("type") == 1
+            and self.command_ids.get(command.get("name")) == str(command.get("id"))
+            and not command.get("options") and _qa_id(command.get("guild_id", GUILD_ID))
             and str(data.get("application_id")) == str(self.bot.application_id)
-            and str(data.get("channel", {}).get("id")) == str(MENU_CHANNEL_ID)
-            and str(data.get("channel_id", MENU_CHANNEL_ID)) == str(MENU_CHANNEL_ID)
-            and _qa_id(command.get("guild_id", GUILD_ID))
+            and channel.get("type") == 0 and str(data.get("channel_id", cid)) == str(cid)
+            and any(str(cid) == str(chat) for chat in CHAT_HUBS)
         )
 
     async def _reply(self, interaction, generation):
         guild = self.state._get_guild(GUILD_ID)
-        if generation != self.generation or not self.enabled or guild is None or interaction.guild is not guild:
+        if guild is None or interaction.guild is not guild:
             return
-        channel = guild.get_channel(MENU_CHANNEL_ID)
+        channel = interaction.channel
+        if not isinstance(channel, discord.TextChannel) or channel.id not in CHAT_HUBS:
+            return
         member = guild.get_member(interaction.user.id)
-        if (not designated(guild, member) or not isinstance(channel, discord.TextChannel)
-                or interaction.channel is not channel or not channel.permissions_for(member).view_channel
-                or not interaction.permissions.view_channel):
+        hub_id = CHAT_HUBS[channel.id]
+
+        def source():
+            if (not self.enabled or generation != self.generation or guild is not self.state._get_guild(GUILD_ID)
+                    or not designated(guild, member) or guild.get_channel(channel.id) is not channel
+                    or channel.guild is not guild or channel.category_id != CHAT_CATEGORY_ID
+                    or not isinstance(guild.get_channel(CHAT_CATEGORY_ID), discord.CategoryChannel)):
+                return False
+            perms = channel.permissions_for(member)
+            return (perms.view_channel and perms.use_application_commands
+                    and interaction.permissions.view_channel and interaction.permissions.use_application_commands)
+
+        if not source():
             return
-        await interaction.response.send_message(
-            menu_text(guild, member, self.rooms), ephemeral=True,
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
+        mentions = discord.AllowedMentions.none()
+        def consistent():
+            # Compare all role IDs, including ones not yet resolved by this
+            # gateway. A non-game role can deny a hub or confer elevated access.
+            actor = interaction.user
+            return (isinstance(actor, discord.Member) and actor.guild is guild and not actor.bot
+                    and not actor.is_timed_out() and actor._roles == member._roles
+                    and all(guild.get_role(rid) is not None for rid in actor._roles))
+
+        if not consistent():
+            await interaction.response.send_message(
+                "角色資料更新中，請稍後再試。", ephemeral=True, allowed_mentions=mentions)
+            return
+        if interaction.data["name"] == "menu":
+            await interaction.response.send_message(
+                menu_text(guild, member, self.rooms), ephemeral=True, allowed_mentions=mentions)
+            return
+
+        def authorized():
+            return (source() and consistent() and can_open(guild, member, hub_id)
+                    and guild.get_role(GAME_ROLES[hub_id]) in interaction.user.roles)
+
+        if not authorized():
+            await interaction.response.send_message(
+                "請先確認你有呢隻遊戲嘅角色同語音權限。", ephemeral=True, allowed_mentions=mentions)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        room = await self.rooms.open_from_chat(member, hub_id, authorized) if authorized() else None
+        text = "暫時未能開房，請確認遊戲角色、語音權限同現有小隊。"
+        if room is not None and authorized():
+            text = f"{HUBS[hub_id]} 開好喇，撳 <#{room.id}> 入房。空房 120 秒後會自動收回。"
+        await interaction.edit_original_response(content=text, allowed_mentions=mentions)
 
     def _start(self, work):
         task = asyncio.create_task(work)
@@ -183,7 +226,7 @@ class QAGateway:
     def _event(self, event, *args):
         if event in ("guild_unavailable", "guild_remove"):
             self.pause()
-            self.command_id = None
+            self.command_ids = {}
         elif event in ("guild_available", "guild_join") and self.online:
             self._activate()
         elif self.enabled and event == "voice_state_update":
@@ -216,15 +259,21 @@ class QAGateway:
     async def _ready(self, guild, generation):
         if generation != self.generation:
             return
-        if self.command_id is None:
-            # Never bulk-overwrite an existing scope, or change the live tree.
-            result = await self.bot.http.upsert_guild_command(
-                self.bot.application_id, GUILD_ID, dict(_MENU))
-            if (generation != self.generation or not _qa_id(result.get("guild_id"))
-                    or result.get("name") != "menu" or result.get("type") != 1
-                    or str(result.get("application_id")) != str(self.bot.application_id)):
-                return
-            self.command_id = str(int(result["id"]))
+        if not self.command_ids:
+            # Keep both receipts local until the whole QA command set is verified.
+            registered = {}
+            for spec in (_MENU, _OPEN):
+                result = await self.bot.http.upsert_guild_command(
+                    self.bot.application_id, GUILD_ID, dict(spec))
+                if (generation != self.generation or not _qa_id(result.get("guild_id"))
+                        or result.get("name") != spec["name"] or result.get("type") != 1
+                        or str(result.get("application_id")) != str(self.bot.application_id)):
+                    return
+                cid = str(int(result["id"]))
+                if cid in registered.values() or int(cid) <= 0:
+                    return
+                registered[spec["name"]] = cid
+            self.command_ids = registered
         if await self.rooms.ready(guild) and generation == self.generation:
             self.enabled = True
 

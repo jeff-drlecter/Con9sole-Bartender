@@ -20,11 +20,11 @@ def permissions():
 class Guild:
     def __init__(self):
         self.id = qa.GUILD_ID
+        self.default_role = NS(id=self.id, guild=self)
         self.unavailable = False
         self.people = {}
         self.me = self.member(100, bot=True)
-        self.me.guild_permissions = NS(administrator=False, manage_channels=False, move_members=False,
-                                       manage_roles=False, manage_guild=False)
+        self.me.guild_permissions = discord.Permissions.none()
         self.channels = []
         self.active = self.category(qa.ACTIVE_CATEGORY_ID)
         self.lobby = self.category(qa.HUB_CATEGORY_ID)
@@ -35,7 +35,7 @@ class Guild:
 
     def member(self, uid, *, bot=False):
         self.people[uid] = NS(id=uid, bot=bot, guild=self, guild_permissions=permissions(),
-                              voice=NS(channel=None), move_to=AsyncMock())
+                              voice=NS(channel=None), move_to=AsyncMock(), hubs=set(qa.HUBS))
         return self.people[uid]
 
     def get_member(self, uid):
@@ -64,9 +64,10 @@ class Guild:
         category.channels.append(ch)
         return ch
 
-    async def create_voice_channel(self, name, *, category, reason):
+    async def create_voice_channel(self, name, *, category, overwrites, reason):
         await asyncio.sleep(0)
         room = self.voice(99000 + len(self.created), name, category)
+        room.overwrites = overwrites
         self.created.append(room)
         self.on_create(room)
         return room
@@ -76,12 +77,15 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        # Exercise room contention independently from the single-person ACL.
-        # Real SDK member overwrites are covered by test_qa_gateway.
-        acl = patch.object(qa, "designated", side_effect=lambda g, m: bool(
-            m and m.guild is g and not m.bot and g.get_member(m.id) is m))
-        acl.start()
-        self.addCleanup(acl.stop)
+        # Isolate room lifecycles from real SDK game-role checks in qa_guard.
+        self.overwrites = {hub: {Mock(spec=discord.Role): discord.PermissionOverwrite(connect=True)}
+                           for hub in qa.HUBS}
+        self.enterContext(patch.object(qa.qa_guard, "can_open", side_effect=lambda g, m, h: bool(
+            m and m.guild is g and not m.bot and g.get_member(m.id) is m and h in m.hubs)))
+        self.enterContext(patch.object(qa.qa_guard, "room_overwrites",
+                                       side_effect=lambda g, h: self.overwrites.get(h)))
+        self.enterContext(patch.object(qa.qa_guard, "secure_room", side_effect=lambda ch, h:
+                                       bool(ch.overwrites) and ch.overwrites == self.overwrites.get(h)))
         self.path = Path(tmp.name)
         self.guild = Guild()
         self.owner = self.guild.member(1)
@@ -112,6 +116,9 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         member.voice.channel = hub
         await self.rooms.voice_update(member, NS(channel=None), NS(channel=hub))
 
+    async def chat(self, hub=FIRST, authorized=lambda: True):
+        return await self.rooms.open_from_chat(self.owner, hub, authorized)
+
     async def presence(self, member, room, *, joined):
         if joined:
             room.members.append(member)
@@ -122,6 +129,140 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         before = member.voice.channel
         member.voice.channel = room if joined else None
         await self.rooms.voice_update(member, NS(channel=before), member.voice)
+
+    async def test_chat_without_voice_reuses_receipt_without_moving_or_extending_idle(self):
+        self.owner.voice = None
+        for category in (self.guild.active, self.guild.lobby):
+            category.permissions_for(self.owner).connect = False
+        room = await self.chat()
+        self.assertIs(room, self.guild.created[0])
+        self.assertEqual(room.overwrites, self.overwrites[FIRST])
+        self.assertEqual(room.name, f"{qa.HUBS[FIRST]}｜小隊 1")
+        timer = self.rooms._timers[room.id]
+        self.assertIs(await self.chat(), room)
+        self.assertIs(self.rooms._timers[room.id], timer)
+        self.assertIsNone(await self.chat(SECOND))
+        await self.restart()
+        self.owner.voice = NS(channel=self.guild.get_channel(SECOND))
+        self.assertIs(await self.chat(), room)
+        self.assertIsNone(await self.chat(authorized=lambda: False))
+        self.guild.channels.remove(room)
+        self.assertIsNone(await self.chat())
+        self.owner.move_to.assert_not_awaited()
+        self.assertEqual(len(self.guild.created), 1)
+
+    async def test_chat_and_voice_serialize_one_creation_and_only_voice_moves(self):
+        for category in (self.guild.active, self.guild.lobby):
+            category.permissions_for(self.owner).connect = False
+        first, _, second = await asyncio.gather(self.chat(), self.enter(), self.chat())
+        room, = self.guild.created
+        self.assertIs(first, room)
+        self.assertIs(second, room)
+        self.owner.move_to.assert_awaited_once()
+        self.assertIs(self.owner.move_to.await_args.args[0], room)
+
+    async def test_invalid_chat_or_missing_overwrites_never_reserve(self):
+        self.assertIsNone(await self.chat(9999))
+        self.assertIsNone(await self.chat(authorized=None))
+        self.assertIsNone(await self.chat(authorized=lambda: False))
+        self.assertIsNone(await self.rooms.open_from_chat(Guild().member(1), FIRST, lambda: True))
+        self.assertIsNone(await self.rooms.open_from_chat(self.guild.me, FIRST, lambda: True))
+        self.owner.hubs.remove(FIRST)
+        self.assertIsNone(await self.chat())
+        await self.enter()
+        self.owner.hubs.add(FIRST)
+        del self.overwrites[FIRST]
+        self.assertIsNone(await self.chat())
+        await self.enter()
+        self.assertEqual(self.guild.created, [])
+        self.assertEqual(list(self.path.iterdir()), [])
+
+    async def test_chat_source_revoked_after_creation_still_cleans_exact_empty_room(self):
+        allowed = Mock(return_value=True)
+        self.guild.on_create = lambda ch: setattr(allowed, "return_value", False)
+        with patch.object(qa, "EMPTY_SECONDS", 0):
+            self.assertIsNone(await self.chat(authorized=allowed))
+            await self.drain_cleanup()
+        room, = self.guild.created
+        room.delete.assert_awaited_once()
+        self.owner.move_to.assert_not_awaited()
+        self.assertEqual(self.rooms._rooms, {})
+
+    async def test_changed_game_grants_after_reservation_abort_before_creation(self):
+        with patch.object(qa.qa_guard, "room_overwrites",
+                          side_effect=[self.overwrites[FIRST], self.overwrites[SECOND]]):
+            self.assertIsNone(await self.chat())
+        self.assertEqual(self.guild.created, [])
+        await self.restart()
+        self.assertIsNotNone(await self.chat())
+
+    async def test_recheck_game_and_room_access_for_both_paths_and_listing(self):
+        room = await self.chat()
+        await self.presence(self.other, room, joined=True)
+        self.assertEqual(self.rooms.active(self.guild, self.owner), [room])
+        for obj, field, value in (
+            (self.owner, "hubs", {SECOND}),
+            (room, "overwrites", self.overwrites[SECOND]),
+            (room, "user_limit", 1),
+            (room.permissions_for(self.owner), "connect", False),
+        ):
+            with patch.object(obj, field, value):
+                self.assertIsNone(await self.chat())
+                await self.enter()
+                self.assertEqual(self.rooms.active(self.guild, self.owner), [])
+        self.owner.move_to.assert_not_awaited()
+        self.assertEqual(len(self.guild.created), 1)
+
+    async def test_mismatched_new_room_is_never_returned_or_entered_but_cleaned(self):
+        self.guild.on_create = lambda ch: setattr(ch, "overwrites", self.overwrites[SECOND])
+        with patch.object(qa, "EMPTY_SECONDS", 0):
+            self.assertIsNone(await self.chat())
+            await self.enter(self.other)
+            await self.drain_cleanup()
+        self.owner.move_to.assert_not_awaited()
+        self.other.move_to.assert_not_awaited()
+        self.assertEqual(len(self.guild.created), 2)
+        for room in self.guild.created:
+            room.delete.assert_awaited_once()
+
+    async def test_chat_source_change_before_post_headers_prevents_write_and_duplicate(self):
+        allowed = Mock(return_value=True)
+        trace = qa.qa_guard.qa_trace()
+        trace.freeze()
+        params = NS(method="POST", url=NS(path=f"/guilds/{qa.GUILD_ID}/channels"))
+        create = self.guild.create_voice_channel
+
+        async def delayed(*args, **kwargs):
+            await trace.on_request_start.send(None, None, params)
+            allowed.return_value = False
+            await trace.on_request_headers_sent.send(None, None, params)
+            return await create(*args, **kwargs)
+
+        self.guild.create_voice_channel = AsyncMock(side_effect=delayed)
+        with self.assertLogs(qa.log, level="WARNING"):
+            self.assertIsNone(await self.chat(authorized=allowed))
+        await self.restart()
+        await self.enter()
+        self.guild.create_voice_channel.assert_awaited_once()
+        self.assertEqual(self.guild.created, [])
+
+    async def test_revoked_room_before_patch_headers_stops_voice_move(self):
+        room = await self.chat()
+        trace = qa.qa_guard.qa_trace()
+        trace.freeze()
+        params = NS(method="PATCH", url=NS(path=f"/guilds/{qa.GUILD_ID}/members/{self.owner.id}"))
+
+        async def delayed(*args, **kwargs):
+            await trace.on_request_start.send(None, None, params)
+            room.overwrites = self.overwrites[SECOND]
+            await trace.on_request_headers_sent.send(None, None, params)
+            self.fail("A changed room must not receive a voice move")
+
+        self.owner.move_to.side_effect = delayed
+        with self.assertLogs(qa.log, level="WARNING"):
+            await self.enter()
+        self.owner.move_to.assert_awaited_once()
+        self.assertIsNone(await self.chat())
 
     async def test_concurrent_joins_skip_samples_and_other_existing_names(self):
         name = qa.HUBS[FIRST]
@@ -166,14 +307,14 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         await self.enter(self.guild.me)
         await self.enter(hub=self.guild.voice(8001, self.hub.name, self.guild.lobby))
         for obj, key, value in (
-            (self.guild.me.guild_permissions, "administrator", True),
+            (self.guild.me, "guild_permissions", discord.Permissions(administrator=True)),
             (self.guild, "unavailable", True),
             (self.hub, "category_id", qa.ACTIVE_CATEGORY_ID),
             (self.hub, "name", "wrong"),
             (self.hub.permissions_for(self.owner), "connect", False),
             (self.hub.permissions_for(self.guild.me), "move_members", False),
             (self.guild.active.permissions_for(self.guild.me), "manage_channels", False),
-            (self.guild.active.permissions_for(self.owner), "view_channel", False),
+            (self.hub.permissions_for(self.owner), "view_channel", False),
         ):
             with patch.object(obj, key, value):
                 await self.enter()
@@ -201,7 +342,7 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
     async def test_member_and_bot_revocation_during_creation(self):
         self.guild.on_create = lambda ch: setattr(self.hub.permissions_for(self.owner), "connect", False)
         await self.enter()
-        self.guild.on_create = lambda ch: setattr(self.guild.me.guild_permissions, "administrator", True)
+        self.guild.on_create = lambda ch: setattr(self.guild.me, "guild_permissions", discord.Permissions(administrator=True))
         await self.enter(self.other)
         self.assertEqual(len(self.guild.created), 2)
         self.owner.move_to.assert_not_awaited()
@@ -220,7 +361,7 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.rooms.active(self.guild, self.owner), [room])
         with patch.object(room.permissions_for(self.other), "connect", False):
             self.assertEqual(self.rooms.active(self.guild, self.other), [])
-        with patch.object(self.guild.me.guild_permissions, "administrator", True):
+        with patch.object(self.guild.me, "guild_permissions", discord.Permissions(administrator=True)):
             self.assertEqual(self.rooms.active(self.guild, self.other), [])
         with patch.object(room, "members", [self.guild.me]):
             self.assertEqual(self.rooms.active(self.guild, self.other), [])
@@ -257,7 +398,7 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
                 (room.permissions_for(self.guild.me), "manage_channels", False),
                 (self.guild.active.permissions_for(self.guild.me), "manage_channels", False),
                 (self.guild, "unavailable", True),
-                (self.guild.me.guild_permissions, "administrator", True),
+                (self.guild.me, "guild_permissions", discord.Permissions(administrator=True)),
             ):
                 await self.rooms.ready(self.guild)
                 with patch.object(obj, key, value):
