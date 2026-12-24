@@ -124,3 +124,24 @@ class OffsiteBackupTests(unittest.TestCase):
         with patch.object(transfer, '_publish', racing_publish), self.assertRaises(FileExistsError):
             transfer.restore(self.source, self.dest, **self.pins)
         self.assertEqual(list(self.dest.iterdir()), [])
+
+    def test_cli_private_roundtrip_and_mismatched_pin(self):
+        import io
+        from contextlib import redirect_stdout, redirect_stderr
+        options = ['--target-sha', self.pins['target_sha'], '--manifest-sha256', self.pins['manifest_sha256']]
+        with redirect_stdout(io.StringIO()) as result, redirect_stderr(io.StringIO()) as error:
+            transfer.main(['replicate', str(self.source), str(self.vault), *options])
+            replica = self.vault / self.source.name
+            transfer.main(['restore', str(replica), str(self.dest), *options])
+            self.assertEqual((self.dest / 'games/plans.json').read_bytes(), b'{"plans":[]}')
+            with self.assertRaises(SystemExit) as caught:
+                transfer.main(['replicate', str(self.source), str(self.vault), *options[:-1], '0' * 64])
+            self.assertEqual(caught.exception.code, 1)
+        self.assertEqual(result.getvalue().count('"activation": false'), 2)
+        self.assertNotIn(str(self.source), error.getvalue())
+
+    def test_repeated_transfer_requires_private_existing_replica(self):
+        snapshot = self.copy()
+        snapshot.chmod(0o755)
+        with self.assertRaises(ValueError):
+            self.copy()

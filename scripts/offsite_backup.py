@@ -30,6 +30,12 @@ def _directory(path):
     return path.resolve(strict=True)
 
 
+def _private(folder):
+    info = _directory(folder).stat()
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError('Private directory must be owned by this user with mode 0700.')
+
+
 def _checked(folder, target, digest):
     marker = folder / 'manifest.json'
     if marker.is_symlink() or not marker.is_file() or marker.stat().st_nlink != 1:
@@ -43,6 +49,9 @@ def _checked(folder, target, digest):
     verified_backup_bytes(folder)
     # The writer tolerates legacy SQLite sidecars for retention. Transfer never does.
     files = [Path('stores') / item['path'] for item in manifest['files']]
+    if any(any(part.startswith('.env') for part in path.parts)
+           or path.name.endswith(('-shm', '-wal', '-journal', '.tmp')) for path in files):
+        raise ValueError('Unexpected runtime sidecar or environment file.')
     files.append(Path('manifest.json'))
     if {p.relative_to(folder) for p in folder.rglob('*') if p.is_file()} != set(files):
         raise ValueError('Unlisted release file.')
@@ -84,8 +93,9 @@ def _transfer(source, final, target, digest, *, replica):
     if os.path.lexists(final):
         if not replica:
             raise FileExistsError('Restore requires a fresh destination.')
-        _directory(final)
+        _private(final)
         _checked(final, target, digest)
+        _sync_dir(parent)
         return final
 
     with tempfile.TemporaryDirectory(prefix='.partial-', dir=parent) as tmp:
@@ -108,7 +118,7 @@ def _transfer(source, final, target, digest, *, replica):
         except FileExistsError:
             if not replica:
                 raise
-            _directory(final)
+            _private(final)
             _checked(final, target, digest)
         _sync_dir(parent)
     return final
@@ -116,12 +126,39 @@ def _transfer(source, final, target, digest, *, replica):
 
 def replicate(source: Path, vault: Path, *, target_sha: str, manifest_sha256: str) -> Path:
     """Publish once, or verify the existing same-name snapshot against both pins."""
-    info = _directory(vault).stat()
-    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-        raise ValueError('Vault must be owned by this user with mode 0700.')
+    _private(vault)
     return _transfer(source, vault / source.name, target_sha, manifest_sha256, replica=True)
 
 
 def restore(snapshot: Path, destination: Path, *, target_sha: str, manifest_sha256: str) -> Path:
     """Recover only checked stores to a new directory, never over existing data."""
     return _transfer(snapshot, destination, target_sha, manifest_sha256, replica=False)
+
+
+def main(argv=None):
+    """Operate on private, pre-provisioned offline directories only."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('replicate', 'restore'))
+    parser.add_argument('snapshot', type=Path, help='Complete offline backup folder')
+    parser.add_argument('destination', type=Path, help='Private vault or fresh restore directory')
+    parser.add_argument('--target-sha', required=True)
+    parser.add_argument('--manifest-sha256', required=True)
+    args = parser.parse_args(argv)
+    try:
+        parent = args.destination if args.action == 'replicate' else args.destination.parent
+        _private(parent)
+        for path in (args.snapshot, args.destination):
+            if path.resolve().is_relative_to('/data') or path.resolve().is_relative_to(Path(__file__).resolve().parents[1]):
+                raise ValueError('Offline paths required.')
+        operation = replicate if args.action == 'replicate' else restore
+        operation(args.snapshot, args.destination, target_sha=args.target_sha,
+                  manifest_sha256=args.manifest_sha256)
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, OverflowError):
+        parser.exit(1, 'Copy not confirmed. Stop and reconcile before proceeding.\n')
+    print(json.dumps({'offline_copy_verified': True, 'action': args.action, 'activation': False}))
+
+
+if __name__ == '__main__':
+    main()
