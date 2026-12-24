@@ -1,11 +1,11 @@
 """Small bundled illustrations shared by member-facing Discord embeds."""
+from hashlib import sha256
 import logging
 from functools import cache
 from io import BytesIO
 from pathlib import Path
 
 import discord
-from PIL import Image
 
 
 BANNER_DIR = Path(__file__).resolve().parents[1] / "assets" / "member_cards"
@@ -21,13 +21,30 @@ BANNER_DESCRIPTIONS = {
     "coast": "晴朗海岸的長椅上放著掌上遊戲機，遠處有一艘渡輪。",
 }
 
+# These are immutable, reviewed JPEGs. CI also decodes each one. Never accept
+# a different image (even another valid banner) under a known style.
+_BANNER_SHA256 = {
+    "arcade": "fd71adb67fe8c43c31c11b86165443e1f2ef9424b420b84b2f5f0252c4c67e4b",
+    "arena": "1758be856f138eb93482cc8334d005721e11df717fad15c4fd9bbf391cf069da",
+    "assistant": "1a8f1e8612c4b99a72fdb935af3b0ee053cfd86d7ae4c9107631f78dfb633c46",
+    "classic": "79fe1751b8894d9816339c2f8b7bc0414d1ec9ac93c1c0af328226a54f96e111",
+    "coast": "c01eebceada1c5938ae03a87021f933e4649dd2ed9328715a7f83ff9542f5837",
+    "harbour": "a89dea8332dcf80dadcc65cbc02c2cee5f1aa2a414ee45abada478e024179557",
+    "jade": "1de049ecd41ef6d7ea33e52a023d8db66bde8d088afeaa6c48867d8119f0c096",
+    "lounge": "a99cd9d1a1ff09a360f2b3773cb0e4c84bf6c325831dc6cd6fdd683f0736385c",
+    "welcome": "8b0b78bc16be6ca9f2b7feb03dbb40e841cd2f05b5a44db5a40efc5c1f4a43ef",
+}
+
 
 @cache
 def _banner_bytes(style):
-    artwork = (BANNER_DIR / f"{style}.jpg").read_bytes()
-    # Decode once per bundled asset so a damaged JPEG follows the missing-file fallback.
-    with Image.open(BytesIO(artwork), formats=["JPEG"]) as image:
-        image.load()
+    expected = _BANNER_SHA256.get(style)
+    if expected is None:
+        raise OSError("Unregistered illustration")
+    with (BANNER_DIR / f"{style}.jpg").open("rb") as source:
+        artwork = source.read(100_000)
+    if len(artwork) >= 100_000 or sha256(artwork).hexdigest() != expected:
+        raise OSError("Unexpected illustration content")
     return artwork
 
 
