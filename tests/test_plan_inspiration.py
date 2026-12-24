@@ -148,6 +148,19 @@ class Inspiration(unittest.IsolatedAsyncioTestCase):
         i.response.send_modal.assert_not_awaited()
         self.channel.send.assert_not_called()
 
+    def test_game_renamed_to_lobby_never_becomes_public(self):
+        from features.plan_inspiration import lobby
+        game = MagicMock(spec=discord.TextChannel)
+        game.id, game.name = 1580883346966183936, '公海吹水'
+        game.category_id = 1580883344453931161
+        game.category = N(id=game.category_id, name='聯盟戰棋 TFT')
+        game.guild, game.type = self.guild, discord.ChannelType.text
+        game.permissions_for.return_value = discord.Permissions.all()
+        self.guild.text_channels.append(game)
+        self.assertIs(lobby(self.i), self.channel)
+        self.guild.text_channels = [game]
+        self.assertIsNone(lobby(self.i))
+
     async def test_permissions_and_target_drift(self):
         deck = Ideas(self.cog, self.i, {})
         self.i.user.id = 4

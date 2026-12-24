@@ -14,8 +14,11 @@ from discord.ext import commands, tasks
 import config
 from core import squad_modes
 from core.card_navigation import MainMenuButton, MainMenuView
-from core.channel_names import plain_channel_name, squad_chat_label
-from features.squad_game_chat import SPORTS, carry_chat, chat_identity, excluded_chat_category, routed_chat_label
+from core.channel_names import plain_channel_name
+from features.squad_game_chat import (
+    GAME_CHATS, GAME_PARENTS, SPORTS, carry_chat, chat_identity,
+    game_chat_destination, pinned_chat,
+)
 from features.wording import modal_copy as wording_modal, view_copy as wording_view
 from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
 from core.storage_paths import DATA_DIR
@@ -79,8 +82,8 @@ def game_hint(channel):
     return squad_modes.category_game(channel)
 
 
-def _rename_destination(cog, channel):
-    if not routed_chat_label(channel):
+def _pinned_destination(cog, channel):
+    if not pinned_chat(channel):
         return False
     if channel.id not in SPORTS:
         return True
@@ -91,25 +94,21 @@ def _rename_destination(cog, channel):
 def squad_channel(channel, cog=None):
     if not isinstance(channel, discord.TextChannel) or getattr(channel, 'category_id', None) == config.TEMPLATE_CATEGORY_ID:
         return False
-    label = squad_chat_label(channel.name)
-    if label == '吹水組隊' or plain_channel_name(channel.name) == '公海吹水':
+    if channel.id in GAME_CHATS or channel.category_id in GAME_PARENTS:
+        return _pinned_destination(cog, channel)
+    if game_chat_destination(channel) or plain_channel_name(channel.name) == '公海吹水':
         return True
-    if label == '聊天組隊':
-        return _rename_destination(cog, channel)
     return ('測試' in getattr(getattr(channel, 'category', None), 'name', '')
             and plain_channel_name(channel.name).endswith('體驗交流'))
 
 
 def same_chat_destination(cog, initial, channel):
     current = chat_identity(channel)
-    if not any(route and route.label == '聊天組隊' for route in (initial, current)):
+    if not any(route and route.strict for route in (initial, current)):
         return True
-    # Only the label may change, including when rolling back to the legacy name.
-    if not initial or not current or initial.destination != current.destination or excluded_chat_category(channel):
+    if not initial or not current or initial.destination != current.destination:
         return False
-    if not isinstance(channel, discord.TextChannel) or channel.category_id == config.TEMPLATE_CATEGORY_ID:
-        return False
-    return _rename_destination(cog, channel)
+    return _pinned_destination(cog, channel)
 
 
 class PlanChannelView(SafeView):

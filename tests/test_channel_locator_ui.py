@@ -39,6 +39,7 @@ class ChannelLocatorMenuTests(unittest.IsolatedAsyncioTestCase):
             channel.id, channel.name, channel.type = channel_id, name, kind
             channel.guild = self.guild
             channel.category_id = 1580883344453931161
+            channel.category = SimpleNamespace(id=channel.category_id, name='聯盟戰棋 TFT')
             channel.jump_url = f"https://discord.com/channels/{config.GUILD_ID}/{channel_id}"
             channel.permissions_for.return_value = discord.Permissions(view_channel=True)
             self.channels[channel_id] = channel
@@ -127,6 +128,16 @@ class ChannelLocatorMenuTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(code=code):
                 message, _ = await self.submit(await self.open_search(code), "TFT", (TALK, NEWS, GUIDE))
                 self.assertIn("吹水組隊" if code == "hk" else "聊天組隊", message)
+
+    async def test_opaque_name_between_menu_and_submit(self):
+        form = await self.open_search('hk')
+        self.channels[TALK].name = '搵人開黑🎮'
+        for query in ('TFT 吹水', 'TFT 聊天組隊', '聯盟戰棋 TFT 吹水組隊'):
+            message, _ = await self.submit(form, query, (TALK,))
+            self.assertIn('[搵人開黑🎮]', message)
+            form = await self.open_search()
+        self.channels[TALK].permissions_for.return_value = discord.Permissions.none()
+        await self.submit(form, 'TFT 聊天組隊', ())
 
     async def test_rename_between_open_and_submit_keeps_both_queries_private(self):
         modal = await self.open_search("hk")

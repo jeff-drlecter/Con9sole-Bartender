@@ -2,6 +2,9 @@
 import re
 from typing import NamedTuple
 
+import discord
+
+import config
 from core.channel_names import squad_chat_label
 from core.squad_modes import DOUBLE_UP, PLAN_MODES, TFT
 
@@ -25,62 +28,71 @@ SPORTS = {
 }
 
 
+GAME_CHATS = {**GATHER_ROUTES, **SPORTS}
+GAME_PARENTS = frozenset(parent for parent, _, _ in GAME_CHATS.values())
+
+
 def excluded_chat_category(channel):
     title = getattr(getattr(channel, 'category', None), 'name', '')
     return isinstance(title, str) and any(word in title.casefold() for word in (
         '封存', '存檔', '隱藏區域', '模板', '測試', 'sample-template', 'sandbox', 'test'))
 
 
+def pinned_chat(channel, slug=None):
+    """Resolve the audited text channel by ID. Display text never grants a route."""
+    route = GAME_CHATS.get(getattr(channel, 'id', None))
+    if not route or not isinstance(channel, discord.TextChannel):
+        return False
+    parent, expected, _ = route
+    category = channel.category
+    return (channel.type == discord.ChannelType.text
+            and getattr(channel.guild, 'id', None) == config.GUILD_ID
+            and channel.category_id == parent and getattr(category, 'id', None) == parent
+            and isinstance(category.name, str) and bool(category.name.strip())
+            and not excluded_chat_category(channel) and (slug is None or slug == expected))
+
+
 class ChatIdentity(NamedTuple):
-    destination: tuple[int, int | None, str]
-    label: str
+    destination: tuple[int, int | None, str | None]
+    strict: bool
 
 
 def chat_identity(channel):
-    # Snapshot scalar values before a private preview, not a mutable cached channel.
+    # Copy scalars before awaiting. Only unregistered legacy routes depend on a prefix.
+    cid = getattr(channel, 'id', None)
+    parent = getattr(channel, 'category_id', None)
+    if cid in GAME_CHATS:
+        return ChatIdentity((cid, parent, None), True)
     name = getattr(channel, 'name', '')
     label = squad_chat_label(name) if isinstance(name, str) else ''
-    if not label:
-        return None
-    return ChatIdentity((channel.id, getattr(channel, 'category_id', None), name.rpartition('-')[0]), label)
+    if label:
+        return ChatIdentity((cid, parent, name.rpartition('-')[0]), label == '聊天組隊')
+    return None
 
 
 def carry_chat(view, initial):
-    # Retain a new-name route through every step, even after a legitimate rollback.
-    if initial and initial.label == '聊天組隊':
+    if initial and initial.strict:
         view.initial_chat = initial
     return view
 
 
 def game_chat_destination(channel):
-    """Keep legacy discovery, but never offer a new-name lookalike by suffix alone."""
-    label = squad_chat_label(channel.name)
-    return label == '吹水組隊' or (label == '聊天組隊' and bool(routed_chat_label(channel)))
-
-
-def routed_chat_label(channel, slug=None):
-    """For pinned destinations, the game prefix and parent must still match the ID."""
-    cid = getattr(channel, 'id', None)
-    route = GATHER_ROUTES.get(cid) or SPORTS.get(cid)
-    if not route:
-        return ''
-    parent, expected, _ = route
-    if channel.category_id != parent or (slug is not None and slug != expected):
-        return ''
-    label = squad_chat_label(channel.name, expected)
-    if label == '聊天組隊' and excluded_chat_category(channel):
-        return ''
-    return label
+    """Never fall back to a legacy name for a pinned channel or its siblings."""
+    if getattr(channel, 'id', None) in GAME_CHATS:
+        return pinned_chat(channel)
+    return (getattr(channel, 'category_id', None) not in GAME_PARENTS
+            and squad_chat_label(channel.name) == '吹水組隊')
 
 
 def approved_chat(channel, routes, game):
-    expected = GATHER_ROUTES.get(channel.id)
     category = str(channel.category_id)
-    if expected is None:
-        return routes.get(category) == channel.id and all(
-            parent != channel.category_id for parent, _, _ in GATHER_ROUTES.values())
-    return (game == expected[2] and bool(routed_chat_label(channel))
-            and routes.get(category, channel.id) == channel.id
+    route = GAME_CHATS.get(channel.id)
+    if route is None:
+        return channel.category_id not in GAME_PARENTS and routes.get(category) == channel.id
+    # FC and 2K have no implicit recruitment route. All games honour overrides.
+    default = channel.id if channel.id in GATHER_ROUTES else None
+    return (pinned_chat(channel) and game == route[2]
+            and routes.get(category, default) == channel.id
             and not any(k != category and v == channel.id for k, v in routes.items()))
 
 

@@ -24,7 +24,12 @@ def window(period, now):
 
 def test_channel(channel):
     """Conservative labels supplement explicit persisted test flags/ID exclusions."""
-    names = [getattr(channel, 'name', ''), getattr(getattr(channel, 'category', None), 'name', '')]
+    from features.squad_game_chat import pinned_chat
+    # An audited game chat may be called e.g. "contest". Keep category and
+    # persisted test exclusions, and the old heuristic for all other channels.
+    names = [getattr(getattr(channel, 'category', None), 'name', '')]
+    if not pinned_chat(channel):
+        names.append(getattr(channel, 'name', ''))
     return any(token in name.casefold() for name in names
                for token in ('測試', 'sandbox', 'test'))
 
