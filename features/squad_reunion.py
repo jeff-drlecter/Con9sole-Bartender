@@ -17,6 +17,7 @@ from features.menu_actions import is_private_component
 from features.menu_stats import run_stats
 from features.notification_words import text
 from features.plan_browse_ui import words
+from features.squad_game_chat import carry_chat, chat_identity
 from features.squad_plans import HK, tonight_end
 
 
@@ -182,6 +183,7 @@ class RebookEntry(SafeView):
     def __init__(self, reunion, plans, channel):
         super().__init__(timeout=180)
         self.reunion, self.plans, self.channel = reunion, plans, channel
+        self.initial_chat = chat_identity(channel)
 
     async def interaction_check(self, i):
         return await check(i, self.reunion.source)
@@ -212,12 +214,15 @@ class RebookEntry(SafeView):
                 seed.update(game=self.game.value.strip() or seed['game'],
                             mode=self.mode.value.strip() or seed['mode'],
                             start=self.start.value, party=self.party.value, missing=self.missing.value)
-                await PlanForm(plans, channel, seed=seed).on_submit(interaction)
+                form = PlanForm(plans, channel, seed=seed)
+                carry_chat(form, self.initial_chat, scheduled=True)
+                await form.on_submit(interaction)
 
         # Empty form fields avoid redisplaying source content without a REST check
         # before Discord's short modal acknowledgement deadline. The member chooses
         # what to play; source permissions/consent are verified on submission.
         form = RebookForm(self.plans, self.channel, seed=dict(game='', mode='', party=1))
+        carry_chat(form, self.initial_chat, scheduled=True)
         form.game.default = None
         form.game.required = False
         for field in form.children:
