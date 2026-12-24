@@ -46,10 +46,14 @@ _PROTECTED = (
     re.compile(r"(`{1,3})[\s\S]*?(?:\1|\Z)"),
     re.compile(r"(?m)^ *>[^\n]*|<[^>\n]*>"),
     re.compile(r"\|\|[\s\S]*?(?:\|\||\Z)"),
-    re.compile(r"\[[^\]\n]*\]\([^\n]*\)"),
+    re.compile(r"\[[^\]\n]*\]\([^\n]*?\)"),
     re.compile(r"\b(?:[a-z][a-z0-9+.-]{0,31}://|[a-z0-9.-]+\.[a-z]{2,}/)\S+", re.I | re.ASCII),
     re.compile(
-        r"(?<![a-z])(?:game[ ]*(?:id|tag)|id|riot|steam|psn|ea|xbox|switch|battletag|遊戲名稱|角色名|玩家名)"
+        # Treat labelled fields conservatively. Match a compound label before
+        # a bare platform so a value on the following line is also protected.
+        r"(?<![a-z])(?:(?:(?:game|riot|steam|psn|ea|xbox|switch|epic|discord|ubisoft|battle(?:\.net)?)"
+        r"[ \t]*)?(?:id|tag|username|nickname|gamertag)|[a-z0-9._-]{1,32}(?:id|tag)(?=[ \t]*[:：=])"
+        r"|riot|steam|psn|ea|xbox|switch|名稱|暱稱|用戶名|遊戲名|角色名|玩家名|名字|帳號|代號)"
         r"(?:[ \t]*(?:[:：=]|係|是|為|叫|is\b)|\s)\s*[^\n]*", re.I),
 )
 UNAVAILABLE = "無法核對這則文字訊息或目前的讀取權限，請重新選擇。"

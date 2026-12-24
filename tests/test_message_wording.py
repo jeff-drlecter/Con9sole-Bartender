@@ -230,6 +230,20 @@ class MessageWording(unittest.IsolatedAsyncioTestCase):
 
 
 class PhraseTests(unittest.TestCase):
+    def test_platform_labels_concatenated_spaced_or_multiline(self):
+        from features.message_wording import convert
+        for label in ("PSN", "Steam", "Riot", "EA", "Xbox", "Discord", "Switch", "Ubisoft",
+                      "Epic", "Battle.net", "遊戲", "角色"):
+            for suffix in ("ID:", " ID：\n", " ID 是\n", " ID 係", "ID=", " ID is"):
+                keep = label + suffix + " 差一隻腳"
+                with self.subTest(label=label, suffix=suffix):
+                    self.assertEqual(convert(keep + "\n" + HK, "tw"), keep + "\n" + TW)
+        for label in ("Gamertag", "遊戲暱稱", "遊戲名", "名稱", "用戶名", "角色名稱", "Steam 名稱"):
+            keep = label + "： 差一隻腳"
+            self.assertEqual(convert(keep, "tw"), keep)
+        line = "[A](https://example.com/a) 唔開咪都得 [B](https://example.com/b)"
+        self.assertEqual(convert(line, "tw"), line.replace("唔開咪都得", "不開麥也可以"))
+
     def test_overlapping_code_ids_and_destinations_stay_untouched(self):
         from features.message_wording import convert
         for keep in ("遊戲ID是 差一隻腳", "ID係 差一隻腳", "Game Tag: 差一隻腳",
@@ -250,6 +264,7 @@ class PhraseTests(unittest.TestCase):
                      "差一隻腳_99，唔開咪都得#TW，#差一隻腳", "未知用語"):
             self.assertEqual(convert(keep + "\n" + HK, "tw"), keep + "\n" + TW)
         self.assertEqual(convert("FC 21:00 唔開咪都得", "tw"), "FC 21:00 不開麥也可以")
+        self.assertEqual(convert("Raid 唔開咪都得", "tw"), "Raid 不開麥也可以")
         self.assertEqual(convert("差一隻腳，唔開咪都得", "hk"), "差一隻腳，唔開咪都得")
 
     def test_known_phrases_convert_once_and_are_idempotent(self):
