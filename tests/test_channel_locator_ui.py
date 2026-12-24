@@ -64,7 +64,7 @@ class ChannelLocatorMenuTests(unittest.IsolatedAsyncioTestCase):
             await self.cog.menu.callback(self.cog, entry)
         home = entry.response.send_message.await_args.kwargs
         self.assertTrue(home["ephemeral"])
-        button = next(b for b in home["view"].children if b.label == "搜尋功能或遊戲頻道")
+        button = next(b for b in home["view"].children if b.label == "搜尋功能／頻道")
         self.assertEqual(button.row, 2)
         self.assertEqual(button.custom_id, "bartender:quick:menu_search")
         self.assertEqual(str(button.emoji), "🔎")

@@ -191,8 +191,9 @@ class VerifiedSteps(SafeView):
 
     @discord.ui.button(label=FIRST_GAME_LABEL, emoji='🌱', row=1)
     async def first_game(self, i, button):
-        from features.club_hub import first_game
-        await first_game(i)
+        from features.club_hub import with_plans
+        from features.club_live import open_live
+        await with_plans(i, open_live, beginner=True, verified_guide=True)
 
     @discord.ui.button(label='主選單', emoji='🍸')
     async def menu(self, i, button):
@@ -313,7 +314,7 @@ class WelcomeVerification:
             content = HK_COPY.get(content, content)
         if view is not None:
             if newcomer:
-                content += '\n' + first_game_steps(hk=hk)
+                content += '\n' + first_game_steps(hk=hk, verified_guide=True)
             else:
                 content += ('\n去 <id:customize> 揀遊戲，再撳「今晚有空」私下睇有位嘅局。唔會自動報名或通知人。' if hk else
                             '\n到 <id:customize> 選擇遊戲，再按「今晚有空」私下查看有名額的約局。不會自動報名或通知其他人。')

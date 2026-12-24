@@ -334,7 +334,7 @@ class QuickBarView(RegistryMenuView):
             if not include_admin and button.item.admin_only:
                 self.remove_item(button)
             elif private_home and button.item.id == "menu_search":
-                button.label = "搜尋功能或遊戲頻道"
+                button.label = "搜尋功能／頻道"
 
 
 class HomeMenuView(RegistryMenuView):

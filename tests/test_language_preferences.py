@@ -283,4 +283,4 @@ class LanguageAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(unrelated, fresh.roles)
         self.assertEqual(interaction.followup.send.await_args.args[0], '已切換為台灣用語。')
         home = interaction.followup.send.await_args.kwargs['view']
-        self.assertEqual(next(b.label for b in home.children if b.item.id == 'menu_search'), '搜尋功能或遊戲頻道')
+        self.assertEqual(next(b.label for b in home.children if b.item.id == 'menu_search'), '搜尋功能／頻道')
