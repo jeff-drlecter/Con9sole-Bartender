@@ -7,12 +7,14 @@ import json
 import logging
 import os
 import tempfile
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import discord
 
-from features.qa_guard import UnsafeWrite, designated, limited_bot, single_write
+from features import qa_guard
+from features.qa_guard import UnsafeWrite, limited_bot, single_write
 from features.qa_layout import ACTIVE_CATEGORY_ID, GUILD_ID, HUB_CATEGORY_ID, HUBS, SAMPLE_IDS
 
 log = logging.getLogger(__name__)
@@ -167,11 +169,11 @@ class QARooms:
         if not self._live(guild) or getattr(member, "guild", None) is not guild:
             return []
         viewer = guild.get_member(member.id)
-        if not designated(guild, viewer):
-            return []
         return [
             channel for room in self._rooms.values()
-            if (channel := self._target(guild, room)) is not None
+            if qa_guard.can_open(guild, viewer, room.hub)
+            and (channel := self._target(guild, room)) is not None
+            and qa_guard.secure_room(channel, room.hub)
             and _connect(channel, viewer) and _connect(channel, guild.me)
             and (not channel.user_limit or len(channel.voice_states) < channel.user_limit
                  or viewer.id in channel.voice_states)
@@ -228,20 +230,27 @@ class QARooms:
             del self._rooms[room.owner]
             await self._save()
 
-    def _entry(self, guild, owner, hub_id):
+    def _entry(self, guild, owner, hub_id, authorized):
         if not self._live(guild):
             return None
         member = guild.get_member(owner)
         hub = _voice(guild, hub_id, HUB_CATEGORY_ID, f"{HUBS[hub_id]} 開房")
         category = _category(guild, ACTIVE_CATEGORY_ID)
-        if (not designated(guild, member) or not member.voice
-                or not hub or not category or member.voice.channel is not hub
-                or not _connect(hub, member) or not _connect(category, member)
+        if (not qa_guard.can_open(guild, member, hub_id) or not hub or not category
+                or not _connect(hub, member)
                 or not _bot_can(hub) or not _bot_can(category, manage=True)):
+            return None
+        if authorized is None:
+            if not member.voice or member.voice.channel is not hub:
+                return None
+        elif authorized() is not True:
             return None
         return member, category
 
-    async def _create(self, guild, category, owner, hub_id):
+    async def _create(self, guild, category, owner, hub_id, authorized):
+        overwrites = qa_guard.room_overwrites(guild, hub_id)
+        if not overwrites:
+            return
         existing = {c.id for c in guild.channels}
         names = {c.name for c in category.channels} | {r.name for r in self._rooms.values()}
         names.update(c.name for c in guild.channels if c.id in SAMPLE_IDS)
@@ -250,18 +259,21 @@ class QARooms:
             room = replace(room, number=room.number + 1)
         self._rooms[owner] = room
         await self._save()
-        entry = self._entry(guild, owner, hub_id)
-        if not entry or entry[1] is not category:
+
+        def creatable():
+            now = self._entry(guild, owner, hub_id, authorized)
+            return (now and now[1] is category and qa_guard.room_overwrites(guild, hub_id) == overwrites
+                    and not any(c.name == room.name for c in category.channels))
+
+        if not creatable():
             del self._rooms[owner]
             await self._save()
             return
         try:
-            def authorized():
-                now = self._entry(guild, owner, hub_id)
-                return now and now[1] is category and not any(c.name == room.name for c in category.channels)
-
-            with single_write("POST", f"/guilds/{GUILD_ID}/channels", authorized):
-                channel = await guild.create_voice_channel(room.name, category=category, reason="QA voice hub")
+            with single_write("POST", f"/guilds/{GUILD_ID}/channels", creatable):
+                channel = await guild.create_voice_channel(
+                    room.name, category=category, overwrites=overwrites, reason="QA voice hub",
+                )
         except (discord.Forbidden, discord.NotFound):
             del self._rooms[owner]
             await self._save()
@@ -276,6 +288,55 @@ class QARooms:
             return
         self._rooms[owner] = replace(room, channel=channel.id)
         await self._save()
+
+    async def _open(self, guild, owner, hub_id, authorized):
+        """Called under the shared lock. Only a voice event can request a move."""
+        entry = self._entry(guild, owner, hub_id, authorized)
+        if not entry:
+            return None
+        current, category = entry
+        if owner not in self._rooms:
+            await self._create(guild, category, owner, hub_id, authorized)
+        room = self._rooms.get(owner)
+        if not room or room.hub != hub_id or not self._live(guild):
+            return None
+        # Keep ownership-based cleanup even if access changed during creation.
+        # Repeated chat requests must not extend the lifetime of an empty room.
+        if room.channel not in self._timers:
+            self._watch(guild, room)
+        channel = self._target(guild, room)
+        if not channel:
+            return None
+
+        def available():
+            now = self._entry(guild, owner, hub_id, authorized)
+            return (now and now[0] is current and now[1] is category and self._target(guild, room) is channel
+                    and qa_guard.secure_room(channel, hub_id)
+                    and _bot_can(channel, manage=True) and _connect(channel, current)
+                    and (not channel.user_limit or len(channel.voice_states) < channel.user_limit))
+
+        if not available():
+            return None
+        if authorized is not None:
+            return channel
+        try:
+            with single_write("PATCH", f"/guilds/{GUILD_ID}/members/{owner}", available):
+                await current.move_to(channel, reason="QA voice hub")
+        except (UnsafeWrite, discord.HTTPException, OSError):
+            log.warning("Could not confirm QA room move")
+
+    async def open_from_chat(
+        self, member: discord.Member, hub_id: int, authorized: Callable[[], bool],
+    ) -> discord.VoiceChannel | None:
+        """Recheck the chat source throughout creation and never move a member."""
+        guild = member.guild
+        if not self._live(guild) or hub_id not in HUBS or member.bot or not callable(authorized):
+            return None
+        epoch = self._epoch
+        async with self._lock:
+            if epoch != self._epoch:
+                return None
+            return await self._open(guild, member.id, hub_id, authorized)
 
     async def voice_update(
         self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState
@@ -300,37 +361,8 @@ class QARooms:
                 for room in self._rooms.values():
                     if room.channel in touched:
                         self._watch(guild, room)
-                if not entering:
-                    return
-                entry = self._entry(guild, owner, hub_id)
-                if not entry:
-                    return
-                if owner not in self._rooms:
-                    _, category = entry
-                    await self._create(guild, category, owner, hub_id)
-                room = self._rooms.get(owner)
-                if not room or room.hub != hub_id or epoch != self._epoch or not self._live(guild):
-                    return
-                self._watch(guild, room)
-                channel = self._target(guild, room)
-                entry = self._entry(guild, owner, hub_id)
-                if not entry or not channel:
-                    return
-                current, _ = entry
-
-                def movable():
-                    now = self._entry(guild, owner, hub_id)
-                    return (now and now[0] is current and self._target(guild, room) is channel
-                            and _bot_can(channel, manage=True) and _connect(channel, current)
-                            and (not channel.user_limit or len(channel.voice_states) < channel.user_limit))
-
-                if not movable():
-                    return
-                try:
-                    with single_write("PATCH", f"/guilds/{GUILD_ID}/members/{owner}", movable):
-                        await current.move_to(channel, reason="QA voice hub")
-                except (UnsafeWrite, discord.HTTPException, OSError):
-                    log.warning("Could not confirm QA room move")
+                if entering:
+                    await self._open(guild, owner, hub_id, authorized=None)
         finally:
             if entering:
                 self._opening.discard(owner)
