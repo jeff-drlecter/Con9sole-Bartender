@@ -97,6 +97,15 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.rooms.close)
         await self.rooms.ready(self.guild)
 
+    async def drain_cleanup(self):
+        # With EMPTY_SECONDS patched to zero, wait for the actual cleanup
+        # including serialized ledger writes, not a machine-dependent delay.
+        pending = tuple(self.rooms._timers.values())
+        if pending:
+            await asyncio.wait_for(asyncio.gather(*pending), timeout=5)
+        else:
+            await asyncio.sleep(0)
+
     async def enter(self, member=None, hub=None):
         member = member or self.owner
         hub = hub or self.hub
@@ -127,7 +136,8 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.rooms.active(self.guild, self.owner), [])
         with patch.object(qa, "EMPTY_SECONDS", 0):
             await self.restart()
-            await asyncio.sleep(0.01)
+            self.assertEqual(len(self.rooms._timers), 2)
+            await self.drain_cleanup()
         sample.delete.assert_not_awaited()
         unrelated.delete.assert_not_awaited()
         for room in self.guild.created:
@@ -223,18 +233,18 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(qa, "EMPTY_SECONDS", 0):
             await self.presence(self.owner, room, joined=False)
             await self.presence(self.other, room, joined=True)
-            await asyncio.sleep(0.01)
+            await self.drain_cleanup()
             room.delete.assert_not_awaited()
             await self.presence(self.other, room, joined=False)
             room.voice_states[42] = NS()
-            await asyncio.sleep(0.01)
+            await self.drain_cleanup()
             room.delete.assert_not_awaited()
             room.voice_states.clear()
             await self.restart()
-            await asyncio.sleep(0.01)
+            await self.drain_cleanup()
             room.delete.assert_awaited_once()
             await self.restart()
-            await asyncio.sleep(0.01)
+            await self.drain_cleanup()
             room.delete.assert_awaited_once()
 
     async def test_cleanup_rechecks_identity_and_permissions(self):
@@ -251,7 +261,7 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
             ):
                 await self.rooms.ready(self.guild)
                 with patch.object(obj, key, value):
-                    await asyncio.sleep(0.01)
+                    await self.drain_cleanup()
                 room.delete.assert_not_awaited()
 
     async def test_pause_during_create_preserves_receipt_without_move_or_deletion(self):
@@ -260,14 +270,14 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(self.enter(), self.enter(self.other))
             room, = self.guild.created
             await self.enter()
-            await asyncio.sleep(0.01)
+            await self.drain_cleanup()
             self.owner.move_to.assert_not_awaited()
             room.delete.assert_not_awaited()
             await self.rooms.ready(self.guild)
             await self.enter()
             self.assertIs(self.owner.move_to.await_args.args[0], room)
             self.rooms.pause()
-            await asyncio.sleep(0.01)
+            await self.drain_cleanup()
             room.delete.assert_not_awaited()
 
     async def test_invalid_receipt_or_foreign_ledger_fail_closed(self):
@@ -342,5 +352,5 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
             await self.enter()
             room, = self.guild.created
             room.delete.assert_not_awaited()
-            await asyncio.sleep(0.01)
+            await self.drain_cleanup()
         room.delete.assert_awaited_once()
