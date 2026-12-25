@@ -75,8 +75,12 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
     async def test_revoked_actor_does_not_receive_archive(self):
         inter=NS(response=NS(defer=AsyncMock()),followup=NS(send=AsyncMock()),guild=NS(filesize_limit=1000000))
         cog=PermissionAudit(None)
-        with patch.object(cog,'authorized',AsyncMock(side_effect=[True,False])),patch('cogs.permission_audit.collect',AsyncMock(return_value={})),patch('cogs.permission_audit.archive',return_value=io.BytesIO(b'zip')):
+        with patch('cogs.permission_audit.time', NS(monotonic=lambda: 120.0)), \
+                patch.object(cog,'authorized',AsyncMock(side_effect=[True,False])) as auth, \
+                patch('cogs.permission_audit.collect',AsyncMock(return_value={})), \
+                patch('cogs.permission_audit.archive',return_value=io.BytesIO(b'zip')):
             await cog.menu_entry(inter)
+        self.assertEqual(auth.await_count, 2)
         self.assertNotIn('file',inter.followup.send.call_args.kwargs)
 
 
@@ -110,6 +114,10 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
 
 class PrivateExportTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        # Fresh runners may have less than a minute of uptime. Isolate the cog's
+        # clock without changing the event loop's monotonic clock.
+        self.now = 120.0
+        self.enterContext(patch('cogs.permission_audit.time', NS(monotonic=lambda: self.now)))
         state = MagicMock()
         self.guild = NS(id=1, name='test', owner_id=7, verification_level=0, features=[],
                         mfa_level=0, explicit_content_filter=0, members=[], member_count=0,
@@ -154,6 +162,24 @@ class PrivateExportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(other['category_id'], '4')
         self.assertEqual(other['overwrites'][0]['type'], 'member')
         self.assertEqual(other['overwrites'][0]['deny']['value'], '1024')
+
+    async def test_private_export_respects_minute_cooldown(self):
+        cog = PermissionAudit(None)
+        with patch.object(cog, 'authorized', AsyncMock(return_value=True)):
+            await cog.audit.callback(cog, self.inter)
+            self.assertIn('file', self.inter.followup.send.await_args.kwargs)
+            self.inter.followup.send.reset_mock()
+            self.now += 59
+            await cog.audit.callback(cog, self.inter)
+            self.guild._state.http.get_all_guild_channels.assert_awaited_once_with(1)
+            call = self.inter.followup.send.await_args
+            self.assertTrue(call.kwargs['ephemeral'])
+            self.assertNotIn('file', call.kwargs)
+            self.assertIn('一分鐘', call.args[0])
+            self.now += 1
+            await cog.audit.callback(cog, self.inter)
+            self.assertIn('file', self.inter.followup.send.await_args.kwargs)
+            self.assertEqual(self.guild._state.http.get_all_guild_channels.await_count, 2)
 
     async def test_private_export_analyzes_only_known_channels(self):
         # Both children differ from the category. Only the supported one is modelled.
