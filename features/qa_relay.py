@@ -186,7 +186,8 @@ class Relay:
         if not ticket or interaction.message.id != ticket.message:
             return STALE, None
         if action == "join":
-            if not ticket.ended and any(r.id == key for r in self.rooms.active(self.guild, interaction.user)):
+            if (not ticket.ended and key not in self.vacated
+                    and any(r.id == key for r in self.rooms.active(self.guild, interaction.user))):
                 return f"♟️ TFT · 撳 <#{key}> 入房。", None
             return "呢場已散場、已滿或者暫時無法加入。", None
         if not ticket.ended:
@@ -244,7 +245,9 @@ class Relay:
             if room is not None:
                 s.room = room.id
                 await self.save(guild)
-                if allowed() and self.rooms.owned(guild, owner, HUB) is room:
+                if (allowed() and self.rooms.owned(guild, owner, HUB) is room
+                        and (not room.user_limit or len(room.voice_states) < room.user_limit
+                             or owner in room.voice_states)):
                     return f"♟️ TFT 開好喇，撳 <#{room.id}> 入房。留滿 30 秒先出卡，空房 120 秒收回。"
             elif not self.rooms.reserved(guild, owner):
                 self.sessions.remove(s)

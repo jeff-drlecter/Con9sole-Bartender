@@ -266,3 +266,27 @@ class TestRelay(unittest.IsolatedAsyncioTestCase):
         self.parsers["GUILD_MEMBER_UPDATE"](dict(other, guild_id=str(GUILD_ID)))
         await self.relay.tick(self.guild)
         self.send.assert_not_awaited()
+
+    async def test_join_cannot_cross_an_empty_interval_before_tick(self):
+        await self.dispatch(click("open", CHAT))
+        await self.live(701)
+        await self.voice(None)
+        await self.voice(701)
+        await self.dispatch(click("join", 701, 801))
+        self.assertNotIn("<#701>", self.private.await_args.kwargs["content"])
+
+    async def test_room_filled_while_saving_receipt(self):
+        save = self.relay.save
+
+        async def filled(guild):
+            await save(guild)
+            if self.relay.sessions[-1].room:
+                room = guild.get_channel(701)
+                room.user_limit = 1
+                self.parsers["GUILD_MEMBER_ADD"](dict(fixtures.member(144), guild_id=str(GUILD_ID)))
+                self.parsers["VOICE_STATE_UPDATE"](dict(guild_id=str(GUILD_ID), user_id="144",
+                    channel_id="701", session_id="newcomer"))
+
+        with patch.object(self.relay, "save", side_effect=filled):
+            await self.dispatch(click("open", CHAT))
+        self.assertNotIn("<#701>", self.private.await_args.kwargs["content"])
