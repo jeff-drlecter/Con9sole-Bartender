@@ -10,6 +10,8 @@ from discord.ext import commands,tasks
 import config
 from core.storage_paths import DATA_DIR
 from core.helper_sandbox import ActivityWindow
+from core.helper_sources import activity_group, guide_source
+from features.central_layout import layout_for
 from core.helper_detection import DetectionStore,detect_help
 from core.helper_detection_ui import show_pending
 from core.helper_overview import show_overview,example_overview,BackToOverview
@@ -134,20 +136,25 @@ class HelperSandbox(commands.Cog):
         if self.panel: self.panel.stop()
 
     def game_categories(self,guild):
-        return {c.category_id for c in guild.voice_channels if c.name==config.TEMP_VC_HUB_NAME and c.category_id
+        return {c.category_id for c in guild.voice_channels if c.name==config.TEMP_VC_HUB_NAME and c.category_id and c.category
                 and not any(w in c.category.name.casefold() for w in ('archived','封存','hidden'))}
 
     def is_game(self,channel):
-        return channel.guild.id==config.GUILD_ID and channel.category_id in self.game_categories(channel.guild)
+        return (channel.guild.id == config.GUILD_ID and
+                activity_group(channel.guild, channel, self.game_categories(channel.guild)) is not None)
 
     def help_source(self,channel):
         if not channel or channel.guild.id!=config.GUILD_ID: return False
         if isinstance(channel,discord.Thread):
-            if channel.type==discord.ChannelType.private_thread: return False
+            if channel.type != discord.ChannelType.public_thread: return False
             parent=channel.parent
         else: parent=channel
-        if not isinstance(parent,(discord.TextChannel,discord.ForumChannel)) or not self.is_game(parent): return False
+        if not isinstance(parent,(discord.TextChannel,discord.ForumChannel)): return False
+        if isinstance(parent, discord.ForumChannel) and guide_source(parent): return True
+        if not self.is_game(parent): return False
         if isinstance(parent,discord.ForumChannel): return True
+        layout = layout_for(parent.guild)
+        if layout and layout.chat(parent): return True
         return bool(re.search('吹水|討論|求助|組隊',parent.name))
 
     def can_read_source(self,channel,member):
@@ -341,36 +348,36 @@ class HelperSandbox(commands.Cog):
         grouped={}
         for channel_id,count in self.window.counts(now).items():
             ch=(sources.get(channel_id) if sources is not None else guild.get_channel(channel_id))
-            if not ch or ch.category_id not in categories or getattr(ch, 'nsfw', False): continue
+            key = activity_group(guild, ch, categories)
+            if not key: continue
             permissions=ch.permissions_for(member)
             if not permissions.view_channel or not permissions.read_message_history: continue
-            group=grouped.setdefault(ch.category_id,{'users':set(),'messages':0,'channels':[]})
+            group=grouped.setdefault(key,{'users':set(),'messages':0,'channels':[]})
             group['users'].update(count['users'])
             group['messages']+=count['messages']
             group['channels'].append(ch)
         chat=[]
-        for cid,data in sorted(grouped.items(),key=lambda item:-item[1]['messages'])[:8]:
-            category=guild.get_channel(cid)
-            name=discord.utils.escape_markdown(category.name[:70])
+        for (_, label),data in sorted(grouped.items(),key=lambda item:-item[1]['messages'])[:8]:
+            name=discord.utils.escape_markdown(label[:70])
             link=data['channels'][0].jump_url
             chat.append(f"**{name}** · {len(data['users'])} 人／{data['messages']} 則 · [去睇]({link})")
         voice=[]
         for ch in guild.voice_channels:
-            if ch.category_id not in categories or ch.name==config.TEMP_VC_HUB_NAME: continue
             authorized = sources.get(ch.id) if sources is not None else ch
-            if not authorized or getattr(authorized, 'nsfw', False): continue
+            key = activity_group(guild, authorized, categories)
+            if not key: continue
             permissions=authorized.permissions_for(member)
             if not permissions.view_channel or not permissions.connect: continue
             members=[m for m in ch.members if not m.bot]
             if not members: continue
             started=self.window.voice_started.get(ch.id)
             duration=f' · 觀察到開房 <t:{int(started)}:R>' if started else ' · 開始時間未記錄'
-            voice.append(f"**{discord.utils.escape_markdown(ch.category.name[:45])}** · {len(members)} 人{duration} · [去頻道]({ch.jump_url})")
+            voice.append(f"**{discord.utils.escape_markdown(key[1][:45])}** · {len(members)} 人{duration} · [去頻道]({ch.jump_url})")
         embed=discord.Embed(title='🧭 即時社群活動｜只供你查看',description=f'文字：最近 30 分鐘內、Bot 自 <t:{int(self.window.started)}:t> 起收到嘅活動。只計人類訊息；冇資料唔代表冇人傾計。')
         embed.add_field(name='💬 活躍遊戲區',value='\n'.join(chat)[:1024] or '暫未記錄到你可查看嘅遊戲區活動。',inline=False)
         embed.add_field(name='🎙️ 而家開緊 call',value='\n'.join(voice[:8])[:1024] or '暫無你可查看及加入嘅遊戲語音房。',inline=False)
         embed.add_field(name='🆘 疑似求助',value='已自動偵測；返回看板按「待接應」查看及跟進。未啟用 ping。',inline=False)
-        note='只涵蓋設有「開一個小隊 call」嘅遊戲分類；聊天統計不含討論串；不轉貼私密聊天內容。'
+        note='只涵蓋已配對嘅遊戲區；聊天統計不含討論串；不轉貼私密聊天內容。'
         if now<self.window.truncated_until: note+=' 活動量超過暫存上限，計數不完整。'
         embed.set_footer(text=note)
         return embed
