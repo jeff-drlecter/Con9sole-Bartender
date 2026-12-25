@@ -116,8 +116,8 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         member.voice.channel = hub
         await self.rooms.voice_update(member, NS(channel=None), NS(channel=hub))
 
-    async def chat(self, hub=FIRST, authorized=lambda: True):
-        return await self.rooms.open_from_chat(self.owner, hub, authorized)
+    async def chat(self, hub=FIRST, authorized=lambda: True, *, fresh=False):
+        return await self.rooms.open_from_chat(self.owner, hub, authorized, fresh=fresh)
 
     async def presence(self, member, room, *, joined):
         if joined:
@@ -150,6 +150,75 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.chat())
         self.owner.move_to.assert_not_awaited()
         self.assertEqual(len(self.guild.created), 1)
+
+    async def test_fresh_is_exclusive_across_concurrent_calls_and_restart(self):
+        self.assertFalse(self.rooms.reserved(self.guild, self.owner.id))
+        results = await asyncio.gather(self.chat(fresh=True), self.chat(fresh=True))
+        room, = self.guild.created
+        self.assertCountEqual(results, [room, None])
+        self.assertIs(await self.chat(), room)
+        await self.restart()
+        timer = self.rooms._timers[room.id]
+        self.assertIsNone(await self.chat(fresh=True))
+        self.assertIsNone(await self.chat(SECOND, fresh=True))
+        self.assertIs(self.rooms._timers[room.id], timer)
+        self.assertTrue(self.rooms.reserved(self.guild, self.owner.id))
+        self.assertIs(self.rooms.owned(self.guild, self.owner.id, FIRST), room)
+        self.assertEqual(self.guild.created, [room])
+        self.owner.move_to.assert_not_awaited()
+
+    async def test_owned_checks_live_receipt_and_room_not_membership_or_capacity(self):
+        room = await self.chat(fresh=True)
+        self.assertIsNone(self.rooms.owned(self.guild, self.other.id, FIRST))
+        self.assertIsNone(self.rooms.owned(self.guild, self.owner.id, SECOND))
+        self.assertIsNone(self.rooms.owned(Guild(), self.owner.id, FIRST))
+        self.assertTrue(self.rooms.reserved(Guild(), self.other.id))
+        await self.presence(self.other, room, joined=True)
+        room.user_limit = 1
+        self.owner.hubs.clear()
+        self.assertIs(self.rooms.owned(self.guild, self.owner.id, FIRST), room)
+        for obj, key, value in (
+            (room, "overwrites", self.overwrites[SECOND]),
+            (room, "category_id", qa.HUB_CATEGORY_ID),
+            (room, "name", "repurposed"),
+            (room.permissions_for(self.guild.me), "manage_channels", False),
+        ):
+            with patch.object(obj, key, value):
+                self.assertIsNone(self.rooms.owned(self.guild, self.owner.id, FIRST))
+                self.assertTrue(self.rooms.reserved(self.guild, self.owner.id))
+        self.rooms.pause()
+        self.assertIsNone(self.rooms.owned(self.guild, self.owner.id, FIRST))
+        self.assertTrue(self.rooms.reserved(self.guild, self.other.id))
+        self.assertTrue(await self.rooms.ready(self.guild))
+        self.assertFalse(self.rooms.reserved(self.guild, self.other.id))
+        self.assertIs(self.rooms.owned(self.guild, self.owner.id, FIRST), room)
+        self.guild.channels.remove(room)
+        self.assertIsNone(self.rooms.owned(self.guild, self.owner.id, FIRST))
+        self.assertTrue(self.rooms.reserved(self.guild, self.owner.id))
+
+    async def test_cleanup_withholds_room_until_delete_confirmed(self):
+        async def deleting(**kwargs):
+            self.assertTrue(self.rooms.reserved(self.guild, self.owner.id))
+            self.assertIsNone(self.rooms.owned(self.guild, self.owner.id, FIRST))
+
+        with patch.object(qa, "EMPTY_SECONDS", 0):
+            room = await self.chat(fresh=True)
+            room.delete.side_effect = deleting
+            await self.drain_cleanup()
+        room.delete.assert_awaited_once()
+        self.assertFalse(self.rooms.reserved(self.guild, self.owner.id))
+        self.assertIsNone(self.rooms.owned(self.guild, self.owner.id, FIRST))
+        self.assertIs(await self.chat(fresh=True), self.guild.created[1])
+
+    async def test_uncertain_delete_cannot_be_reused_by_fresh(self):
+        with patch.object(qa, "EMPTY_SECONDS", 0), self.assertLogs(qa.log, level="WARNING"):
+            room = await self.chat(fresh=True)
+            room.delete.side_effect = TimeoutError
+            await self.drain_cleanup()
+        self.assertIsNone(self.rooms.owned(self.guild, self.owner.id, FIRST))
+        self.assertTrue(self.rooms.reserved(self.guild, self.owner.id))
+        self.assertIsNone(await self.chat(fresh=True))
+        self.assertEqual(self.guild.created, [room])
 
     async def test_chat_and_voice_serialize_one_creation_and_only_voice_moves(self):
         for category in (self.guild.active, self.guild.lobby):
@@ -440,6 +509,9 @@ class QARoomTests(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs(qa.log, level="WARNING"):
             await self.enter()
         await self.restart()
+        self.assertIsNone(self.rooms.owned(self.guild, self.owner.id, FIRST))
+        self.assertTrue(self.rooms.reserved(self.guild, self.owner.id))
+        self.assertIsNone(await self.chat(fresh=True))
         await self.enter()
         self.guild.create_voice_channel.assert_awaited_once()
         self.owner.move_to.assert_not_awaited()

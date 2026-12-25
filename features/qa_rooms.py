@@ -72,6 +72,7 @@ class QARooms:
         self._lock = asyncio.Lock()
         self._timers: dict[int, asyncio.Task] = {}
         self._opening: set[int] = set()
+        self._retiring: set[int] = set()
         self._visits: dict[int, int] = {}
         self._creating_in = None
         self._observed = {}
@@ -155,6 +156,7 @@ class QARooms:
             if self._epoch != epoch or not limited_bot(guild):
                 return False
             self._guild = guild
+            self._retiring.clear()
             for room in self._rooms.values():
                 self._watch(guild, room)
             return True
@@ -165,6 +167,23 @@ class QARooms:
     def _target(self, guild, room):
         if room.channel and room.channel not in HUBS and self._rooms.get(room.owner) == room:
             return _voice(guild, room.channel, ACTIVE_CATEGORY_ID, room.name)
+        return None
+
+    def reserved(self, guild: discord.Guild, owner: int) -> bool:
+        """Only a live ledger can prove the owner is free."""
+        return (not self._live(guild) or type(owner) is not int or owner <= 0
+                or owner in self._rooms or owner in self._opening or owner in self._retiring)
+
+    def owned(self, guild: discord.Guild, owner: int, hub_id: int) -> discord.VoiceChannel | None:
+        """Verify the receipt and room, independent of occupancy and caller access."""
+        if not self._live(guild) or type(owner) is not int or type(hub_id) is not int or owner in self._retiring:
+            return None
+        room = self._rooms.get(owner)
+        if not room or room.hub != hub_id:
+            return None
+        channel = self._target(guild, room)
+        if channel and qa_guard.secure_room(channel, hub_id) and _bot_can(channel, manage=True):
+            return channel
         return None
 
     def active(self, guild: discord.Guild, member: discord.Member) -> list[discord.VoiceChannel]:
@@ -219,6 +238,8 @@ class QARooms:
 
             if not empty():
                 return
+            # Don't return a cached channel while DELETE is pending or uncertain.
+            self._retiring.add(room.owner)
             try:
                 with single_write("DELETE", f"/channels/{channel.id}", empty):
                     await channel.delete(reason="QA empty voice room")
@@ -231,6 +252,7 @@ class QARooms:
             self._visits.pop(room.channel, None)
             del self._rooms[room.owner]
             await self._save()
+            self._retiring.discard(room.owner)
 
     def _entry(self, guild, owner, hub_id, authorized):
         if not self._live(guild):
@@ -348,7 +370,7 @@ class QARooms:
             log.warning("Could not confirm QA room move")
 
     async def open_from_chat(
-        self, member: discord.Member, hub_id: int, authorized: Callable[[], bool],
+        self, member: discord.Member, hub_id: int, authorized: Callable[[], bool], *, fresh: bool = False,
     ) -> discord.VoiceChannel | None:
         """Recheck the chat source throughout creation and never move a member."""
         guild = member.guild
@@ -356,7 +378,7 @@ class QARooms:
             return None
         epoch = self._epoch
         async with self._lock:
-            if epoch != self._epoch:
+            if epoch != self._epoch or (fresh and self.reserved(guild, member.id)):
                 return None
             return await self._open(guild, member.id, hub_id, authorized)
 
