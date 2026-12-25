@@ -4,6 +4,7 @@ from __future__ import annotations
 import discord
 
 from features.central_layout import Game, layout_for
+from features.hub_profiles import PROFILES
 import utils
 from utils import is_temp_vc_id
 
@@ -31,12 +32,16 @@ def requires_binding(channel) -> bool:
                 and chat.category_id == hub.category_id == game.route_id)
 
 
-def _own_hub_role(me, target: discord.Role, grant: discord.PermissionOverwrite) -> bool:
+def _owns_bot_role(me, target: discord.Role) -> bool:
     """A managed bot role must be uniquely bound to, and held by, this bot."""
     if not me or not me.bot:
         return False
     own = [r for r in me.roles if r.managed and r.tags and r.tags.bot_id == me.id]
-    if own != [target]:
+    return own == [target]
+
+
+def _own_hub_role(me, target: discord.Role, grant: discord.PermissionOverwrite) -> bool:
+    if not _owns_bot_role(me, target):
         return False
     # Keep the hub's optional text grants. Do not copy them into created rooms.
     allowed = discord.PermissionOverwrite(view_channel=True, connect=True, speak=True)
@@ -71,6 +76,25 @@ def _matches_tft_hub(channel, grants):
             and {row.id: (row.allow, row.deny) for row in channel._overwrites} == expected)
 
 
+def _matches_profile(channel, game: Game) -> bool:
+    """Check every original role and raw bit before accepting a legacy hub."""
+    chat_id, role_id, expected = PROFILES[channel.id]
+    if (game.chat_id, game.role_id) != (chat_id, role_id):
+        return False
+    guild = channel.guild
+    rows = channel._overwrites
+    if (len(rows) != len(expected)
+            or not all(row.is_role() and isinstance(guild.get_role(row.id), discord.Role) for row in rows)
+            or {row.id: (row.allow, row.deny) for row in rows} != expected):
+        return False
+    role = guild.get_role(role_id)
+    return (guild.id in expected and role_id in expected and _BARTENDER_ROLE in expected
+            and _owns_bot_role(guild.me, guild.get_role(_BARTENDER_ROLE))
+            and not role.is_default() and not role.managed
+            and not role.permissions.administrator and not role.permissions.manage_channels
+            and not role.permissions.manage_roles and not role.permissions.manage_guild)
+
+
 def _voice_game(channel, *, hub: bool) -> Game | None:
     if not isinstance(channel, discord.VoiceChannel):
         return None
@@ -83,6 +107,15 @@ def _voice_game(channel, *, hub: bool) -> Game | None:
     if (channel.category_id != parent or not isinstance(channel.category, discord.CategoryChannel)
             or channel.category.id != parent):
         return None
+    if hub:
+        game = next((g for g in layout.games if g.hub_id == channel.id), None)
+        if not game:
+            return None
+        if channel.id in PROFILES:
+            return game if _matches_profile(channel, game) else None
+        # A simpler overwrite set at a different ID cannot stand in for a fixed hub.
+        if any(game.chat_id == chat or game.role_id == role for chat, role, _ in PROFILES.values()):
+            return None
 
     # The bot is the only permitted individual grant. A second connect grant,
     # even for a role outside the layout or an uncached target, is ambiguous.

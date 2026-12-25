@@ -13,8 +13,9 @@ import config
 import utils
 from cogs.tempvc import TempVC, user_can_run_tempvc
 from features import tempvc_storage
-from features.central_layout import Game, Layout
-from features.central_voice import hub_game, room_game
+from features.central_layout import GAME_CHATS, Game, Layout
+from features.central_voice import entry_game, hub_game, room_game
+from features.hub_profiles import PROFILES
 
 A = Game(101, 201, 301, "TFT", 401)
 B = Game(102, 202, 302, "FC", 402)
@@ -325,21 +326,122 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.move.assert_not_awaited()
         self.create.assert_awaited_once()
 
-    async def test_real_plan_entry_to_shared_room_and_card_destination(self):
-        from cogs.squad_plans import prepare_plan_voice
-        from features.central_layout import GAME_CHATS
-        from features.game_routing import voice_destination
-        from features.squad_notify_confirm import requires_confirmation
-        game = next(Game(cid, B.hub_id, B.role_id, label, key)
-                    for cid, (key, slug, label) in GAME_CHATS.items() if slug == 'fc')
-        layout = Layout(11, 12, 13, (game,))
-        self.enterContext(patch('features.central_layout.PRODUCTION', layout))
+    def install_profile(self, slug):
+        hub_id, (chat_id, role_id, masks) = next(
+            (hid, p) for hid, p in PROFILES.items() if GAME_CHATS[p[0]][1] == slug)
+        key, _, label = GAME_CHATS[chat_id]
+        game = Game(chat_id, hub_id, role_id, label, key)
+        self.enterContext(patch('features.central_layout.PRODUCTION', Layout(11, 12, 13, (game,))))
+        for rid in masks:
+            if self.guild.get_role(rid):
+                continue
+            if rid == 1417493340819292360:
+                self.add_bot_role(rid)
+            elif rid == 1362785654492369280:
+                self.add_bot_role(rid, bot_id=100, held=False)
+            else:
+                self.guild._add_role(discord.Role(guild=self.guild, state=self.state,
+                                                  data=dict(id=rid, name='same')))
+        self.user._roles.append(role_id)
+        rows = [dict(id=rid, type=0, allow=a, deny=d) for rid, (a, d) in masks.items()]
+        hub = discord.VoiceChannel(state=self.state, guild=self.guild, data=channel(hub_id, 2, 12, rows))
+        self.guild._add_channel(hub)
         chat = discord.TextChannel(state=self.state, guild=self.guild, data=channel(
             game.chat_id, 0, 11, [grant(config.GUILD_ID, view_channel=False),
                                   grant(game.role_id, view_channel=True)]))
         self.guild._add_channel(chat)
+        return game, hub, chat, rows
+
+    async def test_reviewed_hubs_require_exact_raw_overwrites_and_resolved_roles(self):
+        for slug in ('gta', 'fc', '2k', 'apex', 'bf', 'df', 'hd2', 'mh', 'tfd', 'wwm'):
+            with self.subTest(slug=slug):
+                game, hub, chat, rows = self.install_profile(slug)
+                self.assertEqual(entry_game(hub, self.user), game)
+                self.assertEqual(entry_game(chat, self.user), game)
+                self.assertIsNone(entry_game(hub, self.guild.get_member(9)))
+                self.assertFalse(hub.permissions_for(self.guild.get_member(8)).view_channel)
+                for i, row in enumerate(rows):
+                    for change in (dict(type=1), dict(allow=row['allow'] | 1 << 60),
+                                   dict(deny=row['deny'] | 1 << 61)):
+                        modified = rows.copy()
+                        modified[i] = dict(row, **change)
+                        hub._fill_overwrites(dict(permission_overwrites=modified))
+                        self.assertIsNone(hub_game(hub))
+                for modified in (rows[:-1], rows[:-1] + [rows[0]], rows + [rows[0]],
+                                 rows + [grant(302, view_channel=True)],
+                                 [grant(config.GUILD_ID, view_channel=False), voice_grant(game.role_id)]):
+                    hub._fill_overwrites(dict(permission_overwrites=modified))
+                    self.assertIsNone(hub_game(hub))
+                hub._fill_overwrites(dict(permission_overwrites=rows[::-1]))
+                self.assertEqual(hub_game(hub), game)
+                del self.guild._roles[1362785654492369280]
+                self.assertIsNone(hub_game(hub))
+                self.user._roles.remove(game.role_id)
+
+    async def test_reviewed_hub_never_rebinds_chat_role_or_bot(self):
+        game, hub, _, _ = self.install_profile('gta')
+        hub.category_id = 13
+        self.assertIsNone(hub_game(hub))
+        hub.category_id = 12
+        for wrong in (Game(A.chat_id, hub.id, game.role_id, 'x', 401),
+                      Game(game.chat_id, hub.id, A.role_id, 'x', 401),
+                      Game(game.chat_id, A.hub_id, A.role_id, 'x', 401),
+                      Game(A.chat_id, A.hub_id, game.role_id, 'x', 401)):
+            source = self.guild.get_channel(wrong.hub_id)
+            if source is not hub:
+                source._fill_overwrites(dict(permission_overwrites=[
+                    grant(config.GUILD_ID, view_channel=False), voice_grant(wrong.role_id)]))
+            with patch('features.central_layout.PRODUCTION', Layout(11, 12, 13, (wrong,))):
+                self.assertIsNone(hub_game(source))
+        role = self.guild.get_role(game.role_id)
+        for permission in ('administrator', 'manage_channels', 'manage_roles', 'manage_guild'):
+            role._permissions = discord.Permissions(**{permission: True}).value
+            self.assertIsNone(hub_game(hub))
+        role._permissions = 0
+        role.managed = True
+        self.assertIsNone(hub_game(hub))
+        role.managed = False
+        self.assertEqual(hub_game(hub), game)
+        bot_role = self.guild.get_role(1417493340819292360)
+        bot_role.tags.bot_id = 100
+        self.assertIsNone(hub_game(hub))
+        bot_role.tags.bot_id = self.guild.me.id
+        self.assertEqual(hub_game(hub), game)
+        self.add_bot_role(303)
+        self.assertIsNone(hub_game(hub))
+        self.guild.me._roles.remove(1417493340819292360)
+        self.assertIsNone(hub_game(hub))
+        await self.join(game)
+        self.create.assert_not_awaited()
+
+    async def test_inherited_voice_still_requires_effective_access_and_clean_room_grants(self):
+        game, hub, chat, _ = self.install_profile('gta')
+        default = self.guild.default_role
+        for key in ('speak', 'connect'):
+            perms = discord.Permissions(view_channel=True, connect=True, speak=True)
+            setattr(perms, key, False)
+            default._permissions = perms.value
+            self.assertEqual(hub_game(hub), game)
+            self.assertIsNone(entry_game(chat, self.user))
+            await self.join(game)
+            self.create.assert_not_awaited()
+        default._permissions = discord.Permissions(view_channel=True, connect=True, speak=True).value
+        await self.join(game)
+        self.move.assert_awaited_once()
+        room = self.guild.get_channel(501)
+        self.assertEqual(room_game(room), game)
+        self.assertEqual(set(room.overwrites), {default, self.guild.get_role(game.role_id), self.guild.me})
+        self.assertEqual(room.overwrites[self.guild.get_role(game.role_id)],
+                         discord.PermissionOverwrite(view_channel=True, connect=True, speak=True))
+        self.assertFalse(room.permissions_for(self.guild.get_member(8)).connect)
+        self.assertFalse(room.permissions_for(self.user).manage_channels)
+
+    async def test_real_plan_entry_to_shared_room_and_card_destination(self):
+        from cogs.squad_plans import prepare_plan_voice
+        from features.game_routing import voice_destination
+        from features.squad_notify_confirm import requires_confirmation
+        game, _, chat, _ = self.install_profile('fc')
         i = self.interaction(game)
-        from features.central_voice import entry_game
         original_name = chat.category.name
         chat.category.name = '封存'
         self.assertIsNone(entry_game(chat, self.user))
