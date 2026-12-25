@@ -189,3 +189,35 @@ targeted fetch_message calls. No Gateway login, history scan or external network
   crashes are exercised separately above. The adapter, callback wiring,
   fixed fixture identities and test-only session injection are not production
   integration. The real Bot continues to use its existing reminder flow.
+
+## One submission, bounded deferral and delayed evidence
+
+Run python3 -IB tests/handoff_lab/single_submit.py local. The sixth container
+compares the one-POST control against an alternative on the same nine synthetic
+timelines. Each wake runs a new interpreter with three competing queue
+consumers sharing a single reminder in a private SQLite directory. The local
+HTTP receiver survives the sender exits. These are orderly restarts. Separate
+experiments above cover abrupt termination.
+
+- Before reservation only, persist the end of a known cooldown or outage.
+  Reopen the database before and after the gate, then run the real reminder
+  queue with synthetic eligibility. Recheck after waiting. Skip revoked or
+  expired work. Ten seconds of pause and a thirty-second deadline are fixture
+  times relative to the original due time. There is no live health probe.
+- Once reserved, never re-arm the notification. The SDK trace limits the send
+  to one POST even after an unexpected 429, redirect or ambiguous 502. This
+  can still lose a notification, including a crash between reserve and send.
+- Replay synthetic Gateway events through the SDK parser. Deduplicate by
+  message ID, fail closed on conflicting IDs and require matching evidence.
+  Only when a response ID was already saved, allow one targeted GET and,
+  after a timeout or server error, one more no sooner than five fixture seconds
+  later. Charge the read budget before I/O. Denied, missing or mismatched
+  results never authorize another read or send. No channel history scans.
+- Compare server creations separately from locally confirmed creations.
+  Additional cases cover revoked eligibility, expiry, conflicting receipts,
+  persistent read failure, forbidden and missing messages. Counters are
+  deterministic outcomes on selected fixtures, not reliability estimates.
+
+No production code, storage schema, recipient choices, permissions or SDK
+defaults change. Live availability signals, clocks, recipient devices,
+production queue fairness and Discord service behavior are outside this lab.
