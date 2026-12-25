@@ -139,6 +139,23 @@ class IntroTests(unittest.IsolatedAsyncioTestCase):
         await GuideActions().card.callback(other)
         self.assertTrue(other.response.send_message.await_args.kwargs['ephemeral'])
 
+    async def test_club_guide_covers_current_entry_points_and_privacy_in_both_formats(self):
+        i = click()
+        i.app_permissions.attach_files = False
+        embed = guide_payload(i)['embeds'][0]
+        self.assertIn('俱樂部指南', embed.title)
+        self.assertIn('私人 Live Board 按「先揪人，時間再夾」', embed.description)
+        for term in ('Channels & Roles', '舊版本遊戲', '聊天組隊', '我的組隊通知', '開個 Call',
+                     '進行中', '5 秒', '房控選單', '120 秒', '聯絡 Helper', '比對目前遊戲',
+                     '不記錄遊玩歷史', '雙方同意', '靜音'):
+            self.assertIn(term, embed.description)
+        for stale in ('開一個小隊 call', '吹水組隊'):
+            self.assertNotIn(stale, embed.description)
+        i.app_permissions.embed_links = False
+        plain = guide_payload(i)['content']
+        self.assertIn(embed.description, plain)
+        self.assertLessEqual(len(plain.encode('utf-16-le')) // 2, 2000)
+
     async def test_guide_is_neutral_has_no_mentions_and_survives_missing_art_or_permissions(self):
         i = click()
         payload = guide_payload(i)

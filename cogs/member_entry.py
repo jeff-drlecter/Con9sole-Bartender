@@ -28,14 +28,14 @@ LEGACY_BUTTONS = (
     ('games', '🎮 選擇遊戲'), ('menu', '🍸 開啟功能'), ('plan', '📅 約一局'),
     ('language', '🌐 語言設定'), ('help', '求助／建議'), ('observe', '先觀望'),
 )
-BARTENDER_GUIDE_NAME = 'bartender使用指南'
+BARTENDER_GUIDE_NAMES = {'bartender使用指南', '俱樂部指南'}
 BARTENDER_GUIDE_CHANNEL_ID = 1570030381133205534
 BARTENDER_GUIDE_MESSAGE_ID = 1570705017378447401
 BARTENDER_GUIDE_CONTROLS = (
     {'entry:plan:v1', 'entry:language:v1', 'entry:menu:v1', 'entry:games:v1'},
     {'entry:menu:v2', 'entry:intro:v2', 'assistant:team:v1', 'assistant:card:v1'},
 )
-GUIDE_NAMES = {BARTENDER_GUIDE_NAME, '組隊與語音指南', '如何加入不同遊戲分區'}
+GUIDE_NAMES = BARTENDER_GUIDE_NAMES | {'組隊與語音指南', '如何加入不同遊戲分區'}
 
 
 def game_entry_moves(guild):
@@ -231,7 +231,7 @@ class MemberEntry(commands.Cog):
 
     async def _update_bartender_guide(self, interaction):
         channel = interaction.channel
-        if channel.id != BARTENDER_GUIDE_CHANNEL_ID or plain_channel_name(channel.name) != BARTENDER_GUIDE_NAME:
+        if channel.id != BARTENDER_GUIDE_CHANNEL_ID or plain_channel_name(channel.name) not in BARTENDER_GUIDE_NAMES:
             return None
         try:
             message = await channel.fetch_message(BARTENDER_GUIDE_MESSAGE_ID)
@@ -258,10 +258,10 @@ class MemberEntry(commands.Cog):
             await interaction.response.send_message('只限本社群管理員。', ephemeral=True)
             return
         if not isinstance(channel, discord.TextChannel) or plain_channel_name(channel.name) not in GUIDE_NAMES:
-            await interaction.response.send_message('請在遊戲加入指南、組隊與語音指南或 bartender使用指南設定入口。', ephemeral=True)
+            await interaction.response.send_message('請在俱樂部指南或原有教學頻道設定入口。', ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        if channel.id == BARTENDER_GUIDE_CHANNEL_ID or plain_channel_name(channel.name) == BARTENDER_GUIDE_NAME:
+        if channel.id == BARTENDER_GUIDE_CHANNEL_ID or plain_channel_name(channel.name) in BARTENDER_GUIDE_NAMES:
             message = await self._update_bartender_guide(interaction)
             if message is None:
                 await interaction.followup.send('無法確認原有的助手指南，未更新或新增訊息。', ephemeral=True)
