@@ -52,6 +52,29 @@ class Games(unittest.IsolatedAsyncioTestCase):
                                                   sdk.grant(role, view_channel=True)])))
         guild.me._roles.append(BOT_ROLE)
 
+    def test_independent_hubs_require_exact_thread_grants(self):
+        # Raw Discord overwrites include flags hidden by the voice editor.
+        for hid, private in ((1401291349382398072, False), (1464936613309186255, True)):
+            with self.subTest(hub=hid):
+                game = next(g for g in self.games if g.hub_id == hid)
+                hub = self.guild.get_channel(hid)
+                self.assertEqual(hub_game(hub), game)
+                for ow in hub._overwrites:
+                    if ow.id not in (game.role_id, BOT_ROLE):
+                        continue
+                    for flag, expected in (
+                        ("send_messages_in_threads", True),
+                        ("create_public_threads", ow.id == game.role_id),
+                        ("create_private_threads", ow.id == game.role_id and private),
+                        ("manage_threads", False),
+                    ):
+                        bit = discord.Permissions.VALID_FLAGS[flag]
+                        self.assertEqual(bool(ow.allow & bit), expected)
+                        ow.allow ^= bit
+                        self.assertIsNone(hub_game(hub))
+                        ow.allow ^= bit
+                self.assertEqual(hub_game(hub), game)
+
     async def test_each_hub_membership_partial_move_and_acl_drift(self):
         for game in self.games:
             with self.subTest(game=game.label):

@@ -44,6 +44,9 @@ def _profile(chat, role, allow, *, deny=0, public_deny=0, moderate=True, extra=N
     if moderate:
         # Eight category-synced hubs include grants absent from the voice editor.
         bartender |= _bits("manage_messages", "manage_threads") | _THREADS
+    else:
+        # Independent FC and MH hubs retain only the thread reply grant for the bot.
+        bartender |= _bits("send_messages_in_threads")
     return chat, role, {
         **_SHARED,
         626378673523785731: (0, _VIEW | _MEDIA | _MENTION | public_deny),
@@ -56,7 +59,7 @@ def _profile(chat, role, allow, *, deny=0, public_deny=0, moderate=True, extra=N
 PROFILES = {
     # GTA, EA SPORTS FC and NBA 2K currently use their series roles.
     1460576823178956834: _profile(1460576849741611116, 1460932913343496192, _VIEW | _HISTORY),
-    1401291349382398072: _profile(1564314780989268048, 1460889317604986880, _RICH,
+    1401291349382398072: _profile(1564314780989268048, 1460889317604986880, _RICH | _THREADS,
                                   deny=_INVITE | _MENTION, moderate=False),
     1415844400759705752: _profile(1564314696855724033, 1460917071549435978, _TALK | _EVENTS | _THREADS,
                                   public_deny=_INVITE, extra={
@@ -69,7 +72,7 @@ PROFILES = {
     1409812220778385408: _profile(1564316531129589810, 1409812209273667679, _TALK | _THREADS, public_deny=_INVITE),
     1205610629055123566: _profile(1205604775089938483, 1205603859725291590, _VIEW | _CONNECT,
                                   public_deny=_CONNECT),
-    1464936613309186255: _profile(1345409820802547794, 1464936601825316878, _TALK,
+    1464936613309186255: _profile(1345409820802547794, 1464936601825316878, _TALK | _THREADS | _PRIVATE,
                                   public_deny=_CHAT, moderate=False),
     1259031226015154226: _profile(1279062114429833218, 1279061780097925173, _VIEW | _CONNECT | _CHAT,
                                   public_deny=_CONNECT),
