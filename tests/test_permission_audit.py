@@ -75,8 +75,12 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
     async def test_revoked_actor_does_not_receive_archive(self):
         inter=NS(response=NS(defer=AsyncMock()),followup=NS(send=AsyncMock()),guild=NS(filesize_limit=1000000))
         cog=PermissionAudit(None)
-        with patch.object(cog,'authorized',AsyncMock(side_effect=[True,False])),patch('cogs.permission_audit.collect',AsyncMock(return_value={})),patch('cogs.permission_audit.archive',return_value=io.BytesIO(b'zip')):
+        with patch('cogs.permission_audit.time', NS(monotonic=lambda: 120.0)), \
+                patch.object(cog,'authorized',AsyncMock(side_effect=[True,False])) as auth, \
+                patch('cogs.permission_audit.collect',AsyncMock(return_value={})), \
+                patch('cogs.permission_audit.archive',return_value=io.BytesIO(b'zip')):
             await cog.menu_entry(inter)
+        self.assertEqual(auth.await_count, 2)
         self.assertNotIn('file',inter.followup.send.call_args.kwargs)
 
 
@@ -106,3 +110,116 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
                 read.assert_not_awaited()
             self.assertIn('verified 1',inter.followup.send.call_args.args[0])
         finally:cog.lock.release()
+
+
+class PrivateExportTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        # Fresh runners may have less than a minute of uptime. Isolate the cog's
+        # clock without changing the event loop's monotonic clock.
+        self.now = 120.0
+        self.enterContext(patch('cogs.permission_audit.time', NS(monotonic=lambda: self.now)))
+        state = MagicMock()
+        self.guild = NS(id=1, name='test', owner_id=7, verification_level=0, features=[],
+                        mfa_level=0, explicit_content_filter=0, members=[], member_count=0,
+                        _state=state, filesize_limit=1000000)
+        self.guild.fetch_channels = lambda: discord.Guild.fetch_channels(self.guild)
+        role = discord.Role(guild=self.guild, state=state, data=dict(id='1', name='@everyone', permissions='0'))
+        self.guild.fetch_roles = AsyncMock(return_value=[role])
+        self.payload = [
+            dict(id='7', type=20, position=1, parent_id='4', extra='unmodelled_private_data',
+                 permission_overwrites=[dict(id='42', type=1, allow='0', deny='1024')]),
+            dict(id='3', guild_id='1', name='vc', type=2, position=0, bitrate=64000, user_limit=0,
+                 permission_overwrites=[dict(id='1', type=0, allow=str(1 << 60), deny='1024')]),
+        ]
+        state.http.get_all_guild_channels = AsyncMock(return_value=self.payload)
+        self.inter = NS(guild=self.guild, response=NS(defer=AsyncMock()), followup=NS(send=AsyncMock()))
+
+    async def test_sdk_still_rejects_unknown_channel_for_mutation_plans(self):
+        with self.assertRaises(discord.InvalidData):
+            await collect(self.guild, 2)
+
+    async def test_private_command_keeps_raw_masks_and_labels_unknown_types(self):
+        cog = PermissionAudit(None)
+        with patch.object(cog, 'authorized', AsyncMock(return_value=True)) as auth:
+            await cog.audit.callback(cog, self.inter)
+        self.assertEqual(auth.await_count, 2)
+        self.guild._state.http.get_all_guild_channels.assert_awaited_once_with(1)
+        self.inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        call = self.inter.followup.send.await_args
+        self.assertTrue(call.kwargs['ephemeral'])
+        self.assertEqual(call.kwargs['allowed_mentions'].to_dict()['parse'], [])
+        self.assertIn('未支援類型 1', call.args[0])
+        with zipfile.ZipFile(call.kwargs['file'].fp) as z:
+            data = z.read('permission-audit.json')
+            self.assertNotIn(b'unmodelled_private_data', data)
+            self.assertIn('未支援類型 1', z.read('permission-audit.md').decode())
+        doc = json.loads(data)
+        self.assertEqual(doc['coverage']['unmodelled_channels'], 1)
+        voice, other = doc['channels']
+        self.assertEqual(voice['type'], 'voice')
+        self.assertEqual(voice['overwrites'][0]['allow']['value'], str(1 << 60))
+        self.assertEqual(other['type'], 'unknown_20')
+        self.assertEqual(other['category_id'], '4')
+        self.assertEqual(other['overwrites'][0]['type'], 'member')
+        self.assertEqual(other['overwrites'][0]['deny']['value'], '1024')
+
+    async def test_private_export_respects_minute_cooldown(self):
+        cog = PermissionAudit(None)
+        with patch.object(cog, 'authorized', AsyncMock(return_value=True)):
+            await cog.audit.callback(cog, self.inter)
+            self.assertIn('file', self.inter.followup.send.await_args.kwargs)
+            self.inter.followup.send.reset_mock()
+            self.now += 59
+            await cog.audit.callback(cog, self.inter)
+            self.guild._state.http.get_all_guild_channels.assert_awaited_once_with(1)
+            call = self.inter.followup.send.await_args
+            self.assertTrue(call.kwargs['ephemeral'])
+            self.assertNotIn('file', call.kwargs)
+            self.assertIn('一分鐘', call.args[0])
+            self.now += 1
+            await cog.audit.callback(cog, self.inter)
+            self.assertIn('file', self.inter.followup.send.await_args.kwargs)
+            self.assertEqual(self.guild._state.http.get_all_guild_channels.await_count, 2)
+
+    async def test_private_export_analyzes_only_known_channels(self):
+        # Both children differ from the category. Only the supported one is modelled.
+        manage = str(discord.Permissions(manage_channels=True).value)
+        grant = dict(id='1', type=0, allow=manage, deny='0')
+        unknown, voice = self.payload
+        unknown['permission_overwrites'].append(grant)
+        voice.update(parent_id='4', permission_overwrites=[grant])
+        self.payload.append(dict(id='4', type=4, name='category', position=0, permission_overwrites=[]))
+        self.guild.fetch_roles.return_value.append(discord.Role(
+            guild=self.guild, state=self.guild._state, data=dict(id='2', name='verified', permissions='0')))
+        cog = PermissionAudit(None)
+        with patch.object(cog, 'authorized', AsyncMock(return_value=True)), \
+                patch('cogs.permission_audit.config.VERIFIED_ROLE_ID', 2):
+            await cog.audit.callback(cog, self.inter)
+        call = self.inter.followup.send.await_args
+        with zipfile.ZipFile(call.kwargs['file'].fp) as z:
+            doc = json.loads(z.read('permission-audit.json'))
+            summary = z.read('permission-audit.md').decode()
+        self.assertEqual([row['id'] for row in doc['channels']], ['3', '4', '7'])
+        self.assertEqual(doc['channels'][-1]['overwrites'][-1]['allow']['value'], manage)
+        self.assertEqual({(f['target'], f['code']) for f in doc['findings']},
+                         {('3', 'UNSYNCED_CHANNEL'), ('3', 'EVERYONE_POWER')})
+        for label in ('everyone_only', 'everyone_plus_verified'):
+            self.assertEqual(set(doc['role_scenarios'][label]), {'3', '4'})
+        self.assertIn('需優先核對 1｜設計差異 0｜一般覆核 1', call.args[0])
+        self.assertIn('未支援類型 1', summary)
+        self.assertIn('不納入自動分析或角色情境', summary)
+        self.assertNotIn(' | 7 | ', summary)
+
+    async def test_unknown_only_inventory_has_no_channel_inferences(self):
+        self.payload.pop()
+        doc = await collect(self.guild, 2, private_export=True)
+        self.assertEqual([row['id'] for row in doc['channels']], ['7'])
+        self.assertEqual(doc['role_scenarios'], {'everyone_only': {}})
+        self.assertEqual([f['code'] for f in doc['findings']], ['VERIFIED_MISSING'])
+
+    async def test_unexpected_identity_or_overwrite_stops_export(self):
+        for invalid in (dict(guild_id='9'), dict(id='3'), dict(permission_overwrites=[dict(type=3)])):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.guild._state.http.get_all_guild_channels.return_value = [
+                    self.payload[0] | invalid, self.payload[1]]
+                await collect(self.guild, 2, private_export=True)
