@@ -1,0 +1,128 @@
+"""Game identity for shared voice categories. Never infer it from a room name."""
+from __future__ import annotations
+
+import discord
+
+from features.central_layout import Game, layout_for
+from utils import is_temp_vc_id
+
+
+def requires_binding(channel) -> bool:
+    """Keep an unmoved pair on the legacy path, but never fall back during a partial move."""
+    if isinstance(channel, discord.Thread):
+        channel = channel.parent
+    guild = getattr(channel, 'guild', None)
+    layout = layout_for(guild)
+    if not layout:
+        return False
+    if layout.reserved(channel):
+        return True
+    # Match the endpoint first: an ID moved to another game's legacy category
+    # must not inherit that category's still-valid pair.
+    game = next((g for g in layout.games if channel.id in (g.chat_id, g.hub_id)), None)
+    if not game:
+        game = next((g for g in layout.games if channel.category_id == g.route_id), None)
+    if not game:
+        return False
+    chat, hub = guild.get_channel(game.chat_id), guild.get_channel(game.hub_id)
+    return not (channel.category_id == game.route_id and isinstance(chat, discord.TextChannel)
+                and isinstance(hub, discord.VoiceChannel)
+                and chat.category_id == hub.category_id == game.route_id)
+
+
+def _voice_game(channel, *, hub: bool) -> Game | None:
+    if not isinstance(channel, discord.VoiceChannel):
+        return None
+    guild = channel.guild
+    layout = layout_for(guild)
+    active = not hub
+    if not layout or is_temp_vc_id(channel.id) != active:
+        return None
+    parent = layout.hub_category_id if hub else layout.active_category_id
+    if (channel.category_id != parent or not isinstance(channel.category, discord.CategoryChannel)
+            or channel.category.id != parent):
+        return None
+
+    # The bot is the only permitted individual grant. A second connect grant,
+    # even for a role outside the layout or an uncached target, is ambiguous.
+    grants = channel.overwrites
+    public = grants.get(guild.default_role)
+    if not public or public.view_channel is not active or public.connect is not False:
+        return None
+    role = None
+    for target, grant in grants.items():
+        if target == guild.me:
+            continue
+        if grant.connect is True or (hub and grant.view_channel is True):
+            if (role is not None or not isinstance(target, discord.Role) or grant.connect is not True
+                    or grant.view_channel is not True or grant.speak is False):
+                return None
+            role = target
+    if role is None:
+        return None
+    game = next((g for g in layout.games if g.role_id == role.id), None)
+    if not game or guild.get_role(game.role_id) != role:
+        return None
+    if hub:
+        return game if channel.id == game.hub_id else None
+    if any(channel.id in (g.hub_id, g.chat_id) for g in layout.games):
+        return None
+    return game
+
+
+def room_game(channel) -> Game | None:
+    """Accept a fetched room too, provided any cached copy agrees with it."""
+    game = _voice_game(channel, hub=False)
+    if game:
+        cached = channel.guild.get_channel(channel.id)
+        if cached is not None and cached is not channel and _voice_game(cached, hub=False) != game:
+            return None
+    return game
+
+
+def hub_game(channel) -> Game | None:
+    return _voice_game(channel, hub=True)
+
+
+def can_join(channel, member) -> bool:
+    perms = channel.permissions_for(member)
+    return perms.view_channel and perms.connect and perms.speak
+
+
+def entry_game(source, member) -> Game | None:
+    """Check both fixed endpoints, current access and explicit membership, even for admins."""
+    guild = getattr(source, 'guild', None)
+    layout = layout_for(guild)
+    if not layout or not guild.me or not isinstance(member, discord.Member) or member.guild.id != guild.id:
+        return None
+    if member.bot or member.pending or member.is_timed_out():
+        return None
+    if isinstance(source, discord.TextChannel):
+        game = layout.chat(source)
+    else:
+        game = hub_game(source)
+    if not game or not any(role.id == game.role_id for role in member.roles):
+        return None
+    chat, hub = guild.get_channel(game.chat_id), guild.get_channel(game.hub_id)
+    if (not isinstance(chat, discord.TextChannel) or chat.type != discord.ChannelType.text
+            or layout.chat(chat) != game or not isinstance(chat.category, discord.CategoryChannel)
+            or chat.category.id != layout.chat_category_id or not chat.permissions_for(member).view_channel
+            or hub_game(hub) != game or not can_join(hub, member)
+            or not isinstance(guild.get_channel(layout.active_category_id), discord.CategoryChannel)):
+        return None
+    return game
+
+
+def creation_target(guild, game: Game):
+    """Supply restrictions in the create call, never after briefly opening a public room."""
+    layout = layout_for(guild)
+    category = guild.get_channel(layout.active_category_id) if layout else None
+    role = guild.get_role(game.role_id)
+    if (not layout or game not in layout.games or not isinstance(category, discord.CategoryChannel)
+            or not isinstance(role, discord.Role) or role == guild.default_role or not guild.me):
+        raise ValueError('暫時無法核對遊戲語音房設定。')
+    return category, {
+        guild.default_role: discord.PermissionOverwrite(view_channel=True, connect=False),
+        role: discord.PermissionOverwrite(view_channel=True, connect=True, speak=True),
+        guild.me: discord.PermissionOverwrite(view_channel=True, connect=True, manage_channels=True, move_members=True),
+    }
