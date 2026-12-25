@@ -29,7 +29,7 @@ class PermissionAudit(commands.Cog):
         if self.lock.locked() or time.monotonic()-self.last_run<60:
             await inter.followup.send('報告生成中或剛完成，請稍候一分鐘再試。',ephemeral=True);return
         async with self.lock:
-            snapshot=await collect(inter.guild,config.VERIFIED_ROLE_ID)
+            snapshot=await collect(inter.guild,config.VERIFIED_ROLE_ID,private_export=True)
             output=await asyncio.to_thread(archive,snapshot)
             if not await self.authorized(inter):
                 await inter.followup.send('權限已改變，報告未送出。',ephemeral=True);return
@@ -37,11 +37,13 @@ class PermissionAudit(commands.Cog):
                 await inter.followup.send('報告超出附件限制，未有送出；請聯絡維護者。',ephemeral=True);return
             self.last_run=time.monotonic()
             counts={level:sum(r['severity']==level for r in snapshot['findings']) for level in ('warning','policy','review')}
+            unknown = snapshot['coverage'].get('unmodelled_channels', 0)
+            warning = f'未支援類型 {unknown} 個，只列識別、位置及權限覆寫。\n' if unknown else ''
             await inter.followup.send(
                 f"**Anti-scam Update｜權限審核**\n角色 {len(snapshot['roles'])}｜分類／頻道 {len(snapshot['channels'])}\n"
                 f"需優先核對 {counts['warning']}｜設計差異 {counts['policy']}｜一般覆核 {counts['review']}\n"
                 f"Onboarding：{snapshot['onboarding']['status']}｜AutoMod：{snapshot['automod']['status']}\n"
-                '附件包含摘要及完整 JSON；未修改任何設定。未涵蓋 threads 或逐人有效權限，詳見 coverage。',
+                f'{warning}附件包含摘要及完整 JSON；未修改任何設定。未涵蓋 threads 或逐人有效權限，詳見 coverage。',
                 file=discord.File(output,filename='anti-scam-permission-audit.zip'),
                 ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 

@@ -77,9 +77,43 @@ def analyze(snapshot, verified_id):
     return findings
 
 
-async def collect(guild, verified_id):
+def _export_channel_rows(guild, payload):
+    """Keep raw REST masks, even for channel types not yet modelled by the SDK."""
+    from discord.channel import _guild_channel_factory
+
+    channels, raw, unsupported = [], {}, []
+    for item in payload:
+        cid = int(item['id'])
+        if cid in raw or int(item.get('guild_id', guild.id)) != guild.id:
+            raise ValueError('Unexpected audit channel identity')
+        rows = []
+        for grant in item.get('permission_overwrites', []):
+            kind = {0: 'role', 1: 'member'}.get(grant['type'])
+            if kind is None:
+                raise ValueError('Unknown audit overwrite type')
+            rows.append(dict(id=str(grant['id']), type=kind,
+                             allow=permissions(int(grant['allow'])), deny=permissions(int(grant['deny']))))
+        raw[cid] = sorted(rows, key=lambda r: (r['type'], int(r['id'])))
+        factory, _ = _guild_channel_factory(item['type'])
+        if factory is None:
+            # Never forward an unknown payload wholesale or infer its channel semantics.
+            parent = item.get('parent_id')
+            unsupported.append(dict(id=str(cid), name=item.get('name') or '',
+                                    type=f"unknown_{int(item['type'])}", position=item.get('position'),
+                                    category_id=str(parent) if parent is not None else None, overwrites=raw[cid]))
+        else:
+            channels.append(factory(guild=guild, state=guild._state, data=item))
+    return channels, raw, unsupported
+
+
+async def collect(guild, verified_id, *, private_export=False):
     roles=await guild.fetch_roles()
-    channels=await guild.fetch_channels()
+    if private_export:
+        payload = await guild._state.http.get_all_guild_channels(guild.id)
+        channels, raw, unsupported = _export_channel_rows(guild, payload)
+    else:
+        # Write previews and apply workflows keep their original strict SDK path.
+        channels = await guild.fetch_channels()
     snapshot={'schema_version':1,'update':'Anti-scam Update',
         'captured_at':datetime.now(timezone.utc).isoformat(),
         'guild':{'id':str(guild.id),'name':guild.name,'owner_id':str(guild.owner_id),
@@ -96,7 +130,7 @@ async def collect(guild, verified_id):
         'channels':[]}
     for c in sorted(channels,key=lambda c:c.id):
         row={'id':str(c.id),'name':c.name,'type':str(c.type),'position':c.position,
-             'category_id':str(c.category_id) if c.category_id else None,'overwrites':overwrite_rows(c)}
+             'category_id':str(c.category_id) if c.category_id else None,'overwrites':raw[c.id] if private_export else overwrite_rows(c)}
         for attr in ('topic','nsfw','slowmode_delay','bitrate','user_limit','rtc_region','video_quality_mode',
                      'default_auto_archive_duration','default_thread_slowmode_delay','default_sort_order','default_layout'):
             if hasattr(c,attr):
@@ -122,6 +156,13 @@ async def collect(guild, verified_id):
     for label, ids in (('everyone_only',[]),('everyone_plus_verified',[verified_id])):
         if label.endswith('verified') and not any(r['id']==str(verified_id) for r in snapshot['roles']):continue
         snapshot['role_scenarios'][label]={c['id']:permissions(role_permissions(snapshot['roles'],c,guild.id,ids).value) for c in snapshot['channels']}
+    if private_export:
+        # Keep unsupported rows in the inventory only, after all inferences.
+        snapshot['channels'].extend(unsupported)
+        snapshot['channels'].sort(key=lambda c: int(c['id']))
+        snapshot['coverage']['unmodelled_channels'] = len(unsupported)
+        if unsupported:
+            snapshot['coverage']['limits'] += ' Unknown types retain only identity, location and raw overwrites. Excluded from findings and role scenarios.'
     return snapshot
 
 
@@ -132,6 +173,8 @@ def report(snapshot):
            f"Onboarding: {snapshot['onboarding']['status']} | AutoMod: {snapshot['automod']['status']}",
            '未列舉 threads／封存 threads；未逐人驗算；非原子快照。角色情境係原始權限位元，未套個人覆寫、timeout 或隱含權限限制。',
            '## Findings']
+    if snapshot['coverage'].get('unmodelled_channels'):
+        lines.append(f"未支援類型 {snapshot['coverage']['unmodelled_channels']} 個，僅保留識別、位置及權限覆寫，不納入自動分析或角色情境。")
     lines.extend(f"- [{r['severity']}] {r['code']} | {r['target']} | {r['detail']}" for r in snapshot['findings'])
     if not snapshot['findings']:lines.append('自動規則未發現項目；唔等於完整安全驗收。')
     return '\n'.join(lines)
