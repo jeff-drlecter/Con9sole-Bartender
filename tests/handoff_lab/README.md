@@ -257,3 +257,37 @@ A child sender exits before its successor opens the surviving store.
 - New phase, after the cold sender has fully exited, is the sole queue owner.
   No simultaneous writers across deployments, OS crash or new recovery for
   ambiguous POSTs is assumed. Fixture timings are not service latency.
+
+## Global 429, long outage and a paced backlog
+
+Run python3 -IB tests/handoff_lab/backlog.py local. The eighth lab uses
+one disposable SQLite queue, separate sender processes, an independent
+loopback receiver and the pinned SDK. No changes to the live queue or Bot.
+
+* One real refused TCP handshake precedes a **simulated** twelve-hour
+  connectivity outage. Four cohorts of 256 arrive, each enqueued twice.
+  Connectivity is a supervisor signal. No busy retry loop or real network
+  outage is involved. Ages use a fixture clock, with an illustrative eight
+  hour lifetime past the due time. Recheck original identity and eligibility
+  before submitting. Reject expired and revoked work.
+* Inject two [Discord global 429](https://docs.discord.com/developers/topics/rate-limits)
+  responses. Persist the longer of the header and JSON delays. The supervisor
+  terminates the first active sender via an injected abrupt exit during the
+  SDK wait and automatically starts its successor against the surviving store.
+  Assert that both a second HTTP route and the reminder queue respect the
+  persisted deadline. A second global response arrives mid-drain. The
+  receiver measures real monotonic arrival times independently. A shorter
+  pause cannot shorten an earlier one. Invalid global evidence holds the gate
+  closed in six isolated cases.
+* Feed sixteen new reminders during recovery. Pace POST admission at a test
+  interval of 30 ms with four consumers. Replay all keys after draining and
+  reconcile each sender state against the receiver's own acceptance ledger.
+  A rejected POST still consumes its one allowed submission. In particular,
+  the rest of the queue resumes but the two 429 reminders stay under review.
+  Two more POSTs lose their response, with opposite receiver outcomes.
+  No second submission or unverified success is permitted.
+* These timings, a fixed wall clock for cooldown persistence across processes,
+  the availability signal and the expiry policy are lab assumptions. The
+  two routes are controlled fixtures. This does not verify real Discord
+  quotas, clock jumps, other Bot routes, push delivery, or twelve hours of
+  sustained load. No actual user data, roles, messages or credentials.
