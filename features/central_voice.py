@@ -88,9 +88,11 @@ def _matches_profile(channel, game: Game) -> bool:
             or {row.id: (row.allow, row.deny) for row in rows} != expected):
         return False
     role = guild.get_role(role_id)
-    # A creator's extra roles must never grant access to the entire game role.
-    # Resolve the role alone, including @everyone, before copying voice grants.
-    if not role or not can_join(channel, role):
+    # GTA explicitly shares new-room voice across its series like FC and NBA.
+    # Its fixed hub and the creator's effective access remain unchanged.
+    gta_series = (channel.id, chat_id, role_id) == (
+        1460576823178956834, 1460576849741611116, 1460932913343496192)
+    if not role or (not gta_series and not can_join(channel, role)):
         return False
     return (guild.id in expected and role_id in expected and _BARTENDER_ROLE in expected
             and _owns_bot_role(guild.me, guild.get_role(_BARTENDER_ROLE))

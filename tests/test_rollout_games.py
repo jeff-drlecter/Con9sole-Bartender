@@ -127,10 +127,12 @@ class Games(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(maintenance_pairs(i))
         self.create.assert_not_awaited()
 
-    async def test_owner_extra_role_cannot_enable_voice_for_the_whole_group(self):
+    async def test_owner_extra_role_cannot_enable_voice_without_series_policy(self):
         for game in self.games:
             hub = self.guild.get_channel(game.hub_id)
             role = self.guild.get_role(game.role_id)
+            if game.label == "GTA":
+                continue
             default = self.guild.default_role
             extra = self.guild.get_role(301)
             self.user._roles.append(game.role_id)
@@ -152,3 +154,26 @@ class Games(unittest.IsolatedAsyncioTestCase):
                     default._permissions |= mask
             self.user._roles.remove(game.role_id)
         self.create.assert_not_awaited()
+
+    async def test_gta_series_like_fc_only_for_new_rooms(self):
+        game = next(g for g in self.games if g.label == 'GTA')
+        hub = self.guild.get_channel(game.hub_id)
+        self.guild.default_role._permissions = discord.Permissions(view_channel=True).value
+        self.guild.get_role(301)._permissions = discord.Permissions(connect=True, speak=True).value
+        self.user._roles.append(game.role_id)
+        peer = self.guild.get_member(8)
+        peer._roles.append(game.role_id)
+        self.assertIsNone(entry_game(hub, peer))
+        self.assertFalse(hub.permissions_for(peer).connect)
+        self.assertTrue(user_can_run_tempvc(self.interaction(game)))
+        await self.cog._create_default_room(self.interaction(game))
+        room = self.guild.get_channel(501)
+        self.assertEqual(room_game(room), game)
+        self.assertTrue(room.permissions_for(peer).connect)
+        self.assertTrue(room.permissions_for(peer).speak)
+        self.assertFalse(hub.permissions_for(peer).connect)
+        peer._roles.remove(game.role_id)
+        peer._roles.append(301)
+        self.assertTrue(room.permissions_for(peer).view_channel)
+        self.assertFalse(room.permissions_for(peer).connect)
+        self.assertIsNone(entry_game(hub, peer))

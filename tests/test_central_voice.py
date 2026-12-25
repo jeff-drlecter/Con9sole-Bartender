@@ -421,7 +421,7 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
             perms = discord.Permissions(view_channel=True, connect=True, speak=True)
             setattr(perms, key, False)
             default._permissions = perms.value
-            self.assertIsNone(hub_game(hub))
+            self.assertEqual(hub_game(hub), game)
             self.assertIsNone(entry_game(chat, self.user))
             await self.join(game)
             self.create.assert_not_awaited()
