@@ -45,6 +45,7 @@ class Pilot(unittest.IsolatedAsyncioTestCase):
                      read_message_history=True, connect=True, speak=True)
         grants = [fixtures.grant(config.GUILD_ID, view_channel=False),
                   fixtures.grant(game.role_id, **allow), fixtures.grant(bot_role, **allow)]
+        self.grants = grants
         self.chat = discord.TextChannel(guild=guild, state=self.state,
             data=fixtures.channel(game.chat_id, 0, game.route_id, grants))
         self.hub = discord.VoiceChannel(guild=guild, state=self.state,
@@ -67,6 +68,29 @@ class Pilot(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(user_can_run_tempvc(i))
         self.chat.category_id = self.game.route_id
         self.assertTrue(user_can_run_tempvc(i))
+        self.create.assert_not_awaited()
+
+    async def test_drift_in_any_of_the_three_overwrites_stops_opening(self):
+        self.hub.category_id = self.layout.hub_category_id
+        self.chat.category_id = self.layout.chat_category_id
+        public, game, bot = self.grants
+        manage = discord.Permissions.manage_channels.flag
+        personal = dict(fixtures.grant(self.guild.me.id, view_channel=False, connect=False), type=1)
+        for grants in (
+            [public, game],
+            [public, game, bot, personal],
+            [public, game, bot, dict(personal, allow=manage, deny=0)],
+            [dict(public, allow=manage), game, bot],
+            [public, dict(game, allow=game['allow'] | manage), bot],
+            [public, dict(game, allow=game['allow'] | (1 << 60)), bot],
+            [public, dict(game, deny=discord.Permissions.send_messages.flag), bot],
+            [public, game, dict(bot, allow=bot['allow'] | manage)],
+            [public, game, dict(bot, type=1)],
+        ):
+            with self.subTest(grants=grants):
+                self.hub._fill_overwrites(dict(permission_overwrites=grants))
+                self.assertIsNone(entry_game(self.hub, self.user))
+                self.assertFalse(user_can_run_tempvc(self.interaction(self.game)))
         self.create.assert_not_awaited()
 
     async def test_private_open_with_no_public_voice_route(self):
