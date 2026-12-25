@@ -4,6 +4,7 @@ from __future__ import annotations
 import discord
 
 from features.central_layout import Game, layout_for
+from features.hub_profiles import PROFILES
 import utils
 from utils import is_temp_vc_id
 
@@ -31,12 +32,16 @@ def requires_binding(channel) -> bool:
                 and chat.category_id == hub.category_id == game.route_id)
 
 
-def _own_hub_role(me, target: discord.Role, grant: discord.PermissionOverwrite) -> bool:
+def _owns_bot_role(me, target: discord.Role) -> bool:
     """A managed bot role must be uniquely bound to, and held by, this bot."""
     if not me or not me.bot:
         return False
     own = [r for r in me.roles if r.managed and r.tags and r.tags.bot_id == me.id]
-    if own != [target]:
+    return own == [target]
+
+
+def _own_hub_role(me, target: discord.Role, grant: discord.PermissionOverwrite) -> bool:
+    if not _owns_bot_role(me, target):
         return False
     # Keep the hub's optional text grants. Do not copy them into created rooms.
     allowed = discord.PermissionOverwrite(view_channel=True, connect=True, speak=True)
@@ -71,6 +76,31 @@ def _matches_tft_hub(channel, grants):
             and {row.id: (row.allow, row.deny) for row in channel._overwrites} == expected)
 
 
+def _matches_profile(channel, game: Game) -> bool:
+    """Check every original role and raw bit before accepting a legacy hub."""
+    chat_id, role_id, expected = PROFILES[channel.id]
+    if (game.chat_id, game.role_id) != (chat_id, role_id):
+        return False
+    guild = channel.guild
+    rows = channel._overwrites
+    if (len(rows) != len(expected)
+            or not all(row.is_role() and isinstance(guild.get_role(row.id), discord.Role) for row in rows)
+            or {row.id: (row.allow, row.deny) for row in rows} != expected):
+        return False
+    role = guild.get_role(role_id)
+    # GTA explicitly shares new-room voice across its series like FC and NBA.
+    # Its fixed hub and the creator's effective access remain unchanged.
+    gta_series = (channel.id, chat_id, role_id) == (
+        1460576823178956834, 1460576849741611116, 1460932913343496192)
+    if not role or (not gta_series and not can_join(channel, role)):
+        return False
+    return (guild.id in expected and role_id in expected and _BARTENDER_ROLE in expected
+            and _owns_bot_role(guild.me, guild.get_role(_BARTENDER_ROLE))
+            and not role.is_default() and not role.managed
+            and not role.permissions.administrator and not role.permissions.manage_channels
+            and not role.permissions.manage_roles and not role.permissions.manage_guild)
+
+
 def _voice_game(channel, *, hub: bool) -> Game | None:
     if not isinstance(channel, discord.VoiceChannel):
         return None
@@ -83,6 +113,15 @@ def _voice_game(channel, *, hub: bool) -> Game | None:
     if (channel.category_id != parent or not isinstance(channel.category, discord.CategoryChannel)
             or channel.category.id != parent):
         return None
+    if hub:
+        game = next((g for g in layout.games if g.hub_id == channel.id), None)
+        if not game:
+            return None
+        if channel.id in PROFILES:
+            return game if _matches_profile(channel, game) else None
+        # A simpler overwrite set at a different ID cannot stand in for a fixed hub.
+        if any(game.chat_id == chat or game.role_id == role for chat, role, _ in PROFILES.values()):
+            return None
 
     # The bot is the only permitted individual grant. A second connect grant,
     # even for a role outside the layout or an uncached target, is ambiguous.
@@ -192,3 +231,39 @@ def creation_target(guild, game: Game):
         role: discord.PermissionOverwrite(view_channel=True, connect=True, speak=True),
         guild.me: discord.PermissionOverwrite(view_channel=True, connect=True, manage_channels=True, move_members=True),
     }
+
+
+def maintenance_pairs(interaction) -> str:
+    """Private maintenance menu only. Verify cached pairs without creating rooms."""
+    if (getattr(interaction, 'channel_id', None) != 1569717305489752216
+            or getattr(interaction, 'type', None) != discord.InteractionType.application_command):
+        return ''
+    guild = interaction.guild
+    layout = layout_for(guild)
+    if not layout or guild.unavailable:
+        return ''
+    viewer = guild.get_member(interaction.user.id)
+    if not viewer or not viewer.guild_permissions.administrator:
+        return ''
+    from features.squad_game_chat import central_chat
+    moved = original = 0
+    unknown = []
+    for game in layout.games:
+        hub = guild.get_channel(game.hub_id)
+        chat = guild.get_channel(game.chat_id)
+        if isinstance(hub, discord.VoiceChannel) and isinstance(chat, discord.TextChannel):
+            if (central_chat(chat) == game and hub_game(hub) == game
+                    and isinstance(guild.get_channel(layout.active_category_id), discord.CategoryChannel)):
+                moved += 1
+                continue
+            if (hub.category_id == chat.category_id == game.route_id
+                    and isinstance(hub.category, discord.CategoryChannel)
+                    and hub.category.name == game.legacy_title
+                    and game.hub_id in PROFILES and _matches_profile(hub, game)):
+                original += 1
+                continue
+        unknown.append(game.label)
+    result = f'固定入口配對及覆寫 · 集中 {moved} · 原區 {original} · 待核 {len(unknown)}'
+    if unknown:
+        result += '（' + '、'.join(unknown) + '）'
+    return result

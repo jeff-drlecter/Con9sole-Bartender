@@ -72,6 +72,9 @@ async def open_quick_bar_menu(
         bar = bar or BarNavigation(interaction)
         bar.bind_home(view)
         add_bar_topic(interaction, embed, view)
+        from features.central_voice import maintenance_pairs
+        if summary := maintenance_pairs(interaction):
+            embed.set_footer(text=f'{embed.footer.text or HINT}\n{summary}')
         await show_private_menu(interaction, embed=embed, view=view, banner="classic")
     else:
         await send_or_followup(interaction, embed=embed, view=view)
