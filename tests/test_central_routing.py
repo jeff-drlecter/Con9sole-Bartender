@@ -17,7 +17,7 @@ from features.squad_game_chat import GAME_CHATS, SPORTS, chat_identity, pinned_c
 from features.squad_notify_confirm import requires_confirmation
 
 LAYOUT = Layout(810, 811, 812, tuple(
-    Game(cid, 100+i, 200+i, title, route)
+    Game(cid, 100+i, 200+i, title, route, title)
     for i, (cid, (route, _, title)) in enumerate(GAME_CHATS.items())))
 FC, NBA = (game for game in LAYOUT.games if game.chat_id in SPORTS)
 
@@ -43,7 +43,7 @@ class CentralRoutes(unittest.IsolatedAsyncioTestCase):
 
     def test_only_explicit_complete_bindings_can_activate(self):
         self.assertIsNone(production_layout(''))
-        rows = [[g.chat_id, g.hub_id, g.role_id] for g in LAYOUT.games]
+        rows = [[g.chat_id, g.hub_id, g.role_id, g.legacy_title] for g in LAYOUT.games]
         data = [config.GUILD_ID, 810, 811, 812, rows]
         self.assertEqual(production_layout(json.dumps(data)), LAYOUT)
         for bad in ([], [1, *data[1:]], [*data[:4], []], [*data[:4], [[42, 100, 220]]],
@@ -68,6 +68,26 @@ class CentralRoutes(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(same_chat_destination(self.cog, initial, chat))
                 self.assertEqual(configured_game(self.cog, chat), game.label)
                 self.assertIsNone(central_destination(chat, self.routes))
+
+    def test_snapshot_does_not_override_changed_cache(self):
+        from copy import copy
+        snapshot = copy(self.chat)
+        initial = chat_identity(snapshot)
+        self.chat.category_id = 99
+        for guild in (None, self.guild):
+            self.assertFalse(same_chat_destination(self.cog, initial, snapshot, scheduled_guild=guild))
+
+    def test_subscription_keeps_original_title(self):
+        from cogs.squad_cards import interest_topic
+        game = next(g for g in LAYOUT.games if g.label == 'Apex Legends')
+        room = self.voice()
+        room.category = NS(name='EA Apex Legends')
+        room.category_id = 99
+        before = interest_topic(room, {})
+        room.category_id = LAYOUT.active_category_id
+        room.category = NS(name='進行中')
+        with patch('features.central_voice.room_game', return_value=replace(game, legacy_title='EA Apex Legends')):
+            self.assertEqual(interest_topic(room, {}), before)
 
     def test_sports_remain_independent_and_require_live_route(self):
         self.routes.pop(str(FC.route_id))
@@ -124,6 +144,38 @@ class CentralRoutes(unittest.IsolatedAsyncioTestCase):
         self.routes[str(FC.route_id)] = FC.chat_id
         self.assertIsNone(voice_destination(voice, self.routes))
 
+    async def test_notification_rechecks_before_reservation_and_retry_send(self):
+        from cogs.squad_cards import SquadCards
+        from features import squad_interest
+        voice = self.voice()
+        voice.members = [NS(id=7, bot=False)]
+        chat = self.cache[NBA.chat_id]
+        chat.send = AsyncMock()
+        self.guild.fetch_member = AsyncMock(return_value=NS(id=8, bot=False))
+        self.guild.get_member = lambda _: NS(id=8, bot=False)
+        session = dict(id='s', message=9, destination=chat.id)
+        cog = NS(bot=NS(get_channel=self.cache.get), state=self.cards.state, interest_baseline=set())
+        for boundary, retry in ((squad_interest.remember, None), (squad_interest.delivery_users, 0)):
+            calls = []
+            voice.category_id = LAYOUT.active_category_id
+
+            async def stats(fn, *args, **kwargs):
+                calls.append(fn)
+                if fn == boundary:
+                    voice.category_id = 999
+                return {squad_interest.members: [8], squad_interest.pending_deliveries: [(0, [8])],
+                        squad_interest.claim_delivery: 1, squad_interest.delivery_users: [8]}.get(fn)
+
+            with (patch('features.central_voice.room_game', return_value=NBA),
+                  patch('features.central_voice.entry_game', return_value=NBA),
+                  patch('cogs.squad_cards.run_stats', side_effect=stats)):
+                await SquadCards._notify_interested_locked(cog, voice, session, retry_batch=retry)
+                self.assertIn(boundary, calls)
+                self.assertNotIn(squad_interest.reserve, calls)
+                if retry is not None:
+                    self.assertIn(squad_interest.finish_delivery, calls)
+                chat.send.assert_not_awaited()
+
     def test_event_never_expands_audience(self):
         voice = self.voice()
         voice._overwrites = []
@@ -139,6 +191,9 @@ class CentralRoutes(unittest.IsolatedAsyncioTestCase):
         voice = self.voice()
         plan = dict(id='p', channel=FC.chat_id, owner=7, status='open', guild=self.guild.id, start=10)
         interaction = NS(channel=self.chat, user=NS(id=7), guild=self.guild)
+        self.guild.get_member = lambda _: interaction.user
+        self.enterContext(patch('features.central_voice.entry_game', return_value=FC))
+        self.enterContext(patch('features.central_voice.can_join', return_value=True))
         self.temp.room_for_plan.return_value = voice
         self.cog.book.link_voice = MagicMock(return_value={**plan, 'voice': voice.id})
         with (patch('features.central_voice.room_game', return_value=FC) as identity,

@@ -35,12 +35,11 @@ def voice_destination(room, routes):
         if central_destination(source, routes) != game:
             return None
         return game.chat_id
-    if layout:
-        from utils import TEMP_VC_CHATS
-        if getattr(room, 'id', None) in TEMP_VC_CHATS:
-            return None  # A moved managed room cannot fall back to an unrelated legacy route.
     destination = routes.get(str(category))
     if layout and destination:
+        from features.central_voice import requires_binding
+        if requires_binding(room):
+            return None
         # Do not let old rooms publish across a partial cutover.
         for game in layout.games:
             if game.chat_id == destination:
@@ -53,7 +52,9 @@ def voice_destination(room, routes):
 
 def paired_voice(source, voice, *, hub=False):
     if not (reserved_channel(source) or reserved_channel(voice)):
-        return source.category_id == voice.category_id
+        from features.central_voice import requires_binding
+        return (source.category_id == voice.category_id and not requires_binding(voice)
+                and not requires_binding(source))
     game = central_chat(source)
     if not game or voice.guild.id != source.guild.id:
         return False

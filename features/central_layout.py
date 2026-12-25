@@ -3,7 +3,7 @@ import json
 from dataclasses import dataclass
 
 import config
-from core.squad_modes import TFT
+from core.squad_modes import TFT, game_from_title
 
 # text channel -> (category, slug, canonical game). No name-based discovery.
 GATHER_ROUTES = {
@@ -45,6 +45,7 @@ class Game:
     role_id: int
     label: str
     route_id: int  # stable settings key, independent of current Discord position
+    legacy_title: str = ""  # exact pre-move category title for subscription keys
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,8 @@ class Layout:
         return chat_binding(channel, self.chat_category_id, {g.chat_id: g for g in self.games})
 
     def reserved(self, channel):
-        return getattr(channel, 'category_id', None) in (
+        from utils import TEMP_VC_CHATS
+        return getattr(channel, 'id', None) in TEMP_VC_CHATS or getattr(channel, 'category_id', None) in (
             self.chat_category_id, self.hub_category_id, self.active_category_id)
 
 
@@ -89,13 +91,17 @@ def production_layout(raw: str) -> Layout | None:
                      *config.GAME_GUIDE_FORUM_IDS, config.VERIFIED_ROLE_ID, config.MOD_ROLE_ID,
                      *config.ADMIN_ROLE_IDS, *config.HELPER_ROLE_IDS}
         for entry in entries:
-            if not isinstance(entry, list) or len(entry) != 3:
+            if not isinstance(entry, list) or len(entry) != 4:
                 raise ValueError
-            cid, hub, role = entry
+            cid, hub, role, title = entry
             route, _, label = GAME_CHATS[cid]
             if any(i in forbidden for i in (chat, hubs, active, hub, role)):
                 raise ValueError
-            games.append(Game(cid, hub, role, label, route))
+            if (not isinstance(title, str) or not title.strip() or len(title) > 100
+                    or game_from_title(title) not in ({label, "NBA 2K27"} if label == "NBA 2K" else {label})
+                    or any(g.legacy_title.casefold() == title.casefold() for g in games)):
+                raise ValueError
+            games.append(Game(cid, hub, role, label, route, title))
         return Layout(chat, hubs, active, tuple(games))
     except (TypeError, ValueError, KeyError) as exc:
         raise ValueError("Invalid CENTRAL_GAME_LAYOUT. Check reviewed game bindings.") from exc

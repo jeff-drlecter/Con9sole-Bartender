@@ -174,6 +174,18 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.create.assert_not_awaited()
         self.move.assert_not_awaited()
 
+    async def test_individual_hub_deny_is_never_lost(self):
+        hub = self.guild.get_channel(A.hub_id)
+        self.guild.get_member(8)._roles.append(A.role_id)
+        hub._fill_overwrites(dict(permission_overwrites=[
+            grant(config.GUILD_ID, view_channel=False, connect=False),
+            grant(A.role_id, view_channel=True, connect=True, speak=True),
+            dict(grant(8, connect=False, speak=False), type=1)]))
+        self.assertFalse(hub.permissions_for(self.guild.get_member(8)).connect)
+        await self.join()
+        self.create.assert_not_awaited()
+        self.move.assert_not_awaited()
+
     async def test_recheck_after_creation_revocation_blocks_move_and_keeps_cleanup(self):
         def revoke(*args, **kwargs):
             del self.user._roles[:]
@@ -261,6 +273,23 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(requires_confirmation(room, {}))
             self.assertFalse(room.permissions_for(self.guild.get_member(8)).connect)
             self.move.assert_not_awaited()
+            existing = {**plan, 'voice': 501}
+            cog.refresh.side_effect = lambda _: self.user._roles.remove(game.role_id)
+            with self.assertRaises(ValueError):
+                await prepare_plan_voice(cog, i, existing)
+            with self.assertRaises(ValueError):
+                await prepare_plan_voice(cog, i, existing)
+            self.user._roles.append(game.role_id)
+            self.guild.get_channel(401).name = 'Apex Legends'
+            room.category_id = 401
+            from core.squad_modes import category_game
+            from features.club_live import room as live_room
+            self.assertEqual(category_game(room), '')
+            self.assertTrue(requires_confirmation(room, {}))
+            with patch.object(discord.VoiceChannel, 'members', [self.user]):
+                self.assertIsNone(live_room(cog, room, dict(id='s', destination=chat.id, message=1), False))
+            self.assertIsNone(voice_destination(room, routes))
+            room.category_id = 13
             routes.clear()
             with self.assertRaises(ValueError):
                 await prepare_plan_voice(cog, i, {**plan, 'voice': 501})

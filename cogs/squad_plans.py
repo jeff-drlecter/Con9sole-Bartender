@@ -118,6 +118,12 @@ def same_chat_destination(cog, initial, channel, *, scheduled_guild=None):
         return True
     if not initial or not current or initial.destination != current.destination:
         return False
+    if reserved_channel(channel):
+        guild = scheduled_guild or channel.guild
+        cached = guild.get_channel(channel.id)
+        if (not cached or cached.guild.id != channel.guild.id or chat_identity(cached) != initial
+                or not _pinned_destination(cog, cached)):
+            return False
     return _pinned_destination(cog, channel)
 
 
@@ -954,15 +960,26 @@ async def prepare_plan_voice(cog, interaction, p):
             or cog.book.clock() > deadline(p)):
         raise ValueError('此約局已無法開局，請重新開啟原卡。')
     room_id = p.get('voice')
-    central = reserved_channel(interaction.channel)
+    from features.central_voice import can_join, entry_game, requires_binding
+    from features.central_layout import layout_for
+    central = layout_for(interaction.guild) and (
+        requires_binding(interaction.channel) or requires_binding(interaction.guild.get_channel(p['channel']))
+        or (room_id and requires_binding(interaction.guild.get_channel(room_id))))
     if central:
         cards = cog.bot.get_cog('SquadCards')
         def require_route(room=None):
             source = interaction.guild.get_channel(p['channel'])
             routes = route_table(cards.state.get('settings') or {}) if cards else {}
             game = central_destination(source, routes)
+            member = interaction.guild.get_member(owner)
             if (not game or game.chat_id != p['channel'] or central_destination(interaction.channel, routes) != game
-                    or (room is not None and voice_destination(room, routes) != game.chat_id)):
+                    or entry_game(source, member) != game):
+                raise ValueError('房間或組隊頻道已變更，請重新核對原卡。')
+            if room is None:
+                return
+            current = interaction.guild.get_channel(room.id)
+            if (not current or any(voice_destination(copy, routes) != game.chat_id or not can_join(copy, member)
+                                   for copy in (current, room))):
                 raise ValueError('房間或組隊頻道已變更，請重新核對原卡。')
         require_route()
         if room_id:

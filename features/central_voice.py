@@ -16,7 +16,7 @@ def requires_binding(channel) -> bool:
     layout = layout_for(guild)
     if not layout:
         return False
-    if layout.reserved(channel) or channel.id in utils.TEMP_VC_CHATS:
+    if layout.reserved(channel):
         return True
     # Match the endpoint first: an ID moved to another game's legacy category
     # must not inherit that category's still-valid pair.
@@ -56,6 +56,12 @@ def _voice_game(channel, *, hub: bool) -> Game | None:
     for target, grant in grants.items():
         if target == guild.me:
             continue
+        if target == guild.default_role:
+            continue
+        # Only the reviewed version role can be reconstructed when creating
+        # a room. Never silently drop a member or extra role restriction.
+        if hub and (grant.connect is not True or grant.speak is not True):
+            return None
         if grant.connect is True or (hub and grant.view_channel is True):
             if (role is not None or not isinstance(target, discord.Role) or grant.connect is not True
                     or grant.view_channel is not True or grant.speak is False):
@@ -69,6 +75,8 @@ def _voice_game(channel, *, hub: bool) -> Game | None:
         return None
     if hub:
         return game if channel.id == game.hub_id else None
+    if hub_game(guild.get_channel(game.hub_id)) != game:
+        return None
     if utils.TEMP_VC_CHATS.get(channel.id) != game.chat_id:
         return None
     if any(channel.id in (g.hub_id, g.chat_id) for g in layout.games):
@@ -125,6 +133,7 @@ def creation_target(guild, game: Game):
     category = guild.get_channel(layout.active_category_id) if layout else None
     role = guild.get_role(game.role_id)
     if (not layout or game not in layout.games or not isinstance(category, discord.CategoryChannel)
+            or hub_game(guild.get_channel(game.hub_id)) != game
             or not isinstance(role, discord.Role) or role == guild.default_role or not guild.me):
         raise ValueError('暫時無法核對遊戲語音房設定。')
     return category, {

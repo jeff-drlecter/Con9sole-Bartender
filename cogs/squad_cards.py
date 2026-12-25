@@ -1039,6 +1039,7 @@ class SquadCards(commands.Cog):
             if not invite_trial.render_allowed(self, session, manual=manual_refresh):
                 return False
         token = voice_invites.presence_token(self, channel.id) if channel and session.get('voice_invite') else None
+        from features.squad_game_chat import reserved_channel
         central = reserved_channel(channel)
         def check():
             if central and not ended:
@@ -1531,6 +1532,23 @@ class SquadCards(commands.Cog):
                 return
             destination = self.bot.get_channel(session['destination'])
             guild = channel.guild
+            def route_current(members):
+                if not layout_for(guild):
+                    return True
+                current = guild.get_channel(channel.id)
+                routes = route_table(self.state.get('settings') or {})
+                if (current is not channel or destination is None or guild.get_channel(destination.id) is not destination
+                        or voice_destination(current, routes) != destination.id or session['destination'] != destination.id):
+                    return False
+                if not reserved_channel(current):
+                    return True
+                from features.central_voice import can_join, entry_game, room_game
+                game = room_game(current)
+                return bool(game and all(member and entry_game(destination, member) == game and can_join(current, member)
+                                         for uid, fetched in members.items() for member in (fetched, guild.get_member(uid))))
+
+            if not route_current({}):
+                return False
             permission_voice = fc_confirmation.voice if gated else channel
             permission_destination = fc_confirmation.destination if gated else destination
             ids = (await run_stats(squad_interest.unreserved_members, session['id'], value['id'])
@@ -1568,6 +1586,8 @@ class SquadCards(commands.Cog):
                 if (not await fc_confirmation.refresh_permissions()
                         or not all(fc_confirmation.member_allowed(recipient_members[uid]) for uid in eligible)):
                     return False
+            if not route_current(recipient_members):
+                return False
             if retry_batch is None:
                 reserved = await run_stats(squad_interest.reserve, session['id'], value['id'], eligible,
                                            plan_users=plan_users, session_once=gated,
@@ -1623,6 +1643,10 @@ class SquadCards(commands.Cog):
                         await run_stats(squad_interest.finish_delivery,session['id'],value['id'],batch_id,
                                         retry=True,expected_revision=revision)
                         return dict(status='stopped', sent=sent_count)
+                    if not route_current(batch_members):
+                        await run_stats(squad_interest.finish_delivery, session['id'], value['id'], batch_id,
+                                        retry=True, expected_revision=revision)
+                        return dict(status='stopped', sent=sent_count)
                     try:
                         uncertain = True
                         message=await destination.send(
@@ -1647,6 +1671,8 @@ class SquadCards(commands.Cog):
                 return dict(status='uncertain' if uncertain else 'failed', sent=sent_count)
 
     async def reconcile(self):
+        from features.central_layout import layout_for
+        from features.game_routing import route_table, voice_destination
         ready = getattr(self.bot,'is_ready',None)
         if callable(ready) and not ready():
             return
@@ -1665,11 +1691,10 @@ class SquadCards(commands.Cog):
         # A partial move or missing permission snapshot is not an empty room.
         # Pause any affected session until its original binding is verifiable.
         if layout_for(guild):
-            from utils import TEMP_VC_CHATS
             for room in guild.voice_channels:
                 key = str(room.id)
                 session = self.state["sessions"].get(key)
-                if session and (reserved_channel(room) or room.id in TEMP_VC_CHATS):
+                if session and reserved_channel(room):
                     if not channels.get(key) or voice_destination(room, routes) != session.get('destination'):
                         channels[key] = None
         for key in list(set(channels) | set(self.state["sessions"])):
@@ -1972,6 +1997,7 @@ class SquadCards(commands.Cog):
     @app_commands.check(lambda i: is_server_admin(i.user))
     async def squad_setup(self, interaction: discord.Interaction,
                           category: discord.CategoryChannel, destination: discord.TextChannel):
+        from features.central_layout import layout_for
         layout = layout_for(interaction.guild)
         if layout and (category.id in (layout.chat_category_id, layout.hub_category_id, layout.active_category_id)
                        or layout.reserved(destination)

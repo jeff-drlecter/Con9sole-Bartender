@@ -33,7 +33,11 @@ def category_game(channel):
             from features.central_voice import room_game
             game = room_game(channel)
         return GAME_CHATS[game.chat_id][2] if game and game.chat_id in GAME_CHATS else ""
-    name = str(getattr(getattr(channel, "category", None), "name", "")).casefold()
+    return game_from_title(str(getattr(getattr(channel, "category", None), "name", "")))
+
+
+def game_from_title(title):
+    name = title.casefold()
     for fragment, label in (
         ("TFT", TFT), ("聯盟戰棋", TFT), ("GTA", "GTA"),
         ("NBA 2K27", "NBA 2K27"), ("NBA 2K", "NBA 2K"),
@@ -81,8 +85,13 @@ def voice_topic_game(channel, session):
     from features.central_layout import layout_for
     layout = layout_for(getattr(channel, 'guild', None))
     if layout and layout.reserved(channel):
-        return category_voice_game(channel, session)
-    name = str(getattr(getattr(channel, "category", None), "name", ""))
+        from features.central_voice import room_game
+        game = room_game(channel)
+        if not game:
+            return ""
+        name = game.legacy_title or game.label
+    else:
+        name = str(getattr(getattr(channel, "category", None), "name", ""))
     if profile not in GAME_LABELS and profile != "other":
         lowered = name.casefold()
         profile = ("tft" if "tft" in lowered or "聯盟戰棋" in lowered else
