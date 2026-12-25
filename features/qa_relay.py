@@ -33,6 +33,7 @@ class Session:
     started: int = 0
     ended: int = 0
     posting: bool = False
+    pending: bool = False
 
 
 def destination(guild):
@@ -48,7 +49,8 @@ def destination(guild):
 
 
 def eligible(chat, member):
-    if not chat or not can_open(chat.guild, member, HUB):
+    if (not chat or not can_open(chat.guild, member, HUB)
+            or any(chat.guild.get_role(rid) is None for rid in member._roles)):
         return False
     perms = chat.permissions_for(member)
     return perms.view_channel and perms.use_application_commands
@@ -69,6 +71,7 @@ class Relay:
         self.lock = asyncio.Lock()
         self.sessions = []
         self.since = {}
+        self.vacated = set()
         self.guild = None
         self.epoch = 0
         self.worker = None
@@ -85,8 +88,9 @@ class Relay:
         result, rooms, messages, used = [], set(), set(), set()
         for row in data["sessions"]:
             s = Session(**row)
-            if (any(type(v) is not int or v < 0 for k, v in asdict(s).items() if k != "posting")
-                    or type(s.posting) is not bool or not s.owner
+            if (any(type(v) is not int or v < 0 for k, v in asdict(s).items() if k not in ("posting", "pending"))
+                    or type(s.posting) is not bool or type(s.pending) is not bool or not s.owner
+                    or (s.pending and not s.ended)
                     or (s.previous and (s.previous in used or not any(
                         p.room == s.previous and p.ended for p in result)))
                     or (s.room and s.room in rooms) or (s.message and s.message in messages)
@@ -141,13 +145,13 @@ class Relay:
                 self._watch()
 
     def _watch(self):
-        if any(not s.ended and not s.posting for s in self.sessions):
+        if any(s.pending or (not s.ended and not s.posting) for s in self.sessions):
             if not self.worker or self.worker.done():
                 self.worker = asyncio.create_task(self._run())
 
     async def _run(self):
         try:
-            while self.guild and any(not s.ended and not s.posting for s in self.sessions):
+            while self.guild and any(s.pending or (not s.ended and not s.posting) for s in self.sessions):
                 await asyncio.sleep(1)
                 async with self.lock:
                     if self.guild:
@@ -163,7 +167,13 @@ class Relay:
 
     def departed(self, member, before, after):
         if before.channel and before.channel != after.channel:
-            self.since.pop((before.channel.id, member.id), None)
+            channel = before.channel
+            self.since.pop((channel.id, member.id), None)
+            # Record even a sub-second empty interval while the card is live.
+            if (self.guild is member.guild and not channel.voice_states and not channel.members
+                    and any(s.room == channel.id and not s.ended and (s.message or s.posting)
+                            for s in self.sessions)):
+                self.vacated.add(channel.id)
 
     def ticket(self, key):
         return next((s for s in self.sessions if s.room == key and s.message), None)
@@ -248,6 +258,11 @@ class Relay:
         for s in tuple(self.sessions):
             if self.guild is not guild or self.epoch != epoch:
                 return
+            if s.pending:
+                if destination(guild):
+                    child = self.successor(s.room)
+                    await self._edit(guild, s, epoch, child if child and child.message else None)
+                continue
             if s.ended or s.posting:
                 continue
             voice = self.rooms.owned(guild, s.owner, HUB)
@@ -255,7 +270,7 @@ class Relay:
             gone = not self.rooms.reserved(guild, s.owner) or (voice and s.room and not exact)
             slot = (s.room, s.owner)
             if s.message:
-                if gone or (exact and not voice.voice_states and not voice.members):
+                if gone or (exact and (s.room in self.vacated or not voice.voice_states and not voice.members)):
                     await self._finish(guild, s, epoch)
                 continue
             if gone:
@@ -281,6 +296,7 @@ class Relay:
             s.started = int(time.time())
             await self.save(guild)
             if not present():
+                self.vacated.discard(s.room)
                 s.posting = False
                 await self.save(guild)
                 continue
@@ -297,29 +313,46 @@ class Relay:
             s.message = msg.id
             s.posting = False
             self.since.pop(slot, None)
+            parent = self.ticket(s.previous)
+            if parent:
+                parent.pending = True
             await self.save(guild)
-            if s.previous and self.guild is guild and epoch == self.epoch:
-                await self._edit(guild, self.ticket(s.previous), epoch, s)
+            if parent and self.guild is guild and epoch == self.epoch:
+                await self._edit(guild, parent, epoch, s)
 
     async def _finish(self, guild, s, epoch):
+        self.vacated.discard(s.room)
         s.ended = max(int(time.time()), s.started)
+        s.pending = True
         await self.save(guild)
         await self._edit(guild, s, epoch, None)
 
     async def _edit(self, guild, ticket, epoch, child):
         chat = destination(guild)
-        if not chat or not ticket:
+        if not chat or not ticket or not ticket.pending or self.guild is not guild or epoch != self.epoch:
             return
+
+        def safe_name(uid):
+            member = guild.get_member(uid)
+            return _name(member) if eligible(chat, member) else "隊友"
+
+        host = safe_name(ticket.owner)
+        successor = safe_name(child.owner) if child else None
 
         def current():
             return (self.guild is guild and epoch == self.epoch and destination(guild) is chat
-                    and self.ticket(ticket.room) is ticket
-                    and (not child or eligible(chat, guild.get_member(child.owner))))
+                    and self.ticket(ticket.room) is ticket and host == safe_name(ticket.owner)
+                    and (not child or successor == safe_name(child.owner)))
 
+        # No write attempted while the channel is unavailable. Once handed to
+        # transport, never replay an ambiguous edit, even across a restart.
+        ticket.pending = False
+        await self.save(guild)
         if not current():
+            ticket.pending = True
+            await self.save(guild)
             return
-        host = _name(guild.get_member(ticket.owner))
-        slot = "等你接棒" if not child else f"{_name(guild.get_member(child.owner))} 接咗棒！"
+        slot = "等你接棒" if not child else f"{successor} 接咗棒！"
         content = (f"🎟️ **本局紀念票 · 已結束**\n♟️ TFT　·　{host} 開 Call\n"
                    f"<t:{ticket.started}:t> – <t:{ticket.ended}:t>\n\n🔥 **下一棒**　{slot}")
         try:

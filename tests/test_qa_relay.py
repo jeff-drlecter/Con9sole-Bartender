@@ -226,3 +226,43 @@ class TestRelay(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(edited.args[:2], (CHAT, 801))
             self.assertEqual(edited.kwargs["params"].payload["components"][0]["components"][0]["label"],
                              "接棒開 Call")
+
+    async def test_transient_empty_and_revoked_host_never_redrawn(self):
+        await self.dispatch(click("open", CHAT))
+        await self.live(701)
+        self.parsers["GUILD_MEMBER_UPDATE"](dict(fixtures.member(fixtures.USER), guild_id=str(GUILD_ID),
+                                                 roles=[], nick="Revoked"))
+        await self.voice(None)
+        await self.voice(701)
+        await self.relay.tick(self.guild)
+        self.edit.assert_awaited_once()
+        self.assertNotIn("Revoked", self.edit.await_args.kwargs["content"])
+        self.assertIn("隊友 開 Call", self.edit.await_args.kwargs["content"])
+
+    async def test_restore_unsent_edit_only(self):
+        await self.dispatch(click("open", CHAT))
+        await self.live(701)
+        self.chat_access(False)
+        await self.voice(None)
+        await self.relay.tick(self.guild)
+        self.edit.assert_not_awaited()
+        self.assertTrue(self.relay.ticket(701).pending)
+        self.relay.pause()
+        self.chat_access(True)
+        await self.relay.ready(self.guild, lambda: True)
+        self.edit.side_effect = OSError
+        await self.relay.tick(self.guild)
+        await self.relay.tick(self.guild)
+        self.edit.assert_awaited_once()
+        self.assertFalse(self.relay.ticket(701).pending)
+
+    async def test_unresolved_member_role_blocks_publication(self):
+        await self.dispatch(click("open", CHAT))
+        await self.voice(701)
+        await self.relay.tick(self.guild)
+        self.relay.since[701, fixtures.USER] -= 31
+        other = fixtures.member(fixtures.USER)
+        other["roles"].append("713")
+        self.parsers["GUILD_MEMBER_UPDATE"](dict(other, guild_id=str(GUILD_ID)))
+        await self.relay.tick(self.guild)
+        self.send.assert_not_awaited()
