@@ -56,3 +56,39 @@ No database responsibilities move to the child.
   review. At most one attempt can still mean no delivery.
 * The control exercises a worker switch within a surviving owner, not a
   process restart of that owner. No live roles, notices or member data.
+
+## Abrupt owner exit and recovery
+
+Run python3 -IB tests/handoff_lab/recovery.py local with the pinned dependencies.
+The PR job runs the linux variant in a third isolated container. Each case
+has a fresh temporary directory. A disposable Python owner runs the real Ledger
+and WelcomeReminders code with a simulated local Gateway. The supervisor kills
+only its own child at a pipe barrier, checks SIGKILL and a nonempty WAL, and
+waits for exit before starting two successive new interpreters on that directory.
+The first restart is recovery. The next checks stability and fresh work.
+
+Each restart checks both databases before application initialization or replay.
+Checks cover integrity, settings, existing rows, XP receipts, cooldowns, totals,
+weekly points, notifications and a previously completed control user. The real
+queue processes pending work first. The harness then supplies repeated input
+with the original keys, including four concurrent voice and share retries
+beyond the original voice cooldown. Only the test provides those retries.
+
+| Point of abrupt exit | Expected result before explicit replay |
+| --- | --- |
+| Voice transaction still open | Zero target points |
+| Voice committed or share transaction still open | 25 target points |
+| Share committed | 26 target points |
+| Reminder still waiting in any XP case | Queue delivers once on restart |
+| Checking eligibility or reserved before send | No delivery, receipt remains held |
+| Accepted by sink before ACK reaches owner | One delivery, receipt still reserved |
+| Timeout recorded or send confirmed | One delivery, needs_review or sent respectively |
+
+The external sink never filters duplicate requests. Both held-before-send
+cases are deliberately reported as missed notifications. A reserved row
+alone cannot tell whether delivery occurred. Do not automatically resend.
+The reported restart time runs from spawning the interpreter to store checks
+and the first local SDK heartbeat ACK, before replay or memory padding.
+It excludes orchestration delays and real Discord login. The lab tests
+process crashes on surviving storage, not power loss, VM replacement,
+Discord redelivery guarantees or restoration from a backup.

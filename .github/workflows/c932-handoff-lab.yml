@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
-      - name: Run isolated search and Gateway fixtures
+      - name: Run isolated search, Gateway and process recovery fixtures
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -28,7 +28,7 @@ jobs:
           echo "Candidate $HEAD_SHA"
           lab=$(mktemp -d "$RUNNER_TEMP/c932.XXXXXXXX")
           chmod 755 "$lab"
-          for file in tests/handoff_lab/{fixture,limits,run,burst,effects,heartbeat}.py \
+          for file in tests/handoff_lab/{fixture,limits,run,burst,effects,heartbeat,recovery}.py \
                       data/menu_registry.py core/{sqlite_storage,storage_paths}.py \
                       features/{menu_search,language_preferences,wording,community_levels,welcome_reminders}.py; do
             test -f "$file" && ! test -L "$file" || exit 1
@@ -46,7 +46,7 @@ jobs:
           EOF
           name="handoff-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
-          for scenario in run burst; do
+          for scenario in run burst recovery; do
             timeout -k 5s 60s docker run --rm --name "$name" --pull never \
               --network none --cpus 1 --memory 256m --memory-swap 256m \
               --cgroupns private --pids-limit 32 --user 10001:10001 \

@@ -15,7 +15,7 @@ USERS = 12
 
 
 class Effects:
-    def __init__(self, root, temp):
+    def __init__(self, root, temp, *, initialize=True):
         # This script owns one private interpreter. Set all storage paths before imports.
         os.environ.update(DRINK_DATA_DIR=str(temp), STATS_DB_PATH=str(temp / 'stats.sqlite3'))
         sys.path.insert(0, str(root))
@@ -29,7 +29,8 @@ class Effects:
         self.path = temp / 'xp.sqlite3'
         require(reminders.STATS_DB == temp / 'stats.sqlite3', 'unexpected storage')
         self.ledger = Ledger(self.path)
-        self.ledger.configure(GUILD, mode='preview')
+        if initialize:
+            self.ledger.configure(GUILD, mode='preview')
         self.attempts = Counter()
         self.accepted = Counter()
         self.reopens = 0
