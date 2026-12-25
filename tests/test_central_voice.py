@@ -1,6 +1,7 @@
 """Offline Discord SDK permission resolution and TempVC entry-point checks."""
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -72,7 +73,13 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
             members=[member(7, [301, 302]), member(8, []), member(9, []), member(99, [])]))
         self.user = self.guild.get_member(7)
         self.enterContext(patch.object(discord.Guild, "fetch_member", AsyncMock(return_value=self.user)))
-        self.create = self.state.http.create_channel = AsyncMock(side_effect=self.create_payload)
+        def create(*args, **kwargs):
+            payload = self.create_payload(*args, **kwargs)
+            while self.guild.get_channel(payload["id"]):
+                payload["id"] += 1
+            return payload
+
+        self.create = self.state.http.create_channel = AsyncMock(side_effect=create)
         self.cog = TempVC(MagicMock())
 
     def create_payload(self, guild_id, kind, *, name, parent_id, permission_overwrites, **kwargs):
@@ -120,10 +127,10 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(room.permissions_for(outsider).view_channel)
         self.assertFalse(room.permissions_for(outsider).connect)
         self.assertTrue(room.permissions_for(self.user).connect)
-        await self.join(B)
-        self.move.assert_awaited_once()
-        self.create.assert_awaited_once()
         payload = self.create_payload(*self.create.await_args.args, **self.create.await_args.kwargs)
+        await self.join(B)
+        self.assertEqual(self.move.await_count, 2)
+        self.assertEqual(room_game(self.move.await_args.args[0]), B)
         grants = payload["permission_overwrites"]
         room._fill_overwrites(dict(permission_overwrites=[*grants, voice_grant(bot_role.id)]))
         self.assertIsNone(room_game(room))
@@ -185,8 +192,7 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         await utils.bootstrap_track_temp_vcs(self.guild, name_prefixes=[])
         room.name = "FC • 1"
         self.assertEqual(room_game(room), A)
-        await self.join()
-        self.assertEqual(self.move.await_count, 2)
+        self.assertIs(await self.cog.room_for_plan(self.interaction(), before_create=MagicMock()), room)
         self.create.assert_awaited_once()
 
     async def test_manual_plan_and_hub_cannot_borrow_another_game(self):
@@ -202,10 +208,79 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
             await self.cog.room_for_plan(other, before_create=attempt)
         await self.cog.menu_entry(other)
         self.assertNotIn(room.mention, other.edit_original_response.await_args.kwargs["content"])
-        await self.join(B)
-        self.move.assert_not_awaited()
         attempt.assert_not_called()
         self.create.assert_awaited_once()
+        await self.join(B)
+        self.move.assert_awaited_once()
+        self.assertEqual(room_game(self.move.await_args.args[0]), B)
+        self.assertEqual(room_game(room), A)
+
+    async def transition(self, channel_id, uid=7):
+        event = self.guild._update_voice_state(dict(user_id=str(uid)), channel_id)
+        await self.cog.on_voice_state_update(*event)
+        return event
+
+    async def test_each_hub_visit_opens_a_new_room_and_leaves_occupants_in_place(self):
+        await self.transition(B.hub_id)
+        await self.transition(501)
+        self.guild.get_member(8)._roles.add(B.role_id)
+        await self.transition(501, uid=8)
+        await self.transition(B.hub_id)
+        await self.transition(502)
+        await self.transition(A.hub_id)
+        rooms = [self.guild.get_channel(cid) for cid in (501, 502, 503)]
+        self.assertEqual([call.args[0] for call in self.move.await_args_list], rooms)
+        self.assertEqual([room_game(r) for r in rooms], [B, B, A])
+        self.assertNotEqual(rooms[0].name, rooms[1].name)
+        self.assertEqual(rooms[0].members, [self.guild.get_member(8)])
+        self.assertFalse(rooms[1].members)
+        self.cleanup_room.assert_any_await(rooms[1], force=True)
+        self.assertEqual(tempvc_storage.game_bindings(self.guild.id),
+                         {501: B.chat_id, 502: B.chat_id, 503: A.chat_id})
+        utils.TEMP_VC_IDS.clear()
+        utils.TEMP_VC_CHATS.clear()
+        await utils.bootstrap_track_temp_vcs(self.guild, name_prefixes=[])
+        self.assertEqual([room_game(r) for r in rooms], [B, B, A])
+
+    async def test_duplicate_dispatch_and_same_channel_updates_are_not_new_visits(self):
+        event = await self.transition(A.hub_id)
+        await self.cog.on_voice_state_update(*event)
+        await self.transition(A.hub_id)
+        self.create.assert_awaited_once()
+        self.move.assert_awaited_once()
+        await self.transition(None)
+        await self.transition(A.hub_id)
+        self.assertEqual(self.move.await_count, 2)
+        self.assertEqual(self.move.await_args.args[0].id, 502)
+
+    async def test_leave_and_reenter_during_create_only_moves_latest_visit(self):
+        started, finish = asyncio.Event(), asyncio.Event()
+        create = self.create.side_effect
+
+        async def delayed(*args, **kwargs):
+            started.set()
+            await finish.wait()
+            return create(*args, **kwargs)
+
+        self.create.side_effect = delayed
+        first = asyncio.create_task(self.transition(A.hub_id))
+        await asyncio.wait_for(started.wait(), 2)
+        await self.transition(None)
+        again = asyncio.create_task(self.transition(A.hub_id))
+        await asyncio.sleep(0)
+        finish.set()
+        await asyncio.wait_for(asyncio.gather(first, again), 3)
+        self.cleanup_room.assert_awaited_once_with(self.guild.get_channel(501), force=False)
+        self.move.assert_awaited_once()
+        self.assertEqual(self.move.await_args.args[0].id, 502)
+
+    async def test_two_members_enter_together_and_each_get_their_own_room(self):
+        self.guild.get_member(8)._roles.add(A.role_id)
+        await asyncio.gather(self.transition(A.hub_id), self.transition(A.hub_id, uid=8))
+        self.assertEqual(self.create.await_count, 2)
+        self.assertEqual(self.move.await_count, 2)
+        self.assertEqual({tempvc_storage.creator_id(call.args[0].id)
+                          for call in self.move.await_args_list}, {7, 8})
 
     async def test_plan_creates_without_moving_and_reuses_on_reentry(self):
         attempt = MagicMock()
@@ -322,7 +397,8 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
             grant(config.GUILD_ID, view_channel=True, connect=True), *grants[1:]])))
         self.guild.get_channel(501).category_id = 12
         self.assertIsNone(room_game(fetched()))
-        await self.join()
+        self.assertFalse(self.cog._can_move_from_hub(
+            self.user, A.hub_id, LAYOUT.hub_category_id, self.guild.get_channel(501)))
         self.move.assert_not_awaited()
         self.create.assert_awaited_once()
 
