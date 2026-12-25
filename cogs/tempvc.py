@@ -61,6 +61,7 @@ VC_LIMIT_CHANNEL_COOLDOWNS: dict[int, float] = {}
 TEMP_VC_LIMIT_CHOICES: tuple[int, ...] = (2, 5, 8, 11, 12, 16, 24, 32)
 MAX_ADMIN_SELECT_OPTIONS = 25
 MODE_NAME_DEBOUNCE_SECONDS = 1
+ROOM_MENU_DELAY_SECONDS = 5
 
 
 async def mention_or_id(
@@ -696,6 +697,7 @@ class TempVC(commands.Cog):
         self._mode_tasks: dict[int, asyncio.Task] = {}
         self._community_names: dict[int, dict] = {}
         self._early_room_exits: dict[tuple[int, int], set[int]] = {}
+        self._room_menu_tasks: dict[int, tuple[int, asyncio.Task, discord.VoiceState | None]] = {}
         self._pending_room_menus: dict[int, tuple[int, Game]] = {}
         self._room_entry: RoomMenuEntry | None = None
 
@@ -840,6 +842,8 @@ class TempVC(commands.Cog):
             self._room_entry.stop()
         tasks = [task for task in (getattr(self, "_startup_task", None), self._sweeper_task) if task is not None]
         tasks.extend(self._mode_tasks.values())
+        tasks.extend(task for _, task, _ in self._room_menu_tasks.values())
+        self._room_menu_tasks.clear()
         for task in tasks:
             task.cancel()
         cancel_all_delete_tasks()
@@ -917,7 +921,7 @@ class TempVC(commands.Cog):
         finally:
             del self._early_room_exits[key]
 
-    async def _arm_room_menu(self, room, creator_id: int | None, game: Game | None) -> None:
+    def _arm_room_menu(self, room, creator_id: int | None, game: Game | None) -> None:
         # Never arm on bootstrap or reuse. A missed delete event must not leak entries.
         if not game or not creator_id or self._unloading or room.guild.id != config.GUILD_ID:
             return
@@ -928,19 +932,45 @@ class TempVC(commands.Cog):
         # A manual join can beat the channel creation HTTP response.
         member = room.guild.get_member(creator_id)
         if member and member.voice and getattr(member.voice.channel, "id", None) == room.id:
-            await self._send_room_menu_once(member, room.id)
+            self._queue_room_menu(member, room.id)
 
-    async def _send_room_menu_once(self, member: discord.Member, channel_id: int) -> None:
+    def _queue_room_menu(self, member: discord.Member, channel_id: int,
+                         before: discord.VoiceState | None = None) -> None:
+        running = self._room_menu_tasks.get(channel_id)
+        if running and running[0] == member.id:
+            # A second distinct arrival proves a break even when a queued
+            # departure's mutable after state already points back to this room.
+            if running[2] is None:
+                self._room_menu_tasks[channel_id] = (member.id, running[1], before)
+            elif before is not running[2]:
+                self._cancel_room_menu(channel_id, member.id)
+            return
         pending = self._pending_room_menus.get(channel_id)
         if not pending or pending[0] != member.id or member.guild.id != config.GUILD_ID:
             return
         # Consume before any I/O. A denied or uncertain delivery must not cause a later ping.
         del self._pending_room_menus[channel_id]
+        task = asyncio.create_task(self._post_room_menu(member.guild, channel_id, *pending))
+        self._room_menu_tasks[channel_id] = (member.id, task, before)
+
+    def _cancel_room_menu(self, channel_id: int, user_id: int | None = None) -> None:
+        pending = self._pending_room_menus.get(channel_id)
+        if pending and user_id in (None, pending[0]):
+            del self._pending_room_menus[channel_id]
+        running = self._room_menu_tasks.get(channel_id)
+        if running and user_id in (None, running[0]):
+            del self._room_menu_tasks[channel_id]
+            running[1].cancel()
+
+    async def _post_room_menu(self, guild: discord.Guild, channel_id: int,
+                              owner_id: int, game: Game) -> None:
         try:
-            room = member.guild.get_channel(channel_id)
-            if not isinstance(room, discord.VoiceChannel) or central_voice.room_game(room) != pending[1]:
+            # Never wait inside the guild creation lock or the voice listener.
+            await asyncio.sleep(ROOM_MENU_DELAY_SECONDS)
+            room = guild.get_channel(channel_id)
+            if not isinstance(room, discord.VoiceChannel) or central_voice.room_game(room) != game:
                 return
-            owner = self._room_menu_owner(room, member.id)
+            owner = self._room_menu_owner(room, owner_id)
             if not owner or not room.guild.me:
                 return
             perms = room.permissions_for(room.guild.me)
@@ -959,10 +989,18 @@ class TempVC(commands.Cog):
         except Exception as exc:
             # Never interrupt the room lifecycle or log a Discord payload.
             log.warning("Voice room menu unavailable (%s)", type(exc).__name__)
+        finally:
+            self._room_menu_tasks.pop(channel_id, None)
+
+    @commands.Cog.listener()
+    async def on_disconnect(self) -> None:
+        # A Gateway gap cannot establish five continuous seconds in the room.
+        for cid in list(self._room_menu_tasks):
+            self._cancel_room_menu(cid)
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
-        self._pending_room_menus.pop(channel.id, None)
+        self._cancel_room_menu(channel.id)
 
     async def _create_manual_temp_vc(
         self,
@@ -989,7 +1027,7 @@ class TempVC(commands.Cog):
             await ch.delete(reason="Could not persist temp VC ownership")
             raise
         if not already_left:
-            await self._arm_room_menu(ch, creator_id, game)
+            self._arm_room_menu(ch, creator_id, game)
         log.info("Created temp VC: channel=%s name=%s category=%s", ch.id, ch.name, category.id if category else None)
         await _try_order_temp_channels(guild, category.id if category else None)
         await schedule_delete_if_empty(ch, force=False)
@@ -1335,7 +1373,7 @@ class TempVC(commands.Cog):
             await ch.delete(reason="Could not persist temp VC ownership")
             raise
         if not already_left:
-            await self._arm_room_menu(ch, member.id, game)
+            self._arm_room_menu(ch, member.id, game)
         log.info("Created automatic temp VC: channel=%s member=%s hub=%s", ch.id, member.id, source_channel.id)
         await _try_order_temp_channels(guild, category.id if category else None)
 
@@ -1462,15 +1500,14 @@ class TempVC(commands.Cog):
         if before.channel and is_temp_vc_id(before.channel.id):
             # A queued join and leave can share an already disconnected
             # "after". The leave snapshot still proves the owner was here.
-            pending = self._pending_room_menus.get(before.channel.id)
-            if changed and pending and pending[0] == member.id:
-                del self._pending_room_menus[before.channel.id]
+            if changed:
+                self._cancel_room_menu(before.channel.id, member.id)
             await schedule_delete_if_empty(before.channel, force=True)
 
         if channel and is_temp_vc_id(channel.id):
             cancel_delete_task(channel.id)
             if changed:
-                await self._send_room_menu_once(member, channel.id)
+                self._queue_room_menu(member, channel.id, before)
 
         if hub_id is None or category_id is None:
             return

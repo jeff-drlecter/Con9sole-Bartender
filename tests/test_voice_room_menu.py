@@ -14,11 +14,19 @@ import utils
 
 class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
     create_payload = sdk.CentralVoiceTests.create_payload
-    transition = sdk.CentralVoiceTests.transition
+    async def wait_for_menu(self):
+        await asyncio.gather(*(task for _, task, _ in self.cog._room_menu_tasks.values()))
+
+    async def transition(self, cid, uid=7):
+        event = await sdk.CentralVoiceTests.transition(self, cid, uid)
+        await self.wait_for_menu()
+        return event
+
     interaction = sdk.CentralVoiceTests.interaction
 
     def setUp(self):
         sdk.CentralVoiceTests.setUp(self)
+        self.enterContext(patch("cogs.tempvc.ROOM_MENU_DELAY_SECONDS", 0))
         self.bot = self.cog.bot
         self.bot.get_channel.side_effect = self.guild.get_channel
         self.bot.get_cog.return_value = None
@@ -38,6 +46,58 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
         i.message = NS(author=self.guild.me, channel=room)
         i.response = NS(is_done=lambda: False, send_message=AsyncMock())
         return i
+
+    async def test_leave_and_return_during_delay_cancels_without_rearming(self):
+        room = await self.open_hub()
+        with patch("cogs.tempvc.ROOM_MENU_DELAY_SECONDS", 5):
+            await sdk.CentralVoiceTests.transition(self, room.id)
+            await asyncio.sleep(0)
+            self.send.assert_not_awaited()
+            task = self.cog._room_menu_tasks[room.id][1]
+            await sdk.CentralVoiceTests.transition(self, None)
+            await sdk.CentralVoiceTests.transition(self, room.id)
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertFalse(self.cog._room_menu_tasks)
+        self.send.assert_not_awaited()
+
+    async def test_batched_move_away_and_back_during_delay_cancels(self):
+        room = await self.open_hub()
+        await sdk.CentralVoiceTests.transition(self, room.id)
+        events = [self.guild._update_voice_state(dict(user_id="7"), cid)
+                  for cid in (sdk.B.hub_id, room.id)]
+        for event in events:
+            await self.cog.on_voice_state_update(*event)
+        await asyncio.sleep(0)
+        self.assertFalse(self.cog._room_menu_tasks)
+        self.send.assert_not_awaited()
+
+    async def test_permission_is_rechecked_when_delay_finishes(self):
+        room = await self.open_hub()
+        await sdk.CentralVoiceTests.transition(self, room.id)
+        self.send.assert_not_awaited()
+        self.user._roles.remove(sdk.A.role_id)
+        await self.wait_for_menu()
+        self.send.assert_not_awaited()
+
+    async def test_other_member_leaving_and_mute_do_not_reset_the_timer(self):
+        room = await self.open_hub()
+        await sdk.CentralVoiceTests.transition(self, room.id, uid=8)
+        await sdk.CentralVoiceTests.transition(self, room.id)
+        task = self.cog._room_menu_tasks[room.id][1]
+        await sdk.CentralVoiceTests.transition(self, None, uid=8)
+        await sdk.CentralVoiceTests.transition(self, room.id)
+        self.assertIs(self.cog._room_menu_tasks[room.id][1], task)
+        await task
+        self.send.assert_awaited_once()
+
+    async def test_disconnect_cancels_waiting_tag(self):
+        room = await self.open_hub()
+        await sdk.CentralVoiceTests.transition(self, room.id)
+        await self.cog.on_disconnect()
+        await asyncio.sleep(0)
+        self.assertFalse(self.cog._room_menu_tasks)
+        self.send.assert_not_awaited()
 
     async def test_hub_arrival_sends_to_room_only_and_mentions_only_opener(self):
         room = await self.open_hub()
@@ -63,6 +123,7 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
         self.send.assert_not_awaited()
         event = self.guild._update_voice_state(dict(user_id="7"), 501)
         await asyncio.gather(*(self.cog.on_voice_state_update(*event) for _ in range(2)))
+        await self.wait_for_menu()
         self.send.assert_awaited_once()
         await self.cog._create_default_room(self.interaction())
         await self.transition(None)
@@ -183,7 +244,8 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
         room = await self.open_hub()
         self.cog._pending_room_menus.clear()
         event = self.guild._update_voice_state(dict(user_id="7"), room.id)
-        await self.cog._arm_room_menu(room, self.user.id, sdk.A)
+        self.cog._arm_room_menu(room, self.user.id, sdk.A)
+        await self.wait_for_menu()
         self.send.assert_awaited_once()
         await self.cog.on_voice_state_update(*event)
         self.send.assert_awaited_once()
