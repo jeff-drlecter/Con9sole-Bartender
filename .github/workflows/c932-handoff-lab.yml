@@ -1,0 +1,45 @@
+name: C9-32 isolated worker handoff
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - tests/handoff_lab/**
+      - .github/workflows/c932-handoff-lab.yml
+
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/c932-single-machine-handoff-lab' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Run only the offline search fixture
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          echo "Candidate $HEAD_SHA"
+          lab=$(mktemp -d "$RUNNER_TEMP/c932.XXXXXXXX")
+          chmod 755 "$lab"
+          for file in tests/handoff_lab/{fixture,limits,run}.py data/menu_registry.py features/{menu_search,language_preferences,wording}.py; do
+            test -f "$file" && ! test -L "$file" || exit 1
+            install -D -m 644 "$file" "$lab/$file"
+          done
+          image=public.ecr.aws/docker/library/python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+          docker pull "$image"
+          name="handoff-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          timeout -k 5s 60s docker run --rm --name "$name" --pull never \
+            --network none --cpus 1 --memory 256m --memory-swap 256m \
+            --cgroupns private --pids-limit 32 --user 10001:10001 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=8m,mode=1777 \
+            --mount "type=bind,src=$lab,dst=/lab,readonly" \
+            --entrypoint python "$image" -IB /lab/tests/handoff_lab/run.py linux
