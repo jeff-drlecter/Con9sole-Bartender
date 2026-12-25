@@ -247,9 +247,18 @@ class QAGateway:
                 expected = qa_open.button_id(channel.id, member.id, self.menu_session)
                 if not 0 <= age <= 300 or interaction.data["custom_id"] != expected:
                     return False
-            # Never return an opt-in relay room from the ordinary private path.
-            return hub_id != qa_relay.HUB or not any(
-                s.owner == member.id and not s.ended for s in self.relay.sessions)
+            if hub_id != qa_relay.HUB:
+                return True
+            # The room ledger may have loaded before the relay receipts.
+            # A missing/paused ledger cannot prove that a TFT room is private.
+            if self.relay.guild is not guild:
+                return False
+            owned = self.rooms.owned(guild, member.id, hub_id)
+            # A zero id is a claim in flight. A confirmed old room id must
+            # never block a different room, even after an ambiguous card send.
+            return not any((not s.room and s.owner == member.id)
+                           or (owned is not None and s.room == owned.id)
+                           for s in self.relay.sessions)
 
         await interaction.response.defer(ephemeral=True, thinking=True)
         room = await self.rooms.open_from_chat(member, hub_id, available) if available() else None

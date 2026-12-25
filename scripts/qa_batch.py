@@ -108,10 +108,9 @@ def plan(snapshot, spec):
     for (lane, parent), ids in lanes.items():
         slots = sorted(channels[key]['position'] for key in ids)
         require(len(set(slots)) == len(ids), '位置有重疊，請先核對')
-        if len(ids) > 1:
-            for row in channels.values():
-                if row['parent_id'] == parent and row['id'] not in ids and row['position'] in slots:
-                    require((row['type'] in (2, 13)) != (lane == 'hub'), '有其他頻道佔用排序位置')
+        for row in channels.values():
+            if row['parent_id'] == parent and row['id'] not in ids and row['position'] in slots:
+                require((row['type'] in (2, 13)) != (lane == 'hub'), '有其他頻道佔用排序位置')
         for key, pos in zip(ids, slots):
             if channels[key]['position'] != pos:
                 positions[key] = pos

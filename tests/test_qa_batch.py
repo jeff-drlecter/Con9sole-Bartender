@@ -103,3 +103,13 @@ class BatchTests(unittest.TestCase):
             catalog(bad)[self.a][field] = value
             with self.subTest(field=field), self.assertRaises(ValueError):
                 plan(bad, self.spec)
+
+    def test_repair_one_chat_cannot_occupy_a_sibling_slot(self):
+        row = self.rows[self.a]
+        parent = row['parent_id']
+        self.before['channels'].append(dict(guild_id=QA, id='701', name='old', parent_id=None,
+                                             position=20, type=4))
+        row.update(parent_id='701', position=self.rows[self.b]['position'])
+        spec = dict(guild_id=QA, order=[self.a], parents={self.a: parent})
+        with self.assertRaisesRegex(ValueError, '排序位置'):
+            plan(self.before, spec)

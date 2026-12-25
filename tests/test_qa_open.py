@@ -186,3 +186,37 @@ class TestOpen(unittest.IsolatedAsyncioTestCase):
         self.defer.assert_awaited_once()
         self.assertNotIn("<#", self.edit.await_args.kwargs["content"])
         self.bot.http.create_channel.assert_not_awaited()
+
+    async def test_private_route_waits_for_tft_receipts_even_after_a_read_failure(self):
+        event = await self.click(qa_relay.CHAT)
+        with patch.object(self.qa.relay, '_watch'):
+            await self.dispatch(relay_fixtures.click('open', qa_relay.CHAT))
+            self.assertIn('<#701>', self.edit.await_args.kwargs['content'])
+            self.qa.relay.pause()
+            self.qa.relay.sessions = []
+            await self.dispatch(event)
+            self.assertNotIn('<#', self.edit.await_args.kwargs['content'])
+            with patch.object(self.qa.relay, '_read', side_effect=ValueError):
+                await self.qa.relay.ready(self.guild, lambda: True)
+            self.assertIsNone(self.qa.relay.guild)
+            await self.dispatch(fixtures.opening(qa_relay.CHAT))
+            self.assertNotIn('<#', self.edit.await_args.kwargs['content'])
+            await self.qa.relay.ready(self.guild, lambda: True)
+            self.assertIs(self.qa.relay.guild, self.guild)
+            await self.dispatch(event)
+            self.assertNotIn('<#', self.edit.await_args.kwargs['content'])
+            self.bot.http.create_channel.assert_awaited_once()
+            self.public.assert_not_awaited()
+
+    async def test_old_ambiguous_ticket_does_not_block_a_fresh_private_room(self):
+        stale = qa_relay.Session(fixtures.USER, room=688, posting=True, started=10)
+        self.qa.relay.sessions.append(stale)
+        self.assertFalse(self.qa.rooms.reserved(self.guild, fixtures.USER))
+        await self.dispatch(await self.click(qa_relay.CHAT))
+        self.assertIn('<#701>', self.edit.await_args.kwargs['content'])
+        await self.dispatch(fixtures.opening(qa_relay.CHAT))
+        self.assertIn('<#701>', self.edit.await_args.kwargs['content'])
+        self.bot.http.create_channel.assert_awaited_once()
+        self.assertEqual(self.qa.relay.sessions, [stale])
+        self.assertTrue(stale.posting)
+        self.public.assert_not_awaited()
