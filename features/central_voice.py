@@ -4,6 +4,7 @@ from __future__ import annotations
 import discord
 
 from features.central_layout import Game, layout_for
+import utils
 from utils import is_temp_vc_id
 
 
@@ -15,7 +16,7 @@ def requires_binding(channel) -> bool:
     layout = layout_for(guild)
     if not layout:
         return False
-    if layout.reserved(channel):
+    if layout.reserved(channel) or channel.id in utils.TEMP_VC_CHATS:
         return True
     # Match the endpoint first: an ID moved to another game's legacy category
     # must not inherit that category's still-valid pair.
@@ -46,6 +47,8 @@ def _voice_game(channel, *, hub: bool) -> Game | None:
     # The bot is the only permitted individual grant. A second connect grant,
     # even for a role outside the layout or an uncached target, is ambiguous.
     grants = channel.overwrites
+    if len(grants) != len(channel._overwrites):
+        return None  # Duplicate or unresolved targets must not disappear in a dict.
     public = grants.get(guild.default_role)
     if not public or public.view_channel is not active or public.connect is not False:
         return None
@@ -61,10 +64,13 @@ def _voice_game(channel, *, hub: bool) -> Game | None:
     if role is None:
         return None
     game = next((g for g in layout.games if g.role_id == role.id), None)
-    if not game or guild.get_role(game.role_id) != role:
+    if (not game or guild.get_role(game.role_id) != role or role.is_default() or role.managed
+            or role.permissions.administrator or role.permissions.manage_channels):
         return None
     if hub:
         return game if channel.id == game.hub_id else None
+    if utils.TEMP_VC_CHATS.get(channel.id) != game.chat_id:
+        return None
     if any(channel.id in (g.hub_id, g.chat_id) for g in layout.games):
         return None
     return game

@@ -13,6 +13,7 @@ from functools import partial
 import discord
 from discord.state import ConnectionState
 
+from features.central_layout import chat_binding
 from features.qa_layout import (
     ACTIVE_CATEGORY_ID, CHAT_CATEGORY_ID, CHAT_HUBS, GAME_ROLES, GUILD_ID, HUB_CATEGORY_ID, HUBS, SAMPLE_IDS,
 )
@@ -173,12 +174,14 @@ class QAGateway:
         if not isinstance(channel, discord.TextChannel) or channel.id not in CHAT_HUBS:
             return
         member = guild.get_member(interaction.user.id)
-        hub_id = CHAT_HUBS[channel.id]
+        hub_id = chat_binding(channel, CHAT_CATEGORY_ID, CHAT_HUBS)
+        if hub_id is None:
+            return
 
         def source():
             if (not self.enabled or generation != self.generation or guild is not self.state._get_guild(GUILD_ID)
                     or not designated(guild, member) or guild.get_channel(channel.id) is not channel
-                    or channel.guild is not guild or channel.category_id != CHAT_CATEGORY_ID
+                    or channel.guild is not guild or chat_binding(channel, CHAT_CATEGORY_ID, CHAT_HUBS) != hub_id
                     or not isinstance(guild.get_channel(CHAT_CATEGORY_ID), discord.CategoryChannel)):
                 return False
             perms = channel.permissions_for(member)

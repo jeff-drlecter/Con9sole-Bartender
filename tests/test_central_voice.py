@@ -42,6 +42,7 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(tempvc_storage, "STATS_DB", Path(folder) / "voice.db"))
         tempvc_storage.init_tempvc_db()
         self.enterContext(patch.object(utils, "TEMP_VC_IDS", set()))
+        self.enterContext(patch.object(utils, "TEMP_VC_CHATS", {}))
         self.enterContext(patch("features.central_layout.PRODUCTION", LAYOUT))
         self.enterContext(patch("cogs.tempvc.record_usage", new_callable=AsyncMock))
         self.enterContext(patch("core.permissions.is_verified_member", return_value=True))
@@ -96,6 +97,7 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(room.permissions_for(self.guild.me).connect)
         self.state.http.bulk_channel_update.assert_not_called()
         utils.TEMP_VC_IDS.clear()
+        utils.TEMP_VC_CHATS.clear()
         self.assertIsNone(room_game(room))
         await utils.bootstrap_track_temp_vcs(self.guild, name_prefixes=[])
         room.name = "FC • 1"
@@ -195,6 +197,18 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("<#", i.edit_original_response.await_args.kwargs["content"])
         self.create.assert_not_awaited()
 
+    async def test_role_replacement_cannot_reassign_a_tracked_room(self):
+        await self.join()
+        room = self.guild.get_channel(501)
+        payload = self.create_payload(*self.create.await_args.args, **self.create.await_args.kwargs)
+        room._fill_overwrites({**payload, "permission_overwrites": [
+            {**grant, "id": B.role_id} if int(grant["id"]) == A.role_id else grant
+            for grant in payload["permission_overwrites"]]})
+        self.assertIsNone(room_game(room))
+        self.assertEqual(tempvc_storage.game_bindings(self.guild.id), {501: A.chat_id})
+        utils.untrack_temp_vc(501)
+        self.assertEqual(tempvc_storage.game_bindings(self.guild.id), {})
+
     async def test_reject_untracked_ambiguous_public_or_changed_room_and_stale_cache(self):
         await self.join()
         self.move.reset_mock()
@@ -216,3 +230,39 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         await self.join()
         self.move.assert_not_awaited()
         self.create.assert_awaited_once()
+
+    async def test_real_plan_entry_to_shared_room_and_card_destination(self):
+        from cogs.squad_plans import prepare_plan_voice
+        from features.central_layout import GAME_CHATS
+        from features.game_routing import voice_destination
+        from features.squad_notify_confirm import requires_confirmation
+        game = next(Game(cid, B.hub_id, B.role_id, label, key)
+                    for cid, (key, slug, label) in GAME_CHATS.items() if slug == 'fc')
+        layout = Layout(11, 12, 13, (game,))
+        self.enterContext(patch('features.central_layout.PRODUCTION', layout))
+        chat = discord.TextChannel(state=self.state, guild=self.guild, data=channel(
+            game.chat_id, 0, 11, [grant(config.GUILD_ID, view_channel=False),
+                                  grant(game.role_id, view_channel=True)]))
+        self.guild._add_channel(chat)
+        i = self.interaction(game)
+        routes = {str(game.route_id): game.chat_id}
+        cards = NS(state={'settings': {'routes': routes}})
+        plan = dict(id='example', owner=7, status='open', start=10, channel=game.chat_id,
+                    guild=self.guild.id, game=game.label)
+        book = NS(clock=lambda: 20, begin_voice_attempt=MagicMock(),
+                  link_voice=MagicMock(return_value={**plan, 'voice': 501}))
+        bot = NS(get_cog={'SquadCards': cards, 'TempVC': self.cog}.get)
+        cog = NS(book=book, bot=bot, refresh=AsyncMock())
+        with (patch('cogs.squad_plans.update_room_panels'),
+              patch('cogs.squad_plans.sync_community_rooms', new=AsyncMock(return_value=True))):
+            self.assertIn('/501', await prepare_plan_voice(cog, i, plan))
+            room = self.guild.get_channel(501)
+            self.assertEqual(voice_destination(room, routes), chat.id)
+            self.assertTrue(requires_confirmation(room, {}))
+            self.assertFalse(room.permissions_for(self.guild.get_member(8)).connect)
+            self.move.assert_not_awaited()
+            routes.clear()
+            with self.assertRaises(ValueError):
+                await prepare_plan_voice(cog, i, {**plan, 'voice': 501})
+            self.assertIsNone(voice_destination(room, routes))
+            self.create.assert_awaited_once()

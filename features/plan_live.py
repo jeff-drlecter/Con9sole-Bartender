@@ -6,6 +6,7 @@ import discord
 
 from core.ui import SafeModal
 from features import tempvc_storage
+from features.game_routing import paired_voice
 from features.plan_community import sync_community_rooms
 from features.plan_services import AccessError, source
 from features.squad_plans import confirmed, linked, require_live
@@ -60,7 +61,7 @@ class LiveForm(SafeModal):
             raise AccessError('denied')
         room = copy(await interaction.guild.fetch_channel(p['voice']))
         if (not isinstance(room, discord.VoiceChannel) or room.id != p['voice']
-                or room.guild.id != p['guild'] or room.category_id != channel.category_id):
+                or room.guild.id != p['guild'] or not paired_voice(channel, room)):
             raise AccessError('room_unavailable')
         room.guild = member.guild
         perms = room.permissions_for(member)

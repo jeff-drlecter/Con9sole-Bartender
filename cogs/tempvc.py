@@ -878,7 +878,7 @@ class TempVC(commands.Cog):
             **kwargs,
         )
         try:
-            track_temp_vc(ch.id, guild_id=guild.id, creator_id=creator_id)
+            track_temp_vc(ch.id, guild_id=guild.id, creator_id=creator_id, chat_id=game.chat_id if game else None)
         except Exception:
             await ch.delete(reason="Could not persist temp VC ownership")
             raise
@@ -1220,7 +1220,7 @@ class TempVC(commands.Cog):
             return None
 
         try:
-            track_temp_vc(ch.id, guild_id=guild.id, creator_id=member.id)
+            track_temp_vc(ch.id, guild_id=guild.id, creator_id=member.id, chat_id=game.chat_id if game else None)
         except Exception:
             await ch.delete(reason="Could not persist temp VC ownership")
             raise

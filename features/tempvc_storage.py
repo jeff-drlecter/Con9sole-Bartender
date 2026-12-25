@@ -19,8 +19,15 @@ def init_tempvc_db() -> None:
         )""")
 
 
-def remember(channel_id: int, guild_id: int, creator_id: int | None) -> None:
+def remember(channel_id: int, guild_id: int, creator_id: int | None, *, chat_id: int | None = None) -> None:
     with connect_sqlite(STATS_DB) as conn:
+        if chat_id is not None:
+            # Only created on first central use. Bind in the ownership transaction,
+            # so changing a room's overwrites cannot reassign it to another game.
+            conn.execute("""CREATE TABLE IF NOT EXISTS temp_voice_games (
+                channel_id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL
+            )""")
+            conn.execute("INSERT INTO temp_voice_games VALUES (?, ?)", (channel_id, chat_id))
         conn.execute(
             """INSERT INTO temp_voice_channels VALUES (?, ?, ?, ?)
             ON CONFLICT(channel_id) DO UPDATE SET guild_id=excluded.guild_id,
@@ -29,12 +36,27 @@ def remember(channel_id: int, guild_id: int, creator_id: int | None) -> None:
         )
 
 
+def _has_bindings(conn):
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='temp_voice_games'").fetchone()
+
+
+def game_bindings(guild_id: int) -> dict[int, int]:
+    with connect_sqlite(STATS_DB) as conn:
+        if not _has_bindings(conn):
+            return {}
+        return dict(conn.execute("""SELECT g.channel_id, g.chat_id FROM temp_voice_games g
+                                    JOIN temp_voice_channels v USING(channel_id) WHERE v.guild_id=?""",
+                                 (guild_id,)))
+
+
 def forget(channel_id: int) -> None:
     with connect_sqlite(STATS_DB) as conn:
         conn.execute(
             "DELETE FROM temp_voice_channels WHERE channel_id = ?", (channel_id,)
         )
         conn.execute("DELETE FROM temp_voice_community_names WHERE channel_id = ?", (channel_id,))
+        if _has_bindings(conn):
+            conn.execute("DELETE FROM temp_voice_games WHERE channel_id = ?", (channel_id,))
 
 
 def community_names(guild_id: int) -> dict[int, dict]:

@@ -26,6 +26,9 @@ from core.ui import SafeView
 from core.card_navigation import MainMenuButton, MainMenuView
 from features import game_id_reunion, squad_interest, squad_participants, voice_invites, voice_invite_trial as invite_trial
 from features.card_art import banner_file
+from features.central_layout import layout_for
+from features.game_routing import route_table, voice_destination
+from features.squad_game_chat import reserved_channel
 from features.community_game import canonical_game, same_game
 from features.menu_stats import run_stats
 
@@ -62,6 +65,10 @@ def room_game(channel, session):
     label = getattr(getattr(channel, 'category', None), 'name', None)
     # Treat a server's decorative prefix separately from its exact game label.
     exact = canonical_game(re.sub(r'^[^\w]+', '', label)) if isinstance(label, str) else None
+    if reserved_channel(channel):
+        if not category:
+            return ''
+        exact = category
     if category and not same_game(category, exact):
         return ''  # The existing category hint can be broader than an exact title (e.g. GTA VI).
     game = session.get('game')
@@ -928,7 +935,7 @@ class SquadCards(commands.Cog):
                 routes.setdefault(str(settings['category']), settings['destination'])
             session = self.state['sessions'].get(str(voice_id))
             destination_id = (session.get('destination') if session else
-                              routes.get(str(getattr(channel, 'category_id', None))))
+                              voice_destination(channel, routes))
             plans = self.bot.get_cog('SquadPlans')
             linked = plans.book.for_voice(voice_id) if plans else None
             if linked and linked['status'] in {'gathering', 'live'}:
@@ -1032,7 +1039,14 @@ class SquadCards(commands.Cog):
             if not invite_trial.render_allowed(self, session, manual=manual_refresh):
                 return False
         token = voice_invites.presence_token(self, channel.id) if channel and session.get('voice_invite') else None
+        central = reserved_channel(channel)
         def check():
+            if central and not ended:
+                current = self.bot.get_channel(channel.id)
+                routes = route_table(self.state.get('settings') or {})
+                if (current is not channel or not session.get('destination')
+                        or voice_destination(current, routes) != session['destination']):
+                    raise RuntimeError('Central game route changed')
             if not ended and token is not None:
                 invite = session['voice_invite']
                 if invite.get('state') == 'active' and not invite.get('scope_stopped'):
@@ -1044,6 +1058,8 @@ class SquadCards(commands.Cog):
                         raise
                 voice_invites.checkpoint(self, channel, session, token,
                     qualified=not session.get('message') or session.get('share_waiting', False))
+        if central:
+            check()
         async def checked(operation):
             try:
                 result = await operation
@@ -1069,6 +1085,8 @@ class SquadCards(commands.Cog):
         if plan and channel and plan.get('voice') != channel.id:
             plan = None
         if plan and plan['status'] in {'gathering', 'live'}:
+            if central and plan['channel'] != session.get('destination'):
+                raise RuntimeError('Plan and room belong to different game chats')
             if session.get('community_owner'):
                 await self.sync_community_room(channel, session, clear=True)
             if session.get('message') and session['message'] != plan['message']:
@@ -1640,11 +1658,25 @@ class SquadCards(commands.Cog):
         if "category" in settings:
             routes = {str(settings["category"]): settings["destination"], **routes}
         now = time.time()
+        if layout_for(guild):
+            routes = route_table(settings)
         channels = {str(c.id): c for c in guild.voice_channels
-                    if str(c.category_id) in routes and c != guild.afk_channel}
+                    if c != guild.afk_channel and voice_destination(c, routes)}
+        # A partial move or missing permission snapshot is not an empty room.
+        # Pause any affected session until its original binding is verifiable.
+        if layout_for(guild):
+            from utils import TEMP_VC_CHATS
+            for room in guild.voice_channels:
+                key = str(room.id)
+                session = self.state["sessions"].get(key)
+                if session and (reserved_channel(room) or room.id in TEMP_VC_CHATS):
+                    if not channels.get(key) or voice_destination(room, routes) != session.get('destination'):
+                        channels[key] = None
         for key in list(set(channels) | set(self.state["sessions"])):
             try:
                 channel = channels.get(key)
+                if channel is None and key in channels:
+                    continue
                 members = humans(channel) if channel else []
                 session = self.state["sessions"].get(key)
                 if channel is not None and session and session.get('ended') is None and session.get('voice_invite'):
@@ -1680,8 +1712,11 @@ class SquadCards(commands.Cog):
                 if not session:
                     if len(members) < 1:
                         continue
+                    destination = voice_destination(channel, routes)
+                    if not destination:
+                        continue
                     session = dict(id=uuid.uuid4().hex, started=now, qualified=now,
-                                   participants={}, destination=routes[str(channel.category_id)],
+                                   participants={}, destination=destination,
                                    first_member=min(members, key=lambda m: getattr(self, "arrivals", {}).get(
                                        (channel.id, m.id), now)).id)
                     from features.voice_rank import capture
@@ -1937,6 +1972,12 @@ class SquadCards(commands.Cog):
     @app_commands.check(lambda i: is_server_admin(i.user))
     async def squad_setup(self, interaction: discord.Interaction,
                           category: discord.CategoryChannel, destination: discord.TextChannel):
+        layout = layout_for(interaction.guild)
+        if layout and (category.id in (layout.chat_category_id, layout.hub_category_id, layout.active_category_id)
+                       or layout.reserved(destination)
+                       or any(g.chat_id == destination.id or g.route_id == category.id for g in layout.games)):
+            await interaction.response.send_message('集中分類不可共用一條招募路由。請核對各遊戲原有設定。', ephemeral=True)
+            return
         permissions = destination.permissions_for(interaction.guild.me)
         if not all((permissions.view_channel, permissions.send_messages,
                     permissions.embed_links, permissions.read_message_history)):

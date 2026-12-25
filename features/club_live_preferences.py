@@ -74,7 +74,8 @@ def priorities(cog, member, entry):
         if not category or channel.id == config.SQUAD_TEST_CHANNEL_ID:
             continue
         expected = GAME_ACCESS.get(channel.id)
-        if moved and (moved.role_id != expected or not channel.permissions_for(member).view_channel):
+        # GAME_ACCESS is the series role. The voice version role may differ.
+        if moved and (not expected or not channel.permissions_for(member).view_channel):
             continue
         role = (next((r for r in roles.values() if r.id == expected), None)
                 if expected else roles.get(category.name))

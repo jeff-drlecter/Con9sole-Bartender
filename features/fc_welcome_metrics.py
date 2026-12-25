@@ -10,6 +10,7 @@ import math
 from pathlib import Path
 import sqlite3
 
+from features.game_routing import voice_destination
 from features.observed_returns import HK, covered, merge_intervals
 
 DAY = 86400
@@ -31,7 +32,7 @@ def observed_game(plan, session, channel, cards):
         routes.setdefault(str(settings['category']), settings.get('destination'))
     destination = session.get('destination')
     if (destination == FC_DESTINATION
-            and routes.get(str(getattr(channel, 'category_id', None))) == destination
+            and voice_destination(channel, routes) == destination
             and session.get('game') in (None, '', FC)
             and session.get('profile') in (None, '', 'fc')):
         return FC
