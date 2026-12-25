@@ -31,6 +31,21 @@ def requires_binding(channel) -> bool:
                 and chat.category_id == hub.category_id == game.route_id)
 
 
+def _own_hub_role(me, target: discord.Role, grant: discord.PermissionOverwrite) -> bool:
+    """A managed bot role must be uniquely bound to, and held by, this bot."""
+    if not me or not me.bot:
+        return False
+    own = [r for r in me.roles if r.managed and r.tags and r.tags.bot_id == me.id]
+    if own != [target]:
+        return False
+    # Keep the hub's optional text grants. Do not copy them into created rooms.
+    allowed = discord.PermissionOverwrite(view_channel=True, connect=True, speak=True)
+    for name in ('send_messages', 'read_message_history', 'send_messages_in_threads'):
+        if getattr(grant, name) is True:
+            setattr(allowed, name, True)
+    return grant == allowed
+
+
 def _voice_game(channel, *, hub: bool) -> Game | None:
     if not isinstance(channel, discord.VoiceChannel):
         return None
@@ -50,13 +65,19 @@ def _voice_game(channel, *, hub: bool) -> Game | None:
     if len(grants) != len(channel._overwrites):
         return None  # Duplicate or unresolved targets must not disappear in a dict.
     public = grants.get(guild.default_role)
-    if not public or public.view_channel is not active or public.connect is not False:
+    # Only hidden, fixed hubs may inherit Connect. Visible rooms must deny it.
+    if (not public or public.view_channel is not active or public.connect is True
+            or (active and public.connect is not False)):
         return None
     role = None
     for target, grant in grants.items():
         if target == guild.me:
             continue
         if target == guild.default_role:
+            continue
+        if hub and isinstance(target, discord.Role) and target.managed:
+            if not _own_hub_role(guild.me, target, grant):
+                return None
             continue
         # Only the reviewed version role can be reconstructed when creating
         # a room. Never silently drop a member or extra role restriction.

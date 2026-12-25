@@ -14,7 +14,7 @@ import utils
 from cogs.tempvc import TempVC, user_can_run_tempvc
 from features import tempvc_storage
 from features.central_layout import Game, Layout
-from features.central_voice import room_game
+from features.central_voice import hub_game, room_game
 
 A = Game(101, 201, 301, "TFT", 401)
 B = Game(102, 202, 302, "FC", 402)
@@ -24,6 +24,11 @@ LAYOUT = Layout(11, 12, 13, (A, B))
 def grant(target, **values):
     allow, deny = discord.PermissionOverwrite(**values).pair()
     return dict(id=target, type=0, allow=allow.value, deny=deny.value)
+
+
+def voice_grant(target, **changes):
+    values = dict(view_channel=True, connect=True, speak=True, send_messages=True, read_message_history=True)
+    return grant(target, **(values | changes))
 
 
 def channel(cid, kind, parent=None, grants=()):
@@ -83,6 +88,83 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         voice = NS(channel=self.guild.get_channel(game.hub_id))
         self.guild._voice_states[7] = voice
         await self.cog.on_voice_state_update(self.user, NS(channel=None), voice)
+
+    def add_bot_role(self, rid=303, *, bot_id=99, managed=True, held=True):
+        role = discord.Role(guild=self.guild, state=self.state, data=dict(
+            id=rid, name="Bartender", managed=managed, tags=dict(bot_id=str(bot_id))))
+        self.guild._add_role(role)
+        if held:
+            self.guild.me._roles.append(rid)
+        return role
+
+    async def test_hidden_hub_with_inherited_connect_and_own_bot_role(self):
+        bot_role = self.add_bot_role()
+        hub = self.guild.get_channel(A.hub_id)
+        outsider = self.guild.get_member(8)
+        for connect in (False, None):
+            for extra in ([], [grant(bot_role.id, view_channel=True, connect=True, speak=True)],
+                          [voice_grant(bot_role.id)]):
+                hub._fill_overwrites(dict(permission_overwrites=[
+                    grant(config.GUILD_ID, view_channel=False, connect=connect),
+                    voice_grant(A.role_id), *extra]))
+                self.assertEqual(hub_game(hub), A)
+                self.assertFalse(hub.permissions_for(outsider).view_channel)
+                self.assertFalse(user_can_run_tempvc(self.interaction(uid=8)))
+                self.assertTrue(user_can_run_tempvc(self.interaction()))
+        await self.join()
+        room = self.guild.get_channel(501)
+        self.move.assert_awaited_once()
+        self.assertEqual(room_game(room), A)
+        self.assertNotIn(bot_role, room.overwrites)
+        self.assertTrue(room.permissions_for(outsider).view_channel)
+        self.assertFalse(room.permissions_for(outsider).connect)
+        self.assertTrue(room.permissions_for(self.user).connect)
+        await self.join(B)
+        self.move.assert_awaited_once()
+        self.create.assert_awaited_once()
+        payload = self.create_payload(*self.create.await_args.args, **self.create.await_args.kwargs)
+        grants = payload["permission_overwrites"]
+        room._fill_overwrites(dict(permission_overwrites=[*grants, voice_grant(bot_role.id)]))
+        self.assertIsNone(room_game(room))
+        room._fill_overwrites(dict(permission_overwrites=[
+            grant(config.GUILD_ID, view_channel=True),
+            *(g for g in grants if int(g["id"]) != self.guild.id)]))
+        self.assertIsNone(room_game(room))
+
+    async def test_hub_rejects_invalid_or_ambiguous_grants(self):
+        hub = self.guild.get_channel(A.hub_id)
+        self.add_bot_role()
+        self.add_bot_role(304, bot_id=100)
+        self.add_bot_role(305, managed=False)
+        self.add_bot_role(306, held=False)
+        self.add_bot_role(307).tags = None
+        public = grant(config.GUILD_ID, view_channel=False)
+        game = voice_grant(A.role_id)
+        bot = voice_grant(303)
+        for grants in (
+            [public, game, voice_grant(304)], [public, game, voice_grant(305)],
+            [public, game, voice_grant(306)], [public, game, voice_grant(999)],
+            [public, game, voice_grant(307)], [public, bot],
+            [public, game, bot, bot], [public, game, game, bot],
+            [public, game, bot, voice_grant(B.role_id)], [public, voice_grant(B.role_id), bot],
+            [public, game, bot, dict(grant(8, connect=False), type=1)],
+            [public, game, bot, dict(voice_grant(8), type=1)],
+            [public, game, voice_grant(303, speak=False)],
+            [public, game, voice_grant(303, view_channel=None)],
+            [public, game, voice_grant(303, move_members=True)],
+            [grant(config.GUILD_ID, view_channel=False, connect=True), game, bot],
+            [grant(config.GUILD_ID, connect=False), game, bot],
+        ):
+            with self.subTest(grants=grants):
+                hub._fill_overwrites(dict(permission_overwrites=grants))
+                self.assertIsNone(hub_game(hub))
+                self.assertFalse(user_can_run_tempvc(self.interaction()))
+        self.add_bot_role(308)
+        hub._fill_overwrites(dict(permission_overwrites=[public, game, bot]))
+        self.assertIsNone(hub_game(hub))
+        await self.join()
+        self.create.assert_not_awaited()
+        self.move.assert_not_awaited()
 
     async def test_hub_creates_and_moves_only_to_tracked_game_room(self):
         await self.join()
