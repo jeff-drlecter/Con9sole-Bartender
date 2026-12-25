@@ -15,7 +15,7 @@ _LABELS = {
 _PRIVATE = {"open", "confirm"}
 
 
-class _DisplayView(discord.ui.View):
+class DisplayView(discord.ui.View):
     # SDK 2.7.1 checks this before storing a sent view. stop() alone is a
     # no-op for views constructed outside a running loop.
     def is_finished(self) -> bool:
@@ -31,7 +31,7 @@ def _id(value) -> int:
     return value
 
 
-def _custom_id(action: str, key: int, user: int) -> str:
+def button_id(action: str, key: int, user: int) -> str:
     if not isinstance(action, str) or action not in _LABELS or type(key) is not int or type(user) is not int:
         raise ValueError("Invalid QA button")
     _id(key)
@@ -45,16 +45,16 @@ def _custom_id(action: str, key: int, user: int) -> str:
 
 
 def view(action: str, key: int, user: int = 0) -> discord.ui.View:
-    custom_id = _custom_id(action, key, user)
-    result = _DisplayView()
+    custom_id = button_id(action, key, user)
+    result = DisplayView()
     result.add_item(discord.ui.Button(
         style=discord.ButtonStyle.primary, label=_LABELS[action], custom_id=custom_id))
     result.stop()
     return result
 
 
-def parse(data: dict, bot_id: int) -> tuple[str, int] | None:
-    """Validate wire identity only. The gateway rechecks access and live receipts."""
+def component(data: dict, bot_id: int):
+    """Validate the QA source, actor and one enabled button row before routing."""
     try:
         channel, click, message = data["channel"], data["data"], data["message"]
         author, actor = message["author"], data["member"]["user"]
@@ -77,27 +77,40 @@ def parse(data: dict, bot_id: int) -> tuple[str, int] | None:
         raw = click["custom_id"]
         if not isinstance(raw, str) or len(raw) > 100:
             return None
-        _, _, action, target, _ = raw.split(":")
-        key = _id(target)
-        private = action in _PRIVATE
-        if raw != _custom_id(action, key, uid if private else 0) or (action == "open" and key != cid):
-            return None
         flags = message["flags"]
-        if type(flags) is not int or flags < 0 or bool(flags & 64) != private:
+        if type(flags) is not int or flags < 0:
             return None
+        private = bool(flags & 64)
         if "webhook_id" in message and (not private or _id(message["webhook_id"]) != bot_id):
             return None
         for field in ("interaction_metadata", "interaction"):
             if private and field in message and _id(message[field]["user"]["id"]) != uid:
                 return None
 
-        # Reject stale clicks after the message has switched to another action.
         [row] = message["components"]
-        [button] = row["components"]
+        buttons = row["components"]
         if (type(row["type"]) is not int or row["type"] != 1
-                or type(button["type"]) is not int or button["type"] != 2
-                or button["custom_id"] != raw
-                or button.get("disabled", False) is not False):
+                or not isinstance(buttons, list) or not 1 <= len(buttons) <= 2
+                or any(type(b["type"]) is not int or b["type"] != 2
+                       or b.get("disabled", False) is not False for b in buttons)):
+            return None
+        return cid, uid, raw, private, buttons
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
+def parse(data: dict, bot_id: int) -> tuple[str, int] | None:
+    """Legacy single-button view. The gateway rechecks access and live receipts."""
+    try:
+        source = component(data, bot_id)
+        if source is None:
+            return None
+        cid, uid, raw, private, [button] = source
+        _, _, action, target, _ = raw.split(":")
+        key = _id(target)
+        if (private != (action in _PRIVATE) or (action == "open" and key != cid)
+                or raw != button_id(action, key, uid if private else 0)
+                or button["custom_id"] != raw or button["label"] != _LABELS[action]):
             return None
         return action, key
     except (KeyError, TypeError, ValueError, AttributeError):

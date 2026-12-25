@@ -1,0 +1,88 @@
+<!doctype html><html lang="zh-HK"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Con9sole · QA 頻道編排</title>
+<style>
+*{box-sizing:border-box}body{background:#101217;color:#eef0f5;font:15px/1.55 -apple-system,BlinkMacSystemFont,"PingFang HK",sans-serif;margin:0}
+main{max-width:1100px;margin:auto;padding:32px 24px}header,footer,.line,.row{display:flex;align-items:center;gap:10px;justify-content:space-between}
+header{padding-bottom:16px;border-bottom:1px solid #353943}strong{font-size:18px}small,p,.num{color:#acb4c4}small{font-size:13px}
+b{font-weight:600}h1{font-size:29px;margin:22px 0 4px}p{margin:2px 0 16px}h2{font-size:17px;margin:0}em{font:600 12px sans-serif;background:#163932;color:#77e6c1;border-radius:40px;padding:6px 12px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}section{background:#1a1e27;border:1px solid #323947;border-radius:16px;padding:18px}
+button,select{font:inherit;color:#e5e9f5;background:#292f3d;border:1px solid #3e4659;padding:7px 13px;border-radius:8px;cursor:pointer}button:hover:enabled{background:#414c65}button:disabled{opacity:.35;cursor:default}button:focus-visible,select:focus-visible{outline:2px solid #64d9bc}
+.primary{background:#7fedd0;color:#102d28;font-weight:700;border-color:transparent}.primary:hover:enabled{background:#b4ffeb}
+.row{border-bottom:1px solid #303644;padding:7px 0;gap:7px;min-height:47px}.row b{flex:1}.row button{padding:3px 10px;font-size:14px}.num{font:13px monospace;width:23px}
+.line{margin-bottom:8px}.changed{color:#7fedd0}#log{font-size:14px;color:#96e4d0;min-height:24px;margin:10px 0}
+#sample{padding:12px 15px;background:#11151c;border-radius:10px;margin:14px 0}#sample div{padding:4px 0}footer{margin:16px 0;flex-wrap:wrap}select{max-width:56%}
+@media(max-width:760px){.grid{grid-template-columns:1fr}main{padding:16px 12px}.row b{font-size:14px}section{padding:13px}.line{flex-wrap:wrap}}
+</style>
+<main>
+<header><strong>Con9sole　/　QA (Beta)</strong><em>離線演練 · 不連接 Discord</em></header>
+<h1>一次編排，四區同步預覽</h1>
+<p>調整遊戲優先次序，再切換右邊嘅分類睇效果。模擬只影響本頁，重新載入會重設。</p>
+<div class="grid">
+<section><div class="line"><h2>遊戲次序</h2><button id="reset">重設草稿</button></div>
+<div id="order"></div></section>
+<section><div class="line"><h2>會員側欄預覽</h2><select id="lane" aria-label="預覽分類"><option>聊天組隊</option><option>開個 Call</option><option>攻略庫</option><option>官方更新</option></select></div>
+<div class="line"><small>模擬會員角色</small><select id="role" aria-label="模擬會員角色"><option>全部現役遊戲</option><option>只揀 FC26</option><option>只揀 FC27</option><option>FC26 + FC27</option><option>未揀遊戲</option></select></div>
+<div id="sample"></div><small id="hint"></small>
+<div id="log" role="status"></div>
+<small>聊天同更新按系列，固定開房同攻略按版本。進行中嘅房另行顯示，有對應權限先可以入房。</small></section>
+</div>
+<footer><button id="save">匯出排序 JSON</button><div class="line"><button id="restore">回復上一步</button><button class="primary" id="apply">模擬套用</button></div></footer>
+<small>以 QA 程式內 11 組固定 ID 做示範。攻略及更新名稱、位置、角色組合係模擬資料。匯出只包含聊天及開房排序所需嘅 QA 公會及聊天 ID，其他分類要另配對。</small>
+</main>
+<script>
+'use strict';
+const data = /*QA_DATA*/null;
+const byId = id => document.getElementById(id);
+const base = data.games.map(x=>x.id);
+let current=base.slice(), draft=base.slice(), previous=null;
+const get = id=>data.games.find(g=>g.id===id);
+function move(index,delta){
+  const other=index+delta;
+  if(other<0||other>=draft.length)return;
+  [draft[other],draft[index]]=[draft[index],draft[other]];
+  draw();
+}
+function lines(id,mode,lane){
+  const g=get(id), fc=id===base[0];
+  if(mode===4 || (mode && !fc))return [];
+  const common=fc?'EA FC':id===base[2]?'GTA':id===base[3]?'NBA 2K':g.name;
+  if(lane===0)return ['#  '+common+' · 聊天組隊'];
+  if(lane===3)return ['#  '+common+' · 官方更新'];
+  if(lane===1)return mode===1?[]:[g.name+' 開房'];
+  return (mode===1?['FC26']:mode===3?['FC27','FC26']:[g.name]).map(x=>'▤  '+x+' · 攻略情報庫');
+}
+function element(tag,text){const el=document.createElement(tag);el.textContent=text;return el}
+function draw(note=''){
+  const changed=draft.filter((id,i)=>id!==current[i]).length;
+  byId('order').replaceChildren();
+  draft.forEach((id,i)=>{
+    const r=element('div',''); r.className='row';
+    const n=element('span',String(i+1).padStart(2,'0'));n.className='num';
+    const name=element('b',get(id).name);if(id!==current[i])name.className='changed';
+    r.append(n,name);
+    for(const [txt,d] of [['↑',-1],['↓',1]]){
+      const b=element('button',txt); b.disabled=i+d<0||i+d>=draft.length;
+      b.setAttribute('aria-label',get(id).name+(d<0?'上移':'下移'));b.onclick=()=>move(i,d);r.append(b)
+    }
+    byId('order').append(r)
+  });
+  const mode=byId('role').selectedIndex, lane=byId('lane').selectedIndex;
+  const rows=draft.flatMap(id=>lines(id,mode,lane));
+  byId('sample').replaceChildren(...(rows.length?rows:['此分類冇可見頻道']).map(t=>element('div',t)));
+  byId('hint').textContent=rows.length+' 個可見入口　·　'+changed+' 款遊戲會調位';
+  byId('apply').disabled=!changed;byId('restore').disabled=!previous;byId('reset').disabled=!changed;
+  byId('log').textContent=note||(changed?'草稿有改動，仲未套用。':'草稿同目前模擬次序一致。');
+}
+byId('lane').onchange=byId('role').onchange=()=>draw();
+byId('apply').onclick=()=>{previous=current;current=draft.slice();draw('已模擬套用，重查排序差異為零。')};
+byId('restore').onclick=()=>{if(previous){current=previous;draft=current.slice();previous=null;draw('已還原上一版模擬次序。')}};
+byId('reset').onclick=()=>{draft=current.slice();draw()};
+byId('save').onclick=()=>{
+  const spec={guild_id:data.guild,order:draft};
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(spec,null,2)],{type:'application/json'}));
+  a.download='qa-order.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+};
+draw();
+</script></html>

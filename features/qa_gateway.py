@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 from copy import copy
 from functools import partial
 
@@ -17,7 +18,7 @@ from features.qa_layout import (
     ACTIVE_CATEGORY_ID, CHAT_CATEGORY_ID, CHAT_HUBS, GAME_ROLES, GUILD_ID, HUB_CATEGORY_ID, HUBS, SAMPLE_IDS,
 )
 from features.qa_rooms import QARooms
-from features import qa_relay, qa_relay_ui
+from features import qa_open, qa_relay, qa_relay_ui
 from features.qa_guard import can_open, designated, limited_bot
 
 log = logging.getLogger(__name__)
@@ -76,6 +77,7 @@ class QAGateway:
         self.state._get_client = lambda: bot
         self.tasks = set()
         self.generation = 0
+        self.menu_session = secrets.token_hex(4)
         self.online = False
         self.enabled = False
         self.command_ids = {}
@@ -127,8 +129,12 @@ class QAGateway:
                 interaction = discord.Interaction(data=data, state=self.state)
                 self._start(self._reply(interaction, self.generation))
             elif name == "INTERACTION_CREATE" and self.enabled and data.get("type") == 3:
-                action = qa_relay_ui.parse(data, self.bot.application_id)
-                if action and str(data["channel"]["id"]) == str(qa_relay.CHAT):
+                action = qa_open.parse(data, self.bot.application_id, self.menu_session)
+                if action is None:
+                    action = qa_relay_ui.parse(data, self.bot.application_id)
+                    if action and str(data["channel"]["id"]) != str(qa_relay.CHAT):
+                        return
+                if action:
                     interaction = discord.Interaction(data=data, state=self.state)
                     self._start(self._reply(interaction, self.generation, action))
         except Exception:
@@ -161,6 +167,7 @@ class QAGateway:
             and self.command_ids.get(command.get("name")) == str(command.get("id"))
             and not command.get("options") and _qa_id(command.get("guild_id", GUILD_ID))
             and str(data.get("application_id")) == str(self.bot.application_id)
+            and _qa_id(channel.get("guild_id", GUILD_ID))
             and channel.get("type") == 0 and str(data.get("channel_id", cid)) == str(cid)
             and any(str(cid) == str(chat) for chat in CHAT_HUBS)
         )
@@ -174,6 +181,10 @@ class QAGateway:
             return
         member = guild.get_member(interaction.user.id)
         hub_id = CHAT_HUBS[channel.id]
+        role_id = GAME_ROLES.get(hub_id)
+        room_button = component and component[0] == "room"
+        if room_button and component[1] != channel.id:
+            return
 
         def source():
             if (not self.enabled or generation != self.generation or guild is not self.state._get_guild(GUILD_ID)
@@ -188,6 +199,7 @@ class QAGateway:
         if not source():
             return
         mentions = discord.AllowedMentions.none()
+
         def consistent():
             # Compare all role IDs, including ones not yet resolved by this
             # gateway. A non-game role can deny a hub or confer elevated access.
@@ -200,19 +212,21 @@ class QAGateway:
             await interaction.response.send_message(
                 "角色資料更新中，請稍後再試。", ephemeral=True, allowed_mentions=mentions)
             return
+
         def authorized():
-            return (source() and consistent() and can_open(guild, member, hub_id)
-                    and guild.get_role(GAME_ROLES[hub_id]) in interaction.user.roles)
+            return (source() and consistent() and qa_open.target(channel.id) == (hub_id, role_id)
+                    and can_open(guild, member, hub_id) and guild.get_role(role_id) in interaction.user.roles)
 
         if not component and interaction.data["name"] == "menu":
             text = menu_text(guild, member, self.rooms)
             options = {}
-            if channel.id == qa_relay.CHAT and authorized():
-                if self.relay.guild is guild and qa_relay.destination(guild) is channel:
-                    text += "\n\n🎧 **開 TFT Call** · 入房留滿 30 秒會喺呢度顯示你嘅名稱，散場後會留低接棒紀念票。"
-                    options["view"] = qa_relay_ui.view("open", channel.id, member.id)
-                else:
-                    text += "\n接棒暫未開放，仍可使用 /開房。"
+            if authorized():
+                relay = (channel.id == qa_relay.CHAT and hub_id == qa_relay.HUB
+                         and self.relay.guild is guild and qa_relay.destination(guild) is channel)
+                text += f"\n\n**開房** · {HUBS[hub_id]}，只會私人回覆入房連結。"
+                if relay:
+                    text += "\n🎧 **接棒示範** · 開 TFT 房，入房留滿 30 秒會喺呢度顯示你嘅名稱，散場後會留低接棒紀念票。"
+                options["view"] = qa_open.view(channel.id, member.id, self.menu_session, relay=relay)
             await interaction.response.send_message(text, ephemeral=True, allowed_mentions=mentions, **options)
             return
 
@@ -220,13 +234,38 @@ class QAGateway:
             await interaction.response.send_message(
                 "請先確認你有呢隻遊戲嘅角色同語音權限。", ephemeral=True, allowed_mentions=mentions)
             return
-        if component:
-            await self.relay.handle(interaction, *component, authorized)
+        if component and not room_button:
+            if channel.id == qa_relay.CHAT and hub_id == qa_relay.HUB:
+                await self.relay.handle(interaction, *component, authorized)
             return
+
+        def available():
+            if not authorized():
+                return False
+            if room_button:
+                age = (discord.utils.utcnow() - interaction.message.created_at).total_seconds()
+                expected = qa_open.button_id(channel.id, member.id, self.menu_session)
+                if not 0 <= age <= 300 or interaction.data["custom_id"] != expected:
+                    return False
+            if hub_id != qa_relay.HUB:
+                return True
+            # The room ledger may have loaded before the relay receipts.
+            # A missing/paused ledger cannot prove that a TFT room is private.
+            if self.relay.guild is not guild:
+                return False
+            owned = self.rooms.owned(guild, member.id, hub_id)
+            # A zero id is a claim in flight. A confirmed old room id must
+            # never block a different room, even after an ambiguous card send.
+            return not any((not s.room and s.owner == member.id)
+                           or (owned is not None and s.room == owned.id)
+                           for s in self.relay.sessions)
+
         await interaction.response.defer(ephemeral=True, thinking=True)
-        room = await self.rooms.open_from_chat(member, hub_id, authorized) if authorized() else None
+        room = await self.rooms.open_from_chat(member, hub_id, available) if available() else None
         text = "暫時未能開房，請確認遊戲角色、語音權限同現有小隊。"
-        if room is not None and authorized():
+        if room_button:
+            text += " 請用 /menu 更新選單再試。"
+        if room is not None and available():
             text = f"{HUBS[hub_id]} 開好喇，撳 <#{room.id}> 入房。空房 120 秒後會自動收回。"
         await interaction.edit_original_response(content=text, allowed_mentions=mentions)
 
@@ -255,6 +294,7 @@ class QAGateway:
 
     def pause(self):
         self.generation += 1
+        self.menu_session = secrets.token_hex(4)
         self.enabled = False
         self.relay.pause()
         self.rooms.pause()
