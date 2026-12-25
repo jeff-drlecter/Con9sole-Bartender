@@ -3,7 +3,7 @@ import discord
 
 import config
 from features.central_layout import layout_for
-from features.central_voice import room_game
+from features.central_voice import requires_binding, room_game
 
 GUIDE_CATEGORY_ID = 1585962097852809239
 
@@ -35,9 +35,10 @@ def activity_group(guild, channel, categories):
             else:
                 return None
             return (game.route_id, game.label) if game else None
-        if (channel.id in config.GAME_GUIDE_FORUM_IDS or
-                any(channel.id in (g.chat_id, g.hub_id) for g in layout.games)):
-            return None  # A misplaced endpoint must not qualify via a legacy hub.
+        if channel.id in config.GAME_GUIDE_FORUM_IDS or requires_binding(channel):
+            return None  # Never fall back on a partial or misplaced pair.
+        if any(channel.id == g.hub_id for g in layout.games):
+            return None
     if parent not in categories or getattr(channel, "name", None) == config.TEMP_VC_HUB_NAME:
         return None
     if category is None and hasattr(guild, "get_channel"):

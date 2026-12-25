@@ -147,10 +147,27 @@ class CentralHelperTests(unittest.IsolatedAsyncioTestCase):
         fake.name = "聊天組隊"
         self.assertFalse(self.helper.help_source(fake))
         legacy_hub = discord.VoiceChannel(guild=self.guild, state=self.state,
-                                         data=sdk.channel(801, 2, 402))
+                                         data=sdk.channel(801, 2, 900))
         legacy_hub.name = config.TEMP_VC_HUB_NAME
         self.guild._add_channel(legacy_hub)
-        fake.category_id = 402
+        self.guild._add_channel(discord.CategoryChannel(
+            guild=self.guild, state=self.state, data=sdk.channel(900, 4)))
+        fake.category_id = 900
         self.assertTrue(self.helper.help_source(fake))
-        self.chat.category_id = 402
+        self.chat.category_id = 900
         self.assertFalse(self.helper.is_game(self.chat))
+
+    async def test_original_pair_survives_until_either_endpoint_moves(self):
+        hub = self.guild.get_channel(sdk.A.hub_id)
+        hub.name = config.TEMP_VC_HUB_NAME
+        self.chat.name = "tft-聊天組隊"
+        hub.category_id = self.chat.category_id = sdk.A.route_id
+        await self.post(self.chat, 5001)
+        fields = await self.click(self.panel.live)
+        self.assertIn(self.chat.jump_url, fields[1].value)
+        self.assertIn("1 人／1 則", dashboard_embed(self.helper).fields[0].value)
+        self.assertTrue(any("待確認" in f.name for f in await self.click(self.panel.manage)))
+        hub.category_id = sdk.LAYOUT.hub_category_id
+        self.assertFalse(self.helper.help_source(self.chat))
+        self.assertNotIn(self.chat.jump_url, (await self.click(self.panel.live))[1].value)
+        self.assertFalse(any("待確認" in f.name for f in await self.click(self.panel.manage)))
