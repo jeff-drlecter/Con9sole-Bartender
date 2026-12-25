@@ -61,6 +61,7 @@ VC_LIMIT_CHANNEL_COOLDOWNS: dict[int, float] = {}
 TEMP_VC_LIMIT_CHOICES: tuple[int, ...] = (2, 5, 8, 11, 12, 16, 24, 32)
 MAX_ADMIN_SELECT_OPTIONS = 25
 MODE_NAME_DEBOUNCE_SECONDS = 1
+ROOM_MENU_DELAY_SECONDS = 5
 
 
 async def mention_or_id(
@@ -437,6 +438,27 @@ class RenameRoomModal(SafeModal, title="改小隊房名"):
             await interaction.edit_original_response(content="✅ 房名已更新。")
 
 
+class RoomMenuEntry(SafeView):
+    """A shared doorway only. Never attach the private control view to room chat."""
+
+    def __init__(self, cog: "TempVC"):
+        super().__init__(timeout=None)
+        self.cog = cog
+
+    @discord.ui.button(label="房控選單", emoji="🎛️", style=discord.ButtonStyle.primary,
+                       custom_id="tempvc:room-menu:v1")
+    async def open_menu(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        guild, message = interaction.guild, interaction.message
+        room = guild.get_channel(interaction.channel_id) if guild else None
+        if (not guild or not guild.me or not message or not isinstance(room, discord.VoiceChannel)
+                or message.author.id != guild.me.id or message.channel.id != room.id
+                or interaction.channel.id != room.id
+                or not self.cog._room_menu_owner(room, interaction.user.id)):
+            await interaction.response.send_message("只有仍在這間語音房的開房人可以開啟房控。", ephemeral=True)
+            return
+        await self.cog.open_control_panel_from_menu(interaction)
+
+
 class TempVCControlView(SafeView):
     def __init__(self, cog: "TempVC", *, channel_id: int, guild_id: int | None = None, user_id: int | None = None):
         super().__init__(timeout=600)
@@ -674,6 +696,9 @@ class TempVC(commands.Cog):
         self._mode_names: dict[int, str] = {}
         self._mode_tasks: dict[int, asyncio.Task] = {}
         self._community_names: dict[int, dict] = {}
+        self._room_menu_tasks: dict[int, tuple[int, asyncio.Task, discord.VoiceState | None]] = {}
+        self._pending_room_menus: dict[int, tuple[int, Game]] = {}
+        self._room_entry: RoomMenuEntry | None = None
 
     async def set_community_name(self, channel, name, *, owner_id, source, mode='') -> bool:
         """True means the durable rename intent was accepted, not that REST finished.
@@ -800,6 +825,8 @@ class TempVC(commands.Cog):
     async def cog_load(self) -> None:
         tempvc_storage.init_tempvc_db()
         self._community_names = tempvc_storage.community_names(config.GUILD_ID)
+        self._room_entry = RoomMenuEntry(self)
+        self.bot.add_view(self._room_entry)
         self._startup_task = asyncio.create_task(self._start_after_ready())
 
     async def _start_after_ready(self) -> None:
@@ -809,8 +836,13 @@ class TempVC(commands.Cog):
     async def cog_unload(self) -> None:
         self._unloading = True
         self._hub_visits.clear()
+        self._pending_room_menus.clear()
+        if self._room_entry:
+            self._room_entry.stop()
         tasks = [task for task in (getattr(self, "_startup_task", None), self._sweeper_task) if task is not None]
         tasks.extend(self._mode_tasks.values())
+        tasks.extend(task for _, task, _ in self._room_menu_tasks.values())
+        self._room_menu_tasks.clear()
         for task in tasks:
             task.cancel()
         cancel_all_delete_tasks()
@@ -861,6 +893,102 @@ class TempVC(commands.Cog):
 
         return member, current_channel, None
 
+    def _room_menu_owner(self, room: discord.VoiceChannel, user_id: int) -> discord.Member | None:
+        guild = room.guild
+        if self._unloading or guild.id != config.GUILD_ID or guild.unavailable:
+            return None
+        owner = guild.get_member(user_id)
+        if not owner or not owner.voice or getattr(owner.voice.channel, "id", None) != room.id:
+            return None
+        game = central_voice.room_game(room)
+        if (not game or tempvc_storage.creator_id(room.id) != user_id
+                or not central_voice.can_join(room, owner)
+                or central_voice.entry_game(guild.get_channel(game.hub_id), owner) != game):
+            return None
+        return owner
+
+    def _arm_room_menu(self, room, creator_id: int | None, game: Game | None) -> None:
+        # Never arm on bootstrap or reuse. A missed delete event must not leak entries.
+        if not game or not creator_id or self._unloading or room.guild.id != config.GUILD_ID:
+            return
+        for cid in list(self._pending_room_menus):
+            if not is_temp_vc_id(cid):
+                self._pending_room_menus.pop(cid, None)
+        self._pending_room_menus[room.id] = (creator_id, game)
+        # A manual join can beat the channel creation HTTP response.
+        member = room.guild.get_member(creator_id)
+        if member and member.voice and getattr(member.voice.channel, "id", None) == room.id:
+            self._queue_room_menu(member, room.id)
+
+    def _queue_room_menu(self, member: discord.Member, channel_id: int,
+                         before: discord.VoiceState | None = None) -> None:
+        pending = self._pending_room_menus.get(channel_id)
+        if not pending or pending[0] != member.id or member.guild.id != config.GUILD_ID:
+            return
+        running = self._room_menu_tasks.get(channel_id)
+        if running:
+            if before is running[2]:
+                return
+            # A different arrival resets the full delay, even if batched
+            # Gateway callbacks shared the same mutable destination.
+            self._cancel_room_menu(channel_id, member.id)
+        task = asyncio.create_task(self._post_room_menu(member.guild, channel_id, *pending))
+        self._room_menu_tasks[channel_id] = (member.id, task, before)
+
+    def _cancel_room_menu(self, channel_id: int, user_id: int | None = None) -> None:
+        # Leaving cancels the current countdown, not an unsent room's eligibility.
+        running = self._room_menu_tasks.get(channel_id)
+        if running and user_id in (None, running[0]) and channel_id in self._pending_room_menus:
+            del self._room_menu_tasks[channel_id]
+            running[1].cancel()
+
+    async def _post_room_menu(self, guild: discord.Guild, channel_id: int,
+                              owner_id: int, game: Game) -> None:
+        try:
+            # Never wait inside the guild creation lock or the voice listener.
+            await asyncio.sleep(ROOM_MENU_DELAY_SECONDS)
+            room = guild.get_channel(channel_id)
+            if not isinstance(room, discord.VoiceChannel) or central_voice.room_game(room) != game:
+                return
+            owner = self._room_menu_owner(room, owner_id)
+            if not owner or not room.guild.me:
+                return
+            perms = room.permissions_for(room.guild.me)
+            if not (perms.view_channel and perms.send_messages):
+                return
+            # The persistent handler registered at cog load serves every room.
+            # Only serialize the button here, without retaining a view per message.
+            entry = RoomMenuEntry(self)
+            entry.stop()
+            # Consume immediately before sending. Never retry uncertain delivery.
+            if self._pending_room_menus.pop(channel_id, None) != (owner_id, game):
+                return
+            await room.send(
+                f"{owner.mention} 你的語音房已開好。按下方按鈕管理房間。",
+                allowed_mentions=discord.AllowedMentions(
+                    users=[owner], roles=False, everyone=False, replied_user=False),
+                view=entry, nonce=f"vc:{room.id}",
+            )
+        except Exception as exc:
+            # Never interrupt the room lifecycle or log a Discord payload.
+            log.warning("Voice room menu unavailable (%s)", type(exc).__name__)
+        finally:
+            # A recently cancelled timer must not remove a new visit's timer.
+            current = self._room_menu_tasks.get(channel_id)
+            if current and current[1] is asyncio.current_task():
+                del self._room_menu_tasks[channel_id]
+
+    @commands.Cog.listener()
+    async def on_disconnect(self) -> None:
+        # A Gateway gap cannot establish five continuous seconds in the room.
+        for cid in list(self._room_menu_tasks):
+            self._cancel_room_menu(cid)
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        self._cancel_room_menu(channel.id)
+        self._pending_room_menus.pop(channel.id, None)
+
     async def _create_manual_temp_vc(
         self,
         guild: discord.Guild,
@@ -885,6 +1013,7 @@ class TempVC(commands.Cog):
         except Exception:
             await ch.delete(reason="Could not persist temp VC ownership")
             raise
+        self._arm_room_menu(ch, creator_id, game)
         log.info("Created temp VC: channel=%s name=%s category=%s", ch.id, ch.name, category.id if category else None)
         await _try_order_temp_channels(guild, category.id if category else None)
         await schedule_delete_if_empty(ch, force=False)
@@ -1229,6 +1358,7 @@ class TempVC(commands.Cog):
         except Exception:
             await ch.delete(reason="Could not persist temp VC ownership")
             raise
+        self._arm_room_menu(ch, member.id, game)
         log.info("Created automatic temp VC: channel=%s member=%s hub=%s", ch.id, member.id, source_channel.id)
         await _try_order_temp_channels(guild, category.id if category else None)
 
@@ -1351,10 +1481,14 @@ class TempVC(commands.Cog):
                 del self._hub_visits[key]
 
         if before.channel and is_temp_vc_id(before.channel.id):
+            if changed:
+                self._cancel_room_menu(before.channel.id, member.id)
             await schedule_delete_if_empty(before.channel, force=True)
 
         if channel and is_temp_vc_id(channel.id):
             cancel_delete_task(channel.id)
+            if changed:
+                self._queue_room_menu(member, channel.id, before)
 
         if hub_id is None or category_id is None:
             return
