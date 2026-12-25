@@ -47,7 +47,7 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
         i.response = NS(is_done=lambda: False, send_message=AsyncMock())
         return i
 
-    async def test_leave_and_return_during_delay_cancels_without_rearming(self):
+    async def test_leave_and_return_restarts_the_entire_delay(self):
         room = await self.open_hub()
         with patch("cogs.tempvc.ROOM_MENU_DELAY_SECONDS", 5):
             await sdk.CentralVoiceTests.transition(self, room.id)
@@ -55,22 +55,25 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
             self.send.assert_not_awaited()
             task = self.cog._room_menu_tasks[room.id][1]
             await sdk.CentralVoiceTests.transition(self, None)
-            await sdk.CentralVoiceTests.transition(self, room.id)
-            with self.assertRaises(asyncio.CancelledError):
-                await task
+        await sdk.CentralVoiceTests.transition(self, room.id)
+        replacement = self.cog._room_menu_tasks[room.id][1]
+        self.assertIsNot(task, replacement)
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        await replacement
+        self.send.assert_awaited_once()
         self.assertFalse(self.cog._room_menu_tasks)
-        self.send.assert_not_awaited()
 
-    async def test_batched_move_away_and_back_during_delay_cancels(self):
+    async def test_batched_move_away_and_back_during_delay_restarts(self):
         room = await self.open_hub()
         await sdk.CentralVoiceTests.transition(self, room.id)
         events = [self.guild._update_voice_state(dict(user_id="7"), cid)
                   for cid in (sdk.B.hub_id, room.id)]
         for event in events:
             await self.cog.on_voice_state_update(*event)
-        await asyncio.sleep(0)
-        self.assertFalse(self.cog._room_menu_tasks)
         self.send.assert_not_awaited()
+        await self.wait_for_menu()
+        self.send.assert_awaited_once()
 
     async def test_permission_is_rechecked_when_delay_finishes(self):
         room = await self.open_hub()
@@ -172,25 +175,27 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(reply["ephemeral"])
         self.assertNotIn("view", reply)
 
-    async def test_no_ping_after_role_loss_or_later_rejoin(self):
+    async def test_rejoin_can_receive_unsent_prompt_after_role_restored(self):
         room = await self.open_hub()
         self.user._roles.remove(sdk.A.role_id)
         await self.transition(room.id)
+        self.send.assert_not_awaited()
         self.user._roles.add(sdk.A.role_id)
         await self.transition(None)
         await self.transition(room.id)
-        self.send.assert_not_awaited()
+        self.send.assert_awaited_once()
 
-    async def test_no_room_send_permission_does_not_break_cleanup_or_retry(self):
+    async def test_new_visit_after_send_permission_restored(self):
         room = await self.open_hub()
         flag = discord.Permissions.send_messages.flag
         self.guild.default_role._permissions &= ~flag
         await self.transition(room.id)
+        self.send.assert_not_awaited()
         self.guild.default_role._permissions |= flag
         await self.transition(None)
         self.cleanup_room.assert_awaited_once_with(room, force=True)
         await self.transition(room.id)
-        self.send.assert_not_awaited()
+        self.send.assert_awaited_once()
 
     async def test_uncertain_delivery_never_sends_twice(self):
         room = await self.open_hub()
@@ -202,18 +207,19 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
         await self.transition(room.id)
         self.send.assert_awaited_once()
 
-    async def test_batched_arrival_and_disconnect_never_ping_on_reentry(self):
+    async def test_batched_arrival_and_disconnect_wait_for_new_visit(self):
         room = await self.open_hub()
         events = [self.guild._update_voice_state(dict(user_id="7"), cid)
                   for cid in (room.id, None)]
         self.assertIs(events[0][2], events[1][2])
         for event in events:
             await self.cog.on_voice_state_update(*event)
-        self.assertNotIn(room.id, self.cog._pending_room_menus)
-        await self.transition(room.id)
+        self.assertIn(room.id, self.cog._pending_room_menus)
         self.send.assert_not_awaited()
+        await self.transition(room.id)
+        self.send.assert_awaited_once()
 
-    async def test_departure_before_create_response_never_pings_on_rejoin(self):
+    async def test_departure_before_create_response_still_allows_rejoin(self):
         async def delayed(*args, **kwargs):
             row = self.create_payload(*args, **kwargs)
             self.guild._add_channel(discord.VoiceChannel(guild=self.guild, state=self.state, data=row))
@@ -223,8 +229,9 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
 
         self.create.side_effect = delayed
         await self.cog._create_default_room(self.interaction())
-        await self.transition(501)
         self.send.assert_not_awaited()
+        await self.transition(501)
+        self.send.assert_awaited_once()
 
     async def test_unrelated_early_exit_does_not_consume_prompt(self):
         async def delayed(*args, **kwargs):
@@ -236,7 +243,6 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
 
         self.create.side_effect = delayed
         room = await self.open_hub()
-        self.assertFalse(self.cog._early_room_exits)
         await self.transition(room.id)
         self.send.assert_awaited_once()
 
