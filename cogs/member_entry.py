@@ -39,8 +39,14 @@ GUIDE_NAMES = {BARTENDER_GUIDE_NAME, '組隊與語音指南', '如何加入不�
 
 
 def game_entry_moves(guild):
+    from features.central_layout import layout_for
+
+    layout = layout_for(guild)
     targets = []
     for category in guild.categories:
+        # Never reorder a shared section, even during a one-game pilot.
+        if layout and category.id in (layout.chat_category_id, layout.hub_category_id, layout.active_category_id):
+            continue
         if category.id == config.TEMPLATE_CATEGORY_ID or plain_channel_name(category.name) in {'封存', 'sample-template'}:
             continue
         # Keep the admin ordering preview conservative when another chat looks similar.

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 import config
 from features.squad_chat_prompt import configured_game
+from features.squad_game_chat import central_chat, reserved_channel
 from features.welcome_verification import MEMBER_PERMISSIONS
 
 
@@ -58,21 +59,32 @@ def priorities(cog, member, entry):
              if r.id not in excluded and not r.managed
              and not (r.permissions.value & ~MEMBER_PERMISSIONS.value)
              and names[r.name] == 1 and r.name.casefold() not in config.HELPER_ROLE_NAMES}
+    # Compare logical game sections, never a shared chat or voice category.
+    section_id = entry.category_id
+    if reserved_channel(entry):
+        current = central_chat(entry)
+        section_id = current.route_id if current else None
     for channel in getattr(guild, 'text_channels', ()):
-        if entry.category_id and channel.category_id == entry.category_id:
+        moved = central_chat(channel)
+        if not moved and reserved_channel(channel):
+            continue
+        if section_id and (moved.route_id if moved else channel.category_id) == section_id:
             section.add(channel.id)
         category = channel.category
         if not category or channel.id == config.SQUAD_TEST_CHANNEL_ID:
             continue
         expected = GAME_ACCESS.get(channel.id)
+        if moved and (moved.role_id != expected or not channel.permissions_for(member).view_channel):
+            continue
         role = (next((r for r in roles.values() if r.id == expected), None)
                 if expected else roles.get(category.name))
         if role is None or (not expected and role.permissions.value):
             continue
         # A verified section can have plans even if automated recruiting is off.
         # This affects ordering only. Posting still requires configured_game.
+        access = channel if moved else category
         if (guild.default_role and (expected or configured_game(cog, channel))
-                and category.overwrites_for(guild.default_role).view_channel is False
-                and category.overwrites_for(role).view_channel is True):
+                and access.overwrites_for(guild.default_role).view_channel is False
+                and access.overwrites_for(role).view_channel is True):
             selected.add(channel.id)
     return Priorities(entry.id, frozenset(section), frozenset(selected))
