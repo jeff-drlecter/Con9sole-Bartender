@@ -41,6 +41,39 @@ def json_reply(data, **options):
     return web.Response(body=json.dumps(data).encode(), content_type='application/json', **options)
 
 
+REST_VARIANTS = ('channel', 'guild', 'missing-channel', 'null-guild', 'omit-guild')
+LOOKUPS = ('403', '404', 'stored-id', 'wrong-id') + tuple('get-' + k for k in REST_VARIANTS)
+
+
+class InvalidDestination(Exception):
+    """The raw REST response must agree with the request before SDK hydration."""
+
+
+def checked_parser(parse):
+    def create_message(*, channel, data):
+        if (data.get('channel_id') != str(CHANNEL)
+                or data.get('guild_id', str(GUILD)) != str(GUILD)):
+            raise InvalidDestination
+        return parse(channel=channel, data=data)
+
+    return create_message
+
+
+def rest_reply(case, method, original):
+    msg = deepcopy(original)
+    if case == method + '-channel':
+        msg['channel_id'] = str(CHANNEL+1)
+    elif case == method + '-guild':
+        msg['guild_id'] = str(GUILD+1)
+    elif case == method + '-missing-channel':
+        del msg['channel_id']
+    elif case == method + '-null-guild':
+        msg['guild_id'] = None
+    elif case == method + '-omit-guild':
+        del msg['guild_id']
+    return json_reply(msg)
+
+
 class LocalHTTP:
     """Two deliberately different nonce lifetimes, not a measurement of Discord's TTL."""
     def __init__(self, case):
@@ -57,7 +90,7 @@ class LocalHTTP:
             msg.pop('nonce', None)  # never require a historical nonce
             if self.case == 'wrong-id':
                 msg['id'] = '9999'
-            return json_reply(msg)
+            return rest_reply(self.case, 'get', msg)
         data = await request.json()
         self.posts.append(data)
         if self.case == 'redirect':
@@ -77,7 +110,9 @@ class LocalHTTP:
         self.created.append(msg)
         if self.case == 'rest-no-nonce':
             return json_reply({k: v for k, v in msg.items() if k != 'nonce'})
-        if len(self.posts) == 1 and self.case not in ('ok', '403', '404', 'wrong-id', 'stored-id'):
+        if self.case.startswith('post-') or self.case in LOOKUPS:
+            return rest_reply(self.case, 'post', msg)
+        if len(self.posts) == 1 and self.case != 'ok':
             return json_reply({}, status=502)
         return json_reply(msg)
 
@@ -147,12 +182,14 @@ class Trial(Effects):
         token = attempt.set({'used': False} if self.guarded else None)
         try:
             msg = await self.channel.send(*args, **kwargs)
-            if self.http.case in ('stored-id', '403', '404', 'wrong-id'):
+            if self.http.case in LOOKUPS:
                 with closing(existing(self.q.STATS_DB)) as db, db:
                     db.execute('INSERT INTO pending_lookup VALUES(?,?,?,?,?)', (*ROW, msg.id))
                 raise TimeoutError('interrupted before final confirmation')
             if not observe(self.q.STATS_DB, msg, direct=True):
                 raise TimeoutError('receipt did not match')
+        except InvalidDestination as exc:
+            raise TimeoutError('unverified REST destination') from exc
         except TimeoutError:
             raise
         except Exception as exc:
@@ -191,6 +228,9 @@ async def exercise(case, guarded, base, http, path):
     lab.http, lab.guarded = http, guarded
     client = discord.Client(intents=discord.Intents.none(), http_trace=trace_for(base, http))
     conn = client._connection
+    # send and fetch supply their requested channel to the SDK constructor.
+    # Validate the wire fields first, only on this trial's private client.
+    conn.create_message = checked_parser(conn.create_message)
     guild = discord.Guild(data=dict(id=str(GUILD), roles=[], name='lab',
                           channels=[dict(id=str(CHANNEL), name='fixture', type=0, position=0)]), state=conn)
     conn._add_guild(guild)
@@ -234,7 +274,7 @@ async def exercise(case, guarded, base, http, path):
         if pending:
             try:
                 msg = await lab.channel.fetch_message(pending[0])
-            except (discord.Forbidden, discord.NotFound):
+            except (discord.Forbidden, discord.NotFound, InvalidDestination):
                 pass
             else:
                 observe(dbpath, msg, known_id=pending[0])
@@ -249,6 +289,7 @@ CASES = ['window-open', 'window-expired', 'guarded-expired', 'ok', 'rest-no-nonc
              'rate-limit', 'redirect', 'gateway', 'stored-id', '403', '404', 'wrong-id', 'wrong-author',
              'webhook', 'wrong-member', 'wrong-channel', 'wrong-card', 'no-nonce', 'wrong-nonce',
              'conflicting']
+CASES.extend(method + '-' + k for method in ('post', 'get') for k in REST_VARIANTS)
 
 
 async def run(case):
@@ -271,17 +312,17 @@ async def run(case):
     finally:
         await runner.cleanup()
         sock.close()
-    get = case in ('403', '404', 'stored-id', 'wrong-id')
+    get = case in LOOKUPS
     raw = 1 if guarded else 2
     created = 0 if case in ('not-accepted', 'rate-limit', 'redirect') else 2 if case == 'window-expired' else 1
-    direct = case in ('window-open', 'window-expired', 'ok', 'rest-no-nonce')
-    sent = direct or case in ('gateway', 'stored-id')
+    direct = case in ('window-open', 'window-expired', 'ok', 'rest-no-nonce', 'post-omit-guild')
+    sent = direct or case in ('gateway', 'stored-id', 'get-omit-guild')
     require(len(http.posts) == raw and len(http.created) == created, 'wire count')
     require(all(p == http.posts[0] and p['nonce'] == NONCE and p['enforce_nonce'] is True
                 and p['allowed_mentions'] == {'parse': [], 'users': [MEMBER]}
                 for p in http.posts), 'SDK payload')
     require(http.gets == ([ROUTE + '/2000'] if get else []), 'unexpected read')
-    require(http.blocked == int(not direct and not get), 'unexpected retry')
+    require(http.blocked == int(not direct and not get and not case.startswith('post-')), 'unexpected retry')
     require(before == ('sent' if direct else 'needs_review'), 'initial outcome')
     require(final == ('sent' if sent else 'needs_review'), 'false confirmation or lost proof')
     print('PROOF', case, 'post', raw, 'created', created, 'blocked', http.blocked,

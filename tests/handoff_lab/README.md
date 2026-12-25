@@ -177,7 +177,10 @@ targeted fetch_message calls. No Gateway login, history scan or external network
   attempt. Redirects are blocked. Fewer duplicates can mean missed sends.
 * Match a direct response, a matching Gateway nonce, or a targeted fetch of
   an already captured ID. Match bot author, channel, guild, member and the
-  original welcome link. A fetch need not contain the original nonce.
+  original welcome link. The SDK binds the requested channel when constructing
+  a REST Message. Check the raw channel ID and any supplied guild ID before
+  constructing it, for sends and lookups. An omitted guild ID is allowed for
+  the known channel. A fetch need not contain the original nonce.
   Persist only synthetic IDs in local SQLite. Conflicting, missing and
   mismatched evidence stays under review, including after duplicate queue
   checks. No evidence ever authorizes resending. The sent flag in this
