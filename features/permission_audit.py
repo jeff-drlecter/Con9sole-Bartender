@@ -139,12 +139,6 @@ async def collect(guild, verified_id, *, private_export=False):
             row['available_tags']=[{'id':str(t.id),'name':t.name,'moderated':t.moderated,'emoji':str(t.emoji) if t.emoji else None} for t in c.available_tags]
         if hasattr(c,'default_reaction_emoji'):row['default_reaction_emoji']=str(c.default_reaction_emoji) if c.default_reaction_emoji else None
         snapshot['channels'].append(row)
-    if private_export:
-        snapshot['channels'].extend(unsupported)
-        snapshot['channels'].sort(key=lambda c: int(c['id']))
-        snapshot['coverage']['unmodelled_channels'] = len(unsupported)
-        if unsupported:
-            snapshot['coverage']['limits'] += ' Unknown types retain only identity, location and raw overwrites.'
     for name, fetch in (('onboarding',getattr(guild,'onboarding',None)),('automod',getattr(guild,'fetch_automod_rules',None))):
         try:
             if fetch is None:
@@ -162,6 +156,13 @@ async def collect(guild, verified_id, *, private_export=False):
     for label, ids in (('everyone_only',[]),('everyone_plus_verified',[verified_id])):
         if label.endswith('verified') and not any(r['id']==str(verified_id) for r in snapshot['roles']):continue
         snapshot['role_scenarios'][label]={c['id']:permissions(role_permissions(snapshot['roles'],c,guild.id,ids).value) for c in snapshot['channels']}
+    if private_export:
+        # Keep unsupported rows in the inventory only, after all inferences.
+        snapshot['channels'].extend(unsupported)
+        snapshot['channels'].sort(key=lambda c: int(c['id']))
+        snapshot['coverage']['unmodelled_channels'] = len(unsupported)
+        if unsupported:
+            snapshot['coverage']['limits'] += ' Unknown types retain only identity, location and raw overwrites. Excluded from findings and role scenarios.'
     return snapshot
 
 
@@ -173,7 +174,7 @@ def report(snapshot):
            '未列舉 threads／封存 threads；未逐人驗算；非原子快照。角色情境係原始權限位元，未套個人覆寫、timeout 或隱含權限限制。',
            '## Findings']
     if snapshot['coverage'].get('unmodelled_channels'):
-        lines.append(f"未支援類型 {snapshot['coverage']['unmodelled_channels']} 個，僅保留識別、位置及權限覆寫。")
+        lines.append(f"未支援類型 {snapshot['coverage']['unmodelled_channels']} 個，僅保留識別、位置及權限覆寫，不納入自動分析或角色情境。")
     lines.extend(f"- [{r['severity']}] {r['code']} | {r['target']} | {r['detail']}" for r in snapshot['findings'])
     if not snapshot['findings']:lines.append('自動規則未發現項目；唔等於完整安全驗收。')
     return '\n'.join(lines)

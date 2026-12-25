@@ -155,6 +155,42 @@ class PrivateExportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(other['overwrites'][0]['type'], 'member')
         self.assertEqual(other['overwrites'][0]['deny']['value'], '1024')
 
+    async def test_private_export_analyzes_only_known_channels(self):
+        # Both children differ from the category. Only the supported one is modelled.
+        manage = str(discord.Permissions(manage_channels=True).value)
+        grant = dict(id='1', type=0, allow=manage, deny='0')
+        unknown, voice = self.payload
+        unknown['permission_overwrites'].append(grant)
+        voice.update(parent_id='4', permission_overwrites=[grant])
+        self.payload.append(dict(id='4', type=4, name='category', position=0, permission_overwrites=[]))
+        self.guild.fetch_roles.return_value.append(discord.Role(
+            guild=self.guild, state=self.guild._state, data=dict(id='2', name='verified', permissions='0')))
+        cog = PermissionAudit(None)
+        with patch.object(cog, 'authorized', AsyncMock(return_value=True)), \
+                patch('cogs.permission_audit.config.VERIFIED_ROLE_ID', 2):
+            await cog.audit.callback(cog, self.inter)
+        call = self.inter.followup.send.await_args
+        with zipfile.ZipFile(call.kwargs['file'].fp) as z:
+            doc = json.loads(z.read('permission-audit.json'))
+            summary = z.read('permission-audit.md').decode()
+        self.assertEqual([row['id'] for row in doc['channels']], ['3', '4', '7'])
+        self.assertEqual(doc['channels'][-1]['overwrites'][-1]['allow']['value'], manage)
+        self.assertEqual({(f['target'], f['code']) for f in doc['findings']},
+                         {('3', 'UNSYNCED_CHANNEL'), ('3', 'EVERYONE_POWER')})
+        for label in ('everyone_only', 'everyone_plus_verified'):
+            self.assertEqual(set(doc['role_scenarios'][label]), {'3', '4'})
+        self.assertIn('需優先核對 1｜設計差異 0｜一般覆核 1', call.args[0])
+        self.assertIn('未支援類型 1', summary)
+        self.assertIn('不納入自動分析或角色情境', summary)
+        self.assertNotIn(' | 7 | ', summary)
+
+    async def test_unknown_only_inventory_has_no_channel_inferences(self):
+        self.payload.pop()
+        doc = await collect(self.guild, 2, private_export=True)
+        self.assertEqual([row['id'] for row in doc['channels']], ['7'])
+        self.assertEqual(doc['role_scenarios'], {'everyone_only': {}})
+        self.assertEqual([f['code'] for f in doc['findings']], ['VERIFIED_MISSING'])
+
     async def test_unexpected_identity_or_overwrite_stops_export(self):
         for invalid in (dict(guild_id='9'), dict(id='3'), dict(permission_overwrites=[dict(type=3)])):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
