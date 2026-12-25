@@ -89,7 +89,7 @@ class TestRelay(unittest.IsolatedAsyncioTestCase):
     async def test_gateway_to_two_calls_and_recovery(self):
         await self.dispatch(dict(fixtures.menu(), channel=dict(id=str(CHAT), type=0)))
         self.assertTrue(self.reply.await_args.kwargs["ephemeral"])
-        self.assertEqual(self.reply.await_args.kwargs["view"].children[0].label, "開 Call")
+        self.assertEqual([b.label for b in self.reply.await_args.kwargs["view"].children], ["開房", "接棒示範"])
         await self.first()
         self.assertTrue(self.send.await_args.kwargs["silent"])
         self.assertEqual(self.send.await_args.kwargs["allowed_mentions"].to_dict()["parse"], [])
@@ -126,7 +126,7 @@ class TestRelay(unittest.IsolatedAsyncioTestCase):
 
     async def test_tft_only_and_lost_permissions(self):
         await self.dispatch(fixtures.menu())
-        self.assertNotIn("view", self.reply.await_args.kwargs)
+        self.assertEqual([b.label for b in self.reply.await_args.kwargs["view"].children], ["開房"])
         await self.dispatch(click("open", fixtures.MENU_CHANNEL_ID, chat=fixtures.MENU_CHANNEL_ID))
         await self.dispatch(click("open", CHAT, 101))
         self.assertEqual(self.private.await_args.kwargs["content"], STALE)
