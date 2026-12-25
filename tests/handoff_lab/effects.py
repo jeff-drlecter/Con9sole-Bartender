@@ -62,17 +62,22 @@ class Effects:
 
     async def start(self, members):
         self.release.clear()
-        await asyncio.to_thread(self.seed, members)
+        # Equal join times have no defined tie order. Alternate insertion order.
+        order = members if self.reopens % 2 == 0 else reversed(members)
+        await asyncio.to_thread(self.seed, order)
+        before = self.attempts.copy()
         # Each handler has its own locks. SQLite is the shared authority.
         tasks = []
         try:
-            for user in members:
+            for _ in members:
+                count = self.attempts.total()
                 tasks.append(asyncio.create_task(self.queue().process_next()))
-                while not self.attempts[user]:
+                while self.attempts.total() == count:
                     if tasks[-1].done():
                         tasks[-1].result()
                         raise RuntimeError('reminder never reached sink')
                     await asyncio.sleep(.001)
+            require(self.attempts - before == Counter(members), 'incorrect in-flight audience')
             return tasks
         except BaseException:
             self.release.set()

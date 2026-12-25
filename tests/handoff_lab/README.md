@@ -48,7 +48,8 @@ No database responsibilities move to the child.
   Totals, weekly points, individual receipts and fresh-event control must match.
 * Real WelcomeReminders queue, claim, reservation and completion use a private
   SQLite database. Eligibility and card preparation are fixtures. Twelve
-  sends are held in flight across admission and fallback. Duplicate scheduling
+  sends are held in flight across admission and fallback. Trials alternate
+  insertion order and verify the full set of recipients. Duplicate scheduling
   and queue consumers must not send again during or after the switch.
   Per cohort four are confirmed, four accepted with the ACK lost, and four
   cancelled before acceptance. Unconfirmed or reserved notifications require
