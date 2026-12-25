@@ -108,3 +108,40 @@ heartbeat ACK, Linux memory padding and the automatic drain, ending before
 the supervisor's independent checks. This is a lab adapter only. It relies
 on retained storage and does not measure Fly restart scheduling, Discord
 delivery, machine replacement, sender loss, cross-host failover or power loss.
+
+## Sender death and receipt reconciliation
+
+Run python3 -IB tests/handoff_lab/sender.py local. A fourth sequential Linux
+container runs this scenario under the same limits. The sender is a fresh
+child running the real reminder queue against synthetic eligibility and
+transport. The supervisor kills it with SIGKILL at a specific barrier, waits
+for exit, then starts two new interpreters. Three cases interrupt recovery
+itself. No child receives a case name, expected outcome or delivery count.
+
+This trial explicitly assumes a **cooperating receiver** on surviving storage.
+The receiver is a separate SQLite database in the supervisor. An acceptance
+means one durable entry in that inbox. It says nothing about a person reading
+a message, push notifications, or support for this protocol on Discord.
+
+1. Reserve through the existing queue. Obtain an empty receiver ticket and
+   commit its identity in the sender's claim transaction before transmission.
+2. At the receiver, accepting a submission and recording the delivery ID are
+   atomic. Resolving an open ticket permanently seals it against late packets.
+   The two operations serialize, including when raced on separate connections.
+3. On restart, reconcile active tickets before processing pending reminders.
+   Bind every decision to guild, member, join time, original welcome message,
+   destination channel and ticket. Persist a matching positive receipt with
+   the local sent state. A confirmed seal allows another eligibility check
+   before a new attempt. Unknown status or invalid evidence stays under review.
+4. Compare every raw submit attempt with the independent inbox and the
+   sender's durable status after each complete restart. A delayed packet
+   may arrive before resolution or after a replacement. In the latter case
+   two submissions must produce one acceptance and one explicit rejection.
+
+The lab also covers re-verification, missing evidence, temporary and persistent
+unavailability, wrong identity fields, a malformed delivery ID and an old seal
+returned for a later ticket. Recovery time includes interpreter startup and
+Linux memory padding through queue drain, excluding failure detection and the
+observer's final audit. No receiver service, new timer or credentials are
+installed. The earlier surviving-sender experiment remains a separate control.
+Do not translate a missing Discord response into a definitive seal.

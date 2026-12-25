@@ -82,9 +82,9 @@ def stage_notice(path, row):
                       WHERE (guild,member,joined,message)=(?,?,?,?) AND state='checking'""", row)
 
 
-def dispatch(path, row, transport):
-    """Separate, surviving sender. Commit before invoking the non-idempotent sink.
-    A sender failure after this point is ambiguous and must never cause a retry.
+def dispatch(path, row, transport, *, register=None):
+    """Commit before invoking the non-idempotent sink.
+    Only a definitive receiver decision can resolve a started send.
     """
     with closing(existing(path)) as db, db:
         claimed = db.execute("""UPDATE lab_dispatch SET phase='started'
@@ -94,6 +94,8 @@ def dispatch(path, row, transport):
                              (*row, *row)).rowcount
         if claimed != 1:
             raise RuntimeError('unproven or repeated dispatch')
+        if register is not None:
+            register(db)
     return transport()
 
 
