@@ -667,6 +667,8 @@ class TempVC(commands.Cog):
         self._bootstrapped = False
         self._sweeper_task: Optional[asyncio.Task] = None
         self._creating_for_members: set[int] = set()
+        # (guild, member) -> (hub, event snapshot), only while in a central hub.
+        self._hub_visits: dict[tuple[int, int], tuple[int, discord.VoiceState]] = {}
         self._creation_lock = asyncio.Lock()
         self._unloading = False
         self._mode_names: dict[int, str] = {}
@@ -806,6 +808,7 @@ class TempVC(commands.Cog):
 
     async def cog_unload(self) -> None:
         self._unloading = True
+        self._hub_visits.clear()
         tasks = [task for task in (getattr(self, "_startup_task", None), self._sweeper_task) if task is not None]
         tasks.extend(self._mode_tasks.values())
         for task in tasks:
@@ -1189,6 +1192,8 @@ class TempVC(commands.Cog):
         self,
         member: discord.Member,
         source_channel: discord.VoiceChannel,
+        *,
+        visit: tuple[int, discord.VoiceState] | None = None,
     ) -> Optional[discord.VoiceChannel]:
         guild = member.guild
         hub_id = source_channel.id
@@ -1227,10 +1232,15 @@ class TempVC(commands.Cog):
         log.info("Created automatic temp VC: channel=%s member=%s hub=%s", ch.id, member.id, source_channel.id)
         await _try_order_temp_channels(guild, category.id if category else None)
 
+        if visit is not None:
+            # The HTTP response may resume before already dispatched leave /
+            # return callbacks. Let those invalidate this visit before moving.
+            await asyncio.sleep(0)
         # Creation and ordering both yield. Use the current destination, not a
         # potentially stale object from the create response.
         current_room = guild.get_channel(ch.id)
-        if not self._can_move_from_hub(member, hub_id, hub_category_id, current_room):
+        if ((visit is not None and self._hub_visits.get((guild.id, member.id)) is not visit)
+                or not self._can_move_from_hub(member, hub_id, hub_category_id, current_room)):
             await schedule_delete_if_empty(ch, force=False)
             return ch
         try:
@@ -1333,7 +1343,12 @@ class TempVC(commands.Cog):
 
         channel = after.channel
         category_id = channel.category_id if _is_hub_channel(channel) else None
-        hub_id = channel.id if category_id is not None and before.channel != channel else None
+        changed = getattr(before.channel, "id", None) != getattr(channel, "id", None)
+        hub_id = channel.id if category_id is not None and changed else None
+        key = (member.guild.id, member.id)
+        if changed and before.channel and key in self._hub_visits:
+            if self._hub_visits[key][0] == before.channel.id:
+                del self._hub_visits[key]
 
         if before.channel and is_temp_vc_id(before.channel.id):
             await schedule_delete_if_empty(before.channel, force=True)
@@ -1341,7 +1356,32 @@ class TempVC(commands.Cog):
         if channel and is_temp_vc_id(channel.id):
             cancel_delete_task(channel.id)
 
-        if hub_id is not None and category_id is not None and member.id not in self._creating_for_members:
+        if hub_id is None or category_id is None:
+            return
+
+        if central_voice.requires_binding(channel):
+            # discord.py snapshots before per event but mutates after in place.
+            # A room -> hub return can arrive before the previous move is handled.
+            previous = self._hub_visits.get(key)
+            if previous and previous[0] == hub_id and previous[1] is before:
+                return
+            if not self._current_hub(member, hub_id, category_id):
+                return
+            visit = (hub_id, before)
+            self._hub_visits[key] = visit
+            # Several queued callbacks may see the same final destination. Let
+            # the latest one claim this visit before starting a Discord request.
+            await asyncio.sleep(0)
+            async with shared_async_lock("voice-create", member.guild.id):
+                hub = self._current_hub(member, hub_id, category_id)
+                if self._hub_visits.get(key) is not visit or not hub or not central_voice.hub_game(hub):
+                    return
+                created = await self._create_temp_vc_for_member(member, hub, visit=visit)
+            if created is None and self._hub_visits.get(key) is visit:
+                await self._notify_create_failure(member)
+            return
+
+        if member.id not in self._creating_for_members:
             with claim_action("vc-create", member.guild.id, member.id) as claimed:
                 if not claimed:
                     return
@@ -1370,12 +1410,16 @@ class TempVC(commands.Cog):
                             return
                         created = await self._create_temp_vc_for_member(member, hub)
                     if created is None:
-                        try:
-                            await member.send("暫時開唔到語音房，請通知管理員檢查權限。")
-                        except discord.HTTPException:
-                            log.debug("Could not DM member after temp VC creation failure")
+                        await self._notify_create_failure(member)
                 finally:
                     self._creating_for_members.discard(member.id)
+
+    @staticmethod
+    async def _notify_create_failure(member: discord.Member) -> None:
+        try:
+            await member.send("暫時開唔到語音房，請通知管理員檢查權限。")
+        except discord.HTTPException:
+            log.debug("Could not DM member after temp VC creation failure")
 
     @app_commands.command(name="vc_new", description="建立一個臨時語音房（空房 120 秒自動刪除）")
     @app_commands.guilds(discord.Object(id=config.GUILD_ID))

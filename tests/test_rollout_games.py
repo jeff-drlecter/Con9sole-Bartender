@@ -102,6 +102,23 @@ class Games(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(entry_game(hub, self.user))
         self.create.assert_not_awaited()
 
+    async def test_switch_from_fc_through_all_hubs_without_waiting_for_deletion(self):
+        fc = next(g for g in self.games if g.label == "EA SPORTS FC")
+        gta = next(g for g in self.games if g.label == "GTA")
+        visits = [fc, gta, fc, *(g for g in self.games if g not in (fc, gta))]
+        for game in self.games:
+            self.user._roles.add(game.role_id)
+        for index, game in enumerate(visits, 1):
+            with self.subTest(game=game.label, visit=index):
+                await sdk.CentralVoiceTests.transition(self, game.hub_id)
+                self.assertEqual(self.move.await_count, index)
+                room = self.move.await_args.args[0]
+                self.assertEqual(room_game(room), game)
+                self.assertEqual(room.category_id, self.layout.active_category_id)
+                self.assertEqual(room.id, 500 + index)
+                await sdk.CentralVoiceTests.transition(self, room.id)
+        self.assertEqual(self.create.await_count, len(visits))
+
     async def test_private_creation_and_explicit_routes(self):
         for game in self.games:
             with self.subTest(game=game.label):
