@@ -144,6 +144,7 @@ class IntroTests(unittest.IsolatedAsyncioTestCase):
         i.app_permissions.attach_files = False
         embed = guide_payload(i)['embeds'][0]
         self.assertIn('俱樂部指南', embed.title)
+        self.assertIn('私人 Live Board 按「先揪人，時間再夾」', embed.description)
         for term in ('Channels & Roles', '舊版本遊戲', '聊天組隊', '我的組隊通知', '開個 Call',
                      '進行中', '5 秒', '房控選單', '120 秒', '聯絡 Helper', '比對目前遊戲',
                      '不記錄遊玩歷史', '雙方同意', '靜音'):
