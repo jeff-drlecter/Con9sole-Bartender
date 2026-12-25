@@ -152,6 +152,33 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
         await self.transition(room.id)
         self.send.assert_not_awaited()
 
+    async def test_departure_before_create_response_never_pings_on_rejoin(self):
+        async def delayed(*args, **kwargs):
+            row = self.create_payload(*args, **kwargs)
+            self.guild._add_channel(discord.VoiceChannel(guild=self.guild, state=self.state, data=row))
+            await self.transition(row["id"])
+            await self.transition(None)
+            return row
+
+        self.create.side_effect = delayed
+        await self.cog._create_default_room(self.interaction())
+        await self.transition(501)
+        self.send.assert_not_awaited()
+
+    async def test_unrelated_early_exit_does_not_consume_prompt(self):
+        async def delayed(*args, **kwargs):
+            row = self.create_payload(*args, **kwargs)
+            self.guild._add_channel(discord.VoiceChannel(guild=self.guild, state=self.state, data=row))
+            await self.transition(row["id"], uid=8)
+            await self.transition(None, uid=8)
+            return row
+
+        self.create.side_effect = delayed
+        room = await self.open_hub()
+        self.assertFalse(self.cog._early_room_exits)
+        await self.transition(room.id)
+        self.send.assert_awaited_once()
+
     async def test_early_owner_join_and_late_gateway_notification_share_one_claim(self):
         room = await self.open_hub()
         self.cog._pending_room_menus.clear()

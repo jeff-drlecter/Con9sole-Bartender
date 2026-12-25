@@ -695,6 +695,7 @@ class TempVC(commands.Cog):
         self._mode_names: dict[int, str] = {}
         self._mode_tasks: dict[int, asyncio.Task] = {}
         self._community_names: dict[int, dict] = {}
+        self._early_room_exits: dict[tuple[int, int], set[int]] = {}
         self._pending_room_menus: dict[int, tuple[int, Game]] = {}
         self._room_entry: RoomMenuEntry | None = None
 
@@ -903,6 +904,19 @@ class TempVC(commands.Cog):
             return None
         return owner
 
+    async def _create_voice_channel(self, guild, name, menu_owner_id, **options):
+        # Discord can announce a room over the Gateway before the creation
+        # request returns its ID. Only consider exits during this locked create.
+        if not menu_owner_id:
+            return await guild.create_voice_channel(name, **options), False
+        key = (guild.id, menu_owner_id)
+        exits = self._early_room_exits[key] = set()
+        try:
+            room = await guild.create_voice_channel(name, **options)
+            return room, room.id in exits
+        finally:
+            del self._early_room_exits[key]
+
     async def _arm_room_menu(self, room, creator_id: int | None, game: Game | None) -> None:
         # Never arm on bootstrap or reuse. A missed delete event must not leak entries.
         if not game or not creator_id or self._unloading or room.guild.id != config.GUILD_ID:
@@ -963,8 +977,8 @@ class TempVC(commands.Cog):
         category, vc_name, kwargs = _creation_options(guild, category, game, name)
         kwargs["user_limit"] = normalize_limit(limit, default=32)
 
-        ch = await guild.create_voice_channel(
-            vc_name,
+        ch, already_left = await self._create_voice_channel(
+            guild, vc_name, creator_id if game else None,
             category=category,
             reason="Create temp VC (bartender)",
             **kwargs,
@@ -974,7 +988,8 @@ class TempVC(commands.Cog):
         except Exception:
             await ch.delete(reason="Could not persist temp VC ownership")
             raise
-        await self._arm_room_menu(ch, creator_id, game)
+        if not already_left:
+            await self._arm_room_menu(ch, creator_id, game)
         log.info("Created temp VC: channel=%s name=%s category=%s", ch.id, ch.name, category.id if category else None)
         await _try_order_temp_channels(guild, category.id if category else None)
         await schedule_delete_if_empty(ch, force=False)
@@ -1301,8 +1316,8 @@ class TempVC(commands.Cog):
             kwargs["user_limit"] = default_limit
 
         try:
-            ch = await guild.create_voice_channel(
-                vc_name,
+            ch, already_left = await self._create_voice_channel(
+                guild, vc_name, member.id if game else None,
                 category=category,
                 reason=f"Auto create temp VC for {member} via hub channel",
                 **kwargs,
@@ -1319,7 +1334,8 @@ class TempVC(commands.Cog):
         except Exception:
             await ch.delete(reason="Could not persist temp VC ownership")
             raise
-        await self._arm_room_menu(ch, member.id, game)
+        if not already_left:
+            await self._arm_room_menu(ch, member.id, game)
         log.info("Created automatic temp VC: channel=%s member=%s hub=%s", ch.id, member.id, source_channel.id)
         await _try_order_temp_channels(guild, category.id if category else None)
 
@@ -1437,6 +1453,8 @@ class TempVC(commands.Cog):
         changed = getattr(before.channel, "id", None) != getattr(channel, "id", None)
         hub_id = channel.id if category_id is not None and changed else None
         key = (member.guild.id, member.id)
+        if changed and before.channel and key in self._early_room_exits:
+            self._early_room_exits[key].add(before.channel.id)
         if changed and before.channel and key in self._hub_visits:
             if self._hub_visits[key][0] == before.channel.id:
                 del self._hub_visits[key]
