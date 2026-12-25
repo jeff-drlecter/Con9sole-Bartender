@@ -28,7 +28,7 @@ jobs:
           echo "Candidate $HEAD_SHA"
           lab=$(mktemp -d "$RUNNER_TEMP/c932.XXXXXXXX")
           chmod 755 "$lab"
-          for file in tests/handoff_lab/{fixture,limits,run,burst,effects,heartbeat,recovery}.py \
+          for file in tests/handoff_lab/{fixture,limits,run,burst,effects,heartbeat,recovery,restore}.py \
                       data/menu_registry.py core/{sqlite_storage,storage_paths}.py \
                       features/{menu_search,language_preferences,wording,community_levels,welcome_reminders}.py; do
             test -f "$file" && ! test -L "$file" || exit 1

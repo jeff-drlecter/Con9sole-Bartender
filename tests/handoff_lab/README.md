@@ -57,38 +57,50 @@ No database responsibilities move to the child.
 * The control exercises a worker switch within a surviving owner, not a
   process restart of that owner. No live roles, notices or member data.
 
-## Abrupt owner exit and recovery
+## Automatic recovery after abrupt owner exit
 
 Run python3 -IB tests/handoff_lab/recovery.py local with the pinned dependencies.
 The PR job runs the linux variant in a third isolated container. Each case
-has a fresh temporary directory. A disposable Python owner runs the real Ledger
-and WelcomeReminders code with a simulated local Gateway. The supervisor kills
-only its own child at a pipe barrier, checks SIGKILL and a nonempty WAL, and
-waits for exit before starting two successive new interpreters on that directory.
-The first restart is recovery. The next checks stability and fresh work.
+starts on fresh temporary storage. The supervisor kills only its own owner
+at a pipe barrier. It waits for SIGKILL and checks the databases before
+another interpreter can modify them. XP-writing crashes require a nonempty
+WAL. A second crash during reminder recovery changes only the notice database.
 
-Each restart checks both databases before application initialization or replay.
-Checks cover integrity, settings, existing rows, XP receipts, cooldowns, totals,
-weekly points, notifications and a previously completed control user. The real
-queue processes pending work first. The harness then supplies repeated input
-with the original keys, including four concurrent voice and share retries
-beyond the original voice cooldown. Only the test provides those retries.
+The isolated adapter in restore.py requires a single owner and a surviving
+sender. The new owner drains before accepting new work. Recovery reads the
+original SQLite files without asking the supervisor which operations to redo.
 
-| Point of abrupt exit | Expected result before explicit replay |
+* Persist an already eligible voice and screen-share pair before either award.
+  Use the existing Ledger with the original keys and time. Retire the intent
+  only after both event receipts match the member, source and timestamp.
+  Conflicts and missing receipts stop processing. This fixture uses a fixed
+  preview policy. Events lost before the intent commits cannot be reconstructed.
+* The normal reminder queue rechecks eligibility. Record the complete identity
+  of each prepared reminder before reservation. A separate sender in the
+  supervisor durably claims the matching reservation before external delivery.
+  It finishes outstanding work before another owner starts. The fake transport
+  counts every acceptance and never deduplicates. Recovery cannot query it.
+  Missing evidence or a started send requires review. A failure of the sender
+  itself between claiming and delivery can still mean a missed reminder.
+
+| Abrupt exit or control | Expected outcome without event injection |
 | --- | --- |
-| Voice transaction still open | Zero target points |
-| Voice committed or share transaction still open | 25 target points |
-| Share committed | 26 target points |
-| Reminder still waiting in any XP case | Queue delivers once on restart |
-| Checking eligibility or reserved before send | No delivery, receipt remains held |
-| Accepted by sink before ACK reaches owner | One delivery, receipt still reserved |
-| Timeout recorded or send confirmed | One delivery, needs_review or sent respectively |
+| Journal committed, voice open, voice committed, share open or share committed | Recover from 0, 25 or 26 to exactly 26 with original receipts, cooldown and week |
+| Checking, reserved or immediately before handoff | Recheck eligibility and deliver once |
+| Verification recorded while owner down | Skip the reminder |
+| Legacy reservation without dispatch evidence | Hold for review without sending |
+| Sender active, accepted before ACK, timeout recorded | One acceptance and no resend, held for review |
+| Confirmed | Preserve sent state and one acceptance |
 
-The external sink never filters duplicate requests. Both held-before-send
-cases are deliberately reported as missed notifications. A reserved row
-alone cannot tell whether delivery occurred. Do not automatically resend.
-The reported restart time runs from spawning the interpreter to store checks
-and the first local SDK heartbeat ACK, before replay or memory padding.
-It excludes orchestration delays and real Discord login. The lab tests
-process crashes on surviving storage, not power loss, VM replacement,
-Discord redelivery guarantees or restoration from a backup.
+The journaled and reserved cases also kill the first recovering process
+after voice commit and during the next eligibility check respectively.
+Each case requires two successful cold starts. On both, the supervisor checks
+the recovered balances and notifications **before** allowing duplicate input.
+Only afterwards do duplicate journal entries, four concurrent late retries,
+duplicate scheduling and fresh work test idempotence and liveness.
+
+Elapsed recovery time includes interpreter startup, the simulated Gateway
+heartbeat ACK, Linux memory padding and the automatic drain, ending before
+the supervisor's independent checks. This is a lab adapter only. It relies
+on retained storage and does not measure Fly restart scheduling, Discord
+delivery, machine replacement, sender loss, cross-host failover or power loss.
