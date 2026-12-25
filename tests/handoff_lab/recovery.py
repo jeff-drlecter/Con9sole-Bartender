@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent))
 from effects import Effects, GUILD, JOINED, STAMP
 from limits import MIB, inspect, require
-from restore import dispatch, drain_segments, record_segment, stage_notice, startup
+from restore import IdentityConflict, dispatch, drain_segments, record_segment, stage_notice, startup
 
 OLD, TARGET, NEW = 1, 2, 3
 # At death: committed target XP, reminder state, external acceptances.
@@ -41,6 +41,13 @@ CUTS = {
 def reopen(path):
     # No CREATE on recovery. The first read must precede schema setup and replay.
     return sqlite3.connect(path.as_uri() + '?mode=rw', uri=True)
+
+
+def check_journal(folder):
+    with closing(reopen(folder / 'xp.sqlite3')) as db:
+        rows = db.execute('SELECT * FROM segment_journal').fetchall()
+        require(rows == [(GUILD, TARGET, f'voice:{TARGET}:1', 73, 'lab', 1, STAMP, 1)],
+                'lost pairing or unretired segment')
 
 
 def check_store(folder, points, state, *, fresh=False):
@@ -159,7 +166,16 @@ class Owner(Effects):
 
     async def duplicate_controls(self):
         # Called only AFTER the supervisor has independently verified full recovery.
-        # Re-submit a complete journal entry too, after its earlier deletion.
+        # Reuse either half of a completed pair with altered data. Both must fail.
+        key = f'voice:{TARGET}:1'
+        for voice, session, stamp in ((key, 'other', STAMP), (f'voice:{TARGET}:2', 'lab', STAMP+301),
+                                      (key, 'lab', STAMP+301)):
+            try:
+                record_segment(self.path, GUILD, TARGET, voice, 73, session, 1, stamp)
+            except IdentityConflict:
+                continue
+            raise RuntimeError('conflicting voice/share pairing accepted')
+        # Exact redelivery remains harmless.
         for _ in range(2):
             record_segment(self.path, GUILD, TARGET, f'voice:{TARGET}:1', 73, 'lab', 1, STAMP)
         drain_segments(self.ledger, GUILD)
@@ -301,16 +317,14 @@ def scenario(cut, linux):
 
         def verify():
             check_store(folder, 26, final)
-            with closing(reopen(folder / 'xp.sqlite3')) as db:
-                require(not db.execute('SELECT 1 FROM pending_segment').fetchall(), 'XP still pending')
+            check_journal(folder)
             require(calls == accepted == expected, 'wrong automatic delivery')
 
         times = []
         for mode in ('restart', 'controls'):
             times.append(launch(folder, '-', mode, calls, accepted, linux, verify))
         check_store(folder, 26, final, fresh=True)
-        with closing(reopen(folder / 'xp.sqlite3')) as db:
-            require(not db.execute('SELECT 1 FROM pending_segment').fetchall(), 'stale retry intent')
+        check_journal(folder)
         require(calls == accepted == expected + Counter([NEW]), 'extra, missing or misdirected notice')
         print('AUTO', cut, 'xp_at_crash', points, 'automatic_xp 26',
               'initial', state, 'final', final, 'sent', accepted[TARGET],
@@ -327,7 +341,7 @@ if __name__ == '__main__':
         for cut in CUTS:
             scenario(cut, linux)
         print('AUTO_RESULT cases', len(CUTS), 'crashes', len(CUTS)+2, 'completed_restarts', 2*len(CUTS),
-              'duplicate_xp 0 duplicate_notices 0', flush=True)
+              'conflicts_rejected', 3*len(CUTS), 'duplicate_xp 0 duplicate_notices 0', flush=True)
     elif len(sys.argv) == 5 and sys.argv[1] == 'owner':
         cwd = Path.cwd()
         require(cwd.name.startswith('c932-recovery-') and cwd.parent == Path(tempfile.gettempdir()).resolve(),

@@ -10,26 +10,44 @@ def existing(path):
     return sqlite3.connect(path.as_uri() + '?mode=rw', uri=True)
 
 
+class IdentityConflict(RuntimeError):
+    pass
+
+
 def record_segment(path, guild, member, voice, channel, session, segment, stamp):
     """Persist an already qualified pair before acknowledging it or touching XP."""
+    if not voice.startswith(f'voice:{member}:'):
+        raise IdentityConflict('incompatible voice identity')
     with closing(existing(path)) as db, db:
-        db.execute("""CREATE TABLE IF NOT EXISTS pending_segment (
-            guild INTEGER, member INTEGER, voice TEXT, channel INTEGER,
-            session TEXT, segment INTEGER, stamp INTEGER, PRIMARY KEY(guild,voice))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS segment_journal (
+            guild INTEGER NOT NULL, member INTEGER NOT NULL, voice TEXT NOT NULL,
+            channel INTEGER NOT NULL, session TEXT NOT NULL, segment INTEGER NOT NULL,
+            stamp INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0 CHECK(done IN (0,1)),
+            PRIMARY KEY(guild,voice), UNIQUE(guild,member,channel,session,segment))""")
         db.execute('BEGIN IMMEDIATE')
         entry = guild, member, voice, channel, session, segment, stamp
-        db.execute('INSERT OR IGNORE INTO pending_segment VALUES(?,?,?,?,?,?,?)', entry)
-        if db.execute('SELECT * FROM pending_segment WHERE guild=? AND voice=?',
-                      (guild, voice)).fetchone() != entry:
-            raise RuntimeError('conflicting segment identity')
+        prior = db.execute("""SELECT guild,member,voice,channel,session,segment,stamp
+            FROM segment_journal WHERE guild=? AND
+            (voice=? OR (member,channel,session,segment)=(?,?,?,?))""",
+                           (guild, voice, member, channel, session, segment)).fetchall()
+        if prior:
+            if prior != [entry]:
+                raise IdentityConflict('conflicting segment identity')
+            return
+        share = f'vs:{channel}:{member}:{session}:{segment}'
+        if db.execute('SELECT 1 FROM xp_events WHERE guild=? AND event IN (?,?)',
+                      (guild, voice, share)).fetchone():
+            raise IdentityConflict('cannot infer historical pairing')
+        db.execute('INSERT INTO segment_journal VALUES(?,?,?,?,?,?,?,0)', entry)
 
 
 def drain_segments(ledger, guild, checkpoint=lambda _: None):
     """One owner drains before new work, using original keys, timestamp and Ledger rules."""
     with closing(existing(ledger.path)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_segment'").fetchone():
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='segment_journal'").fetchone():
             return
-        rows = db.execute('SELECT * FROM pending_segment WHERE guild=? ORDER BY stamp,rowid',
+        rows = db.execute("""SELECT guild,member,voice,channel,session,segment,stamp
+                           FROM segment_journal WHERE guild=? AND done=0 ORDER BY stamp,rowid""",
                           (guild,)).fetchall()
         for _, member, voice, channel, session, segment, stamp in rows:
             share = f'vs:{channel}:{member}:{session}:{segment}'
@@ -50,7 +68,7 @@ def drain_segments(ledger, guild, checkpoint=lambda _: None):
                     # by a direct balance edit or bypass an eligibility/cooldown rule.
                     raise RuntimeError('missing or incompatible XP receipt')
             with db:
-                db.execute('DELETE FROM pending_segment WHERE guild=? AND voice=?', (guild, voice))
+                db.execute('UPDATE segment_journal SET done=1 WHERE guild=? AND voice=?', (guild, voice))
 
 
 def stage_notice(path, row):

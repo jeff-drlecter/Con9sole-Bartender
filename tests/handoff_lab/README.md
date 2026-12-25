@@ -71,8 +71,12 @@ sender. The new owner drains before accepting new work. Recovery reads the
 original SQLite files without asking the supervisor which operations to redo.
 
 * Persist an already eligible voice and screen-share pair before either award.
-  Use the existing Ledger with the original keys and time. Retire the intent
+  Use the existing Ledger with the original keys and time. Mark the intent done
   only after both event receipts match the member, source and timestamp.
+  Keep the mapping in both directions for the lifetime of the fixture. Reusing
+  either key with changed data must fail, even after completion. Unpaired
+  historical awards cannot establish new pairs. No production retention
+  policy or migration is implied.
   Conflicts and missing receipts stop processing. This fixture uses a fixed
   preview policy. Events lost before the intent commits cannot be reconstructed.
 * The normal reminder queue rechecks eligibility. Record the complete identity
