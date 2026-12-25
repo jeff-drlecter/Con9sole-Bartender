@@ -75,6 +75,21 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_for_menu()
         self.send.assert_awaited_once()
 
+    async def test_early_arrival_then_batched_return_replaces_the_original_timer(self):
+        room = await self.open_hub()
+        self.cog._pending_room_menus.clear()
+        await sdk.CentralVoiceTests.transition(self, room.id)
+        self.cog._arm_room_menu(room, self.user.id, sdk.A)
+        initial = self.cog._room_menu_tasks[room.id][1]
+        events = [self.guild._update_voice_state(dict(user_id="7"), cid)
+                  for cid in (sdk.B.hub_id, room.id)]
+        for event in events:
+            await self.cog.on_voice_state_update(*event)
+        self.assertIsNot(initial, self.cog._room_menu_tasks[room.id][1])
+        self.send.assert_not_awaited()
+        await self.wait_for_menu()
+        self.send.assert_awaited_once()
+
     async def test_permission_is_rechecked_when_delay_finishes(self):
         room = await self.open_hub()
         await sdk.CentralVoiceTests.transition(self, room.id)

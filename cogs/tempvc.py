@@ -927,10 +927,6 @@ class TempVC(commands.Cog):
             return
         running = self._room_menu_tasks.get(channel_id)
         if running:
-            # A join may have reached the cache before the creation response.
-            if running[2] is None:
-                self._room_menu_tasks[channel_id] = (member.id, running[1], before)
-                return
             if before is running[2]:
                 return
             # A different arrival resets the full delay, even if batched
