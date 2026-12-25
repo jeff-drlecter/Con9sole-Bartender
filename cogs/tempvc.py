@@ -1232,6 +1232,10 @@ class TempVC(commands.Cog):
         log.info("Created automatic temp VC: channel=%s member=%s hub=%s", ch.id, member.id, source_channel.id)
         await _try_order_temp_channels(guild, category.id if category else None)
 
+        if visit is not None:
+            # The HTTP response may resume before already dispatched leave /
+            # return callbacks. Let those invalidate this visit before moving.
+            await asyncio.sleep(0)
         # Creation and ordering both yield. Use the current destination, not a
         # potentially stale object from the create response.
         current_room = guild.get_channel(ch.id)

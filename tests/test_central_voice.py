@@ -292,6 +292,29 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.move.assert_awaited_once()
         self.assertEqual(self.move.await_args.args[0].id, 502)
 
+    async def test_create_result_queued_ahead_of_fast_hub_return_cannot_move_twice(self):
+        started, finish = asyncio.Event(), asyncio.Event()
+        create = self.create.side_effect
+
+        async def delayed(*args, **kwargs):
+            started.set()
+            await finish.wait()
+            return create(*args, **kwargs)
+
+        self.create.side_effect = delayed
+        first = asyncio.create_task(self.transition(A.hub_id))
+        await asyncio.wait_for(started.wait(), 2)
+        # The REST response wakes the creator before the already parsed
+        # Gateway transitions can run their async listeners.
+        finish.set()
+        pending = []
+        for cid in (B.hub_id, A.hub_id):
+            event = self.guild._update_voice_state(dict(user_id="7"), cid)
+            pending.append(asyncio.create_task(self.cog.on_voice_state_update(*event)))
+        await asyncio.wait_for(asyncio.gather(first, *pending), 3)
+        self.assertEqual([c.args[0].id for c in self.move.await_args_list], [502])
+        self.cleanup_room.assert_awaited_once_with(self.guild.get_channel(501), force=False)
+
     async def test_two_members_enter_together_and_each_get_their_own_room(self):
         self.guild.get_member(8)._roles.add(A.role_id)
         await asyncio.gather(self.transition(A.hub_id), self.transition(A.hub_id, uid=8))
