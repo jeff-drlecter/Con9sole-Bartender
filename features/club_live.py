@@ -15,6 +15,8 @@ from features.card_art import banner_file
 from features.club_live_preferences import ALL_GAMES, priorities
 from features.club_live_status import PRIORITY, RoomStatus, room_field, room_status
 from features.game_discovery import compare_game
+from features.game_routing import route_table, voice_destination
+from features.squad_game_chat import reserved_channel
 from features.language_preferences import language
 from features.menu_actions import is_private_component
 from features.first_72h import FIRST_GAME_LABEL, GUIDE_ENTRY, picker_hint
@@ -146,6 +148,10 @@ def room(cog, voice, session, beginner):
                                             'voice_invite', 'analytics_test', 'test', 'is_test'))
             or not any(not m.bot for m in voice.members)):
         return None
+    if reserved_channel(voice):
+        cards = cog.bot.get_cog('SquadCards')
+        if not cards or voice_destination(voice, route_table(cards.state.get('settings') or {})) != session['destination']:
+            return None
     p = None
     if session.get('plan_id'):
         p = cog.book.get(session['plan_id'])

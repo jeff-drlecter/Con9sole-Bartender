@@ -4,6 +4,7 @@ import discord
 import config
 from core.channel_names import plain_channel_name
 from features.community_game import canonical_game
+from features.squad_game_chat import central_chat, reserved_channel
 
 # Exact section titles verified against their existing squad destinations.
 # Keep these display labels out of shared game matching and voice routing.
@@ -50,6 +51,19 @@ def _routes(cog):
     return routes
 
 
+def _section(channel):
+    """A shared physical parent is never a game or directory-wide entry."""
+    if reserved_channel(channel):
+        game = central_chat(channel)
+        return game.route_id if game else None
+    return channel.category_id
+
+
+def _section_game(channel):
+    title = plain_channel_name(channel.category.name)
+    return canonical_game(_SECTION_TITLES.get(title, title))
+
+
 def directory_games(cog, interaction, member) -> tuple[str, ...]:
     """Use current game destinations, never infer a route from a display name."""
     from features.squad_chat_prompt import GAME_CHATS
@@ -75,9 +89,10 @@ def directory_games(cog, interaction, member) -> tuple[str, ...]:
         if routes is None:
             return ()
         # A moved destination must not become a generic sibling in a different game.
-        if source.id in GAME_CHATS and GAME_CHATS[source.id][0] != source.category_id:
+        section = _section(source)
+        if section is None or (source.id in GAME_CHATS and GAME_CHATS[source.id][0] != section):
             return ()
-        if any(cid == source.id and key != str(source.category_id) for key, cid in routes.items()):
+        if any(cid == source.id and key != str(section) for key, cid in routes.items()):
             return ()
         shared = source.id in config.COMMUNITY_DIRECTORY_SHARED_CHANNEL_IDS
         parents = [parent for parent, _, _ in GAME_CHATS.values()]
@@ -85,7 +100,7 @@ def directory_games(cog, interaction, member) -> tuple[str, ...]:
                        or source.id in GAME_CHATS or source.id in routes.values()):
             return ()
 
-        return _games(cog, guild, viewers, None if shared else source.category_id)
+        return _games(cog, guild, viewers, None if shared else source)
     except (AttributeError, LookupError, TypeError, ValueError, RuntimeError, discord.DiscordException):
         return ()
 
@@ -100,24 +115,27 @@ def member_game_visible(cog, guild, member, game):
         return False
 
 
-def _games(cog, guild, viewers, parent_id):
+def _games(cog, guild, viewers, source):
     from features.squad_chat_prompt import GAME_CHATS, configured_game
+    parent_id = _section(source) if source is not None else None
     parents = [parent for parent, _, _ in GAME_CHATS.values()]
     games = set()
     for cid, (parent, _, label) in GAME_CHATS.items():
-        if parent_id is not None and parent_id != parent:
+        if source is not None and parent_id != parent:
             continue
         if parents.count(parent) != 1 or cid in config.COMMUNITY_DIRECTORY_SHARED_CHANNEL_IDS:
             continue
         channel = guild.get_channel(cid)
         if (not _visible(guild, channel, viewers) or channel.id != cid
-                or channel.category_id != parent or configured_game(cog, channel) != label):
+                or _section(channel) != parent or configured_game(cog, channel) != label):
             continue
-        # A fragment match alone cannot disambiguate a renamed or mixed category.
+        # The shared parent has no game title. If the caller is still in the
+        # original section, retain its exact title check during the transition.
         game = canonical_game(label)
-        title = plain_channel_name(channel.category.name)
-        named = canonical_game(_SECTION_TITLES.get(title, title))
-        if game and named == game:
+        original = channel if channel.category_id == parent else source
+        if original is not None and original.category_id == parent and _section_game(original) != game:
+            continue
+        if game:
             games.add(game)
     return tuple(sorted(games))
 
