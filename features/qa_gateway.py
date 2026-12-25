@@ -17,6 +17,7 @@ from features.qa_layout import (
     ACTIVE_CATEGORY_ID, CHAT_CATEGORY_ID, CHAT_HUBS, GAME_ROLES, GUILD_ID, HUB_CATEGORY_ID, HUBS, SAMPLE_IDS,
 )
 from features.qa_rooms import QARooms
+from features import qa_relay, qa_relay_ui
 from features.qa_guard import can_open, designated, limited_bot
 
 log = logging.getLogger(__name__)
@@ -66,6 +67,7 @@ class QAGateway:
     def __init__(self, bot, directory):
         self.bot = bot
         self.rooms = QARooms(directory)
+        self.relay = qa_relay.Relay(directory, self.rooms)
         self.state = ConnectionState(
             dispatch=self._event, handlers={}, hooks={}, http=bot.http,
             intents=discord.Intents(guilds=True, members=True, voice_states=True),
@@ -124,6 +126,11 @@ class QAGateway:
             elif name == "INTERACTION_CREATE" and self._is_command(data):
                 interaction = discord.Interaction(data=data, state=self.state)
                 self._start(self._reply(interaction, self.generation))
+            elif name == "INTERACTION_CREATE" and self.enabled and data.get("type") == 3:
+                action = qa_relay_ui.parse(data, self.bot.application_id)
+                if action and str(data["channel"]["id"]) == str(qa_relay.CHAT):
+                    interaction = discord.Interaction(data=data, state=self.state)
+                    self._start(self._reply(interaction, self.generation, action))
         except Exception:
             # No payloads or member identifiers in diagnostics. Rebuild only
             # from a fresh guild snapshot after a failed cache update.
@@ -158,7 +165,7 @@ class QAGateway:
             and any(str(cid) == str(chat) for chat in CHAT_HUBS)
         )
 
-    async def _reply(self, interaction, generation):
+    async def _reply(self, interaction, generation, component=None):
         guild = self.state._get_guild(GUILD_ID)
         if guild is None or interaction.guild is not guild:
             return
@@ -193,18 +200,28 @@ class QAGateway:
             await interaction.response.send_message(
                 "角色資料更新中，請稍後再試。", ephemeral=True, allowed_mentions=mentions)
             return
-        if interaction.data["name"] == "menu":
-            await interaction.response.send_message(
-                menu_text(guild, member, self.rooms), ephemeral=True, allowed_mentions=mentions)
-            return
-
         def authorized():
             return (source() and consistent() and can_open(guild, member, hub_id)
                     and guild.get_role(GAME_ROLES[hub_id]) in interaction.user.roles)
 
+        if not component and interaction.data["name"] == "menu":
+            text = menu_text(guild, member, self.rooms)
+            options = {}
+            if channel.id == qa_relay.CHAT and authorized():
+                if self.relay.guild is guild and qa_relay.destination(guild) is channel:
+                    text += "\n\n🎧 **開 TFT Call** · 入房留滿 30 秒會喺呢度顯示你嘅名稱，散場後會留低接棒紀念票。"
+                    options["view"] = qa_relay_ui.view("open", channel.id, member.id)
+                else:
+                    text += "\n接棒暫未開放，仍可使用 /開房。"
+            await interaction.response.send_message(text, ephemeral=True, allowed_mentions=mentions, **options)
+            return
+
         if not authorized():
             await interaction.response.send_message(
                 "請先確認你有呢隻遊戲嘅角色同語音權限。", ephemeral=True, allowed_mentions=mentions)
+            return
+        if component:
+            await self.relay.handle(interaction, *component, authorized)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         room = await self.rooms.open_from_chat(member, hub_id, authorized) if authorized() else None
@@ -231,6 +248,7 @@ class QAGateway:
             self._activate()
         elif self.enabled and event == "voice_state_update":
             member, before, after = args
+            self.relay.departed(member, before, after)
             self.rooms.note_activity(before, after)
             # discord.py mutates after in place on subsequent voice updates.
             self._start(self.rooms.voice_update(member, before, copy(after)))
@@ -238,6 +256,7 @@ class QAGateway:
     def pause(self):
         self.generation += 1
         self.enabled = False
+        self.relay.pause()
         self.rooms.pause()
 
     def lifecycle(self, event):
@@ -276,9 +295,11 @@ class QAGateway:
             self.command_ids = registered
         if await self.rooms.ready(guild) and generation == self.generation:
             self.enabled = True
+            await self.relay.ready(guild, lambda: self.enabled and generation == self.generation)
 
     async def close(self):
         self.closed = True
         self.pause()
         await asyncio.gather(*tuple(self.tasks), return_exceptions=True)
+        await self.relay.close()
         await self.rooms.close()
