@@ -225,3 +225,39 @@ def creation_target(guild, game: Game):
         role: discord.PermissionOverwrite(view_channel=True, connect=True, speak=True),
         guild.me: discord.PermissionOverwrite(view_channel=True, connect=True, manage_channels=True, move_members=True),
     }
+
+
+def maintenance_pairs(interaction) -> str:
+    """Private maintenance menu only. Verify cached pairs without creating rooms."""
+    if (getattr(interaction, 'channel_id', None) != 1569717305489752216
+            or getattr(interaction, 'type', None) != discord.InteractionType.application_command):
+        return ''
+    guild = interaction.guild
+    layout = layout_for(guild)
+    if not layout or guild.unavailable:
+        return ''
+    viewer = guild.get_member(interaction.user.id)
+    if not viewer or not viewer.guild_permissions.administrator:
+        return ''
+    from features.squad_game_chat import central_chat
+    moved = original = 0
+    unknown = []
+    for game in layout.games:
+        hub = guild.get_channel(game.hub_id)
+        chat = guild.get_channel(game.chat_id)
+        if isinstance(hub, discord.VoiceChannel) and isinstance(chat, discord.TextChannel):
+            if (central_chat(chat) == game and hub_game(hub) == game
+                    and isinstance(guild.get_channel(layout.active_category_id), discord.CategoryChannel)):
+                moved += 1
+                continue
+            if (hub.category_id == chat.category_id == game.route_id
+                    and isinstance(hub.category, discord.CategoryChannel)
+                    and hub.category.name == game.legacy_title
+                    and game.hub_id in PROFILES and _matches_profile(hub, game)):
+                original += 1
+                continue
+        unknown.append(game.label)
+    result = f'固定入口配對及覆寫 · 集中 {moved} · 原區 {original} · 待核 {len(unknown)}'
+    if unknown:
+        result += '（' + '、'.join(unknown) + '）'
+    return result
