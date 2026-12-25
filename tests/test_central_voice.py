@@ -253,6 +253,24 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.move.await_count, 2)
         self.assertEqual(self.move.await_args.args[0].id, 502)
 
+    async def test_batched_gateway_updates_use_the_latest_hub_visit_once(self):
+        await self.transition(A.hub_id)
+
+        async def batch(*ids):
+            events = [self.guild._update_voice_state(dict(user_id="7"), cid) for cid in ids]
+            self.assertIs(events[0][2], events[-1][2])
+            await asyncio.gather(*(self.cog.on_voice_state_update(*event) for event in events))
+
+        # The first callback sees hub -> hub even though the user left and returned.
+        await batch(501, A.hub_id)
+        self.assertEqual([c.args[0].id for c in self.move.await_args_list], [501, 502])
+        await self.transition(502)
+        # A same-room state update and a subsequent switch share the mutable after.
+        await batch(502, 502, B.hub_id)
+        self.assertEqual([c.args[0].id for c in self.move.await_args_list], [501, 502, 503])
+        self.assertEqual(room_game(self.guild.get_channel(503)), B)
+        self.assertEqual(self.create.await_count, 3)
+
     async def test_leave_and_reenter_during_create_only_moves_latest_visit(self):
         started, finish = asyncio.Event(), asyncio.Event()
         create = self.create.side_effect

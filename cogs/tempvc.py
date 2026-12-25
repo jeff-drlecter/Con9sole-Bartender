@@ -667,8 +667,8 @@ class TempVC(commands.Cog):
         self._bootstrapped = False
         self._sweeper_task: Optional[asyncio.Task] = None
         self._creating_for_members: set[int] = set()
-        # (guild, member) -> (hub, visit token), only while in a central hub.
-        self._hub_visits: dict[tuple[int, int], tuple[int, object]] = {}
+        # (guild, member) -> (hub, event snapshot), only while in a central hub.
+        self._hub_visits: dict[tuple[int, int], tuple[int, discord.VoiceState]] = {}
         self._creation_lock = asyncio.Lock()
         self._unloading = False
         self._mode_names: dict[int, str] = {}
@@ -1193,7 +1193,7 @@ class TempVC(commands.Cog):
         member: discord.Member,
         source_channel: discord.VoiceChannel,
         *,
-        visit: tuple[int, object] | None = None,
+        visit: tuple[int, discord.VoiceState] | None = None,
     ) -> Optional[discord.VoiceChannel]:
         guild = member.guild
         hub_id = source_channel.id
@@ -1356,15 +1356,18 @@ class TempVC(commands.Cog):
             return
 
         if central_voice.requires_binding(channel):
-            # Each distinct visit requests a fresh room. Keep the marker until
-            # departure, including the gap between move_to and its Gateway event.
+            # discord.py snapshots before per event but mutates after in place.
+            # A room -> hub return can arrive before the previous move is handled.
             previous = self._hub_visits.get(key)
-            if previous and previous[0] == hub_id:
+            if previous and previous[0] == hub_id and previous[1] is before:
                 return
             if not self._current_hub(member, hub_id, category_id):
                 return
-            visit = (hub_id, object())
+            visit = (hub_id, before)
             self._hub_visits[key] = visit
+            # Several queued callbacks may see the same final destination. Let
+            # the latest one claim this visit before starting a Discord request.
+            await asyncio.sleep(0)
             async with shared_async_lock("voice-create", member.guild.id):
                 hub = self._current_hub(member, hub_id, category_id)
                 if self._hub_visits.get(key) is not visit or not hub or not central_voice.hub_game(hub):
