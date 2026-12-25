@@ -93,6 +93,18 @@ class Pilot(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(user_can_run_tempvc(self.interaction(self.game)))
         self.create.assert_not_awaited()
 
+    async def test_fixed_tft_hub_starts_a_fresh_room_on_reentry(self):
+        self.hub.category_id = self.layout.hub_category_id
+        self.chat.category_id = self.layout.chat_category_id
+        self.guild._remove_channel(self.guild.get_channel(self.game.route_id))
+        for cid in (501, 502):
+            await fixtures.CentralVoiceTests.transition(self, self.game.hub_id)
+            room = self.move.await_args.args[0]
+            self.assertEqual(room.id, cid)
+            self.assertEqual(room_game(room), self.game)
+            await fixtures.CentralVoiceTests.transition(self, cid)
+        self.assertEqual(self.create.await_count, 2)
+
     async def test_private_open_with_no_public_voice_route(self):
         self.hub.category_id = self.layout.hub_category_id
         self.chat.category_id = self.layout.chat_category_id
