@@ -110,6 +110,25 @@ class WelcomeIntroTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
                 self.assertIn('未更新', i.followup.send.await_args.args[0])
 
+    async def test_club_guide_rename_only_updates_the_original_bot_card(self):
+        for same_id in (True, False):
+            with self.subTest(same_id=same_id):
+                i, message = self.guide(NEW)
+                i.channel.name = '俱樂部指南'
+                if not same_id:
+                    i.channel.id += 1
+                self.module.guide_payload.return_value = {'content': 'guide'}
+                await self.install(i)
+                if same_id:
+                    i.channel.fetch_message.assert_awaited_once_with(message.id)
+                    message.edit.assert_awaited_once_with(content='guide')
+                else:
+                    i.channel.fetch_message.assert_not_awaited()
+                    message.edit.assert_not_awaited()
+                i.channel.send.assert_not_awaited()
+                i.channel.history.assert_not_called()
+                self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+
     async def test_only_freshly_authorized_admin_can_update_the_guide(self):
         i, message = self.guide()
         i.guild.fetch_member.return_value.guild_permissions = discord.Permissions.none()
