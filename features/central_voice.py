@@ -124,6 +124,9 @@ def entry_game(source, member) -> Game | None:
             or hub_game(hub) != game or not can_join(hub, member)
             or not isinstance(guild.get_channel(layout.active_category_id), discord.CategoryChannel)):
         return None
+    from features.squad_game_chat import GAME_CHATS, central_chat
+    if game.chat_id in GAME_CHATS and central_chat(chat) != game:
+        return None
     return game
 
 

@@ -257,6 +257,12 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
                                   grant(game.role_id, view_channel=True)]))
         self.guild._add_channel(chat)
         i = self.interaction(game)
+        from features.central_voice import entry_game
+        original_name = chat.category.name
+        chat.category.name = '封存'
+        self.assertIsNone(entry_game(chat, self.user))
+        self.assertIsNone(entry_game(self.guild.get_channel(game.hub_id), self.user))
+        chat.category.name = original_name
         routes = {str(game.route_id): game.chat_id}
         cards = NS(state={'settings': {'routes': routes}})
         plan = dict(id='example', owner=7, status='open', start=10, channel=game.chat_id,

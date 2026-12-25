@@ -77,6 +77,16 @@ class CentralRoutes(unittest.IsolatedAsyncioTestCase):
         for guild in (None, self.guild):
             self.assertFalse(same_chat_destination(self.cog, initial, snapshot, scheduled_guild=guild))
 
+    def test_legacy_snapshot_stops_once_cached_chat_moves(self):
+        from copy import copy
+        snapshot = copy(self.chat)
+        snapshot.category_id = FC.route_id
+        snapshot.category = NS(id=FC.route_id, name=FC.label)
+        initial = chat_identity(snapshot)
+        self.assertTrue(pinned_chat(snapshot))
+        for guild in (None, self.guild):
+            self.assertFalse(same_chat_destination(self.cog, initial, snapshot, scheduled_guild=guild))
+
     def test_subscription_keeps_original_title(self):
         from cogs.squad_cards import interest_topic
         game = next(g for g in LAYOUT.games if g.label == 'Apex Legends')

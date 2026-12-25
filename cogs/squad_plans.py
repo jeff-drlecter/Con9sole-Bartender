@@ -118,7 +118,9 @@ def same_chat_destination(cog, initial, channel, *, scheduled_guild=None):
         return True
     if not initial or not current or initial.destination != current.destination:
         return False
-    if reserved_channel(channel):
+    from features.central_layout import layout_for
+    layout = layout_for(getattr(channel, 'guild', None))
+    if layout and (layout.reserved(channel) or any(g.chat_id == channel.id for g in layout.games)):
         guild = scheduled_guild or channel.guild
         cached = guild.get_channel(channel.id)
         if (not cached or cached.guild.id != channel.guild.id or chat_identity(cached) != initial
