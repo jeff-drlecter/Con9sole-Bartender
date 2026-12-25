@@ -12,7 +12,7 @@ import config
 from core.channel_names import plain_channel_name, squad_chat_label
 from core.ui import SafeView
 from core.squad_modes import DOUBLE_UP
-from features.squad_game_chat import GAME_CHATS, approved_chat, mode_intent
+from features.squad_game_chat import GAME_CHATS, approved_chat, mode_intent, reserved_channel
 from features.squad_natural import natural_intent
 from features.plan_browse_ui import can_pick, clipped, words
 from features.plan_services import AccessError, fresh_source, query
@@ -97,7 +97,9 @@ def configured_game(cog, channel):
         return ''
     routes = dict(settings.get('routes', {}))
     if 'category' in settings:
-        routes.setdefault(str(settings['category']), settings.get('destination'))
+        existing = routes.setdefault(str(settings['category']), settings.get('destination'))
+        if reserved_channel(channel) and existing != settings.get('destination'):
+            return ''
     game = game_hint(channel)
     if not approved_chat(channel, routes, game):
         return ''

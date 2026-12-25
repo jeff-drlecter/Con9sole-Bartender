@@ -1,0 +1,303 @@
+"""Offline Discord SDK permission resolution and TempVC entry-point checks."""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import discord
+
+import config
+import utils
+from cogs.tempvc import TempVC, user_can_run_tempvc
+from features import tempvc_storage
+from features.central_layout import Game, Layout
+from features.central_voice import room_game
+
+A = Game(101, 201, 301, "TFT", 401)
+B = Game(102, 202, 302, "FC", 402)
+LAYOUT = Layout(11, 12, 13, (A, B))
+
+
+def grant(target, **values):
+    allow, deny = discord.PermissionOverwrite(**values).pair()
+    return dict(id=target, type=0, allow=allow.value, deny=deny.value)
+
+
+def channel(cid, kind, parent=None, grants=()):
+    return dict(id=cid, type=kind, name=f"channel-{cid}", parent_id=parent, position=1,
+                permission_overwrites=list(grants), bitrate=64000, user_limit=32)
+
+
+def member(uid, roles):
+    return dict(user=dict(id=uid, username=f"member-{uid}", discriminator="0",
+                          bot=uid == 99, avatar=None), roles=roles, flags=0)
+
+
+class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(tempvc_storage, "STATS_DB", Path(folder) / "voice.db"))
+        tempvc_storage.init_tempvc_db()
+        self.enterContext(patch.object(utils, "TEMP_VC_IDS", set()))
+        self.enterContext(patch.object(utils, "TEMP_VC_CHATS", {}))
+        self.enterContext(patch("features.central_layout.PRODUCTION", LAYOUT))
+        self.enterContext(patch("cogs.tempvc.record_usage", new_callable=AsyncMock))
+        self.enterContext(patch("core.permissions.is_verified_member", return_value=True))
+        self.cleanup_room = self.enterContext(patch("cogs.tempvc.schedule_delete_if_empty", new_callable=AsyncMock))
+        self.move = self.enterContext(patch.object(discord.Member, "move_to", new_callable=AsyncMock))
+        self.state = MagicMock()
+        self.state.self_id = self.state.user.id = 99
+        self.state.store_user.side_effect = lambda d: discord.User(state=self.state, data=d)
+        channels = [channel(cid, 4) for cid in (11, 12, 13, 401, 402)]
+        for game in LAYOUT.games:
+            channels.append(channel(game.chat_id, 0, 11))
+            channels.append(channel(game.hub_id, 2, 12, [
+                grant(config.GUILD_ID, view_channel=False, connect=False),
+                grant(game.role_id, view_channel=True, connect=True, speak=True),
+            ]))
+        everyone = discord.Permissions(view_channel=True, connect=True, speak=True)
+        self.guild = discord.Guild(state=self.state, data=dict(
+            id=config.GUILD_ID, owner_id=9, channels=channels,
+            roles=[dict(id=config.GUILD_ID, name="@everyone", permissions=everyone.value),
+                   dict(id=301, name="TFT"), dict(id=302, name="FC")],
+            members=[member(7, [301, 302]), member(8, []), member(9, []), member(99, [])]))
+        self.user = self.guild.get_member(7)
+        self.enterContext(patch.object(discord.Guild, "fetch_member", AsyncMock(return_value=self.user)))
+        self.create = self.state.http.create_channel = AsyncMock(side_effect=self.create_payload)
+        self.cog = TempVC(MagicMock())
+
+    def create_payload(self, guild_id, kind, *, name, parent_id, permission_overwrites, **kwargs):
+        row = channel(501, kind, parent_id, permission_overwrites)
+        row.update(name=name, user_limit=kwargs["user_limit"])
+        return row
+
+    def interaction(self, game=A, uid=7):
+        return NS(guild=self.guild, guild_id=self.guild.id, user=self.guild.get_member(uid),
+                  channel=self.guild.get_channel(game.chat_id), channel_id=game.chat_id,
+                  response=NS(defer=AsyncMock()), edit_original_response=AsyncMock())
+
+    async def join(self, game=A):
+        voice = NS(channel=self.guild.get_channel(game.hub_id))
+        self.guild._voice_states[7] = voice
+        await self.cog.on_voice_state_update(self.user, NS(channel=None), voice)
+
+    async def test_hub_creates_and_moves_only_to_tracked_game_room(self):
+        await self.join()
+        room = self.guild.get_channel(501)
+        self.assertEqual((room.category_id, room.name, room_game(room)), (13, "TFT • 1", A))
+        self.assertEqual(self.move.await_args.args, (room,))
+        self.assertTrue(room.permissions_for(self.user).connect)
+        outsider = room.permissions_for(self.guild.get_member(8))
+        self.assertTrue(outsider.view_channel)
+        self.assertFalse(outsider.connect)
+        self.assertTrue(room.permissions_for(self.guild.me).manage_channels)
+        self.assertTrue(room.permissions_for(self.guild.me).connect)
+        self.state.http.bulk_channel_update.assert_not_called()
+        utils.TEMP_VC_IDS.clear()
+        utils.TEMP_VC_CHATS.clear()
+        self.assertIsNone(room_game(room))
+        await utils.bootstrap_track_temp_vcs(self.guild, name_prefixes=[])
+        room.name = "FC • 1"
+        self.assertEqual(room_game(room), A)
+        await self.join()
+        self.assertEqual(self.move.await_count, 2)
+        self.create.assert_awaited_once()
+
+    async def test_manual_plan_and_hub_cannot_borrow_another_game(self):
+        i = self.interaction()
+        await TempVC.vc_new.callback(self.cog, i, name="測試", limit=8)
+        room = self.guild.get_channel(501)
+        self.assertEqual((room.name, room.user_limit), ("TFT • 測試", 8))
+        self.assertIn(room.mention, i.edit_original_response.await_args.kwargs["content"])
+        attempt = MagicMock()
+        self.assertIs(await self.cog.room_for_plan(i, before_create=attempt), room)
+        other = self.interaction(B)
+        with self.assertRaises(ValueError):
+            await self.cog.room_for_plan(other, before_create=attempt)
+        await self.cog.menu_entry(other)
+        self.assertNotIn(room.mention, other.edit_original_response.await_args.kwargs["content"])
+        await self.join(B)
+        self.move.assert_not_awaited()
+        attempt.assert_not_called()
+        self.create.assert_awaited_once()
+
+    async def test_plan_creates_without_moving_and_reuses_on_reentry(self):
+        attempt = MagicMock()
+        i = self.interaction(B)
+        room = await self.cog.room_for_plan(i, before_create=attempt)
+        self.assertEqual(room_game(room), B)
+        self.assertIs(await self.cog.room_for_plan(i, before_create=attempt), room)
+        self.create.assert_awaited_once()
+        attempt.assert_called_once()
+        self.move.assert_not_awaited()
+        self.cleanup_room.assert_awaited_once_with(room, force=False)
+
+    async def test_no_admin_bypass_unknown_or_misplaced_channel(self):
+        self.assertFalse(user_can_run_tempvc(self.interaction(uid=8)))
+        self.assertFalse(user_can_run_tempvc(self.interaction(uid=9)))
+        i = self.interaction()
+        self.assertTrue(user_can_run_tempvc(i))
+        hub = self.guild.get_channel(A.hub_id)
+        hub.category_id = A.route_id
+        self.assertFalse(user_can_run_tempvc(i))
+        hub.name = config.TEMP_VC_HUB_NAME
+        await self.join()
+        self.create.assert_not_awaited()
+        i.channel.category_id = A.route_id
+        self.assertTrue(user_can_run_tempvc(i))  # Both still in the original category.
+        i.channel.category_id = 11
+        hub.category_id = 12
+        i.channel = discord.TextChannel(state=self.state, guild=self.guild, data=channel(999, 0, 11))
+        self.assertFalse(user_can_run_tempvc(i))
+
+    async def test_current_room_controls_do_not_cross_game_or_role_boundaries(self):
+        await self.join()
+        room = self.guild.get_channel(501)
+        self.user.voice.channel = room
+        self.assertIs(self.cog._get_control_channel(self.interaction(), room.id)[1], room)
+        self.assertIsNone(self.cog._get_control_channel(self.interaction(B), room.id)[1])
+        del self.user._roles[:]
+        self.assertIsNone(self.cog._get_control_channel(self.interaction(), room.id)[1])
+
+    async def test_hub_acl_and_spoofed_name_are_not_fallbacks(self):
+        hub = self.guild.get_channel(A.hub_id)
+        hub.name = config.TEMP_VC_HUB_NAME
+        hub._fill_overwrites(dict(permission_overwrites=[
+            grant(config.GUILD_ID, view_channel=True, connect=False),
+            grant(A.role_id, view_channel=True, connect=True),
+        ]))
+        self.assertFalse(user_can_run_tempvc(self.interaction()))
+        await self.join()
+        self.create.assert_not_awaited()
+        self.move.assert_not_awaited()
+
+    async def test_individual_hub_deny_is_never_lost(self):
+        hub = self.guild.get_channel(A.hub_id)
+        self.guild.get_member(8)._roles.append(A.role_id)
+        hub._fill_overwrites(dict(permission_overwrites=[
+            grant(config.GUILD_ID, view_channel=False, connect=False),
+            grant(A.role_id, view_channel=True, connect=True, speak=True),
+            dict(grant(8, connect=False, speak=False), type=1)]))
+        self.assertFalse(hub.permissions_for(self.guild.get_member(8)).connect)
+        await self.join()
+        self.create.assert_not_awaited()
+        self.move.assert_not_awaited()
+
+    async def test_recheck_after_creation_revocation_blocks_move_and_keeps_cleanup(self):
+        def revoke(*args, **kwargs):
+            del self.user._roles[:]
+            return self.create_payload(*args, **kwargs)
+        self.create.side_effect = revoke
+        await self.join()
+        self.move.assert_not_awaited()
+        self.cleanup_room.assert_awaited_once_with(self.guild.get_channel(501), force=False)
+        self.assertEqual(tempvc_storage.owned_ids(self.guild.id, 7), [501])
+
+    async def test_recheck_after_ownership_lookup_blocks_plan_and_manual_links(self):
+        async def revoke(*args):
+            del self.user._roles[:]
+            return None
+        self.cog._find_owned_room = AsyncMock(side_effect=revoke)
+        with self.assertRaises(ValueError):
+            await self.cog.room_for_plan(self.interaction())
+        self.user._roles.append(A.role_id)
+        i = self.interaction()
+        await self.cog.menu_entry(i)
+        self.assertNotIn("<#", i.edit_original_response.await_args.kwargs["content"])
+        self.create.assert_not_awaited()
+
+    async def test_role_replacement_cannot_reassign_a_tracked_room(self):
+        await self.join()
+        room = self.guild.get_channel(501)
+        payload = self.create_payload(*self.create.await_args.args, **self.create.await_args.kwargs)
+        room._fill_overwrites({**payload, "permission_overwrites": [
+            {**grant, "id": B.role_id} if int(grant["id"]) == A.role_id else grant
+            for grant in payload["permission_overwrites"]]})
+        self.assertIsNone(room_game(room))
+        self.assertEqual(tempvc_storage.game_bindings(self.guild.id), {501: A.chat_id})
+        utils.untrack_temp_vc(501)
+        self.assertEqual(tempvc_storage.game_bindings(self.guild.id), {})
+
+    async def test_reject_untracked_ambiguous_public_or_changed_room_and_stale_cache(self):
+        await self.join()
+        self.move.reset_mock()
+        payload = self.create_payload(*self.create.await_args.args, **self.create.await_args.kwargs)
+
+        def fetched(**changes):
+            return discord.VoiceChannel(guild=self.guild, state=self.state, data={**payload, **changes})
+
+        self.assertEqual(room_game(fetched()), A)
+        self.assertIsNone(room_game(fetched(id=502)))
+        self.assertIsNone(room_game(fetched(parent_id=12)))
+        grants = payload["permission_overwrites"]
+        for extra in [grant(B.role_id, connect=True), grant(999, connect=True), dict(grant(8, connect=True), type=1)]:
+            self.assertIsNone(room_game(fetched(permission_overwrites=[*grants, extra])))
+        self.assertIsNone(room_game(fetched(permission_overwrites=[
+            grant(config.GUILD_ID, view_channel=True, connect=True), *grants[1:]])))
+        self.guild.get_channel(501).category_id = 12
+        self.assertIsNone(room_game(fetched()))
+        await self.join()
+        self.move.assert_not_awaited()
+        self.create.assert_awaited_once()
+
+    async def test_real_plan_entry_to_shared_room_and_card_destination(self):
+        from cogs.squad_plans import prepare_plan_voice
+        from features.central_layout import GAME_CHATS
+        from features.game_routing import voice_destination
+        from features.squad_notify_confirm import requires_confirmation
+        game = next(Game(cid, B.hub_id, B.role_id, label, key)
+                    for cid, (key, slug, label) in GAME_CHATS.items() if slug == 'fc')
+        layout = Layout(11, 12, 13, (game,))
+        self.enterContext(patch('features.central_layout.PRODUCTION', layout))
+        chat = discord.TextChannel(state=self.state, guild=self.guild, data=channel(
+            game.chat_id, 0, 11, [grant(config.GUILD_ID, view_channel=False),
+                                  grant(game.role_id, view_channel=True)]))
+        self.guild._add_channel(chat)
+        i = self.interaction(game)
+        from features.central_voice import entry_game
+        original_name = chat.category.name
+        chat.category.name = '封存'
+        self.assertIsNone(entry_game(chat, self.user))
+        self.assertIsNone(entry_game(self.guild.get_channel(game.hub_id), self.user))
+        chat.category.name = original_name
+        routes = {str(game.route_id): game.chat_id}
+        cards = NS(state={'settings': {'routes': routes}})
+        plan = dict(id='example', owner=7, status='open', start=10, channel=game.chat_id,
+                    guild=self.guild.id, game=game.label)
+        book = NS(clock=lambda: 20, begin_voice_attempt=MagicMock(),
+                  link_voice=MagicMock(return_value={**plan, 'voice': 501}))
+        bot = NS(get_cog={'SquadCards': cards, 'TempVC': self.cog}.get)
+        cog = NS(book=book, bot=bot, refresh=AsyncMock())
+        with (patch('cogs.squad_plans.update_room_panels'),
+              patch('cogs.squad_plans.sync_community_rooms', new=AsyncMock(return_value=True))):
+            self.assertIn('/501', await prepare_plan_voice(cog, i, plan))
+            room = self.guild.get_channel(501)
+            self.assertEqual(voice_destination(room, routes), chat.id)
+            self.assertTrue(requires_confirmation(room, {}))
+            self.assertFalse(room.permissions_for(self.guild.get_member(8)).connect)
+            self.move.assert_not_awaited()
+            existing = {**plan, 'voice': 501}
+            cog.refresh.side_effect = lambda _: self.user._roles.remove(game.role_id)
+            with self.assertRaises(ValueError):
+                await prepare_plan_voice(cog, i, existing)
+            with self.assertRaises(ValueError):
+                await prepare_plan_voice(cog, i, existing)
+            self.user._roles.append(game.role_id)
+            self.guild.get_channel(401).name = 'Apex Legends'
+            room.category_id = 401
+            from core.squad_modes import category_game
+            from features.club_live import room as live_room
+            self.assertEqual(category_game(room), '')
+            self.assertTrue(requires_confirmation(room, {}))
+            with patch.object(discord.VoiceChannel, 'members', [self.user]):
+                self.assertIsNone(live_room(cog, room, dict(id='s', destination=chat.id, message=1), False))
+            self.assertIsNone(voice_destination(room, routes))
+            room.category_id = 13
+            routes.clear()
+            with self.assertRaises(ValueError):
+                await prepare_plan_voice(cog, i, {**plan, 'voice': 501})
+            self.assertIsNone(voice_destination(room, routes))
+            self.create.assert_awaited_once()

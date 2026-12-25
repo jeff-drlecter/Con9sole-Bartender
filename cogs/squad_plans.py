@@ -17,8 +17,9 @@ from core.card_navigation import MainMenuButton, MainMenuView
 from core.channel_names import plain_channel_name
 from features.squad_game_chat import (
     GAME_CHATS, GAME_PARENTS, SPORTS, carry_chat, chat_identity,
-    game_chat_destination, pinned_chat,
+    game_chat_destination, pinned_chat, reserved_channel,
 )
+from features.game_routing import central_destination, route_table, voice_destination
 from features.wording import modal_copy as wording_modal, view_copy as wording_view
 from core.permissions import is_admin_or_helper, is_server_admin, is_verified_member
 from core.storage_paths import DATA_DIR
@@ -85,7 +86,7 @@ def game_hint(channel):
 def _pinned_destination(cog, channel):
     if not pinned_chat(channel):
         return False
-    if channel.id not in SPORTS:
+    if channel.id not in SPORTS and not reserved_channel(channel):
         return True
     from features.squad_chat_prompt import configured_game
     return bool(getattr(cog, 'bot', None) and configured_game(cog, channel))
@@ -94,7 +95,7 @@ def _pinned_destination(cog, channel):
 def squad_channel(channel, cog=None):
     if not isinstance(channel, discord.TextChannel) or getattr(channel, 'category_id', None) == config.TEMPLATE_CATEGORY_ID:
         return False
-    if channel.id in GAME_CHATS or channel.category_id in GAME_PARENTS:
+    if channel.id in GAME_CHATS or channel.category_id in GAME_PARENTS or reserved_channel(channel):
         return _pinned_destination(cog, channel)
     if game_chat_destination(channel) or plain_channel_name(channel.name) == '公海吹水':
         return True
@@ -117,6 +118,14 @@ def same_chat_destination(cog, initial, channel, *, scheduled_guild=None):
         return True
     if not initial or not current or initial.destination != current.destination:
         return False
+    from features.central_layout import layout_for
+    layout = layout_for(getattr(channel, 'guild', None))
+    if layout and (layout.reserved(channel) or any(g.chat_id == channel.id for g in layout.games)):
+        guild = scheduled_guild or channel.guild
+        cached = guild.get_channel(channel.id)
+        if (not cached or cached.guild.id != channel.guild.id or chat_identity(cached) != initial
+                or not _pinned_destination(cog, cached)):
+            return False
     return _pinned_destination(cog, channel)
 
 
@@ -953,6 +962,33 @@ async def prepare_plan_voice(cog, interaction, p):
             or cog.book.clock() > deadline(p)):
         raise ValueError('此約局已無法開局，請重新開啟原卡。')
     room_id = p.get('voice')
+    from features.central_voice import can_join, entry_game, requires_binding
+    from features.central_layout import layout_for
+    central = layout_for(interaction.guild) and (
+        requires_binding(interaction.channel) or requires_binding(interaction.guild.get_channel(p['channel']))
+        or (room_id and requires_binding(interaction.guild.get_channel(room_id))))
+    if central:
+        cards = cog.bot.get_cog('SquadCards')
+        def require_route(room=None):
+            source = interaction.guild.get_channel(p['channel'])
+            routes = route_table(cards.state.get('settings') or {}) if cards else {}
+            game = central_destination(source, routes)
+            member = interaction.guild.get_member(owner)
+            if (not game or game.chat_id != p['channel'] or central_destination(interaction.channel, routes) != game
+                    or entry_game(source, member) != game):
+                raise ValueError('房間或組隊頻道已變更，請重新核對原卡。')
+            if room is None:
+                return
+            current = interaction.guild.get_channel(room.id)
+            if (not current or any(voice_destination(copy, routes) != game.chat_id or not can_join(copy, member)
+                                   for copy in (current, room))):
+                raise ValueError('房間或組隊頻道已變更，請重新核對原卡。')
+        require_route()
+        if room_id:
+            room = interaction.guild.get_channel(room_id)
+            if not room or room.id != room_id:
+                raise ValueError('目前無法核對本局語音。')
+            require_route(room)
     if not room_id:
         if p.get('assembly', {}).get('opened'):
             raise ValueError('之前的集合已結束，請重新約一局。')
@@ -966,10 +1002,12 @@ async def prepare_plan_voice(cog, interaction, p):
         routes = dict(settings.get('routes', {}))
         if 'category' in settings:
             routes.setdefault(str(settings['category']), settings['destination'])
-        if str(getattr(interaction.channel, 'category_id', None)) not in routes:
+        if not central and str(getattr(interaction.channel, 'category_id', None)) not in routes:
             raise ValueError('此遊戲區尚未設定場次記錄，請由管理員核對；現有約局保留。')
         room = await tempvc.room_for_plan(interaction,
             before_create=lambda: cog.book.begin_voice_attempt(key, owner))
+        if central:
+            require_route(room)
         session = cards.state.get('sessions', {}).get(str(room.id))
         if session and session.get('ended') is not None:
             raise ValueError('上一局仍在整理足跡，請稍後重新開局。')
@@ -978,6 +1016,8 @@ async def prepare_plan_voice(cog, interaction, p):
         room_id = room.id
     names_synced = await sync_community_rooms(cog, p)
     await cog.refresh(p)
+    if central:
+        require_route(room)
     url = f'https://discord.com/channels/{p["guild"]}/{room_id}'
     message = f'本局語音已備妥：[加入語音]({url})。有人加入後才開始記錄實際場次。'
     return message if names_synced else message + '\n公會房名仍待同步。'

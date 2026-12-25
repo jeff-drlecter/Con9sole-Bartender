@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 import discord
 
 from features.squad_plans import confirmed
+from features.game_routing import paired_voice
+from features.squad_game_chat import central_chat
 
 _DEFAULT_MINIMUM = object()
 
@@ -95,9 +97,9 @@ def view_acl(channel):
                   for o in channel._overwrites if (o.allow | o.deny) & bit)
 
 
-def same_audience(source, voice):
+def same_audience(source, voice, *, hub=False):
     return (isinstance(source, discord.TextChannel) and isinstance(voice, discord.VoiceChannel)
-            and source.guild.id == voice.guild.id and source.category_id == voice.category_id
+            and source.guild.id == voice.guild.id and paired_voice(source, voice, hub=hub)
             and view_acl(source) == view_acl(voice))
 
 
@@ -170,14 +172,17 @@ class PlanDelivery:
     async def destination(self, guild, source, bot_member, p):
         from features.tempvc_settings import get_hub_channel_name
         channels = await guild.fetch_channels()
-        if p.get('voice') and p['status'] == 'live':
+        live = p.get('voice') and p['status'] == 'live'
+        if live:
             candidates = [c for c in channels if c.id == p['voice']]
+        elif game := central_chat(source):
+            candidates = [c for c in channels if c.id == game.hub_id]
         else:
             candidates = [c for c in channels if isinstance(c, discord.VoiceChannel)
                           and c.category_id == source.category_id and c.name.strip() == get_hub_channel_name()]
         for voice in candidates:
             voice.guild = source.guild
-        candidates = [c for c in candidates if same_audience(source, c)]
+        candidates = [c for c in candidates if same_audience(source, c, hub=not live)]
         if len(candidates) != 1:
             return None
         voice = candidates[0]

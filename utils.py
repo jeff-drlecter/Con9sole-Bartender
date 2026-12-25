@@ -124,6 +124,7 @@ async def copy_forum_tags(src_forum: discord.ForumChannel, dst_forum: discord.Fo
 # =============================
 
 TEMP_VC_IDS: set[int] = set()
+TEMP_VC_CHATS: dict[int, int] = {}
 _PENDING_DELETE_TASKS: dict[int, asyncio.Task] = {}
 
 
@@ -131,8 +132,14 @@ def is_temp_vc_id(cid: int) -> bool:
     return cid in TEMP_VC_IDS
 
 
-def track_temp_vc(channel_id: int, *, guild_id: int | None = None, creator_id: int | None = None) -> None:
-    if guild_id is not None:
+def track_temp_vc(channel_id: int, *, guild_id: int | None = None, creator_id: int | None = None,
+                  chat_id: int | None = None) -> None:
+    if chat_id is not None:
+        if not guild_id or not creator_id:
+            raise ValueError("missing room owner or guild")
+        tempvc_storage.remember(channel_id, guild_id, creator_id, chat_id=chat_id)
+        TEMP_VC_CHATS[channel_id] = chat_id
+    elif guild_id is not None:
         tempvc_storage.remember(channel_id, guild_id, creator_id)
     TEMP_VC_IDS.add(channel_id)
 
@@ -140,6 +147,7 @@ def track_temp_vc(channel_id: int, *, guild_id: int | None = None, creator_id: i
 def untrack_temp_vc(channel_id: int) -> None:
     tempvc_storage.forget(channel_id)
     TEMP_VC_IDS.discard(channel_id)
+    TEMP_VC_CHATS.pop(channel_id, None)
 
 
 def has_delete_task(channel_id: int) -> bool:
@@ -208,7 +216,10 @@ async def bootstrap_track_temp_vcs(
     name_prefixes: Iterable[str],
 ) -> List[int]:
     """Restore only recorded IDs. A matching name alone never authorizes deletion."""
+    from features.central_layout import layout_for
     ids = tempvc_storage.tracked_ids(guild.id)
+    if layout_for(guild):
+        TEMP_VC_CHATS.update(tempvc_storage.game_bindings(guild.id))
     for channel_id in ids:
         TEMP_VC_IDS.add(channel_id)
     return ids

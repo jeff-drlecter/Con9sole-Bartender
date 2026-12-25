@@ -16,12 +16,18 @@ from core.action_guard import shared_async_lock
 from core.ui import SafeView
 from features import squad_interest, tempvc_storage, voice_invites
 from features.menu_stats import run_stats
+from features.game_routing import route_table, voice_destination
+from features.squad_game_chat import reserved_channel
 
 
 def requires_confirmation(channel, session):
     # Planned sessions retain their separately reviewed reminder workflow.
     if session.get('plan_id') or session.get('voice_invite', {}).get('plan'):
         return False
+    if reserved_channel(channel):
+        from core.squad_modes import category_game
+        if category_game(channel) in ('', 'EA SPORTS FC'):
+            return True
     labels = [getattr(getattr(channel, 'category', None), 'name', ''),
               session.get('game', ''), session.get('last_game_label', ''),
               session.get('interest_topic', {}).get('label', ''),
@@ -56,6 +62,9 @@ class NotifyConfirmation(SafeView):
         from features.squad_plans import PlanBook
         plans = cog.bot.get_cog('SquadPlans')
         book = getattr(plans, 'book', None)
+        if (reserved_channel(channel)
+                and voice_destination(channel, route_table(cog.state.get('settings') or {})) != self.source[1]):
+            return False
         if isinstance(book, PlanBook) and book.for_voice(int(self.key)):
             return False
         return bool(time.monotonic() < self.expires and cog.bot.is_ready()
