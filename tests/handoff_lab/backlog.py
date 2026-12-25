@@ -47,6 +47,14 @@ def identity(member):
     return GUILD, member, joined.isoformat(timespec='microseconds'), 1000+member
 
 
+def hold(path):
+    # Persist before awaiting any body bytes. No owner on restart can infer
+    # the missing deadline. A later valid response must not clear this hold.
+    with closing(existing(path)) as db, db:
+        require(db.execute('UPDATE gate SET pending=pending+1 WHERE id=1').rowcount == 1,
+                'missing gate')
+
+
 def pause(path, headers, data):
     """Fail closed on missing or conflicting global 429 metadata."""
     try:
@@ -59,13 +67,15 @@ def pause(path, headers, data):
         valid = False
     until = time.time() + max(delays) if valid else None
     with closing(existing(path)) as db, db:
-        db.execute('UPDATE gate SET deadline=max(deadline,?) WHERE id=1', (until,))
+        require(db.execute('''UPDATE gate SET deadline=max(deadline,?),pending=pending-1
+                          WHERE id=1 AND pending>0''', (until,)).rowcount == 1, 'no hold')
     require(valid, 'invalid rate evidence, stop')
 
 
 def remaining(path):
     with closing(existing(path)) as db:
-        deadline = db.execute('SELECT deadline FROM gate WHERE id=1').fetchone()[0]
+        deadline, pending = db.execute('SELECT deadline,pending FROM gate WHERE id=1').fetchone()
+    require(pending == 0, 'incomplete global response')
     require(deadline is not None and math.isfinite(deadline), 'unverified global state')
     return max(0, deadline - time.time())
 
@@ -76,12 +86,20 @@ def gate_checks(folder):
     path = folder / 'gate.sqlite3'
     path.touch()
     with closing(existing(path)) as db, db:
-        db.execute('CREATE TABLE gate(id INTEGER PRIMARY KEY, deadline REAL)')
-        db.execute('INSERT INTO gate VALUES(1,0)')
+        db.execute('CREATE TABLE gate(id INTEGER PRIMARY KEY, deadline REAL, pending INTEGER)')
+        db.execute('INSERT INTO gate VALUES(1,0,0)')
     headers = {'Retry-After': '1', 'X-RateLimit-Global': 'true', 'X-RateLimit-Scope': 'global'}
     valid = {'global': True, 'retry_after': 1.25}
     with patch.object(time, 'time', return_value=500):
+        hold(path)
+        hold(path)
         pause(path, headers, valid)
+        try:
+            remaining(path)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('overlapping hold lost')
         pause(path, headers, dict(valid, retry_after=0.5))
         require(remaining(path) == 1.25, 'shortened fractional window')
     cases = [({}, valid), (headers, {}), (headers, dict(valid, retry_after=-1)),
@@ -91,11 +109,13 @@ def gate_checks(folder):
         with closing(existing(path)) as db, db:
             db.execute('UPDATE gate SET deadline=0')
         try:
+            hold(path)
             pause(path, h, data)
         except RuntimeError:
             pass
         else:
             raise AssertionError('bad rate evidence accepted')
+        hold(path)
         pause(path, headers, valid)
         try:
             remaining(path)
@@ -103,11 +123,6 @@ def gate_checks(folder):
             continue
         raise AssertionError('unverified gate reopened')
     print('BACKLOG gate_overlap 1 invalid_closed', len(cases), flush=True)
-
-
-async def wait_open(path):
-    while delay := remaining(path):
-        await asyncio.sleep(delay)
 
 
 class Backlog(Queue):
@@ -119,32 +134,53 @@ class Backlog(Queue):
         self.lock = asyncio.Lock()
         self.next_post = 0
         self.observed = asyncio.Event()
+        self.reading = 0
+        self.parsed = asyncio.Event()
+        self.parsed.set()
         self.skipped = Counter()
         self.client.http.http_trace.on_request_start.append(self.admit)
         self.client.http.http_trace.on_request_end.append(self.response)
         with closing(existing(self.path)) as db, db:
-            db.execute('CREATE TABLE IF NOT EXISTS gate(id INTEGER PRIMARY KEY, deadline REAL)')
-            db.execute('INSERT OR IGNORE INTO gate VALUES(1,0)')
+            db.execute('CREATE TABLE IF NOT EXISTS gate(id INTEGER PRIMARY KEY, deadline REAL, pending INTEGER)')
+            db.execute('INSERT OR IGNORE INTO gate VALUES(1,0,0)')
 
     def enqueue(self, members):
         with closing(existing(self.path)) as db, db:
             db.executemany("""INSERT INTO welcome_reminder VALUES (?,?,?,?,'waiting')
                 ON CONFLICT(guild,member,joined) DO NOTHING""", map(identity, members))
 
+    async def wait_open(self):
+        while True:
+            await self.parsed.wait()
+            if self.reading:
+                continue
+            delay = remaining(self.path)
+            if not delay:
+                return
+            await asyncio.sleep(delay)
+
     async def admit(self, session, ctx, params):
         async with self.lock:
             await asyncio.sleep(max(0, self.next_post - time.monotonic()))
-            await wait_open(self.path)
+            await self.wait_open()
             self.next_post = time.monotonic() + GAP
 
     async def response(self, session, ctx, params):
         if params.response.status == 429:
+            self.parsed.clear()
+            self.reading += 1
+            hold(self.path)
             try:
-                data = await params.response.json()
-            except (ValueError, TimeoutError, aiohttp.ClientError):
-                data = {}
-            pause(self.path, params.response.headers, data)
-            self.observed.set()
+                try:
+                    data = await params.response.json()
+                except (ValueError, TimeoutError, aiohttp.ClientError):
+                    data = {}
+                pause(self.path, params.response.headers, data)
+                self.observed.set()
+            finally:
+                self.reading -= 1
+                if not self.reading:
+                    self.parsed.set()
 
     async def prepare(self, bot, member, joined, message):
         # Production _deliver checks eligibility again after selection. All
@@ -166,7 +202,7 @@ class Backlog(Queue):
         async def worker():
             nonlocal dispatched
             while True:
-                await wait_open(self.path)
+                await self.wait_open()
                 # One owner, bounded worker count. No transaction across await.
                 if stop_after is not None and dispatched >= stop_after:
                     return
@@ -223,7 +259,7 @@ class Backlog(Queue):
 
         async def other_route():
             # A different synthetic route shares the same persisted admission gate.
-            await wait_open(self.path)
+            await self.wait_open()
             async with aiohttp.ClientSession(trust_env=False) as session:
                 async with session.get(self.base + PROBE, allow_redirects=False) as response:
                     require(response.status == 200, 'cross-route cooldown')
@@ -273,9 +309,17 @@ class Server:
         if member in LIMITED:
             delay = 4 if member == FIRST else 1
             self.unlock = now + delay
-            return proof.json_reply({'retry_after': delay-0.1, 'global': True, 'message': 'fixture'},
-                                    status=429, headers={'Via': 'lab', 'Retry-After': str(delay),
-                                    'X-RateLimit-Global': 'true', 'X-RateLimit-Scope': 'global'})
+            reply = proof.json_reply({'retry_after': delay-0.1, 'global': True, 'message': 'fixture'},
+                                     status=429, headers={'Via': 'lab', 'Retry-After': str(delay),
+                                     'X-RateLimit-Global': 'true', 'X-RateLimit-Scope': 'global'})
+            if member == FIRST:
+                return reply
+            slow = web.StreamResponse(status=429, headers=reply.headers)
+            await slow.prepare(request)
+            await asyncio.sleep(0.2)
+            self.unlock = time.monotonic() + delay
+            await slow.write_eof(reply.body)
+            return slow
         if member != 550:
             self.accepted[member] += 1
         if member in AMBIGUOUS:
@@ -332,6 +376,14 @@ async def run():
 
         if sys.platform == 'darwin':
             sock.close()
+        await launch('partial', 85)
+        try:
+            remaining(Path(tmp) / 'gate.sqlite3')
+        except RuntimeError as exc:
+            require(str(exc) == 'incomplete global response', 'wrong gate failure')
+        else:
+            raise AssertionError('lost hold after mid-body exit')
+        print('BACKLOG interrupted_body_closed 1', flush=True)
         await launch('outage')
         server = Server()
         app = web.Application()
@@ -356,12 +408,16 @@ async def run():
         peak = max(sum(t <= s < t+1 for s in server.seen) for t in server.seen)
         require(peak <= 40, 'backlog burst')
         print('BACKLOG_RESULT total 1040 posts', server.posts.total(), 'created', server.accepted.total(),
-              'global_429 2 early_requests', server.early, 'other_route', server.reads,
+              'global_429 2 delayed_body_ms 200 early_requests', server.early, 'other_route', server.reads,
               'peak_posts_1s', peak, 'duplicates 0 false_confirmations 0', flush=True)
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] in ('outage', 'interrupt', 'recover'):
+    if len(sys.argv) == 3 and sys.argv[1] == 'partial':
+        require(Path.cwd().name.startswith('backlog-'), 'isolated gate only')
+        hold(Path.cwd() / 'gate.sqlite3')
+        os._exit(85)
+    elif len(sys.argv) == 3 and sys.argv[1] in ('outage', 'interrupt', 'recover'):
         asyncio.run(sender(sys.argv[1], int(sys.argv[2])))
     elif sys.argv[1:] in (['local'], ['linux']):
         if sys.argv[1] == 'linux':

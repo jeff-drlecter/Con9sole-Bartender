@@ -276,7 +276,10 @@ loopback receiver and the pinned SDK. No changes to the live queue or Bot.
   SDK wait and automatically starts its successor against the surviving store.
   Assert that both a second HTTP route and the reminder queue respect the
   persisted deadline. A second global response arrives mid-drain. The
-  receiver measures real monotonic arrival times independently. A shorter
+  second response body is delayed by 200 ms while other workers are active.
+  Persist a hold before waiting for the body. A separate child exits just
+  after recording that hold. Without a verified deadline the queue stays
+  closed on restart. The receiver measures monotonic arrivals. A shorter
   pause cannot shorten an earlier one. Invalid global evidence holds the gate
   closed in six isolated cases.
 * Feed sixteen new reminders during recovery. Pace POST admission at a test
