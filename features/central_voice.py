@@ -88,6 +88,10 @@ def _matches_profile(channel, game: Game) -> bool:
             or {row.id: (row.allow, row.deny) for row in rows} != expected):
         return False
     role = guild.get_role(role_id)
+    # A creator's extra roles must never grant access to the entire game role.
+    # Resolve the role alone, including @everyone, before copying voice grants.
+    if not role or not can_join(channel, role):
+        return False
     return (guild.id in expected and role_id in expected and _BARTENDER_ROLE in expected
             and _owns_bot_role(guild.me, guild.get_role(_BARTENDER_ROLE))
             and not role.is_default() and not role.managed

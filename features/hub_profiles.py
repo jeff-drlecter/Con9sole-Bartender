@@ -20,6 +20,8 @@ _EVENTS = _bits("create_events")
 _CONNECT = _bits("connect")
 _PLAY = _VIEW | _CONNECT | _bits("speak")
 _TALK = _PLAY | _CHAT | _HISTORY
+_THREADS = _bits("send_messages_in_threads", "create_public_threads")
+_PRIVATE = _bits("create_private_threads")
 _RICH = _TALK | _EVENTS | _bits("stream", "use_soundboard", "send_polls")
 
 # Existing non-game roles. Only the approved game role can grant a member entry.
@@ -40,7 +42,8 @@ def _profile(chat, role, allow, *, deny=0, public_deny=0, moderate=True, extra=N
     bartender = (_VIEW | _CONNECT | _MEDIA | _CHAT | _HISTORY
                  | _bits("manage_channels", "manage_roles", "move_members"))
     if moderate:
-        bartender |= _bits("manage_messages")
+        # Eight category-synced hubs include grants absent from the voice editor.
+        bartender |= _bits("manage_messages", "manage_threads") | _THREADS
     return chat, role, {
         **_SHARED,
         626378673523785731: (0, _VIEW | _MEDIA | _MENTION | public_deny),
@@ -55,21 +58,21 @@ PROFILES = {
     1460576823178956834: _profile(1460576849741611116, 1460932913343496192, _VIEW | _HISTORY),
     1401291349382398072: _profile(1564314780989268048, 1460889317604986880, _RICH,
                                   deny=_INVITE | _MENTION, moderate=False),
-    1415844400759705752: _profile(1564314696855724033, 1460917071549435978, _TALK | _EVENTS,
+    1415844400759705752: _profile(1564314696855724033, 1460917071549435978, _TALK | _EVENTS | _THREADS,
                                   public_deny=_INVITE, extra={
                                       1254802638256734278: (
-                                          _bits("manage_channels", "manage_messages", "manage_events"), 0),
+                                          _bits("manage_channels", "manage_messages", "manage_events", "pin_messages"), 0),
                                   }),
     # Apex, Battlefield 6, Delta Force, Helldivers 2, MH, The First Descendant, WWM.
-    1464858671178842309: _profile(1464858702065696882, 1464858658876690495, _RICH, deny=_INVITE),
-    1433362452292042824: _profile(1564316495046246490, 1433362441005436938, _TALK, public_deny=_INVITE),
-    1409812220778385408: _profile(1564316531129589810, 1409812209273667679, _TALK, public_deny=_INVITE),
+    1464858671178842309: _profile(1464858702065696882, 1464858658876690495, _RICH | _THREADS, deny=_INVITE),
+    1433362452292042824: _profile(1564316495046246490, 1433362441005436938, _TALK | _THREADS | _PRIVATE, public_deny=_INVITE),
+    1409812220778385408: _profile(1564316531129589810, 1409812209273667679, _TALK | _THREADS, public_deny=_INVITE),
     1205610629055123566: _profile(1205604775089938483, 1205603859725291590, _VIEW | _CONNECT,
                                   public_deny=_CONNECT),
     1464936613309186255: _profile(1345409820802547794, 1464936601825316878, _TALK,
                                   public_deny=_CHAT, moderate=False),
     1259031226015154226: _profile(1279062114429833218, 1279061780097925173, _VIEW | _CONNECT | _CHAT,
                                   public_deny=_CONNECT),
-    1442541264951050301: _profile(1564316427341664306, 1440622020063662152, _TALK | _EVENTS,
-                                  public_deny=_INVITE | _CHAT),
+    1442541264951050301: _profile(1564316427341664306, 1440622020063662152, _TALK | _EVENTS | _THREADS,
+                                  public_deny=_INVITE | _CHAT | _THREADS | _PRIVATE),
 }

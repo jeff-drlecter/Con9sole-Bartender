@@ -126,3 +126,29 @@ class Games(unittest.IsolatedAsyncioTestCase):
         i.user = self.user
         self.assertFalse(maintenance_pairs(i))
         self.create.assert_not_awaited()
+
+    async def test_owner_extra_role_cannot_enable_voice_for_the_whole_group(self):
+        for game in self.games:
+            hub = self.guild.get_channel(game.hub_id)
+            role = self.guild.get_role(game.role_id)
+            default = self.guild.default_role
+            extra = self.guild.get_role(301)
+            self.user._roles.append(game.role_id)
+            for permission in ('connect', 'speak'):
+                if getattr(hub.overwrites_for(role), permission) is not None:
+                    continue
+                with self.subTest(game=game.label, flag=permission):
+                    mask = getattr(discord.Permissions, permission).flag
+                    default._permissions &= ~mask
+                    extra._permissions |= mask
+                    self.assertTrue(getattr(hub.permissions_for(self.user), permission))
+                    self.assertFalse(getattr(hub.permissions_for(role), permission))
+                    self.assertIsNone(hub_game(hub))
+                    self.assertIsNone(entry_game(hub, self.user))
+                    role._permissions |= mask
+                    self.assertEqual(hub_game(hub), game)
+                    role._permissions &= ~mask
+                    extra._permissions &= ~mask
+                    default._permissions |= mask
+            self.user._roles.remove(game.role_id)
+        self.create.assert_not_awaited()
