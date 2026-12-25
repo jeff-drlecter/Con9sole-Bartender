@@ -106,3 +106,58 @@ class ExportTests(unittest.IsolatedAsyncioTestCase):
                 read.assert_not_awaited()
             self.assertIn('verified 1',inter.followup.send.call_args.args[0])
         finally:cog.lock.release()
+
+
+class PrivateExportTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        state = MagicMock()
+        self.guild = NS(id=1, name='test', owner_id=7, verification_level=0, features=[],
+                        mfa_level=0, explicit_content_filter=0, members=[], member_count=0,
+                        _state=state, filesize_limit=1000000)
+        self.guild.fetch_channels = lambda: discord.Guild.fetch_channels(self.guild)
+        role = discord.Role(guild=self.guild, state=state, data=dict(id='1', name='@everyone', permissions='0'))
+        self.guild.fetch_roles = AsyncMock(return_value=[role])
+        self.payload = [
+            dict(id='7', type=20, position=1, parent_id='4', extra='unmodelled_private_data',
+                 permission_overwrites=[dict(id='42', type=1, allow='0', deny='1024')]),
+            dict(id='3', guild_id='1', name='vc', type=2, position=0, bitrate=64000, user_limit=0,
+                 permission_overwrites=[dict(id='1', type=0, allow=str(1 << 60), deny='1024')]),
+        ]
+        state.http.get_all_guild_channels = AsyncMock(return_value=self.payload)
+        self.inter = NS(guild=self.guild, response=NS(defer=AsyncMock()), followup=NS(send=AsyncMock()))
+
+    async def test_sdk_still_rejects_unknown_channel_for_mutation_plans(self):
+        with self.assertRaises(discord.InvalidData):
+            await collect(self.guild, 2)
+
+    async def test_private_command_keeps_raw_masks_and_labels_unknown_types(self):
+        cog = PermissionAudit(None)
+        with patch.object(cog, 'authorized', AsyncMock(return_value=True)) as auth:
+            await cog.audit.callback(cog, self.inter)
+        self.assertEqual(auth.await_count, 2)
+        self.guild._state.http.get_all_guild_channels.assert_awaited_once_with(1)
+        self.inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
+        call = self.inter.followup.send.await_args
+        self.assertTrue(call.kwargs['ephemeral'])
+        self.assertEqual(call.kwargs['allowed_mentions'].to_dict()['parse'], [])
+        self.assertIn('未支援類型 1', call.args[0])
+        with zipfile.ZipFile(call.kwargs['file'].fp) as z:
+            data = z.read('permission-audit.json')
+            self.assertNotIn(b'unmodelled_private_data', data)
+            self.assertIn('未支援類型 1', z.read('permission-audit.md').decode())
+        doc = json.loads(data)
+        self.assertEqual(doc['coverage']['unmodelled_channels'], 1)
+        voice, other = doc['channels']
+        self.assertEqual(voice['type'], 'voice')
+        self.assertEqual(voice['overwrites'][0]['allow']['value'], str(1 << 60))
+        self.assertEqual(other['type'], 'unknown_20')
+        self.assertEqual(other['category_id'], '4')
+        self.assertEqual(other['overwrites'][0]['type'], 'member')
+        self.assertEqual(other['overwrites'][0]['deny']['value'], '1024')
+
+    async def test_unexpected_identity_or_overwrite_stops_export(self):
+        for invalid in (dict(guild_id='9'), dict(id='3'), dict(permission_overwrites=[dict(type=3)])):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.guild._state.http.get_all_guild_channels.return_value = [
+                    self.payload[0] | invalid, self.payload[1]]
+                await collect(self.guild, 2, private_export=True)
