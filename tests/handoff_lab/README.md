@@ -145,3 +145,44 @@ Linux memory padding through queue drain, excluding failure detection and the
 observer's final audit. No receiver service, new timer or credentials are
 installed. The earlier surviving-sender experiment remains a separate control.
 Do not translate a missing Discord response into a definitive seal.
+
+## Discord receipt limits and one-shot alternative
+
+The previous trial requires an atomic receiver seal. Discord's public Bot
+[Create Message](https://docs.discord.com/developers/resources/message#create-message)
+returns a message and supports short-term, same-author nonce deduplication.
+The documented interval is only a few minutes, with no exact TTL. Neither a
+permanent seal nor a recipient read receipt is specified there or in
+[Gateway events](https://docs.discord.com/developers/events/gateway-events#message-create).
+[Resume](https://docs.discord.com/developers/events/gateway#resuming) can
+replay events when successful. Missing events prove nothing. A
+[known message lookup](https://docs.discord.com/developers/resources/message#get-channel-message)
+requires permissions and an ID. A 404 cannot distinguish deletion from
+non-creation. Positive evidence establishes creation, not a push or read.
+
+Run python3 -IB tests/handoff_lab/discord_proof.py local. The fifth Linux
+container uses the locked discord.py and aiohttp with an unauthenticated
+loopback HTTP server. Each child has its own fixture and real reminder queue.
+The card and eligibility are synthetic. The SDK serializes TextChannel.send,
+handles HTTP retries, parses injected MESSAGE_CREATE payloads and performs
+targeted fetch_message calls. No Gateway login, history scan or external network.
+
+* Two controls return HTTP 502 after creating a message. The real SDK
+  retries. The fixture either remembers the nonce or treats it as expired.
+  Both return success but only the former creates one message. This is a
+  counterexample to an indefinite guarantee, not evidence of a Discord incident.
+* The alternative limits a single reminder operation to one HTTP POST using
+  an operation-local aiohttp trace. No change to global production retries.
+  A 429 respects the SDK delay but the lab conservatively declines a second
+  attempt. Redirects are blocked. Fewer duplicates can mean missed sends.
+* Match a direct response, a matching Gateway nonce, or a targeted fetch of
+  an already captured ID. Match bot author, channel, guild, member and the
+  original welcome link. A fetch need not contain the original nonce.
+  Persist only synthetic IDs in local SQLite. Conflicting, missing and
+  mismatched evidence stays under review, including after duplicate queue
+  checks. No evidence ever authorizes resending. The sent flag in this
+  experiment means creation evidence only.
+* This test reopens SQLite connections and checks duplicate input. Process
+  crashes are exercised separately above. The adapter, callback wiring,
+  fixed fixture identities and test-only session injection are not production
+  integration. The real Bot continues to use its existing reminder flow.
