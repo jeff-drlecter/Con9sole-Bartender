@@ -221,3 +221,39 @@ experiments above cover abrupt termination.
 No production code, storage schema, recipient choices, permissions or SDK
 defaults change. Live availability signals, clocks, recipient devices,
 production queue fairness and Discord service behavior are outside this lab.
+
+## Unexpected disconnects and a multi-reminder queue
+
+Run python3 -IB tests/handoff_lab/queue_faults.py local. The seventh container
+uses the same real SDK and welcome delivery method, a separate lab-only
+SQLite dispatcher and synthetic eligibility. No new production retry path.
+A child sender exits before its successor opens the surviving store.
+
+- The receiver first owns a bound but non-listening loopback socket on Linux.
+  On macOS the first phase uses a closed port because a bound socket may
+  instead time out. Any unexpected successful connection aborts before HTTP.
+  Only a single fresh connection attempt to this exact local destination,
+  ECONNREFUSED and zero HTTP headers qualify for a durable second connection
+  slot. Consume it in the same transaction as claiming the item. Recheck
+  eligibility. Exercise an unprotected control, recovery, revocation and a
+  second refusal. Five fixture seconds are a simulated delay. A crash before
+  recording evidence can still lose a reminder. A timeout is not a refusal.
+- For two fully received POSTs, abort TCP before responding. The receiver
+  creates one message and drops the other. Both stay unconfirmed without a
+  second POST. A separate synthetic pull-only helper lets an eligible owner
+  view the original card link without confirming or repeating a push. This
+  requires the exact current membership and card, positive view permission
+  and a live fixture window. No new Discord UI or real permission checks.
+- One queue, one SDK client and one shared simulated route with spare quota.
+  Withhold a response while twelve other items wait, comparing serial
+  processing with four async consumers. For the parallel test, only release
+  the other consumers once the first request is blocked. Finally withhold
+  four responses until local deadlines release the slots. Count committed
+  peers before releasing the receiver and check every per-member wire count
+  again after duplicate scheduling. The serial observation is a 50 ms
+  snapshot. The 600 ms saturation deadline is for this fixture only.
+  Saturated workers still cause bounded waiting. No claim of progress during
+  a shared network outage, an exhausted SDK bucket or a global rate limit.
+- New phase, after the cold sender has fully exited, is the sole queue owner.
+  No simultaneous writers across deployments, OS crash or new recovery for
+  ambiguous POSTs is assumed. Fixture timings are not service latency.
