@@ -31,6 +31,46 @@ def requires_binding(channel) -> bool:
                 and chat.category_id == hub.category_id == game.route_id)
 
 
+def _own_hub_role(me, target: discord.Role, grant: discord.PermissionOverwrite) -> bool:
+    """A managed bot role must be uniquely bound to, and held by, this bot."""
+    if not me or not me.bot:
+        return False
+    own = [r for r in me.roles if r.managed and r.tags and r.tags.bot_id == me.id]
+    if own != [target]:
+        return False
+    # Keep the hub's optional text grants. Do not copy them into created rooms.
+    allowed = discord.PermissionOverwrite(view_channel=True, connect=True, speak=True)
+    for name in ('send_messages', 'read_message_history', 'send_messages_in_threads'):
+        if getattr(grant, name) is True:
+            setattr(allowed, name, True)
+    return grant == allowed
+
+
+# Existing, category-synced TFT hub. Compare raw masks, including bits the
+# current SDK may not expose. A personal exception must never disappear.
+_TFT_HUB = 1580883426431606895
+_TFT_ROLE = 1580883274400665730
+_BARTENDER_ROLE = 1417493340819292360
+
+
+def _matches_tft_hub(channel, grants):
+    guild = channel.guild
+    bot_role = guild.get_role(_BARTENDER_ROLE)
+    if not bot_role or bot_role not in grants or not _own_hub_role(guild.me, bot_role, grants[bot_role]):
+        return False
+    permissions = discord.Permissions(view_channel=True, connect=True, speak=True,
+                                      send_messages=True, send_messages_in_threads=True,
+                                      read_message_history=True).value
+    expected = {
+        guild.id: (0, discord.Permissions.view_channel.flag),
+        _TFT_ROLE: (permissions, 0),
+        _BARTENDER_ROLE: (permissions, 0),
+    }
+    return (len(channel._overwrites) == len(expected)
+            and all(row.is_role() for row in channel._overwrites)
+            and {row.id: (row.allow, row.deny) for row in channel._overwrites} == expected)
+
+
 def _voice_game(channel, *, hub: bool) -> Game | None:
     if not isinstance(channel, discord.VoiceChannel):
         return None
@@ -49,14 +89,22 @@ def _voice_game(channel, *, hub: bool) -> Game | None:
     grants = channel.overwrites
     if len(grants) != len(channel._overwrites):
         return None  # Duplicate or unresolved targets must not disappear in a dict.
+    if hub and channel.id == _TFT_HUB and not _matches_tft_hub(channel, grants):
+        return None
     public = grants.get(guild.default_role)
-    if not public or public.view_channel is not active or public.connect is not False:
+    # Only hidden, fixed hubs may inherit Connect. Visible rooms must deny it.
+    if (not public or public.view_channel is not active or public.connect is True
+            or (active and public.connect is not False)):
         return None
     role = None
     for target, grant in grants.items():
         if target == guild.me:
             continue
         if target == guild.default_role:
+            continue
+        if hub and isinstance(target, discord.Role) and target.managed:
+            if not _own_hub_role(guild.me, target, grant):
+                return None
             continue
         # Only the reviewed version role can be reconstructed when creating
         # a room. Never silently drop a member or extra role restriction.
