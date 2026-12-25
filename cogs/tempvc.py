@@ -1442,6 +1442,11 @@ class TempVC(commands.Cog):
                 del self._hub_visits[key]
 
         if before.channel and is_temp_vc_id(before.channel.id):
+            # A queued join and leave can share an already disconnected
+            # "after". The leave snapshot still proves the owner was here.
+            pending = self._pending_room_menus.get(before.channel.id)
+            if changed and pending and pending[0] == member.id:
+                del self._pending_room_menus[before.channel.id]
             await schedule_delete_if_empty(before.channel, force=True)
 
         if channel and is_temp_vc_id(channel.id):

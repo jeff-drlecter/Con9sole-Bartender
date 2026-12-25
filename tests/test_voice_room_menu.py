@@ -59,6 +59,7 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
         await self.cog._create_default_room(self.interaction())
         self.guild.get_member(8)._roles.add(sdk.A.role_id)
         await self.transition(501, uid=8)
+        await self.transition(None, uid=8)
         self.send.assert_not_awaited()
         event = self.guild._update_voice_state(dict(user_id="7"), 501)
         await asyncio.gather(*(self.cog.on_voice_state_update(*event) for _ in range(2)))
@@ -139,6 +140,17 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
         await self.transition(None)
         await self.transition(room.id)
         self.send.assert_awaited_once()
+
+    async def test_batched_arrival_and_disconnect_never_ping_on_reentry(self):
+        room = await self.open_hub()
+        events = [self.guild._update_voice_state(dict(user_id="7"), cid)
+                  for cid in (room.id, None)]
+        self.assertIs(events[0][2], events[1][2])
+        for event in events:
+            await self.cog.on_voice_state_update(*event)
+        self.assertNotIn(room.id, self.cog._pending_room_menus)
+        await self.transition(room.id)
+        self.send.assert_not_awaited()
 
     async def test_early_owner_join_and_late_gateway_notification_share_one_claim(self):
         room = await self.open_hub()
