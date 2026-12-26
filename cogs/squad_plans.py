@@ -5,7 +5,7 @@ import asyncio
 import logging
 from datetime import datetime
 from types import SimpleNamespace
-from weakref import WeakSet
+from weakref import WeakSet, WeakValueDictionary
 
 import discord
 from discord import app_commands
@@ -41,9 +41,19 @@ PANEL_COPY = '🎮 **約一局**\n現在玩或約定時間，填好遊戲、模�
 RESCUE_STALE = '無法確認約局或權限，請從原卡重新開啟名單。'
 MANAGE_LABEL = '名單／修改／取消'
 CANCEL_STALE = '約局或權限已變更，或確認已逾時。未取消約局，請重新開啟原卡。'
+CANCEL_INVALID = '此確認已失效，請查看原卡。'
+CANCEL_PROMPT = ('**要取消整場約局嗎？**\n{game} · <t:{start}:F>\n'
+                 '取消後，所有參加者的報名都會失效。60 秒內未確認，約局會保留。')
 
 
 PRIVATE_HK = {
+    CANCEL_STALE: '約局或權限有變，或者確認已過時。今次冇取消約局，請喺原卡重新開啟名單。',
+    CANCEL_INVALID: '呢個確認已經失效，請睇返原卡。',
+    CANCEL_PROMPT: ('**要取消成場約局嗎？**\n{game} · <t:{start}:F>\n'
+                    '取消之後，所有參加者嘅報名都會失效。60 秒內冇確認就會保留約局。'),
+    '已取消約局。': '已經取消咗約局。',
+    '已取消約局，原卡暫時未能更新。': '已經取消咗約局，原卡暫時更新唔到。',
+    '已保留約局。': '已經保留咗約局。',
     RESCUE_STALE: '核對唔到約局或者權限，請喺原卡重新開啟名單。',
     '選擇常用選項，或自行填寫。時間為香港／台灣時間。確認後才會發布。': '可以揀常用選項，亦可以自己填。時間用香港／台灣時間，確認後先會發布。',
     '你的常用玩法（可修改）': '你常用嘅玩法（可以改）',
@@ -935,13 +945,13 @@ class ManageView(SafeView):
                      and allowed(interaction)
                      and (p['owner'] == interaction.user.id or is_server_admin(interaction.user)))
         if not valid:
-            await interaction.followup.send(CANCEL_STALE, ephemeral=True, allowed_mentions=NONE)
+            await interaction.followup.send(private_copy(interaction.user, CANCEL_STALE),
+                                            ephemeral=True, allowed_mentions=NONE)
             return
         view = CancelPlanView(self.cog, p, interaction.user.id)
         game = discord.utils.escape_mentions(discord.utils.escape_markdown(p['game']))
         reply = await interaction.followup.send(
-            f"**要取消整場約局嗎？**\n{game} · <t:{p['start']}:F>\n"
-            "取消後，所有參加者的報名都會失效。60 秒內未確認，約局會保留。",
+            private_copy(interaction.user, CANCEL_PROMPT).format(game=game, start=p['start']),
             view=view, ephemeral=True, wait=True, allowed_mentions=NONE)
         view.message_id = reply.id
 
@@ -969,10 +979,14 @@ class CancelPlanView(SafeView):
             'id', 'guild', 'channel', 'message', 'owner', 'game', 'mode', 'start',
             'revision', 'status', 'voice', 'session')}
         self.generation = (plan.get('assembly') or {}).get('generation')
+        # Only the newest prompt for this actor and plan can commit, even across menus.
+        self.prompt_key = (actor, plan['id'])
+        cog.cancel_prompts[self.prompt_key] = self
 
     def accepts(self, interaction):
         from features.menu_actions import is_private_component
         return (not self.is_finished() and asyncio.get_running_loop().time() < self.expires
+                and self.cog.cancel_prompts.get(self.prompt_key) is self
                 and interaction.user.id == self.actor and interaction.guild_id == self.expected['guild']
                 and interaction.channel_id == self.expected['channel'] and is_private_component(interaction)
                 and self.message_id is not None and interaction.message.id == self.message_id)
@@ -1003,7 +1017,8 @@ class CancelPlanView(SafeView):
     async def confirm(self, interaction, button):
         from features.plan_services import AccessError
         if not self.accepts(interaction):
-            await interaction.response.send_message('此確認已失效，請查看原卡。', ephemeral=True, allowed_mentions=NONE)
+            await interaction.response.send_message(private_copy(interaction.user, CANCEL_INVALID),
+                                                    ephemeral=True, allowed_mentions=NONE)
             return
         await interaction.response.defer()
         async with self.cog.lock:
@@ -1029,15 +1044,19 @@ class CancelPlanView(SafeView):
             if plan:
                 updated = await self.cog.refresh(plan)
                 result = '已取消約局。' if updated else '已取消約局，原卡暫時未能更新。'
-        await interaction.edit_original_response(content=result, view=None, allowed_mentions=NONE)
+        await interaction.edit_original_response(content=private_copy(interaction.user, result),
+                                                 view=None, allowed_mentions=NONE)
 
     @discord.ui.button(label='保留約局', style=discord.ButtonStyle.secondary)
     async def keep(self, interaction, button):
         if not self.accepts(interaction):
-            await interaction.response.send_message('此確認已失效，請查看原卡。', ephemeral=True, allowed_mentions=NONE)
+            await interaction.response.send_message(private_copy(interaction.user, CANCEL_INVALID),
+                                                    ephemeral=True, allowed_mentions=NONE)
             return
         self.stop()
-        await interaction.response.edit_message(content='已保留約局。', view=None, allowed_mentions=NONE)
+        result = '已保留約局。' if self.current() else CANCEL_INVALID
+        await interaction.response.edit_message(content=private_copy(interaction.user, result),
+                                                view=None, allowed_mentions=NONE)
 
 
 class PlanEntry(SafeView):
@@ -1192,6 +1211,7 @@ class SquadPlans(commands.Cog):
         self.bot, self.lock = bot, asyncio.Lock()
         self.book = PlanBook(DATA_DIR / 'squad_plans.json')
         self.room_panels = WeakSet()
+        self.cancel_prompts = WeakValueDictionary()
         from features.squad_chat_prompt import Prompts
         self.chat_prompts = Prompts()
         from features.plan_services import PersonalReminders

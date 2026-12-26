@@ -5,7 +5,7 @@ import tempfile
 from types import SimpleNamespace as N
 import unittest
 from unittest.mock import AsyncMock, MagicMock
-from weakref import WeakSet
+from weakref import WeakSet, WeakValueDictionary
 
 import discord
 import config
@@ -43,7 +43,7 @@ class CancelTests(unittest.IsolatedAsyncioTestCase):
                         flags=discord.MessageFlags(ephemeral=False))
         self.chat.fetch_message = AsyncMock(return_value=self.public)
         self.cog = N(bot=bot, lock=asyncio.Lock(), book=self.book, room_panels=WeakSet(),
-                     refresh=AsyncMock(return_value=True))
+                     cancel_prompts=WeakValueDictionary(), refresh=AsyncMock(return_value=True))
         self.data = dict(game='TFT', mode='雙人', party=1, start=self.now+3600, capacity=4)
         plan = self.book.create(guild=self.guild.id, owner=42, channel=200, assembly_host=True, **self.data)
         self.key = plan['id']
@@ -70,9 +70,10 @@ class CancelTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(reply.kwargs['ephemeral'])
         return reply.kwargs['view']
 
-    async def prompt(self, actor=None):
-        panel = await self.roster(actor)
+    async def prompt(self, actor=None, mid=444, panel=None):
+        panel = panel or await self.roster(actor)
         action = self.click(actor, 333)
+        action.followup.send.return_value = N(id=mid)
         self.assertTrue(await panel.interaction_check(action))
         before = self.plan()
         await panel.cancel.callback(action)
@@ -221,13 +222,46 @@ class CancelTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(live.cancel, live.children)
         self.cog.refresh.assert_not_awaited()
 
-    async def test_old_confirmation_cannot_cancel_twice_or_reopen_keeper(self):
-        first, second = await self.prompt(), await self.prompt()
-        self.cog.refresh.return_value = False
+    async def test_latest_prompt_supersedes_older_even_after_keep(self):
+        panel = await self.roster()
+        first = await self.prompt(panel=panel)
+        second = await self.prompt(mid=445, panel=panel)
+        await button(second, '保留約局').callback(self.click(mid=445))
+        await button(first, '確認取消約局').callback(self.click())
+        self.assertEqual(self.plan()['status'], 'open')
+        self.chat.fetch_message.assert_not_awaited()
+        self.cog.refresh.assert_not_awaited()
+
+    async def test_keep_after_another_actor_cancelled_does_not_report_success(self):
+        owner_view = await self.prompt()
+        admin = member(43, admin=True)
+        self.guild.fetch_member.return_value = admin
+        admin_view = await self.prompt(admin, mid=445)
+        await button(admin_view, '確認取消約局').callback(self.click(admin, 445))
         tap = self.click()
-        await button(first, '確認取消約局').callback(tap)
+        await button(owner_view, '保留約局').callback(tap)
+        self.assertEqual(self.plan()['status'], 'cancelled')
+        self.assertIn('請查看原卡', tap.response.edit_message.await_args.kwargs['content'])
+        self.cog.refresh.assert_awaited_once()
+
+    async def test_private_preference(self):
+        self.host.roles.append(N(id=57, name='語境偏好｜香港', managed=False, permissions=discord.Permissions.none()))
+        panel = await self.roster()
+        tap = self.click(mid=333)
+        await panel.cancel.callback(tap)
+        reply = tap.followup.send.await_args
+        self.assertIn('冇確認', reply.args[0])
+        keep = self.click()
+        await button(reply.kwargs['view'], '保留約局').callback(keep)
+        self.assertIn('保留咗', keep.response.edit_message.await_args.kwargs['content'])
+
+    async def test_old_confirmation_cannot_cancel_twice_or_reopen_keeper(self):
+        first, second = await self.prompt(), await self.prompt(mid=445)
+        self.cog.refresh.return_value = False
+        tap = self.click(mid=445)
+        await button(second, '確認取消約局').callback(tap)
         self.assertIn('原卡暫時未能更新', tap.edit_original_response.await_args.kwargs['content'])
-        await button(second, '確認取消約局').callback(self.click())
+        await button(first, '確認取消約局').callback(self.click())
         self.assertEqual(self.plan()['status'], 'cancelled')
         self.cog.refresh.assert_awaited_once()
 
