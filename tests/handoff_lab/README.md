@@ -294,3 +294,34 @@ loopback receiver and the pinned SDK. No changes to the live queue or Bot.
   two routes are controlled fixtures. This does not verify real Discord
   quotas, clock jumps, other Bot routes, push delivery, or twelve hours of
   sustained load. No actual user data, roles, messages or credentials.
+
+### One bounded extra attempt after the baseline
+
+Keep the four unconfirmed results above as an assertion **before** restarting
+the sender. The next phase of the same eighth container tests a different
+policy on the surviving synthetic DB. There is no backfill of real reminders.
+
+* Record a ticket only after a parsed global refusal or a connection error
+  after headers were sent. Bind it to the original queue key and serialized
+  SDK payload. The single-author receiver and channel are fixed. Keep the
+  SDK wire guard and the persisted global cooldown. Race two consumers per
+  ticket under SQLite. Spend the only extra attempt before handing off to
+  the existing reminder checks. An interrupted retry cannot mint another.
+* For uncertain transport only, opt in to the loopback receiver's declared
+  same-author nonce guarantee. Check the same supervisor epoch and monotonic
+  age under 30 seconds at claim and again after waiting to send. The model
+  keeps each nonce for 60 seconds. Neither figure is a Discord guarantee.
+  Outside this controlled assumption use the earlier one-shot policy.
+  The sender receives no indication of which lost reply actually committed.
+* Expect three new creations and one previously created message returned
+  by nonce. Compare each state with independent per-recipient creation and
+  attempt counters. Reopen and replay the queue once more with no HTTP writes.
+  Clone the synthetic sender DB before recovery and revoke eligibility for
+  all pending rows on the clone. Require zero writes there as well.
+  Separate state controls cover a changed owner, invalid age, disabled
+  guarantee, wrong card, payload change, expiry while waiting and a second
+  ambiguous failure. The last is a state transition, not a second TCP fault.
+
+This tests process restarts under one supervisor on the same host. No
+real Discord delivery, push, read status, cross-host clock continuity or
+permanent exactly-once property is established. All code stays in the lab.

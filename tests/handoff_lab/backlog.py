@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import socket
+import uuid
 import sys
 import tempfile
 import time
@@ -21,9 +22,10 @@ import discord
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parent))
 import discord_proof as proof
+import retry_once as retry
 from effects import GUILD
 from limits import inspect, require
-from queue_faults import Queue, DUE, CHANNEL, ROUTE, body, claim, states
+from queue_faults import WIRE, Queue, DUE, CHANNEL, ROUTE, body, claim, states
 from restore import existing
 
 HOUR = 3600
@@ -126,9 +128,12 @@ def gate_checks(folder):
 
 
 class Backlog(Queue):
-    def __init__(self, folder, base, offline):
+    def __init__(self, folder, base, offline, epoch):
         super().__init__(folder, base, offline)
         self.path = self.q.STATS_DB
+        retry.setup(self.path)
+        self.epoch = epoch
+        self.replaying = False
         self.base = base
         self.protect = True
         self.lock = asyncio.Lock()
@@ -140,6 +145,7 @@ class Backlog(Queue):
         self.skipped = Counter()
         self.client.http.http_trace.on_request_start.append(self.admit)
         self.client.http.http_trace.on_request_end.append(self.response)
+        self.client.http.http_trace.on_request_exception.append(self.disconnected)
         with closing(existing(self.path)) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS gate(id INTEGER PRIMARY KEY, deadline REAL, pending INTEGER)')
             db.execute('INSERT OR IGNORE INTO gate VALUES(1,0,0)')
@@ -164,6 +170,26 @@ class Backlog(Queue):
             await asyncio.sleep(max(0, self.next_post - time.monotonic()))
             await self.wait_open()
             self.next_post = time.monotonic() + GAP
+            item = retry.current.get()
+            if item.replay:
+                member = item.row[1]
+                if (item.row != identity(member) or member in self.ineligible
+                        or self.now - schedule(member) >= TTL or not self.worker.bot.is_ready()):
+                    raise TimeoutError('eligibility changed')
+            retry.before_wire(self.path, self.epoch, enforced=True)
+
+    async def send(self, member, *args, **kwargs):
+        token = retry.current.set(retry.Attempt(identity(member), self.replaying))
+        try:
+            return await super().send(member, *args, **kwargs)
+        finally:
+            retry.current.reset(token)
+
+    async def disconnected(self, session, ctx, params):
+        budget = WIRE.get()
+        if (isinstance(params.exception, aiohttp.ClientConnectionError)
+                and budget['attempts'] == budget['headers'] == 1):
+            retry.record(self.path, self.epoch, 'disconnect')
 
     async def response(self, session, ctx, params):
         if params.response.status == 429:
@@ -176,6 +202,7 @@ class Backlog(Queue):
                 except (ValueError, TimeoutError, aiohttp.ClientError):
                     data = {}
                 pause(self.path, params.response.headers, data)
+                retry.record(self.path, self.epoch, 'global')
                 self.observed.set()
             finally:
                 self.reading -= 1
@@ -281,6 +308,39 @@ class Backlog(Queue):
         print('BACKLOG drained_ms', round((time.monotonic()-began)*1000, 2),
               'fresh', len(NEW), 'waiting 0 needs_review 4 confirmed 652', flush=True)
 
+    async def retry_pending(self, *, revoked=False):
+        self.replaying = True
+        rows = retry.candidates(self.path)
+
+        async def deliver(values):
+            await self.wait_open()
+            if not await asyncio.to_thread(retry.take, self.path, values, self.epoch, enforced=True):
+                return
+            row = self.q.Welcome(*values)
+            try:
+                await self.worker._deliver(row, datetime.fromisoformat(row.joined))
+            finally:
+                self.q._transition(row, 'checking', 'skipped')
+
+        # Two competing consumers per ticket. The SDK still has one wire
+        # attempt per call, independent of the durable extra-attempt limit.
+        await asyncio.gather(*(deliver(row) for row in rows + rows[::-1]))
+        if self.errors:
+            raise self.errors[0]
+        require(not retry.candidates(self.path), 'unresolved ticket')
+        self.enqueue(reversed(range(4, 1044)))
+        await self.pump()
+        final = states(self.path)
+        if revoked:
+            require(len(rows) == 4 and self.skipped['revoked'] == 4 and not self.headers
+                    and all(final[row[1]] == 'skipped' for row in rows), 'revoked retry sent')
+            print('RETRY revoked 4 wire 0', flush=True)
+            return
+        require(len(final) == 1040 and all(state == ('sent' if member >= FIRST else 'skipped')
+                                         for member, state in final.items()), 'unconfirmed result')
+        print('RETRY sender tickets', len(rows), 'contenders', 2*len(rows), 'wire', self.headers.total(),
+              'sent 656 skipped 384 needs_review 0', flush=True)
+
 
 class Server:
     """External oracle survives worker loss. Never tell the sender what was accepted."""
@@ -291,6 +351,8 @@ class Server:
         self.early = 0
         self.reads = 0
         self.seen = []
+        self.cache = {}
+        self.reused = Counter()
 
     async def receive(self, request):
         now = time.monotonic()
@@ -306,7 +368,13 @@ class Server:
         require(data['content'] == body(member) and data['nonce'] == f'c9wr:{member+1000}'
                 and data['enforce_nonce'] is True
                 and data['allowed_mentions'] == {'parse': [], 'users': [member]}, 'wrong audience')
-        if member in LIMITED:
+        key = (proof.BOT, data['nonce'])
+        if key in self.cache:
+            stamp, prior = self.cache[key]
+            if now - stamp < 60:
+                self.reused[member] += 1
+                return proof.json_reply(prior)
+        if member in LIMITED and self.posts[member] == 1:
             delay = 4 if member == FIRST else 1
             self.unlock = now + delay
             reply = proof.json_reply({'retry_after': delay-0.1, 'global': True, 'message': 'fixture'},
@@ -320,52 +388,70 @@ class Server:
             self.unlock = time.monotonic() + delay
             await slow.write_eof(reply.body)
             return slow
-        if member != 550:
-            self.accepted[member] += 1
-        if member in AMBIGUOUS:
-            request.transport.abort()
-            return web.Response()
         msg = dict(id=str(5000+member), nonce=data['nonce'], guild_id=str(GUILD),
                    channel_id=str(CHANNEL), author=proof.user(proof.BOT, True), content=data['content'],
                    mentions=[proof.user(member)], mention_everyone=False, mention_roles=[],
                    type=0, embeds=[], attachments=[], tts=False, pinned=False, flags=0)
+        if member != 550 or self.posts[member] > 1:
+            self.accepted[member] += 1
+            self.cache[key] = (now, msg)
+        if member in AMBIGUOUS and self.posts[member] == 1:
+            request.transport.abort()
+            return web.Response()
         return proof.json_reply(msg, headers={'X-RateLimit-Limit': '1000',
                                 'X-RateLimit-Remaining': str(1000-self.posts.total()),
                                 'X-RateLimit-Reset-After': '60'})
 
 
-async def sender(phase, port):
+async def sender(phase, port, epoch):
     folder = Path.cwd()
     require(folder.name.startswith('backlog-') and 0 < port < 65536, 'isolated child only')
     base = f'http://127.0.0.1:{port}'
     with patch.object(discord.http.Route, 'BASE', base):
-        lab = Backlog(folder, base, phase == 'outage')
+        lab = Backlog(folder, base, phase == 'outage', epoch)
         http = lab.client.http
         require(http.token is None and discord.__version__ == '2.7.1', 'unexpected SDK')
         http._global_over = asyncio.Event()
         http._global_over.set()
-        async with aiohttp.ClientSession(trace_configs=[http.http_trace], trust_env=False) as session:
-            http._HTTPClient__session = session
-            if phase == 'outage':
-                await lab.outage()
-            else:
-                lab.now = OFFLINE
-                lab.ineligible.update(range(260, FIRST))
-                if phase == 'interrupt':
-                    await lab.interrupt()
+        submit = discord.http.HTTPClient.send_message
+
+        async def checked(client, channel, *, params):
+            item = retry.current.get()
+            require(client is http and channel == CHANNEL, 'unexpected sender')
+            item.payload = retry.validate(params.payload, item.row, body(item.row[1]))
+            return await submit(client, channel, params=params)
+
+        with patch.object(discord.http.HTTPClient, 'send_message', checked):
+            async with aiohttp.ClientSession(trace_configs=[http.http_trace], trust_env=False) as session:
+                http._HTTPClient__session = session
+                if phase == 'outage':
+                    await lab.outage()
                 else:
-                    await lab.recover()
+                    lab.now = OFFLINE
+                    lab.ineligible.update(range(260, FIRST))
+                    if phase == 'interrupt':
+                        await lab.interrupt()
+                    elif phase == 'recover':
+                        await lab.recover()
+                    elif phase == 'revoked':
+                        lab.ineligible.update(row[1] for row in retry.candidates(lab.path))
+                        await lab.retry_pending(revoked=True)
+                    else:
+                        await lab.retry_pending()
 
 
 async def run():
     with tempfile.TemporaryDirectory(prefix='backlog-') as tmp, socket.socket() as sock:
         gate_checks(Path(tmp))
+        retry.controls(Path(tmp), identity(550), 'fixture')
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
 
-        async def launch(phase, expected=0):
+        epoch = uuid.uuid4().hex
+
+        async def launch(phase, expected=0, cwd=tmp):
             child = await asyncio.create_subprocess_exec(
-                sys.executable, '-IB', str(HERE), phase, str(port), cwd=tmp,
+                sys.executable, '-IB', str(HERE), phase, str(port), epoch, cwd=cwd,
                 stdin=asyncio.subprocess.DEVNULL, env={'LANG': 'C.UTF-8'})
             try:
                 require(await asyncio.wait_for(child.wait(), 50) == expected, phase + ' failed')
@@ -399,26 +485,42 @@ async def run():
             await launch('interrupt', 86)
             require(server.posts == {FIRST: 1}, 'unexpected work before exit')
             await launch('recover')
+            expected = set(range(FIRST, 1044))
+            require(server.posts == Counter(expected), 'baseline repeated submission')
+            require(server.accepted == Counter(expected - LIMITED - {550}), 'baseline acceptance')
+            print('BACKLOG_BASELINE posts', server.posts.total(), 'created', server.accepted.total(),
+                  'confirmed 652 needs_review 4', flush=True)
+            # Copy just the synthetic sender DB. Revoking every pending
+            # card on the copy must not touch the receiver or original run.
+            with tempfile.TemporaryDirectory(prefix='backlog-revoked-') as control:
+                clone = Path(control) / 'stats.sqlite3'
+                clone.touch()
+                with closing(existing(Path(tmp) / 'stats.sqlite3')) as src, closing(existing(clone)) as dst:
+                    src.backup(dst)
+                await launch('revoked', cwd=control)
+                require(server.posts == Counter(expected), 'revoked wire request')
+            await launch('retry')
+            await launch('restart')
         finally:
             await runner.cleanup()
-        expected = set(range(FIRST, 1044))
-        require(server.posts == Counter(expected), 'wire loss or repeated submission')
-        require(server.accepted == Counter(expected - LIMITED - {550}), 'acceptance mismatch')
+        require(server.posts == Counter(expected) + Counter(LIMITED | AMBIGUOUS), 'retry budget')
+        require(server.reused == {551: 1}, 'expected one nonce hit')
+        require(server.accepted == Counter(expected), 'missing or duplicate acceptance')
         require(server.reads == 1 and server.early == 0, 'global cooldown ignored')
         peak = max(sum(t <= s < t+1 for s in server.seen) for t in server.seen)
         require(peak <= 40, 'backlog burst')
         print('BACKLOG_RESULT total 1040 posts', server.posts.total(), 'created', server.accepted.total(),
-              'global_429 2 delayed_body_ms 200 early_requests', server.early, 'other_route', server.reads,
+              'retry_posts 4 new 3 reused 1 global_429 2 delayed_body_ms 200 early_requests', server.early, 'other_route', server.reads,
               'peak_posts_1s', peak, 'duplicates 0 false_confirmations 0', flush=True)
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == 'partial':
+    if len(sys.argv) == 4 and sys.argv[1] == 'partial':
         require(Path.cwd().name.startswith('backlog-'), 'isolated gate only')
         hold(Path.cwd() / 'gate.sqlite3')
         os._exit(85)
-    elif len(sys.argv) == 3 and sys.argv[1] in ('outage', 'interrupt', 'recover'):
-        asyncio.run(sender(sys.argv[1], int(sys.argv[2])))
+    elif len(sys.argv) == 4 and sys.argv[1] in ('outage', 'interrupt', 'recover', 'revoked', 'retry', 'restart'):
+        asyncio.run(sender(sys.argv[1], int(sys.argv[2]), sys.argv[3]))
     elif sys.argv[1:] in (['local'], ['linux']):
         if sys.argv[1] == 'linux':
             inspect()
