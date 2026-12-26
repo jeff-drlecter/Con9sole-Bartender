@@ -10,10 +10,14 @@ No real pings, source-channel replies or direct messages are sent by the bot.
 
 ## Automatic intake
 
-Game categories are discovered from their configured `開一個小隊 call` hub;
-archive/hidden categories are excluded. Eligible sources are ordinary text channels
-whose names contain 吹水/討論/求助/組隊, plus public threads in those channels or
-game forums. Private threads and bot messages are excluded. Forum starter titles
+In the central layout, chat requires the configured channel and parent IDs.
+Only registered active rooms count for voice. Hubs are excluded. Public help
+threads also qualify in mapped chats and allowlisted forums under 攻略庫.
+Legacy game areas with a `開一個小隊 call` hub retain the 吹水/討論/求助/組隊
+text filter and public game threads. Private threads, age-gated sources,
+archived/hidden categories and bot messages are excluded.
+Private views recheck source access. Shared counts still require universal access.
+No additional history scan, notification or reward is triggered. Forum starter titles
 are considered only for the starter message, so every reply does not become a
 new candidate just because a thread has a help-related title.
 
