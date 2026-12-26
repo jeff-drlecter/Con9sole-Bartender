@@ -19,6 +19,12 @@ APPS = {"EA SPORTS FC": 4080220, "Apex Legends": 1172470, "NBA 2K": 4356430,
         "Delta Force": 2507950, "GTA": 3240220}
 HMT = "Where Winds Meet"
 HMT_URL = "https://www.wherewindsmeetgame.com/hmt/news/"
+# Non-numeric slugs do not identify releases by themselves. Only accept
+# reviewed index rows (exact URL, HK publication date and headline).
+HMT_ARTICLES = {
+    HMT_URL + "official/BlossomsinBloomPatchNotes.html": ("2026-12-25", "12月25日2.5版本調整與修復公告"),
+    HMT_URL + "official/Jiangnan1225.html": ("2026-12-25", "「陌上花正好」12月25日2.5.2版本內容一覽"),
+}
 TFT = "聯盟戰棋 TFT"
 RIOT = "https://teamfighttactics.leagueoflegends.com"
 TFT_INDEX = RIOT + "/zh-tw/news/tags/patch-notes/"
@@ -50,6 +56,14 @@ def riot_chinese(item):
             and item.url.startswith(RIOT + "/zh-tw/") and bool(current_article(TFT, item.title, item.url)))
 
 
+def archived_hmt(item):
+    # Existing databases can predate the newly recognised releases. Use their
+    # reviewed publication day, even when Follow relays the link much later.
+    return item.channel == DESTINATIONS[HMT] and any(
+        key in HMT_ARTICLES and HMT_ARTICLES[key][0] <= "2026-12-25" for key in item.keys
+    )
+
+
 def fc_editions(title):
     versions = mentioned_versions(title)
     for value in re.findall(r"\bFC[™®]?\s*27\s+(?:\|\s*)?(?:Title Update\s+)?v(?:ersion\s+|\.\s*)?(" + VERSION + r")(?![\d.])", title, re.I):
@@ -62,6 +76,10 @@ def current_article(name, title, url):
         return ""
     app = APPS.get(name)
     parsed = urlsplit(url)
+    if name == HMT:
+        canonical = url.split("#", 1)[0].split("?", 1)[0]
+        if canonical in HMT_ARTICLES:
+            return canonical
     if name == TFT:
         patch = TFT_PATCH.fullmatch(parsed.path)
         if parsed.scheme != "https" or parsed.netloc != urlsplit(RIOT).netloc or not patch:
@@ -103,6 +121,8 @@ def identities(name, title, article="", *, steam=False):
     # The body may mention releases superseded by this one. Only the headline and
     # its linked publisher article identify the release being announced.
     article = current_article(name, title, article)
+    if name == HMT and article in HMT_ARTICLES:
+        return (article,)  # Same-day releases can share a headline or maintenance date.
     combined = title + "\n" + article
     if name == TFT:
         patch = TFT_PATCH.fullmatch(urlsplit(article).path)
@@ -315,21 +335,31 @@ class HmtIndex(HTMLParser):
         self.item = None
         self.field = None
         self.seen = False
+        self.list_depth = 0
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        if tag == "ul" and "news_list" in attrs.get("class", "").split():
+        if tag == "ul" and (self.list_depth or "news_list" in (attrs.get("class") or "").split()):
             self.seen = True
-        if tag == "a" and reviewed_games.source("wwmhmt", attrs.get("href", "")):
-            self.item = {"url": attrs["href"], "title": attrs.get("title", "")}
+            self.list_depth += 1
+        if tag == "a" and self.list_depth:
+            self.item = self.field = None
+            url = attrs.get("href") or ""
+            if url in HMT_ARTICLES or reviewed_games.source("wwmhmt", url):
+                self.item = {"url": url, "title": attrs.get("title", "")}
         if tag == "p" and self.item is not None:
-            self.field = attrs.get("class")
+            field = attrs.get("class")
+            self.field = field if field in ("date_year", "date_day", "news_text") else None
 
     def handle_data(self, data):
         if self.item is not None and self.field:
             self.item[self.field] = self.item.get(self.field, "") + data
 
     def handle_endtag(self, tag):
+        if tag == "ul" and self.list_depth:
+            self.list_depth -= 1
+            if not self.list_depth:
+                self.item = self.field = None
         if tag == "p":
             self.field = None
         if tag == "a" and self.item is not None:
@@ -345,11 +375,18 @@ def hmt_notices(raw):
         raise ValueError("Unrecognised HMT news index")
     result = []
     for item in parser.rows:
-        day = datetime.strptime(item["date_year"] + "." + item["date_day"], "%Y.%m.%d").replace(tzinfo=HONG_KONG)
         url, title = item["url"], item["title"]
-        effective = re.search(r"(\d{4})年(\d{1,2})月(\d{1,2})日", item["news_text"])
+        reviewed = HMT_ARTICLES.get(url)
+        if reviewed:
+            stamp = item.get("date_year", "") + "." + item.get("date_day", "")
+            if (stamp != reviewed[0].replace("-", ".") or title != reviewed[1]
+                    or not item.get("news_text", "").strip()):
+                continue
+        day = datetime.strptime(item["date_year"] + "." + item["date_day"], "%Y.%m.%d").replace(tzinfo=HONG_KONG)
         keys = set(identities(HMT, title, url))
-        if effective:
-            keys.add("wwmhmt:" + "-".join(x.zfill(2) for x in effective.groups()))
+        if not reviewed:
+            effective = re.search(r"(\d{4})年(\d{1,2})月(\d{1,2})日", item["news_text"])
+            if effective:
+                keys.add("wwmhmt:" + "-".join(x.zfill(2) for x in effective.groups()))
         result.append(Notice(DESTINATIONS[HMT], tuple(sorted(keys)), title, excerpt(item["news_text"]), url, day.timestamp()))
     return result
