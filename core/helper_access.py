@@ -36,6 +36,8 @@ async def source_for(cog, guild, member, channel_id):
             if channel.type == discord.ChannelType.private_thread:
                 return None
             parent = await guild.fetch_channel(channel.parent_id)
+            if parent.id != channel.parent_id or not cog.help_source(parent):
+                return None
             p = parent.permissions_for(member)
             if not p.view_channel or not p.read_message_history:
                 return None
