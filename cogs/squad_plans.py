@@ -39,6 +39,8 @@ TARGET = discord.Object(id=config.GUILD_ID)
 NONE = discord.AllowedMentions.none()
 PANEL_COPY = '🎮 **約一局**\n現在玩或約定時間，填好遊戲、模式及人數，讓其他人按卡加入。'
 RESCUE_STALE = '無法確認約局或權限，請從原卡重新開啟名單。'
+MANAGE_LABEL = '名單／修改／取消'
+CANCEL_STALE = '約局或權限已變更，或確認已逾時。未取消約局，請重新開啟原卡。'
 
 
 PRIVATE_HK = {
@@ -216,9 +218,13 @@ def card(plan, guild=None, *, community=None):
             if plan['assembly']['host']:
                 detail += '預約時間五分鐘後，隊友可催開一次。'
             embed.add_field(name='集合', value=detail, inline=False)
-        embed.set_footer(text='選擇到時提醒，Bot 會在本頻道 @ 你。只報名或登記等候均不計語音出席。')
+        footer = '選擇到時提醒，Bot 會在本頻道 @ 你。只報名或登記等候均不計語音出席。'
     else:
-        embed.set_footer(text='原有隊友無需重複報名 · 報名不等於到場 · 發起人從名單／選項開局')
+        footer = '原有隊友無需重複報名 · 報名不等於到場'
+    if plan['status'] in {'open', 'due'}:
+        footer += (f'\n「{MANAGE_LABEL}」內，發起人可修改、開局或取消整場，管理員也可取消。'
+                   '參加者只想離開請按「退出」。')
+    embed.set_footer(text=footer)
     return embed
 
 
@@ -392,7 +398,7 @@ class PlanView(SafeView):
             joins = [('join_due', due_label, discord.ButtonStyle.success),
                      ('join_only', '只報名' if before_start else '🙋 我參加', discord.ButtonStyle.secondary)]
         for action, label, style in [*joins, ('late', '稍後到', discord.ButtonStyle.secondary),
-                                     ('manage', '名單／管理', discord.ButtonStyle.secondary)]:
+                                     ('manage', MANAGE_LABEL, discord.ButtonStyle.secondary)]:
             if action == 'manage' and plan['status'] not in ACTIVE:
                 label = '查看名單'
             elif action == 'manage' and linked(plan):
@@ -919,18 +925,25 @@ class ManageView(SafeView):
 
     @discord.ui.button(label='取消約局', style=discord.ButtonStyle.danger)
     async def cancel(self, interaction, button):
+        from features.menu_actions import is_private_component
         await interaction.response.defer(ephemeral=True, thinking=True)
         async with self.cog.lock:
-            try:
-                if not self.current_panel(self.cog.book.get(self.key)):
-                    raise ValueError('本局已變更，未取消約局。')
-                p = self.cog.book.act(self.key, interaction.user.id, 'cancel', admin=is_server_admin(interaction.user))
-            except ValueError as exc:
-                await interaction.followup.send(str(exc), ephemeral=True)
-                return
-            await self.cog.refresh(p)
-        await interaction.followup.send('已取消約局。', ephemeral=True)
-
+            p = self.cog.book.get(self.key)
+            valid = (self.current_panel(p) and not button.disabled and is_private_component(interaction)
+                     and p['channel'] == interaction.channel_id and p['guild'] == interaction.guild_id
+                     and p['status'] in {'open', 'due', 'gathering'} and not p.get('voice_attempt')
+                     and allowed(interaction)
+                     and (p['owner'] == interaction.user.id or is_server_admin(interaction.user)))
+        if not valid:
+            await interaction.followup.send(CANCEL_STALE, ephemeral=True, allowed_mentions=NONE)
+            return
+        view = CancelPlanView(self.cog, p, interaction.user.id)
+        game = discord.utils.escape_mentions(discord.utils.escape_markdown(p['game']))
+        reply = await interaction.followup.send(
+            f"**要取消整場約局嗎？**\n{game} · <t:{p['start']}:F>\n"
+            "取消後，所有參加者的報名都會失效。60 秒內未確認，約局會保留。",
+            view=view, ephemeral=True, wait=True, allowed_mentions=NONE)
+        view.message_id = reply.id
 
     @discord.ui.button(label='活動／報名提醒', row=1)
     async def delivery(self, interaction, button):
@@ -942,6 +955,89 @@ class ManageView(SafeView):
         if not await view.interaction_check(interaction):
             return
         await interaction.response.send_message(view.summary(p), view=view, ephemeral=True, allowed_mentions=NONE)
+
+
+class CancelPlanView(SafeView):
+    """A single decision on one private message and one version of the public card."""
+
+    def __init__(self, cog, plan, actor):
+        super().__init__(timeout=60)
+        self.cog, self.actor = cog, actor
+        self.message_id = None
+        self.expires = asyncio.get_running_loop().time() + self.timeout
+        self.expected = {k: plan.get(k) for k in (
+            'id', 'guild', 'channel', 'message', 'owner', 'game', 'mode', 'start',
+            'revision', 'status', 'voice', 'session')}
+        self.generation = (plan.get('assembly') or {}).get('generation')
+
+    def accepts(self, interaction):
+        from features.menu_actions import is_private_component
+        return (not self.is_finished() and asyncio.get_running_loop().time() < self.expires
+                and interaction.user.id == self.actor and interaction.guild_id == self.expected['guild']
+                and interaction.channel_id == self.expected['channel'] and is_private_component(interaction)
+                and self.message_id is not None and interaction.message.id == self.message_id)
+
+    def current(self):
+        plan = self.cog.book.get(self.expected['id'])
+        return (plan and plan['status'] in {'open', 'due', 'gathering'} and not plan.get('voice_attempt')
+                and all(plan.get(k) == v for k, v in self.expected.items())
+                and (plan.get('assembly') or {}).get('generation') == self.generation)
+
+    async def authority(self, interaction):
+        from features.plan_services import AccessError, fresh_source
+        if not self.current() or not allowed(interaction):
+            raise AccessError('stale')
+        original = await interaction.channel.fetch_message(self.expected['message'])
+        if (original.author.id != self.cog.bot.user.id or original.id != self.expected['message']
+                or original.channel.id != self.expected['channel']):
+            raise AccessError('source_mismatch')
+        member, channel = await fresh_source(interaction.guild, self.actor, self.expected['channel'])
+        admin = is_server_admin(member) and is_server_admin(interaction.user)
+        fresh = SimpleNamespace(guild_id=interaction.guild_id, user=member, channel=channel)
+        if (member.id != self.actor or member.pending or channel.id != self.expected['channel']
+                or not allowed(fresh) or (self.actor != self.expected['owner'] and not admin)):
+            raise AccessError('denied')
+        return admin
+
+    @discord.ui.button(label='確認取消約局', style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        from features.plan_services import AccessError
+        if not self.accepts(interaction):
+            await interaction.response.send_message('此確認已失效，請查看原卡。', ephemeral=True, allowed_mentions=NONE)
+            return
+        await interaction.response.defer()
+        async with self.cog.lock:
+            if self.is_finished():
+                return
+            try:
+                admin = await self.authority(interaction)
+            except (AccessError, discord.HTTPException, discord.RateLimited, OSError):
+                admin = None
+            # A keep click or timeout can win while fetching the card and permissions.
+            if self.is_finished():
+                return
+            result = CANCEL_STALE
+            plan = None
+            with self.cog.book.lock:
+                valid = admin is not None and self.accepts(interaction) and self.current()
+                self.stop()
+                if valid:
+                    try:
+                        plan = self.cog.book.act(self.expected['id'], self.actor, 'cancel', admin=admin)
+                    except ValueError as exc:
+                        result = str(exc)
+            if plan:
+                updated = await self.cog.refresh(plan)
+                result = '已取消約局。' if updated else '已取消約局，原卡暫時未能更新。'
+        await interaction.edit_original_response(content=result, view=None, allowed_mentions=NONE)
+
+    @discord.ui.button(label='保留約局', style=discord.ButtonStyle.secondary)
+    async def keep(self, interaction, button):
+        if not self.accepts(interaction):
+            await interaction.response.send_message('此確認已失效，請查看原卡。', ephemeral=True, allowed_mentions=NONE)
+            return
+        self.stop()
+        await interaction.response.edit_message(content='已保留約局。', view=None, allowed_mentions=NONE)
 
 
 class PlanEntry(SafeView):
