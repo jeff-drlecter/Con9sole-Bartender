@@ -11,6 +11,7 @@ import discord
 import config
 from core import fc_news
 from core.automatic_updates import (
+    HMT_ARCHIVE,
     RIOT,
     riot_chinese, TFT, TFT_INDEX, TFT_EN_INDEX, tft_notices, ea_notices, APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
 )
@@ -158,6 +159,12 @@ def from_follow(msg, now):
     keys.add("follow:" + str(original))
     body = source_text(msg)
     kind = "english" if english_prose(body) else "chinese" if re.search(r"[\u3400-\u9fff]", body) else "source_only"
+    if name == HMT and not source:
+        # A roundup has no unique article. Keep its origin receipt separate,
+        # and never discard unknown links when deciding if all are archived.
+        links = {current_article(name, "", link) for link in message_links(msg)}
+        if links and links <= HMT_ARCHIVE:
+            kind = "archived"
     if kind != "english":
         body = ""
     title = next((t for t in titles if "://" not in t and len(t) <= 180), name + " official notice")
