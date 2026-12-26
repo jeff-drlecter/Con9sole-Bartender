@@ -2,7 +2,7 @@
 from dataclasses import asdict, replace
 import json
 
-from core.automatic_updates import Notice, archived_hmt, riot_chinese
+from core.automatic_updates import DESTINATIONS, HMT, HMT_ARCHIVE, Notice, riot_chinese
 from core.fc27_publication import Receipts
 from core.gta_translation import DISCORD_INFO, MAX_ATTEMPTS, TFT_CHANNEL_ID, TranslationQueue
 from core.sqlite_storage import connect_sqlite
@@ -58,7 +58,8 @@ class AutomaticReceipts(Receipts):
         marks = ",".join("?" for _ in item.keys)
         packet = json.dumps(asdict(item), ensure_ascii=False)
         cutoff = self.tft_started if item.channel == TFT_CHANNEL_ID else self.started
-        old = item.published <= cutoff or item.follow_kind == "chinese" or archived_hmt(item)
+        archived = item.channel == DESTINATIONS[HMT] and not HMT_ARCHIVE.isdisjoint(item.keys)
+        old = item.published <= cutoff or item.follow_kind in ("chinese", "archived") or archived
         with connect_sqlite(self.path) as db:
             db.execute("BEGIN IMMEDIATE")
             matches = db.execute(f"SELECT DISTINCT news FROM auto_alias WHERE channel=? AND alias IN ({marks})",

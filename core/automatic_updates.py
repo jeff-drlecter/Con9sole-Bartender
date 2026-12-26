@@ -25,6 +25,8 @@ HMT_ARTICLES = {
     HMT_URL + "official/BlossomsinBloomPatchNotes.html": ("2026-12-25", "12月25日2.5版本調整與修復公告"),
     HMT_URL + "official/Jiangnan1225.html": ("2026-12-25", "「陌上花正好」12月25日2.5.2版本內容一覽"),
 }
+# Use the reviewed publication day, never a delayed relay's snowflake date.
+HMT_ARCHIVE = frozenset(url for url, (day, _) in HMT_ARTICLES.items() if day <= "2026-12-25")
 TFT = "聯盟戰棋 TFT"
 RIOT = "https://teamfighttactics.leagueoflegends.com"
 TFT_INDEX = RIOT + "/zh-tw/news/tags/patch-notes/"
@@ -48,20 +50,12 @@ class Notice:
     published: float
     body: str = ""  # Complete visible Follow text, never a website scrape.
     follow_source: int = 0
-    follow_kind: str = ""  # english, source_only, or chinese; websites leave this empty.
+    follow_kind: str = ""  # english, source_only, chinese or archived; empty for websites.
 
 
 def riot_chinese(item):
     return (item.channel == DESTINATIONS[TFT] and bool(item.excerpt)
             and item.url.startswith(RIOT + "/zh-tw/") and bool(current_article(TFT, item.title, item.url)))
-
-
-def archived_hmt(item):
-    # Existing databases can predate the newly recognised releases. Use their
-    # reviewed publication day, even when Follow relays the link much later.
-    return item.channel == DESTINATIONS[HMT] and any(
-        key in HMT_ARTICLES and HMT_ARTICLES[key][0] <= "2026-12-25" for key in item.keys
-    )
 
 
 def fc_editions(title):

@@ -149,6 +149,32 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(url, self.channel.send.await_args.args[0])
         self.assertEqual(self.rows("SELECT count(*) FROM auto_news WHERE stage='baseline'"), [(1,)])
 
+    async def test_archived_roundup_keeps_own_receipt_without_joining_articles(self):
+        for follow_first in (False, True):
+            with self.subTest(follow_first=follow_first):
+                self.setUp()
+                if not follow_first:
+                    await self.scan(ARCHIVE, NOW)
+                msg = await self.follow(PATCH + "\n" + OVERVIEW + "?ref=discord", NOW)
+                await self.scan(ARCHIVE, NOW)
+                self.restart()
+                await self.publish(NOW + 5000)
+                self.assertEqual(self.rows("SELECT stage FROM auto_news"), [("baseline",)] * 3)
+                self.assertEqual(self.rows("SELECT count(DISTINCT news) FROM auto_alias"), [(3,)])
+                self.assertTrue(self.store.seen(CHANNEL, "follow:" + str(msg.id)))
+                self.cog.translate_reviewed.assert_not_awaited()
+                self.channel.send.assert_not_awaited()
+
+    async def test_mixed_follow_is_not_classified_as_an_archive(self):
+        for other in (ROOT + "1226update.html", ROOT + "News.html"):
+            with self.subTest(other=other):
+                self.setUp()
+                msg = await self.follow(PATCH + "\n" + other, NOW)
+                item = publisher.from_follow(msg, NOW)
+                self.assertEqual(item.keys, ("follow:" + str(msg.id),))
+                self.assertEqual(item.follow_kind, "english")
+                self.assertEqual(self.rows("SELECT stage FROM auto_news"), [("pending",)])
+
     async def test_two_future_articles_same_day_and_headline_deliver_once_each(self):
         urls = (ROOT + "NewPatchNotes.html", ROOT + "NextOverview.html")
         title = "12月26日2.6版本調整與修復公告"
