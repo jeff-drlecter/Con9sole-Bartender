@@ -1,5 +1,6 @@
 """Read-only worker lifecycle, failback and permission boundaries."""
 import asyncio
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -102,16 +103,22 @@ class SearchHandoffTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_uncertain_reply_does_not_replay_submit(self):
         self.assertTrue(await self.route.prepare())
-        start = self.route._serial
-        modal = MenuSearchModal(SimpleNamespace(), ranker=self.route)
-        modal.query._value = '公會'
-        event = interaction()
-        event.response.send_message = AsyncMock(side_effect=TimeoutError)
-        with self.assertLogs("features.menu_search", level="WARNING"):
-            await modal.on_submit(event)
-        event.response.send_message.assert_awaited_once()
-        event.followup.send.assert_not_called()
-        self.assertEqual(self.route._serial, start+1)
+        for error in (TimeoutError(), json.JSONDecodeError('truncated', '{', 1), KeyError('interaction')):
+            with self.subTest(error=type(error).__name__):
+                start = self.route._serial
+                modal = MenuSearchModal(SimpleNamespace(), ranker=self.route)
+                event = interaction()
+                event.response.send_message = AsyncMock(side_effect=error)
+                event.response.is_done.return_value = isinstance(error, KeyError)
+                components = [dict(type=4, custom_id=modal.query.custom_id, value='公會')]
+                with self.assertLogs("features.menu_search", level="WARNING") as logs:
+                    await modal._scheduled_task(event, components, {})
+                self.assertIn(type(error).__name__, logs.output[0])
+                self.assertNotIn('公會', logs.output[0])
+                event.response.send_message.assert_awaited_once()
+                event.followup.send.assert_not_called()
+                self.assertEqual(self.route._serial, start+1)
+                self.assertTrue(modal.is_finished())
 
     async def test_default_keeps_existing_error_handler(self):
         modal = MenuSearchModal(SimpleNamespace())

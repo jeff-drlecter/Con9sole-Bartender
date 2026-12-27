@@ -1,5 +1,6 @@
 """An offline Gateway peer drives real discord.py views, forms and reply serialization."""
 import asyncio
+import json
 import math
 import os
 import signal
@@ -29,7 +30,11 @@ class Responses:
         self.durations = []
         self.submits = []
         self.duplicates = 0
-        self.lost_ack = 0
+        self.lost_ack = []
+
+    async def execute_webhook(self, *args, **kwargs):
+        self.duplicates += 1
+        raise AssertionError('unexpected followup')
 
     async def create_interaction_response(self, iid, token, *, params, **kwargs):
         if iid in self.sent:
@@ -43,8 +48,14 @@ class Responses:
         if payload['type'] == 4:
             self.submits.append(self.durations[-1])
             if len(self.submits) == 3 * COUNT:
-                self.lost_ack += 1
+                self.lost_ack.append('timeout')
                 raise TimeoutError('synthetic lost acknowledgement after acceptance')
+            if len(self.submits) == 3 * COUNT - 1:
+                self.lost_ack.append('truncated')
+                return json.loads('{"interaction":')
+            if len(self.submits) == 3 * COUNT - 2:
+                self.lost_ack.append('missing-field')
+                return {}
         return {'interaction': {'id': str(iid), 'type': payload['type'],
                                 'response_message_id': str(iid + 5000)}}
 
@@ -221,11 +232,12 @@ async def run(limited=False):
     if limited:
         memory()
     require(len(callbacks.sent) == 13 * COUNT * 2, 'coverage')
-    require(callbacks.lost_ack == 1 and len(callbacks.submits) == 13 * COUNT, 'submit coverage')
+    require(callbacks.lost_ack == ['missing-field', 'truncated', 'timeout'], 'ack coverage')
+    require(len(callbacks.submits) == 13 * COUNT, 'submit coverage')
     timings = sorted(callbacks.submits)
     p95 = timings[math.ceil(.95 * len(timings)) - 1]
     require(p95 <= 500, 'submit latency budget')
-    print('SUBMITS', len(timings), 'lost_ack 1 p95_ms %.2f' % p95)
+    print('SUBMITS', len(timings), 'lost_ack 3 p95_ms %.2f' % p95)
     data = sorted(callbacks.durations)
     require(data[math.ceil(.95*len(data))-1] <= 1000 and data[-1] < 1500, 'latency budget')
     print('GATEWAY_SEARCH interactions', len(data), 'duplicate 0 missing 0 p50_ms %.2f p95_ms %.2f max_ms %.2f' %

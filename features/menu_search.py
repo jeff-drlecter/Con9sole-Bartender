@@ -4,7 +4,6 @@ import re
 import unicodedata
 from typing import NamedTuple
 
-import aiohttp
 import discord
 
 from core.card_navigation import MainMenuButton
@@ -140,8 +139,9 @@ class MenuSearchModal(SafeModal, title="搜尋功能"):
         try:
             await interaction.response.send_message(message, ephemeral=True, view=view,
                                                     allowed_mentions=discord.AllowedMentions.none())
-        except (OSError, discord.HTTPException, aiohttp.ClientError) as error:
+        except Exception as error:
             if self.ranker is None:
                 raise
-            # In the pilot a lost acknowledgement must not trigger SafeModal's second send.
+            # A partial ACK can also fail inside SDK parsing after acceptance.
+            # Do not enter SafeModal's error reply path or replay the interaction.
             logging.getLogger(__name__).warning("Search response unconfirmed (%s)", type(error).__name__)
