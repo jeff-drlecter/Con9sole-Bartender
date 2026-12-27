@@ -60,4 +60,4 @@ jobs:
               "tests.test_welcome_reminder_card", "tests.test_qa_gateway"])
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           check()
-          assert result.wasSuccessful() and not result.skipped and result.testsRun >= 64'
+          assert result.wasSuccessful() and not result.skipped and result.testsRun >= 66'

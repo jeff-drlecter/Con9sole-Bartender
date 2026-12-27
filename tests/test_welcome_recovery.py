@@ -4,6 +4,8 @@ import json
 from datetime import timedelta
 from pathlib import Path
 import socket
+import sqlite3
+import threading
 import sys
 import tempfile
 import unittest
@@ -80,7 +82,9 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             return web.Response()
         return reply(dict(self.cards[ORIGINAL], content=data['content'], id=str(REMINDER),
             nonce=data['nonce'], channel_id=str(WELCOME if self.result != 'wrong' else WELCOME+1),
-            mentions=[self.members[NEW]['user']], mention_everyone=False, mention_roles=[]))
+            mentions=[self.members[NEW]['user']], mention_everyone=False, mention_roles=[]),
+            headers={'X-RateLimit-Limit': '15', 'X-RateLimit-Remaining': '14',
+                     'X-RateLimit-Reset-After': '2'})
 
     def state(self):
         with q.connect_sqlite(q.STATS_DB) as db:
@@ -182,6 +186,53 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await self.step())
         self.assertEqual(self.calls, [])
 
+    async def test_locked_journal_cannot_prevent_sdk_pause(self):
+        await self.listen()
+        gate = self.http._global_over
+        paused = asyncio.Event()
+        self.enterContext(patch.object(gate, 'clear', side_effect=lambda: (paused.set(), asyncio.Event.clear(gate))))
+        with patch.object(q.welcome_retry, 'defer', side_effect=sqlite3.OperationalError('busy')):
+            await self.step()
+        self.assertTrue(paused.is_set())
+        self.assertTrue(gate.is_set())
+        self.assertEqual(self.state(), 'needs_review')
+        self.assertIsNone(await self.step())
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_slow_journal_does_not_delay_sdk_and_is_drained_on_cancel(self):
+        await self.listen()
+        loop = asyncio.get_running_loop()
+        started, paused = asyncio.Event(), asyncio.Event()
+        release = threading.Event()
+        gate = self.http._global_over
+        original = q.welcome_retry.defer
+
+        def delayed(*args):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(5):
+                raise RuntimeError('journal never released')
+            original(*args)
+
+        def clear():
+            asyncio.Event.clear(gate)
+            paused.set()
+
+        with patch.object(gate, 'clear', side_effect=clear), patch.object(q.welcome_retry, 'defer', delayed):
+            task = asyncio.create_task(self.step())
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                await asyncio.wait_for(paused.wait(), 2)
+                await asyncio.wait_for(gate.wait(), 2)
+                self.assertFalse(task.done())
+                task.cancel()
+                await asyncio.sleep(0)
+            finally:
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+        self.assertEqual(self.state(), 'retry_wait')
+        self.assertEqual(len(self.calls), 1)
+
     async def test_second_rejection_terminal(self):
         await self.listen()
         await self.step()
@@ -229,6 +280,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
 
     async def test_wrong_receipt(self):
         await self.hold('wrong')
+        self.assertTrue(any(bucket.limit == 15 for bucket in self.http._buckets.values()))
 
     async def test_redirect(self):
         await self.hold('redirect')

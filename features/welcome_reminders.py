@@ -3,6 +3,7 @@ import asyncio
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 import logging
+import sqlite3
 from typing import NamedTuple
 
 import discord
@@ -121,9 +122,13 @@ class WelcomeReminders:
                     and (not retry or due <= _utcnow() < due + welcome_retry.GRACE))
 
         async def defer(delay, limited):
-            await asyncio.to_thread(welcome_retry.defer, STATS_DB, row, config.WELCOME_CHANNEL_ID,
-                                    retry, due, _utcnow(), delay, limited)
-            self.changed.set()
+            try:
+                await asyncio.to_thread(welcome_retry.defer, STATS_DB, row, config.WELCOME_CHANNEL_ID,
+                                        retry, due, _utcnow(), delay, limited)
+            except sqlite3.Error:
+                log.warning('Welcome retry journal unavailable, no retry')
+            else:
+                self.changed.set()
 
         async with entry.verification.locks.setdefault(row.member, asyncio.Lock()):
             # Most members already verified. Keep this path entirely local.
@@ -164,7 +169,9 @@ class WelcomeReminders:
                     await defer(5, False)
                 state = 'needs_review'
             else:
-                state = 'sent'
+                state = 'sent' if not attempt.started or attempt.confirmed else 'needs_review'
+            finally:
+                await attempt.finish()
             # A validated 429 can have atomically moved the row while the SDK
             # was asleep. Never overwrite that decision or a new reservation.
             changed = await asyncio.to_thread(_transition, row, reserved, state)

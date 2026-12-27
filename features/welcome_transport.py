@@ -1,6 +1,7 @@
 """Bound one welcome POST without changing the SDK's other requests or rate limiter."""
 from contextlib import contextmanager
 from contextvars import ContextVar
+import asyncio
 import errno
 import math
 
@@ -18,6 +19,17 @@ class Attempt:
         self.confirm = confirm
         self.started = False
         self.headers = False
+        self.confirmed = False
+        self.journal = None
+
+    async def finish(self):
+        if self.journal is not None:
+            try:
+                await asyncio.shield(self.journal)
+            except asyncio.CancelledError:
+                # Do not let cog unload abandon a pending database write.
+                await self.journal
+                raise
 
     def refused(self, exc):
         # A connection reset after writing is not a refusal. Require a traced
@@ -82,15 +94,22 @@ async def _response(session, context, params):
     item = _active.get()
     if item is None or not item.headers:
         return
-    if 200 <= params.response.status < 300:
-        if not item.confirm(await params.response.json()):
-            raise RuntimeError('welcome receipt mismatch')
-    elif params.response.status == 429:
-        # aiohttp caches the body. Leave the same response and global wait to
-        # discord.py, but journal the refusal before it starts sleeping.
-        delay = global_delay(params.response.headers, await params.response.json())
-        if delay is not None:
-            await item.defer(delay, True)
+    # The SDK owns bucket updates and its global gate. Read the cached body
+    # without making those operations depend on our receipt or database.
+    status = params.response.status
+    if status != 429 and not 200 <= status < 300:
+        return
+    try:
+        data = await params.response.json()
+        if status != 429:
+            item.confirmed = item.confirm(data)
+            return
+        delay = global_delay(params.response.headers, data)
+    except (aiohttp.ClientError, TimeoutError, ValueError, TypeError, AttributeError,
+            KeyError, OverflowError):
+        return
+    if delay is not None:
+        item.journal = asyncio.create_task(item.defer(delay, True))
 
 
 def reminder_trace(trace):
