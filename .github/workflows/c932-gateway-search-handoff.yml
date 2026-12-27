@@ -35,8 +35,7 @@ jobs:
           # If the public mirror alone is throttled, use the same pinned
           # official image digest. Keep the canonical validate job unchanged.
           if ! docker build --tag c932-gateway-search . 2>&1 | tee "$RUNNER_TEMP/build.log"; then
-            grep -Fq 'public.ecr.aws/docker/library/python' "$RUNNER_TEMP/build.log"
-            grep -Fq '429 Too Many Requests' "$RUNNER_TEMP/build.log"
+            grep -Eq 'ERROR: .*https://public[.]ecr[.]aws/v2/docker/library/python/(manifests|blobs)/sha256:[0-9a-f]{64}: 429 Too Many Requests' "$RUNNER_TEMP/build.log"
             grep -Eq '^FROM public[.]ecr[.]aws/docker/library/python:3[.]13-slim@sha256:[0-9a-f]{64}$' Dockerfile
             sed '1s|^FROM public[.]ecr[.]aws/docker/library/python:|FROM docker.io/library/python:|' Dockerfile \
               | docker build --tag c932-gateway-search -f - .
