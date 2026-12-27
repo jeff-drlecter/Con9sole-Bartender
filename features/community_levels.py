@@ -137,12 +137,19 @@ def compare_membership_joins(left: float, right: float) -> int:
     return (left_us > right_us) - (left_us < right_us)
 
 
+VOICE_PENDING_SCHEMA = """CREATE TABLE IF NOT EXISTS voice_pending(
+    guild INTEGER NOT NULL, user INTEGER NOT NULL, event TEXT NOT NULL,
+    joined REAL NOT NULL, stamp REAL NOT NULL, amount INTEGER NOT NULL CHECK(amount>0),
+    PRIMARY KEY(guild,event))"""
+
+
 class Ledger:
     def __init__(self, path: Path | None = None):
         self.path = path or DATA_DIR / 'community_levels.sqlite3'
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with connect_sqlite(self.path) as db:
             enable_wal(db)
+            db.execute(VOICE_PENDING_SCHEMA)
             db.executescript('''
             CREATE TABLE IF NOT EXISTS settings(guild INTEGER PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS xp(guild INTEGER, user INTEGER, total INTEGER NOT NULL DEFAULT 0,
@@ -244,7 +251,7 @@ class Ledger:
         if row:
             db.execute('INSERT INTO departed_users(guild,user,stamp,snapshot) VALUES(?,?,?,?)',
                        (guild,user,now,json.dumps(dict(xp=row,periods=periods))))
-        for table in ('card_style','xp','periods','cooldowns','bindings','notice_state','role_jobs','repair_attempts'):
+        for table in ('voice_pending','card_style','xp','periods','cooldowns','bindings','notice_state','role_jobs','repair_attempts'):
             db.execute(f'DELETE FROM {table} WHERE guild=? AND user=?',(guild,user))
 
     def ensure_membership(self,guild,user,joined,now,*,previous_join=None):
@@ -264,7 +271,12 @@ class Ledger:
                     records[key]={**prior,'joined':joined}
                     cfg['member_lifecycles']=records
                     db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(guild,json.dumps(cfg)))
+                # Ready/resume and every later live credit confirm the actual
+                # membership before a pending award can affect this balance.
+                if cfg['mode'] == 'active':
+                    self._finish_voice(db, guild, user, cfg)
                 return True
+            db.execute('DELETE FROM voice_pending WHERE guild=? AND user=?', (guild, user))
             returning=bool(prior or (previous_join is not None and compare_membership_joins(previous_join,joined)!=0) or
                 db.execute('SELECT 1 FROM departed_users WHERE guild=? AND user=? LIMIT 1',(guild,user)).fetchone())
             reset=cfg['mode']=='active' and cfg['clear_on_leave'] and returning
@@ -288,30 +300,115 @@ class Ledger:
         cfg = self.settings(guild)
         if cfg['mode'] == 'off' or now < cfg.get('cutover_at',0):
             return None
-        day, week = calendar(now)
-        bucket = 'voice' if source == 'voice' else 'engagement'
-        cooldown = cfg['voice_interval'] if source == 'voice' else max(cfg['text_cooldown'], cfg['activity_cooldown'])
-        amount = cfg['voice_xp'] if source == 'voice' else max(1, int(multiplier))
         with connect_sqlite(self.path) as db:
             db.execute('BEGIN IMMEDIATE')
-            # A message ID is consumed even during cooldown. Later embed edits cannot farm XP.
-            db.execute('DELETE FROM receipts WHERE guild=? AND stamp<?',(guild,now-7*86400))
-            if db.execute('INSERT OR IGNORE INTO receipts VALUES(?,?,?)',(guild,event,now)).rowcount == 0:
+            if not self._reserve(db, guild, user, source, event, now, cfg):
                 return None
-            row = db.execute('SELECT stamp,day,count FROM cooldowns WHERE guild=? AND user=? AND bucket=?',
-                             (guild,user,bucket)).fetchone()
-            if row and now-row[0] < cooldown:
-                return None
-            countrow = db.execute('SELECT day,count FROM cooldowns WHERE guild=? AND user=? AND bucket=?',
-                                 (guild,user,'activity_cap')).fetchone()
-            count = countrow[1] if countrow and countrow[0] == day else 0
-            if source == 'activity' and cfg['activity_daily_cap']>0 and count >= cfg['activity_daily_cap']:
-                return None
-            if source == 'activity':
-                db.execute('INSERT OR REPLACE INTO cooldowns VALUES(?,?,?,?,?,?)',
-                           (guild,user,'activity_cap',now,day,count+1))
-            db.execute('INSERT OR REPLACE INTO cooldowns VALUES(?,?,?,?,?,?)',(guild,user,bucket,now,day,0))
-            return self._record_award(db,guild,user,source,event,now,amount,week,cfg)
+            amount = cfg['voice_xp'] if source == 'voice' else max(1, int(multiplier))
+            return self._record_award(db,guild,user,source,event,now,amount,calendar(now)[1],cfg)
+
+    @staticmethod
+    def _reserve(db, guild, user, source, event, now, cfg):
+        day = calendar(now)[0]
+        bucket = 'voice' if source == 'voice' else 'engagement'
+        cooldown = cfg['voice_interval'] if source == 'voice' else max(cfg['text_cooldown'], cfg['activity_cooldown'])
+        # A message ID is consumed even during cooldown. Later embed edits cannot farm XP.
+        db.execute('DELETE FROM receipts WHERE guild=? AND stamp<?',(guild,now-7*86400))
+        if db.execute('INSERT OR IGNORE INTO receipts VALUES(?,?,?)',(guild,event,now)).rowcount == 0:
+            return None
+        row = db.execute('SELECT stamp,day,count FROM cooldowns WHERE guild=? AND user=? AND bucket=?',
+                         (guild,user,bucket)).fetchone()
+        if row and now-row[0] < cooldown:
+            return None
+        countrow = db.execute('SELECT day,count FROM cooldowns WHERE guild=? AND user=? AND bucket=?',
+                             (guild,user,'activity_cap')).fetchone()
+        count = countrow[1] if countrow and countrow[0] == day else 0
+        if source == 'activity' and cfg['activity_daily_cap']>0 and count >= cfg['activity_daily_cap']:
+            return None
+        if source == 'activity':
+            db.execute('INSERT OR REPLACE INTO cooldowns VALUES(?,?,?,?,?,?)',
+                       (guild,user,'activity_cap',now,day,count+1))
+        db.execute('INSERT OR REPLACE INTO cooldowns VALUES(?,?,?,?,?,?)',(guild,user,bucket,now,day,0))
+        return True
+
+    def settle_voice(self, guild, user, joined, *, ordinary=None, shares=()):
+        """Reserve already observed awards, then materialize them on the same ledger.
+
+        Only the live, membership-fenced path calls this. A share may be due
+        independently of the voice interval. No inference from a clock or a
+        cooldown receipt is valid after process loss.
+        """
+        with connect_sqlite(self.path) as db:
+            db.execute('BEGIN IMMEDIATE')
+            cfg = self._active_membership(db, guild, user, joined)
+            if cfg is None:
+                return False, None
+            due = []
+            if ordinary:
+                event, stamp = ordinary
+                due.append((event, stamp, cfg['voice_xp'], True))
+            for channel, session, segment, stamp in shares:
+                due.append((f'vs:{channel}:{user}:{session}:{segment}', stamp, 1, False))
+            reserved = False
+            for event, stamp, amount, regular in due:
+                if stamp < max(cfg['member_lifecycles'][str(user)]['joined'], cfg.get('cutover_at', 0)):
+                    continue
+                if db.execute('SELECT 1 FROM xp_events WHERE guild=? AND event=? UNION ALL '
+                              'SELECT 1 FROM voice_pending WHERE guild=? AND event=?',
+                              (guild, event, guild, event)).fetchone():
+                    continue
+                if regular and not self._reserve(db, guild, user, 'voice', event, stamp, cfg):
+                    continue
+                db.execute('INSERT INTO voice_pending VALUES(?,?,?,?,?,?)',
+                           (guild, user, event, cfg['member_lifecycles'][str(user)]['joined'], stamp, amount))
+                reserved = True
+            if not reserved:
+                return False, None
+            # Includes the ordinary receipt and cooldown. A crash after this
+            # point must not rerun cooldown checks or depend on today's rates.
+            db.commit()
+            db.execute('BEGIN IMMEDIATE')
+            cfg = self._active_membership(db, guild, user, joined)
+            if cfg is None:
+                return False, None
+            return self._finish_voice(db, guild, user, cfg, ordinary)
+
+    @staticmethod
+    def _active_membership(db, guild, user, joined):
+        row = db.execute('SELECT value FROM settings WHERE guild=?', (guild,)).fetchone()
+        cfg = json.loads(row[0]) if row else {}
+        prior = cfg.get('member_lifecycles', {}).get(str(user))
+        if (cfg.get('mode') == 'active' and prior and not prior.get('departed')
+                and compare_membership_joins(prior['joined'], joined) == 0):
+            return settings_defaults(cfg)
+        return None
+
+    def _finish_voice(self, db, guild, user, cfg, ordinary=None):
+        """Caller holds BEGIN IMMEDIATE and has verified the active membership."""
+        joined = cfg['member_lifecycles'][str(user)]['joined']
+        pending = db.execute('SELECT event,joined,stamp,amount FROM voice_pending '
+                             'WHERE guild=? AND user=? ORDER BY stamp,rowid', (guild, user)).fetchall()
+        normal, result = False, None
+        for event, generation, stamp, amount in pending:
+            if (compare_membership_joins(generation, joined) != 0 or
+                    stamp < max(generation, cfg.get('cutover_at', 0))):
+                continue
+            proof = db.execute('SELECT user,source,stamp,amount FROM xp_events WHERE guild=? AND event=?',
+                               (guild, event)).fetchone()
+            parts = event.split(':')
+            if (len(parts) < 3 or parts[2] != str(user) or
+                    not ((parts[0] in ('v', 'vsolo') and len(parts) == 4 and 1 <= amount <= 100)
+                         or (parts[0] == 'vs' and len(parts) == 5 and amount == 1))):
+                continue
+            if proof is None:
+                old, new = self._record_award(db, guild, user, 'voice', event, stamp, amount,
+                                              calendar(stamp)[1], cfg)
+                result = (result[0] if result else old, new)
+                normal |= ordinary == (event, stamp)
+            elif proof != (user, 'voice', stamp, amount):
+                continue  # Conflicting evidence stays pending for review.
+            db.execute('DELETE FROM voice_pending WHERE guild=? AND event=?', (guild, event))
+        return normal, result
 
     def share_bonus(self, guild, user, channel, session, segment, completed):
         """One receipt per completed Go Live segment, separate from normal voice cooldown."""

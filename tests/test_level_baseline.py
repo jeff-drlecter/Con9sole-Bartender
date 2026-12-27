@@ -30,6 +30,15 @@ class BaselineTests(unittest.TestCase):
         args.update(changes)
         return apply_plan(self.ledger,**args)
 
+    def test_pending_voice_prevents_baseline(self):
+        self.ledger.configure(1, mode='off')
+        with connect_sqlite(self.ledger.path) as db:
+            db.execute("INSERT INTO voice_pending VALUES(1,10,'v:30:10:800',100,800,25)")
+        plan,_ = self.plan()
+        with self.assertRaisesRegex(ValueError, 'pending voice'):
+            self.apply(plan)
+        self.assertEqual(self.ledger.profile(1, 10)['total'], 0)
+
     def test_exact_public_xp_precedes_role_and_highest_role_uses_floor(self):
         _,data=self.plan();rows={r['user_id']:r for r in data['rows']}
         self.assertEqual(rows[10]['baseline'],threshold(15)+20)
