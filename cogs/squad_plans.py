@@ -539,7 +539,8 @@ class PlanView(SafeView):
                 private = await interaction.edit_original_response(content=summary, **controls, allowed_mentions=NONE)
                 if positions and private.flags.ephemeral:
                     view.positions.message_id = private.id
-                if punctual and not last and private.flags.ephemeral:
+                if punctual and private.flags.ephemeral:
+                    view.on_time.loading = bool(last)
                     view.on_time.message_id = private.id
             else:
                 response = await reply(summary, **controls, ephemeral=True, allowed_mentions=NONE)
@@ -562,7 +563,7 @@ class PlanView(SafeView):
                     ephemeral=True, allowed_mentions=NONE, wait=True)
                 if punctual and private.flags.ephemeral and roster.flags.ephemeral:
                     view.on_time.roster = roster
-                    view.on_time.message_id = private.id
+                    view.on_time.loading = False
             return
         if action == 'again':
             await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(self.cog, interaction.channel, seed=p)))

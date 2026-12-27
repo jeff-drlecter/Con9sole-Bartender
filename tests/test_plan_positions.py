@@ -206,6 +206,34 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.book.get(self.key)['late'], [5])
         self.cog.refresh.assert_not_awaited()
 
+    async def test_on_time_early_click_during_pagination_is_acknowledged_privately(self):
+        self.scheduled()
+        for uid in range(6, 12):
+            self.book.act(self.key, uid, 'join')
+        opening = self.click(5)
+        pages = N(flags=discord.MessageFlags(ephemeral=True), edit=AsyncMock())
+        before = self.book.path.read_bytes()
+
+        async def send(*args, **kwargs):
+            if 'embeds' in kwargs:
+                view = opening.edit_original_response.await_args.kwargs['view']
+                msg = opening.edit_original_response.return_value.id
+                early = await self.press_time(view, view.on_time, msg)
+                early.response.send_message.assert_awaited_once()
+                reply = early.response.send_message.await_args
+                self.assertTrue(reply.kwargs['ephemeral'])
+                self.assertIn('名單', reply.args[0])
+                self.assertEqual(self.book.path.read_bytes(), before)
+                self.cog.refresh.assert_not_awaited()
+                return pages
+
+        opening.followup.send.side_effect = send
+        await PlanView(self.cog, self.book.get(self.key)).handle(opening, 'manage')
+        view = opening.edit_original_response.await_args.kwargs['view']
+        await self.press_time(view, view.on_time, opening.edit_original_response.return_value.id)
+        self.assertEqual(self.book.get(self.key)['late'], [])
+        pages.edit.assert_awaited_once()
+
     async def test_on_time_paginated_non_clubs_refreshes_original_without_posting(self):
         from cogs.squad_plans import SquadPlans
         self.scheduled(mode='友誼賽')

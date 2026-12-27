@@ -93,6 +93,7 @@ class OnTimeButton(discord.ui.Button):
         super().__init__(label='改為準時', style=discord.ButtonStyle.primary, row=1)
         self.panel, self.actor, self.category = panel, actor, category
         self.message_id = self.roster = None
+        self.loading = False
         self.expires = asyncio.get_running_loop().time() + panel.timeout
 
     def accepts(self, i):
@@ -149,6 +150,10 @@ class OnTimeButton(discord.ui.Button):
         from features.plan_positions_ui import STALE
         if not self.accepts(i):
             await i.response.send_message(STALE, ephemeral=True, allowed_mentions=NONE)
+            return
+        if self.loading:
+            await i.response.send_message('名單未載入完成，請稍後再試或從原卡重開名單。',
+                                          ephemeral=True, allowed_mentions=NONE)
             return
         await i.response.defer()
         view = self.panel
