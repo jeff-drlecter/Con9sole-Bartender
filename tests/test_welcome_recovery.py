@@ -9,7 +9,7 @@ import threading
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import aiohttp
 from aiohttp import web
@@ -37,8 +37,16 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.calls = []
         self.created = []
         self.result = 'limit'
+        self.pause = 0.02
         self.app = web.Application()
         self.app.router.add_post(f'/channels/{WELCOME}/messages', self.receive)
+        self.probes = []
+
+        async def probe(request):
+            self.probes.append(self.http._global_over.is_set())
+            return reply({'ok': True})
+
+        self.app.router.add_get('/probe', probe)
         self.runner = web.AppRunner(self.app, access_log=None)
         await self.runner.setup()
         self.sock = self.enterContext(socket.socket())
@@ -69,7 +77,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         data = await request.json()
         self.calls.append(data)
         if self.result in ('limit', 'partial'):
-            return reply({'global': True, 'retry_after': 0.02},
+            return reply({'global': True, 'retry_after': self.pause},
                                      headers=HEADERS if self.result == 'limit' else {'Via': 'fixture'},
                                      status=429)
         if self.result == 'redirect':
@@ -197,6 +205,32 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(gate.is_set())
         self.assertEqual(self.state(), 'needs_review')
         self.assertIsNone(await self.step())
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_worker_unload_mid_global_wait_releases_other_route(self):
+        await self.listen()
+        self.pause = 0.2
+        gate = self.http._global_over
+        paused = asyncio.Event()
+
+        def clear():
+            asyncio.Event.clear(gate)
+            paused.set()
+
+        # Use the same SDK and gate with a distinct, read-only loopback route.
+        worker = self.welcome.reminders
+        self.bot.wait_until_ready = AsyncMock()
+        with patch.object(gate, 'clear', side_effect=clear):
+            worker.start()
+            self.addAsyncCleanup(worker.stop)
+            await asyncio.wait_for(paused.wait(), 2)
+            self.assertFalse(gate.is_set())
+            other = asyncio.create_task(self.http.request(discord.http.Route('GET', '/probe')))
+            await asyncio.wait_for(worker.stop(), 2)
+            self.assertEqual(await asyncio.wait_for(other, 2), {'ok': True})
+        self.assertTrue(gate.is_set())
+        self.assertEqual(self.probes, [True])
+        self.assertEqual(self.state(), 'retry_wait')
         self.assertEqual(len(self.calls), 1)
 
     async def test_slow_journal_does_not_delay_sdk_and_is_drained_on_cancel(self):

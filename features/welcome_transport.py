@@ -1,5 +1,4 @@
 """Bound one welcome POST without changing the SDK's other requests or rate limiter."""
-from contextlib import contextmanager
 from contextvars import ContextVar
 import asyncio
 import errno
@@ -21,6 +20,23 @@ class Attempt:
         self.headers = False
         self.confirmed = False
         self.journal = None
+        self.global_wait = False
+
+    async def send(self, operation):
+        # discord.py 2.7.1 clears its shared event before a global 429 sleep
+        # and only reopens it after that sleep. Never cancel it in between.
+        token = _active.set(self)
+        try:
+            task = asyncio.create_task(operation)
+        finally:
+            _active.reset(token)
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if not self.global_wait:
+                task.cancel()
+            await _drain(task)
+            raise
 
     async def finish(self):
         if self.journal is not None:
@@ -28,7 +44,7 @@ class Attempt:
                 await asyncio.shield(self.journal)
             except asyncio.CancelledError:
                 # Do not let cog unload abandon a pending database write.
-                await self.journal
+                await _drain(self.journal)
                 raise
 
     def refused(self, exc):
@@ -38,13 +54,18 @@ class Attempt:
                 and exc.os_error.errno == errno.ECONNREFUSED)
 
 
-@contextmanager
-def sending(attempt):
-    token = _active.set(attempt)
-    try:
-        yield
-    finally:
-        _active.reset(token)
+async def _drain(task):
+    # Keep ownership even if a second unload arrives. Consume any blocked
+    # SDK replay error, then let the original cancellation propagate.
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            continue
+        except Exception:
+            break
+    if not task.cancelled():
+        task.exception()
 
 
 def _check(item, params):
@@ -104,6 +125,8 @@ async def _response(session, context, params):
         if status != 429:
             item.confirmed = item.confirm(data)
             return
+        # Protect SDK cleanup even if evidence is insufficient for a retry.
+        item.global_wait = bool(data.get('global'))
         delay = global_delay(params.response.headers, data)
     except (aiohttp.ClientError, TimeoutError, ValueError, TypeError, AttributeError,
             KeyError, OverflowError):

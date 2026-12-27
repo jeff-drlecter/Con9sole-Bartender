@@ -13,7 +13,7 @@ from core.sqlite_storage import connect_sqlite
 from core.storage_paths import STATS_DB
 from features import welcome_retry
 from features.welcome_reminder_card import prepare_reminder
-from features.welcome_transport import Attempt, sending
+from features.welcome_transport import Attempt
 from features.welcome_verification import remembered
 
 log = logging.getLogger(__name__)
@@ -159,11 +159,10 @@ class WelcomeReminders:
 
             attempt = Attempt(channel.id, current, defer, confirm)
             try:
-                with sending(attempt):
-                    await channel.send(content, view=view, nonce=f'c9wr:{row.message}',
-                                       allowed_mentions=discord.AllowedMentions(
-                                           everyone=False, roles=False, users=[discord.Object(row.member)],
-                                           replied_user=False))
+                mentions = discord.AllowedMentions(
+                    everyone=False, roles=False, users=[discord.Object(row.member)], replied_user=False)
+                await attempt.send(channel.send(content, view=view, nonce=f'c9wr:{row.message}',
+                                                allowed_mentions=mentions))
             except Exception as exc:
                 if attempt.refused(exc):
                     await defer(5, False)
