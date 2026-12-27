@@ -57,6 +57,13 @@ class Pair:
                 async with self._routing:
                     if not self.ready() or candidate.process.returncode is not None:
                         return False
+                    # A live PID is not a usable rollback target. Verify v1's
+                    # pipe with a fixture after draining the in-flight request.
+                    # This probe is never counted as a successful user search.
+                    probe = await self.old.try_worker(TERMS[0], LANGUAGES[0])
+                    if (probe != _matches(TERMS[0], LANGUAGES[0]) or not self.ready()
+                            or candidate.process.returncode is not None):
+                        return False
                     self.current = candidate
                     return True
             finally:
@@ -192,6 +199,13 @@ async def exercise_pair(cog, forms, burst, original, peer, count, sample):
                 require(len(peer.acks) > arrivals, 'no heartbeat during blocked read')
             await check(await forms(), pair.old, 'after-' + fault)
         require(phases == 12, 'cross-version phase count')
+        # Destructive only to our own synthetic subprocess at the end of the trial.
+        old.send_signal(signal.SIGSTOP)
+        blocked = Cached()
+        require(not await pair.promote(blocked), 'stalled rollback target allowed switch')
+        require(blocked._serial == CASES and blocked.process.returncode is not None
+                and old.returncode is not None and pair.current is pair.old, 'blocked switch cleanup')
+        print('PAIR_BLOCKED stalled_v1 rejected_after', CASES, 'both_reaped', flush=True)
         print('PAIR_TOTAL submits', phases * count, 'local_fallback', pair.local,
               'v1_verified', pair.served[pair.old.version, old.pid],
               'v2_verified', sum(n for (v, _), n in pair.served.items() if v == Cached.version),

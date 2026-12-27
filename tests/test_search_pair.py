@@ -1,5 +1,6 @@
 """Cross-version readiness, in-flight work and resource ownership."""
 import asyncio
+import signal
 import unittest
 from unittest.mock import patch
 
@@ -105,3 +106,15 @@ class PairTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.pair, '_attempt', side_effect=AssertionError('unexpected IPC')):
             self.assertEqual(await self.pair.lookup('private input', 'tw'), _matches('private input', 'tw'))
         self.assertEqual(self.pair.served.total(), 0)
+
+    async def test_stalled_rollback_target_cannot_be_promoted_over(self):
+        candidate = Cached()
+        self.old.send_signal(signal.SIGSTOP)
+        self.assertFalse(await self.pair.promote(candidate))
+        self.assertEqual(candidate._serial, CASES)
+        self.assertIsNotNone(candidate.process.returncode)
+        self.assertIsNotNone(self.old.returncode)
+        self.assertIs(self.pair.current, self.pair.old)
+        self.assertEqual(self.pair.served.total(), 0)
+        self.assertEqual(await self.pair.lookup('IG', 'tw'), _matches('IG', 'tw'))
+        self.assertEqual(self.pair.local, 1)
