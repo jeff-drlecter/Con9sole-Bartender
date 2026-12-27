@@ -108,6 +108,28 @@ class OnTimeButton(discord.ui.Button):
                     and i.channel_id == plan['channel'] and can_read(i) and allowed(i)
                     and i.channel.id == plan['channel'] and i.channel.category_id == self.category)
 
+    def current(self, i, plan):
+        """No await between checking the latest gateway state and writing or rendering."""
+        from cogs.squad_plans import allowed, can_read
+        from features.plan_positions_ui import destination
+        from features.squad_plans import confirmed
+        view = self.panel
+        current = view.cog.book.get(view.key)
+        guild = i.guild
+        member = guild.get_member(self.actor)
+        channel = guild.get_channel(plan['channel'])
+        if (guild.unavailable is not False or not member or not channel
+                or member.id != self.actor or member.guild is not guild or channel.guild is not guild
+                or member.bot or member.pending or not guild.default_role
+                or any(guild.get_role(r) is None for r in member._roles)
+                or not view.current_panel(current) or view.is_finished()
+                or current['status'] != 'open' or current.get('revision') != plan['revision']
+                or self.actor not in confirmed(current)):
+            return False
+        latest = SimpleNamespace(guild_id=guild.id, user=member, channel=channel)
+        return (can_read(latest) and channel.category_id == self.category and allowed(latest)
+                and (not view.positions or destination(channel)))
+
     async def authorized(self, i):
         from cogs.squad_plans import allowed
         from features.plan_positions_ui import destination
@@ -137,7 +159,7 @@ class OnTimeButton(discord.ui.Button):
                     if not self.accepts(i) or not await self.authorized(i):
                         raise AccessError('stale')
                     with view.cog.book.lock:
-                        if not self.accepts(i):
+                        if not self.accepts(i) or not self.current(i, view.initial):
                             raise AccessError('stale')
                         plan = view.cog.book.mark_on_time(view.initial, self.actor)
                 except (AccessError, ValueError, OSError, discord.HTTPException, discord.RateLimited):
@@ -162,22 +184,20 @@ class OnTimeButton(discord.ui.Button):
             await i.edit_original_response(content=note + '原卡未能確認更新，請重新開啟名單核對。',
                                            embeds=[], view=None, allowed_mentions=NONE)
             return
-        current = view.cog.book.get(view.key)
-        if (not view.current_panel(current) or current['revision'] != plan['revision']
-                or view.is_finished()):
+        if not self.current(i, plan):
             await i.followup.send(note + '請從原卡重新開啟名單。', ephemeral=True, allowed_mentions=NONE)
             return
-        content = note + '\n' + roster_summary(current, False)
+        content = note + '\n' + roster_summary(plan, False)
         if view.positions:
             positions = view.cog.book.positions
             entry = positions.entries.get((view.key, self.actor))
-            content += '\n\n' + positions.summary(current, entry.choice if entry else None)
+            content += '\n\n' + positions.summary(plan, entry.choice if entry else None)
         # Show the changed player's own page, including when the roster spans replies.
-        page = (current['members'].index(self.actor) + 1) // SIZE
-        embeds, page, last = roster_page(i.guild, current, page)
+        page = (plan['members'].index(self.actor) + 1) // SIZE
+        embeds, page, last = roster_page(i.guild, plan, page)
         await i.edit_original_response(content=content, embeds=[] if last else embeds,
                                        view=view, allowed_mentions=NONE)
-        if last and self.roster:
+        if last and self.roster and self.current(i, plan):
             await self.roster.edit(content=f'隊友名單 · {page + 1}/{last + 1}', embeds=embeds,
-                                   view=RosterPages(view.cog, current, self.actor, page, last),
+                                   view=RosterPages(view.cog, plan, self.actor, page, last),
                                    allowed_mentions=NONE)

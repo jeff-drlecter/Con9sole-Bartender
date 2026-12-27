@@ -107,6 +107,7 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         return result['content']
 
     def scheduled(self, **options):
+        self.guild._add_member(self.member(5))
         self.book.act(self.key, 1, 'cancel')
         self.key = self.create(assembly_host=False, **options)
         self.book.act(self.key, 5, 'late', generation=1)
@@ -151,7 +152,7 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn('已改為準時', reply['content'])
                     self.assertIn('準時意向　GK × 1', reply['content'])
                     self.assertIn('稍後到　無', reply['content'])
-                    self.assertIn('已確認', reply['embeds'][1].description)
+                    self.assertIn('已確認', reply['embeds'][1].author.name)
                     self.assertNotIn(button, view.children)
                     self.assertEqual(reply['allowed_mentions'].to_dict(), {'parse': []})
                     self.assertIn('GK × 1', await self.choose(view))
@@ -232,7 +233,7 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         pages.edit.assert_awaited_once()
         page = pages.edit.await_args.kwargs
         self.assertIn('2/2', page['content'])
-        self.assertIn('已確認', page['embeds'][-1].description)
+        self.assertIn('已確認', page['embeds'][-1].author.name)
         self.assertEqual(page['allowed_mentions'].to_dict(), {'parse': []})
         self.assertFalse(self.book.get(self.key)['dirty'])
 
@@ -314,6 +315,58 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         await self.press_time(*panel)
         self.cog.refresh.assert_not_awaited()
         self.assertEqual(self.book.get(self.key)['status'], 'cancelled')
+
+    async def test_on_time_revocation_during_role_fetch_blocks_commit(self):
+        self.scheduled()
+        panel = await self.punctual()
+        before = self.book.path.read_bytes()
+
+        def revoke():
+            self.guild.get_member(5)._update({'roles': []})
+            return self.guild.roles
+
+        self.roles.side_effect = revoke
+        reply = await self.press_time(*panel)
+        self.assertEqual(self.book.path.read_bytes(), before)
+        self.cog.refresh.assert_not_awaited()
+        reply.edit_original_response.assert_not_awaited()
+        self.assertTrue(reply.followup.send.await_args.kwargs['ephemeral'])
+
+    async def test_on_time_does_not_reveal_next_page_after_access_or_version_change(self):
+        for stage in ('refresh', 'private', 'version'):
+            with self.subTest(stage=stage):
+                self.scheduled()
+                for uid in range(6, 12):
+                    self.book.act(self.key, uid, 'join')
+                self.book.act(self.key, 5, 'leave')
+                self.book.act(self.key, 5, 'late')
+                opening = self.click(5)
+                pages = N(flags=discord.MessageFlags(ephemeral=True), edit=AsyncMock())
+                opening.followup.send.side_effect = [None, pages]
+                await PlanView(self.cog, self.book.get(self.key)).handle(opening, 'manage')
+                view = opening.edit_original_response.await_args.kwargs['view']
+                button = view.on_time
+                click = self.click(5, button.message_id, True)
+                click.data = {'custom_id': button.custom_id}
+
+                def change(*args, **kwargs):
+                    if stage == 'version':
+                        self.book.act(self.key, 6, 'leave')
+                    else:
+                        self.guild.get_member(5)._update({'roles': []})
+                    return True
+
+                if stage == 'refresh':
+                    self.cog.refresh.side_effect = change
+                else:
+                    click.edit_original_response.side_effect = change
+                await button.callback(click)
+                self.assertEqual(self.book.get(self.key)['late'], [])
+                pages.edit.assert_not_awaited()
+                if stage == 'refresh':
+                    click.edit_original_response.assert_not_awaited()
+                    self.assertNotIn('意向', str(click.followup.send.await_args))
+                    self.assertTrue(click.followup.send.await_args.kwargs['ephemeral'])
 
     async def test_two_players_same_position_change_refresh_and_withdraw(self):
         before = self.book.path.read_bytes()

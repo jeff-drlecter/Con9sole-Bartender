@@ -531,6 +531,9 @@ class PlanView(SafeView):
                 ticket, distribution = positions
                 view.positions = PositionPanel(view, interaction.user.id, ticket)
                 summary += '\n\n' + distribution
+            if punctual and not view.on_time.current(interaction, p):
+                await interaction.edit_original_response(content=STALE, allowed_mentions=NONE)
+                return
             if position_request or punctual:
                 # The deferred original retains its guild for the later voice controls.
                 private = await interaction.edit_original_response(content=summary, **controls, allowed_mentions=NONE)
@@ -551,6 +554,8 @@ class PlanView(SafeView):
                 await interaction.followup.send(private_copy(interaction.user, '本局開局時提醒我：由你主動開啟，可隨時取消。'),
                     view=ReminderView(self.cog, self.key, interaction.user), ephemeral=True)
             if last:
+                if punctual and not view.on_time.current(interaction, p):
+                    return
                 pages = RosterPages(self.cog, p, interaction.user.id, page, last)
                 roster = await interaction.followup.send(
                     f'隊友名單 · 1/{last + 1}', embeds=embeds, view=pages,
