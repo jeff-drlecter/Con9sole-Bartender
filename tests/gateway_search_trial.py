@@ -18,6 +18,7 @@ from features.language_preferences import ROLE_NAMES
 from features.menu_views import QuickBarView
 from features.search_handoff import SearchHandoff, TERMS
 from gateway_search_peer import loopback, require
+from gateway_search_pair import exercise_pair
 
 COUNT = 24
 
@@ -108,7 +109,7 @@ def add_members(bot):
     return actors
 
 
-async def exercise(bot, route, callbacks):
+async def exercise(bot, route, callbacks, sample):
     actors = add_members(bot)
     with patch('cogs.menu.init_stats_db'):
         cog = Menu(bot, search_ranker=route)
@@ -192,6 +193,10 @@ async def exercise(bot, route, callbacks):
         require(await burst(await forms()) == original, 'owner lost after shutdown')
         await peer.check(gateway, receiver, len(callbacks.starts))
 
+        phases = await exercise_pair(cog, forms, burst, original, peer, COUNT, sample)
+        await peer.check(gateway, receiver, len(callbacks.starts))
+        return phases
+
 
 def memory():
     cg = Path('/sys/fs/cgroup')
@@ -224,16 +229,16 @@ async def run(limited=False):
     try:
         async with Bot() as bot:
             async with asyncio.timeout(25):
-                await exercise(bot, route, callbacks)
+                phases = await exercise(bot, route, callbacks, memory if limited else None)
     finally:
         await route.close()
         async_context.reset(ctx)
     require(len(callbacks.starts) == len(callbacks.sent) and not callbacks.duplicates, 'lost or repeated reply')
     if limited:
         memory()
-    require(len(callbacks.sent) == 13 * COUNT * 2, 'coverage')
+    require(len(callbacks.sent) == (13 + phases) * COUNT * 2, 'coverage')
     require(callbacks.lost_ack == ['missing-field', 'truncated', 'timeout'], 'ack coverage')
-    require(len(callbacks.submits) == 13 * COUNT, 'submit coverage')
+    require(len(callbacks.submits) == (13 + phases) * COUNT, 'submit coverage')
     timings = sorted(callbacks.submits)
     p95 = timings[math.ceil(.95 * len(timings)) - 1]
     require(p95 <= 500, 'submit latency budget')

@@ -20,6 +20,8 @@ def wire(data):
 
 class SearchHandoff:
     """One connection owner, one optional process. No env toggle or remote loader."""
+    version = VERSION
+
     def __init__(self):
         self._admin = asyncio.Lock()
         self._pipe = asyncio.Lock()
@@ -82,7 +84,7 @@ class SearchHandoff:
                             matches = _matches(term, code)
                             ordered = [[match.score, next(i for i, row in enumerate(rows)
                                         if row[2:] == (match.path, match.button))] for match in matches]
-                            if line != wire([VERSION, serial, ordered]):
+                            if line != wire([self.version, serial, ordered]):
                                 return False
                             expected[locale, slot] = ordered
                     if self._closed or child.returncode is not None:
@@ -105,9 +107,14 @@ class SearchHandoff:
                 self._worker = None
 
     async def lookup(self, text, code):
+        result = await self.try_worker(text, code)
+        return _matches(text, code) if result is None else result
+
+    async def try_worker(self, text, code):
+        """Return None on failure. An empty list is a successful search."""
         child = self._worker
         if child is None or text not in TERMS or code not in LANGUAGES:
-            return _matches(text, code)
+            return None
         # Include queuing in the budget. A waiting reader must never kill a
         # different generation or steal an outstanding response from the pipe.
         locale, slot = LANGUAGES.index(code), TERMS.index(text)
@@ -115,11 +122,11 @@ class SearchHandoff:
             async with asyncio.timeout(.2):
                 async with self._pipe:
                     if child is not self._worker:
-                        return _matches(text, code)
+                        return None
                     try:
                         serial, line = await self._read(child, locale, slot)
                         ordered = self._expected[locale, slot]
-                        if line != wire([VERSION, serial, ordered]):
+                        if line != wire([self.version, serial, ordered]):
                             raise ValueError('invalid search reply')
                         rows = self._catalogs[locale]
                         return [SearchMatch(score, *rows[pos][2:]) for score, pos in json.loads(line)[2]]
@@ -127,7 +134,7 @@ class SearchHandoff:
                         await self._disable(child)
                         raise
         except (OSError, ValueError, TimeoutError):
-            return _matches(text, code)
+            return None
 
     async def close(self):
         self._closed = True

@@ -9,6 +9,9 @@ on:
       - features/menu_search.py
       - features/search_handoff.py
       - features/search_worker.py
+      - tests/gateway_cached_worker.py
+      - tests/gateway_search_pair.py
+      - tests/test_search_pair.py
       - tests/gateway_search_peer.py
       - tests/gateway_search_trial.py
       - tests/test_search_handoff.py
