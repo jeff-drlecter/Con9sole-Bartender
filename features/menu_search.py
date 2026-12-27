@@ -1,8 +1,10 @@
 """Private local search over active member-facing menu paths. No action is run by a search."""
+import logging
 import re
 import unicodedata
 from typing import NamedTuple
 
+import aiohttp
 import discord
 
 from core.card_navigation import MainMenuButton
@@ -53,10 +55,10 @@ class SearchMatch(NamedTuple):
     button: MenuItem | None
 
 
-def _matches(text, code):
+def _matches(text, code, *, catalog=None):
     text = text[:80]
     query = _key(text)
-    if not query:
+    if not query and catalog is None:
         return []
     matches = []
 
@@ -65,8 +67,8 @@ def _matches(text, code):
             if item.admin_only or item.id in ("quick_bar", "home_menu", "menu_search"):
                 continue
             path = (*parent, menu_text(item.label, code))
-            score = _strength(query, (item.label, path[-1], menu_text(item.label, "tw"),
-                                      *ALIASES.get(item.id, ())))
+            labels = (item.label, path[-1], menu_text(item.label, "tw"), *ALIASES.get(item.id, ()))
+            score = _strength(query, labels) if query else 0
             # Preserve boundaries for IG inside longer queries: 搵IG and IG link, not Teamfight.
             if item.id == "instagram" and score == 1:
                 normalized = unicodedata.normalize("NFKC", text).casefold()
@@ -79,6 +81,8 @@ def _matches(text, code):
                 button = item
             elif not parent and item.id in SECTION_MENU_ITEMS:
                 button = item
+            if catalog is not None:
+                catalog.append((labels, item.id == "instagram", " → ".join(path), button))
             if score:
                 matches.append(SearchMatch(score, " → ".join(path), button))
             if item.id in SECTION_MENU_ITEMS and item.id not in sections:
@@ -86,7 +90,10 @@ def _matches(text, code):
 
     visit(QUICK_MENU_ITEMS)
     # Sign-in deliberately stays a channel-bound command and has no menu action.
-    score = _strength(query, ("每日簽到", "簽到", "check in", "領幣"))
+    labels = ("每日簽到", "簽到", "check in", "領幣")
+    if catalog is not None:
+        catalog.append((labels, False, "每日簽到頻道 → `/簽到`", None))
+    score = _strength(query, labels) if query else 0
     if score:
         matches.append(SearchMatch(score, "每日簽到頻道 → `/簽到`", None))
     return sorted(matches, key=lambda match: -match.score)[:4]
@@ -99,13 +106,16 @@ def find_paths(text, code):
 class MenuSearchModal(SafeModal, title="搜尋功能"):
     query = discord.ui.TextInput(label="搜尋功能或遊戲頻道 (Beta)", placeholder="例如 21 點、簽到、TFT 攻略", max_length=80)
 
-    def __init__(self, cog):
+    def __init__(self, cog, *, ranker=None):
         super().__init__()
         self.cog = cog
+        self.ranker = ranker
 
     async def on_submit(self, interaction):
         code = language(interaction.user)
-        matches = _matches(self.query.value, code)
+        # The optional worker has no interaction object or reply capability.
+        matches = (_matches(self.query.value, code) if self.ranker is None
+                   else await self.ranker.lookup(self.query.value, code))
         if matches:
             heading = "喺主選單可以咁搵：" if code == "hk" else "你可以在這些位置找到功能："
             message = heading + "\n" + "\n".join(f"• {match.path}" for match in matches)
@@ -127,5 +137,11 @@ class MenuSearchModal(SafeModal, title="搜尋功能"):
                 view.add_item(RegistryButton(item))
         view.add_item(MainMenuButton(row=4))
         _, view = localize_menu(interaction.user, view=view)
-        await interaction.response.send_message(message, ephemeral=True, view=view,
-                                                allowed_mentions=discord.AllowedMentions.none())
+        try:
+            await interaction.response.send_message(message, ephemeral=True, view=view,
+                                                    allowed_mentions=discord.AllowedMentions.none())
+        except (OSError, discord.HTTPException, aiohttp.ClientError) as error:
+            if self.ranker is None:
+                raise
+            # In the pilot a lost acknowledgement must not trigger SafeModal's second send.
+            logging.getLogger(__name__).warning("Search response unconfirmed (%s)", type(error).__name__)

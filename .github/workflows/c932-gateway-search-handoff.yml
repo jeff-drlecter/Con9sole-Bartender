@@ -1,0 +1,44 @@
+name: C9-32 isolated Gateway search handoff
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/c932-gateway-search-handoff.yml
+      - cogs/menu.py
+      - docs/GATEWAY_SEARCH_HANDOFF.md
+      - features/menu_search.py
+      - features/search_handoff.py
+      - features/search_worker.py
+      - tests/gateway_search_peer.py
+      - tests/gateway_search_trial.py
+      - tests/test_search_handoff.py
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/c932-gateway-search-handoff' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Exercise private searches and forced worker failures over a loopback Gateway
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          echo "Candidate $HEAD_SHA"
+          docker build --tag c932-gateway-search .
+          name="gateway-search-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          timeout -k 5s 90s docker run --rm --name "$name" --pull never \
+            --network none --cpus 1 --memory 256m --memory-swap 256m \
+            --cgroupns private --pids-limit 48 --user 10001:10001 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=12m,mode=1777 \
+            --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
+            -e PYTHONPATH=/app/tests -e DRINK_DATA_DIR=/tmp --entrypoint python c932-gateway-search -B -m gateway_search_trial --limited
