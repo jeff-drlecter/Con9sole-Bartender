@@ -93,6 +93,15 @@ def confirmed(plan):
     return [uid for uid in plan['members'] if uid not in plan.get('unconfirmed', [])]
 
 
+def can_mark_on_time(plan, user, now):
+    return bool(plan and plan.get('message') and plan['status'] == 'open'
+                and type(plan.get('revision')) is int and plan['revision'] >= 0
+                and not plan.get('instant') and now < plan['start']
+                and assembly_state.unopened(plan) and not plan['assembly']['due']
+                and user != plan['owner'] and user in confirmed(plan)
+                and user in plan.get('late', ()))
+
+
 def deadline(plan):
     return plan['start'] + (6 * 3600 if plan.get('instant') else 2 * 3600)
 
@@ -491,6 +500,24 @@ class PlanBook(InterestState):
                 raise ValueError('Unknown action')
             p['dirty'] = True
             p['revision'] = p.get('revision', 0) + 1
+            self._write(state)
+            return copy.deepcopy(p)
+
+    def mark_on_time(self, checked, user):
+        """Change only an existing RSVP. Never join, release a slot or change consent."""
+        with self.lock:
+            key = checked['id']
+            state = copy.deepcopy(self.state)
+            p = state['plans'].get(key)
+            fields = ('guild', 'channel', 'message', 'owner', 'game', 'mode', 'start', 'revision')
+            now = self.clock()
+            if (not can_mark_on_time(checked, user, now) or not can_mark_on_time(p, user, now)
+                    or any(p.get(k) != checked.get(k) for k in fields)):
+                raise ValueError('約局或報名已變更，請從原卡重新開啟名單。')
+            assembly_state.occurrence(p, checked['assembly']['generation'])
+            # Due reminder preferences can change without a revision bump.
+            p['late'] = [uid for uid in p['late'] if uid != user]
+            p.update(dirty=True, revision=p['revision'] + 1)
             self._write(state)
             return copy.deepcopy(p)
 
