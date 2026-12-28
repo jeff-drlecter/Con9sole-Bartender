@@ -12,6 +12,9 @@ on:
       - tests/gateway_cached_worker.py
       - tests/gateway_search_pair.py
       - tests/test_search_pair.py
+      - tests/gateway_restart.py
+      - tests/gateway_restart_owner.py
+      - tests/test_gateway_restart.py
       - tests/gateway_search_peer.py
       - tests/gateway_search_trial.py
       - tests/test_search_handoff.py
@@ -45,10 +48,12 @@ jobs:
           fi
           name="gateway-search-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
-          timeout -k 5s 90s docker run --rm --name "$name" --pull never \
+          timeout -k 5s 90s docker run --rm --init --name "$name" --pull never \
             --network none --cpus 1 --memory 256m --memory-swap 256m \
             --cgroupns private --pids-limit 48 --user 10001:10001 \
             --read-only --cap-drop ALL --security-opt no-new-privileges \
             --tmpfs /tmp:rw,nosuid,nodev,noexec,size=12m,mode=1777 \
             --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
-            -e PYTHONPATH=/app/tests -e DRINK_DATA_DIR=/tmp --entrypoint python c932-gateway-search -B -m gateway_search_trial --limited
+            -e PYTHONPATH=/app/tests -e DRINK_DATA_DIR=/tmp --entrypoint /bin/sh c932-gateway-search -ec '
+          python -B -m gateway_search_trial --limited
+          python -B -m gateway_restart --limited'

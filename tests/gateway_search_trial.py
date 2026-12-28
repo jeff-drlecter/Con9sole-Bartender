@@ -18,7 +18,7 @@ from features.language_preferences import ROLE_NAMES
 from features.menu_views import QuickBarView
 from features.search_handoff import SearchHandoff, TERMS
 from gateway_search_peer import loopback, require
-from gateway_search_pair import exercise_pair
+from gateway_search_pair import exercise_pair, exercise_double_failure
 
 COUNT = 24
 
@@ -194,6 +194,8 @@ async def exercise(bot, route, callbacks, sample):
         await peer.check(gateway, receiver, len(callbacks.starts))
 
         phases = await exercise_pair(cog, forms, burst, original, peer, COUNT, sample)
+        await peer.check(gateway, receiver, len(callbacks.starts))
+        phases += await exercise_double_failure(cog, forms, burst, original, peer, COUNT, sample)
         await peer.check(gateway, receiver, len(callbacks.starts))
         return phases
 

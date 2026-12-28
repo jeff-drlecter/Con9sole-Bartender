@@ -214,3 +214,45 @@ async def exercise_pair(cog, forms, burst, original, peer, count, sample):
         await pair.close()
     require(old.returncode is not None, 'old child leaked')
     return phases
+
+
+async def exercise_double_failure(cog, forms, burst, original, peer, count, sample):
+    """Use the built-in calculation only after proving actual v2 traffic."""
+    for fault in ('double-exit', 'double-stall'):
+        pair = Pair()
+        cog.search_ranker = pair
+        candidate = Cached()
+        try:
+            require(await pair.old.prepare() and await pair.promote(candidate), 'pair startup')
+            children = pair.old._worker, candidate.process
+            require(await burst(await forms()) == original, 'v2 response')
+            before = pair.served.copy()
+            require(before == Counter({(candidate.version, children[1].pid): count}), 'v2 not serving')
+            opened = await forms()
+            arrivals = len(peer.acks)
+            start = asyncio.get_running_loop().time()
+            for child in children:
+                child.send_signal(signal.SIGSTOP if fault == 'double-stall' else signal.SIGKILL)
+            if fault == 'double-exit':
+                await asyncio.gather(*(child.wait() for child in children))
+            require(await burst(opened) == original, 'fallback on old forms')
+            elapsed = (asyncio.get_running_loop().time() - start) * 1000
+            require(all(child.returncode is not None for child in children), 'live failed worker')
+            require(pair.local == count and pair.current is pair.old, 'first batch not local')
+            if fault == 'double-stall':
+                require(len(peer.acks) > arrivals, 'heartbeat lost during double stall')
+            require(await burst(await forms()) == original, 'follow-up batch')
+            require(pair.local == 2 * count and pair.served == before, 'incorrect accounting')
+            # One finite rewarm attempt, after the failed processes have been reaped.
+            replacement = Cached()
+            require(await pair.old.prepare() and await pair.promote(replacement), 'recovery failed')
+            require(await burst(await forms()) == original, 'recovery output')
+            require(pair.served - before == Counter({(replacement.version, replacement.process.pid): count})
+                    and pair.local == 2 * count, 'replacement not serving')
+            if sample:
+                sample()
+            print('DOUBLE', fault, 'local', 2*count, 'restored', count,
+                  'first_batch_ms %.2f' % elapsed, flush=True)
+        finally:
+            await pair.close()
+    return 8

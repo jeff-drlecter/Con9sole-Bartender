@@ -40,12 +40,6 @@ class Peer:
             await self.socket.send_json({'op': 11, 'd': None})
         return self.socket
 
-    async def receive(self, client, gateway):
-        async for msg in client:
-            await gateway.received_message(msg.data)
-            if msg.json()['op'] == 11:
-                self.acks.append(time.monotonic())
-
     async def check(self, gateway, receiver, last):
         # Wait for the heartbeat carrying the final dispatch sequence and its ACK.
         async with asyncio.timeout(1):
@@ -72,30 +66,46 @@ async def loopback(bot):
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
         await web.SockSite(runner, sock).start()
-        async with ClientSession(trust_env=False) as session:
-            async with session.ws_connect(f'http://127.0.0.1:{port}/') as client:
-                gateway = DiscordWebSocket(client, loop=asyncio.get_running_loop())
-                gateway.shard_id = 0
-                gateway._max_heartbeat_timeout = .8
-                gateway._dispatch = bot.dispatch
-                gateway._discord_parsers = {'INTERACTION_CREATE': bot._connection.parse_interaction_create}
-                receiver = asyncio.create_task(peer.receive(client, gateway))
-                try:
-                    async with asyncio.timeout(2):
-                        while not peer.acks:
-                            if receiver.done():
-                                receiver.result()
-                                raise RuntimeError('no handshake')
-                            await asyncio.sleep(.002)
-                    yield peer, gateway, receiver
-                finally:
-                    if gateway._keep_alive:
-                        gateway._keep_alive.stop()
-                        await asyncio.to_thread(gateway._keep_alive.join, 1)
-                    receiver.cancel()
-                    await asyncio.gather(receiver, return_exceptions=True)
-                    if not receiver.cancelled():
-                        receiver.result()
+        async with connect(bot, port, bot._connection.parse_interaction_create, peer) as connection:
+            yield peer, *connection
     finally:
         await runner.cleanup()
         sock.close()
+
+
+@asynccontextmanager
+async def connect(bot, port, parser, peer=None):
+    async with ClientSession(trust_env=False) as session:
+        async with session.ws_connect(f'http://127.0.0.1:{port}/') as client:
+            gateway = DiscordWebSocket(client, loop=asyncio.get_running_loop())
+            gateway.shard_id = 0
+            gateway._max_heartbeat_timeout = .8
+            gateway._dispatch = bot.dispatch
+            gateway._discord_parsers = {'INTERACTION_CREATE': parser}
+            acknowledged = asyncio.Event()
+
+            async def receive():
+                async for msg in client:
+                    await gateway.received_message(msg.data)
+                    if msg.json()['op'] == 11:
+                        if peer is not None:
+                            peer.acks.append(time.monotonic())
+                        acknowledged.set()
+
+            receiver = asyncio.create_task(receive())
+            try:
+                async with asyncio.timeout(2):
+                    while not acknowledged.is_set():
+                        if receiver.done():
+                            receiver.result()
+                            raise RuntimeError('no handshake')
+                        await asyncio.sleep(.002)
+                yield gateway, receiver
+            finally:
+                if gateway._keep_alive:
+                    gateway._keep_alive.stop()
+                    await asyncio.to_thread(gateway._keep_alive.join, 1)
+                receiver.cancel()
+                await asyncio.gather(receiver, return_exceptions=True)
+                if not receiver.cancelled():
+                    receiver.result()
