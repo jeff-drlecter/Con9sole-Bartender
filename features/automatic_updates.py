@@ -11,6 +11,7 @@ import discord
 import config
 from core import fc_news
 from core.automatic_updates import (
+    HMT_ARCHIVE,
     RIOT,
     riot_chinese, TFT, TFT_INDEX, TFT_EN_INDEX, tft_notices, ea_notices, APPS, HMT, HMT_URL, STEAM_NEWS, UPDATE, Notice, current_article, dated_keys, excerpt, hmt_notices, identities, steam_notices,
 )
@@ -107,6 +108,12 @@ def canonical_links(name, links):
     return {source for link in links if (source := current_article(name, "", link))}
 
 
+def archived_hmt_follow(msg):
+    # Keep unknown links in the set so a mixed roundup remains eligible.
+    links = {current_article(HMT, "", link) for link in message_links(msg)}
+    return bool(links) and links <= HMT_ARCHIVE
+
+
 def describe(msg, name):
     text = message_text(msg)
     titles = [e.title for e in msg.embeds if e.title]
@@ -158,6 +165,8 @@ def from_follow(msg, now):
     keys.add("follow:" + str(original))
     body = source_text(msg)
     kind = "english" if english_prose(body) else "chinese" if re.search(r"[\u3400-\u9fff]", body) else "source_only"
+    if name == HMT and not source and archived_hmt_follow(msg):
+        kind = "archived"
     if kind != "english":
         body = ""
     title = next((t for t in titles if "://" not in t and len(t) <= 180), name + " official notice")
@@ -311,8 +320,12 @@ async def destination(channel, item, aliases, parent, since):
             # Still check its threads and Chinese replies before allowing a send.
             if parent and msg.id != parent and (item.follow_source == original or not source_text(msg)):
                 continue
-            if item.follow_kind == "english" and msg.id == parent and source_text(msg) != item.body:
-                raise ReviewError("original changed after intake")
+            if item.follow_kind == "english" and msg.id == parent:
+                if source_text(msg) != item.body:
+                    raise ReviewError("original changed after intake")
+                # Older pending receipts may have only a Follow ID, with no URL alias.
+                if name == HMT and archived_hmt_follow(msg):
+                    raise ReviewError("archived WWM announcement")
             originals[msg.id] = msg
         elif re.search(r"[\u3400-\u9fff]", text):
             raise ReviewError("existing recap")
