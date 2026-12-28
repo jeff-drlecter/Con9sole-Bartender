@@ -72,16 +72,22 @@ class Peer(AsyncWebhookAdapter):
         return deepcopy(self.cards[0])
 
 
+class StaticControl(Original):
+    """Counterexample only: assumes nobody can navigate away from the result."""
+    last_repairable_phase = 1
+
+
 class Comparison(SenderWatch):
-    cases = [(mode, fault) for mode in ('direct', 'original') for fault in CASES]
+    cases = [(mode, fault) for mode in ('direct', 'static', 'interactive') for fault in CASES]
 
     async def interrupt_sender(self, db, job, case):
         mode, fault = case
         iid, _, payload = job
-        db.execute('CREATE TABLE IF NOT EXISTS originals(iid TEXT PRIMARY KEY, digest TEXT, repaired INT)')
+        db.execute('CREATE TABLE IF NOT EXISTS originals(iid TEXT PRIMARY KEY, digest TEXT, phase INT)')
         peer = Peer(iid)
-        reply = Original(db, job, peer, self.started)
-        if mode == 'original':
+        strategy = StaticControl if mode == 'static' else Original
+        reply = strategy(db, job, peer, self.started)
+        if mode != 'direct':
             require(await reply.prepare(), 'private placeholder not confirmed')
         async with sender(self.folder, job) as first:
             await put(first, 'continue')
@@ -116,21 +122,26 @@ class Comparison(SenderWatch):
             await reply.recover()
         if peer.delay:
             peer.apply(*peer.delay)  # delayed beyond BOTH recovery checks
-            if mode == 'direct':
+            if mode != 'static':
                 require(reply.current('uncertain', 900), 'premature confirmation')
             await reply.recover()
-        expected = mode == 'original' or fault not in ('reserved', 'dropped')
+        expected = (fault not in ('reserved', 'dropped') or mode == 'static'
+                    or (mode == 'interactive' and fault == 'reserved'))
         require(reply.current('confirmed' if expected else 'uncertain', 900), 'final journal')
-        require(len(peer.cards) == int(expected) and peer.posts <= 1, 'duplicate or missing card')
+        require(len(peer.cards) == int(expected or mode != 'direct') and peer.posts <= 1,
+                'duplicate or missing card')
         results = [body for body in peer.writes if body['content'] != PENDING]
         require(bool(results) == expected and all(
             all(body[k] == v for k, v in reply.result.items()) for body in results),
             'changed content or buttons')
         repairs = peer.posts + peer.patches - writes
-        require(repairs == int(mode == 'original' and fault in ('reserved', 'dropped', 'late')),
+        require(repairs == int((mode == 'static' and fault in ('reserved', 'dropped', 'late'))
+                               or (mode == 'interactive' and fault == 'reserved')),
                 'unexpected recovery write')
-        require(len(results) == int(expected) + int(mode == 'original' and fault == 'late'),
+        require(len(results) == int(expected) + int(mode == 'static' and fault == 'late'),
                 'unaccounted write')
+        if mode == 'interactive':
+            require(peer.patches == 1, 'more than one possible writer')
         if self.limited:
             memory()
         print('ORIGINAL', mode, fault, 'confirmed', int(expected), 'cards', len(peer.cards),

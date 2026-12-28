@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 from gateway_original import Original, PENDING, classify
-from gateway_original_trial import Peer
+from gateway_original_trial import Peer, StaticControl
 from gateway_sender import claim, stage
 
 
@@ -18,7 +18,7 @@ class OriginalTests(unittest.IsolatedAsyncioTestCase):
             CREATE TABLE forms(form TEXT PRIMARY KEY, actor TEXT);
             CREATE TABLE attempts(iid TEXT PRIMARY KEY);
             CREATE TABLE jobs(iid TEXT PRIMARY KEY, digest TEXT, state TEXT);
-            CREATE TABLE originals(iid TEXT PRIMARY KEY, digest TEXT, repaired INT);
+            CREATE TABLE originals(iid TEXT PRIMARY KEY, digest TEXT, phase INT);
             INSERT INTO forms VALUES ('search', '100');
         """)
         data = dict(content='公會', components=[{'type': 1}], flags=64, allowed_mentions={'parse': []})
@@ -131,7 +131,7 @@ class OriginalTests(unittest.IsolatedAsyncioTestCase):
         observed = deepcopy(self.peer.cards[0])
         original = self.peer.get_original_interaction_response
         async def race(*args, **kwargs):
-            if not self.db.execute('SELECT repaired FROM originals').fetchone()[0]:
+            if not self.db.execute('SELECT phase FROM originals').fetchone()[0]:
                 await gate.wait()
                 return observed
             return await original(*args, **kwargs)
@@ -139,6 +139,47 @@ class OriginalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(await asyncio.wait_for(asyncio.gather(
             self.reply.recover(), self.reply.recover()), 2)), [False, True])
         self.assertEqual((self.peer.posts, self.peer.patches), (1, 1))
+
+    async def test_interactive_late_write_cannot_follow_a_repaired_result(self):
+        await self.start()
+        self.peer.fault = 'late'
+        await self.reply.edit()
+        self.assertFalse(await self.reply.recover())
+        self.assertEqual(self.peer.cards[0]['components'], [])
+        self.peer.apply(*self.peer.delay)
+        self.assertTrue(await self.reply.recover())
+        self.peer.apply('PATCH', dict(content='next menu', components=[]))
+        await self.reply.edit()
+        self.assertFalse(await self.reply.recover())
+        self.assertEqual(self.peer.cards[0]['content'], 'next menu')
+        self.assertEqual(self.peer.patches, 1)
+
+    async def test_static_control_is_unsafe_for_navigation(self):
+        self.reply = StaticControl(self.db, self.job, self.peer, 0, lambda: self.now)
+        await self.start()
+        self.peer.fault = 'late'
+        await self.reply.edit()
+        self.assertTrue(await self.reply.recover())
+        self.peer.apply('PATCH', dict(content='next menu', components=[]))
+        self.peer.apply(*self.peer.delay)
+        self.assertNotEqual(self.peer.cards[0]['content'], 'next menu')
+        self.assertEqual(self.peer.patches, 2)
+
+    async def test_interactive_lost_edit_never_retried_from_stale_placeholder(self):
+        await self.start()
+        self.peer.fault = 'dropped'
+        await self.reply.edit()
+        await self.reply.edit()
+        self.assertFalse(await self.reply.recover())
+        self.assertTrue(self.reply.current('uncertain', 900))
+        self.assertEqual(self.peer.patches, 1)
+
+    async def test_repair_fences_original_writer_before_edit(self):
+        await self.start()
+        self.peer.fault = 'dropped'
+        await self.reply.recover()
+        await self.reply.edit()
+        self.assertEqual(self.peer.patches, 1)
 
     async def test_no_edit_without_binding_or_same_payload(self):
         await self.start()

@@ -1,4 +1,4 @@
-"""Offline reconciliation for a single, immutable synthetic menu search only."""
+"""Offline reconciliation for a single synthetic menu search."""
 from time import monotonic
 
 from discord import AllowedMentions, MessageFlags
@@ -37,6 +37,10 @@ def classify(message, iid, expected_id, result):
 
 class Original:
     """Surviving supervisor. Transport in this test is exclusively an in-memory stub."""
+    # 0: no PATCH claimed; 1: first PATCH may be in flight; 2: repair claimed.
+    # A second edit could overwrite subsequent navigation on an interactive card.
+    last_repairable_phase = 0
+
     def __init__(self, db, job, transport, started, clock=monotonic):
         self.db, self.job, self.transport = db, job, transport
         self.started, self.clock = started, clock
@@ -111,6 +115,16 @@ class Original:
     async def edit(self):
         if not self.bound_id or not self.current('uncertain', 900):
             return
+        with self.db:
+            if not self.db.execute(
+                    'UPDATE originals SET phase=1 WHERE iid=? AND digest=? AND phase=0',
+                    (self.iid, self.digest)).rowcount:
+                return
+        await self._patch()
+
+    async def _patch(self):
+        if not self.bound_id or not self.current('uncertain', 900):
+            return
         try:
             await self.transport.edit_original_interaction_response(
                 int(APP), self.fixture, session=None, payload=self.result)
@@ -122,14 +136,14 @@ class Original:
         if evidence == 'pending' and self.current('uncertain', 900):
             with self.db:
                 claimed = self.db.execute(
-                    'UPDATE originals SET repaired=1 WHERE iid=? AND digest=? AND repaired=0',
-                    (self.iid, self.digest)).rowcount
+                    'UPDATE originals SET phase=2 WHERE iid=? AND digest=? AND phase BETWEEN 0 AND ?',
+                    (self.iid, self.digest, self.last_repairable_phase)).rowcount
             if claimed:
                 # Revalidate after acquiring the only repair. A late result or a changed
                 # page may already have replaced the placeholder. GET is not a CAS.
                 evidence = await self.lookup()
                 if evidence == 'pending':
-                    await self.edit()
+                    await self._patch()
                     evidence = await self.lookup()
         if evidence == 'result' and self.current('uncertain', 900):
             with self.db:
