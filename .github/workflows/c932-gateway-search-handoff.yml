@@ -12,6 +12,9 @@ on:
       - tests/gateway_cached_worker.py
       - tests/gateway_search_pair.py
       - tests/test_search_pair.py
+      - tests/gateway_sender.py
+      - tests/gateway_sender_trial.py
+      - tests/test_gateway_sender.py
       - tests/gateway_restart.py
       - tests/gateway_restart_owner.py
       - tests/test_gateway_restart.py
@@ -56,4 +59,5 @@ jobs:
             --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
             -e PYTHONPATH=/app/tests -e DRINK_DATA_DIR=/tmp --entrypoint /bin/sh c932-gateway-search -ec '
           python -B -m gateway_search_trial --limited
-          python -B -m gateway_restart --limited'
+          python -B -m gateway_restart --limited
+          python -B -m gateway_sender_trial --limited'
