@@ -23,6 +23,8 @@ on:
       - tests/gateway_notice_lookup.py
       - tests/gateway_full_budget.py
       - tests/gateway_supervisor_trial.py
+      - tests/gateway_cold_relay.py
+      - tests/test_gateway_cold_relay.py
       - tests/gateway_release_app.py
       - tests/gateway_release_trial.py
       - tests/test_gateway_sender.py
@@ -65,7 +67,7 @@ jobs:
             bot.py config.py utils.py 'features/*.py' 'core/*.py' 'cogs/*.py' 'data/*.py'
           trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
           # Fresh cgroups keep each peak independent of earlier scenarios.
-          for trial in gateway_full_budget gateway_supervisor_trial; do
+          for trial in gateway_full_budget gateway_supervisor_trial gateway_cold_relay; do
             echo "ISOLATED $trial"
             timeout -k 5s 90s docker run --rm --init --name "$name" --pull never \
               --network none --cpus 1 --memory 256m --memory-swap 256m \

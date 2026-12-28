@@ -89,10 +89,13 @@ async def supervisor(folder, fault, recovery, lease):
                     with closing(sqlite3.connect(folder / 'synthetic.sqlite3')) as db:
                         db.execute('CREATE TABLE jobs(iid TEXT PRIMARY KEY, digest TEXT, state TEXT)')
                         check(stage(db, *job), 'failed to stage')
-                    if fault in ('reserved', 'accepted-no-ack'):
+                    if fault in ('reserved', 'accepted-no-ack', 'fenced', 'confirmed'):
                         check(exchange('reserve') == 'armed', 'failed fence')
-                    if fault == 'accepted-no-ack':
-                        check(exchange('dispatch') == 'uncertain', 'lost ACK')
+                    if fault == 'fenced':
+                        check(exchange('fence') == 'fenced', 'failed dispatch boundary')
+                    if fault in ('accepted-no-ack', 'confirmed'):
+                        expected = 'confirmed' if fault == 'confirmed' else 'uncertain'
+                        check(exchange('dispatch') == expected, 'unexpected ACK')
                 check(await self.next_record('interrupt') == [adapter_fault, iid], 'fault location')
                 # The worst case is an unresponsive orphan still holding the exclusive lease.
                 self.owner.send_signal(signal.SIGSTOP)
@@ -186,7 +189,7 @@ class Mailbox:
                 return data
 
 
-async def generation(folder, fault, mailbox, replay=None):
+async def generation(folder, fault, mailbox, replay=None, *, partner=None):
     start, used = monotonic(), cpu()
     process = await asyncio.create_subprocess_exec(
         sys.executable, '-B', '-m', 'gateway_supervisor_trial', 'child', fault,
@@ -215,7 +218,13 @@ async def generation(folder, fault, mailbox, replay=None):
                 await gone(group)
                 return owner, observed, details[0], details[1]
             check(os.getpgid(owner) == group, 'wrong owner')
+            if partner is not None:
+                # No wait or recovery between the two kills.
+                partner.kill()
             process.kill()
+            if partner is not None:
+                check(await partner.wait() == -signal.SIGKILL and not await partner.stdout.read(),
+                      'relay survived or emitted extra traffic')
             check(await process.wait() == -signal.SIGKILL, 'supervisor survived')
             with (folder / 'lease').open('rb') as lock:
                 check(not locked(lock), 'orphan failed to fence replacement')
