@@ -487,16 +487,19 @@ class PlanView(SafeView):
             return
         if action == 'manage':
             active = p['status'] in ACTIVE
-            from features.plan_roster import RosterPages, roster_page
+            from features.plan_roster import OnTimeButton, RosterPages, roster_page
             from features.plan_positions import PositionsFull, eligible
             from features.plan_positions_ui import PositionPanel, STALE, authorize, destination
+            from features.squad_plans import can_mark_on_time
+            punctual = (active and p.get('assembly') and allowed(interaction)
+                        and can_mark_on_time(p, interaction.user.id, self.cog.book.clock()))
             positions = None
             position_request = (active and p['channel'] == config.FC_WELCOME_PILOT_CHANNEL_ID
                                 and eligible(p, interaction.user.id, self.cog.book.clock())
                                 and destination(interaction.channel))
+            if (position_request or punctual) and not interaction.response.is_done():
+                await interaction.response.defer(ephemeral=True, thinking=True)
             if position_request:
-                if not interaction.response.is_done():
-                    await interaction.response.defer(ephemeral=True, thinking=True)
                 if not await authorize(self.cog, interaction, p):
                     await interaction.edit_original_response(content=STALE, allowed_mentions=NONE)
                     return
@@ -515,6 +518,9 @@ class PlanView(SafeView):
                 rescue = Rescue.offer(p, interaction.user.id, self.cog.book.clock())
             view = ManageView(self.cog, self.key, owner, is_server_admin(interaction.user),
                               community_staff=community_staff, rescue=rescue, plan=p) if active else MainMenuView()
+            if punctual:
+                view.on_time = OnTimeButton(view, interaction.user.id, interaction.channel.category_id)
+                view.add_item(view.on_time)
             controls = {'view': view}
             if not last:
                 controls['embeds'] = embeds
@@ -525,11 +531,17 @@ class PlanView(SafeView):
                 ticket, distribution = positions
                 view.positions = PositionPanel(view, interaction.user.id, ticket)
                 summary += '\n\n' + distribution
-            if position_request:
+            if punctual and not view.on_time.current(interaction, p):
+                await interaction.edit_original_response(content=STALE, allowed_mentions=NONE)
+                return
+            if position_request or punctual:
                 # The deferred original retains its guild for the later voice controls.
                 private = await interaction.edit_original_response(content=summary, **controls, allowed_mentions=NONE)
                 if positions and private.flags.ephemeral:
                     view.positions.message_id = private.id
+                if punctual and private.flags.ephemeral:
+                    view.on_time.loading = bool(last)
+                    view.on_time.message_id = private.id
             else:
                 response = await reply(summary, **controls, ephemeral=True, allowed_mentions=NONE)
                 private = getattr(response, 'resource', None)
@@ -543,9 +555,15 @@ class PlanView(SafeView):
                 await interaction.followup.send(private_copy(interaction.user, '本局開局時提醒我：由你主動開啟，可隨時取消。'),
                     view=ReminderView(self.cog, self.key, interaction.user), ephemeral=True)
             if last:
+                if punctual and not view.on_time.current(interaction, p):
+                    return
                 pages = RosterPages(self.cog, p, interaction.user.id, page, last)
-                await interaction.followup.send(f'隊友名單 · 1/{last + 1}', embeds=embeds,
-                                                view=pages, ephemeral=True, allowed_mentions=NONE)
+                roster = await interaction.followup.send(
+                    f'隊友名單 · 1/{last + 1}', embeds=embeds, view=pages,
+                    ephemeral=True, allowed_mentions=NONE, wait=True)
+                if punctual and private.flags.ephemeral and roster.flags.ephemeral:
+                    view.on_time.roster = roster
+                    view.on_time.loading = False
             return
         if action == 'again':
             await interaction.response.send_modal(wording_modal(interaction.user, PlanForm(self.cog, interaction.channel, seed=p)))
@@ -758,6 +776,7 @@ class ManageView(SafeView):
         super().__init__(timeout=600 if owner and linked(plan) else 120)
         self.cog, self.key = cog, key
         self.positions = None
+        self.on_time = None
         self.community_staff = community_staff
         self.edit.disabled = not owner
         self.cancel.disabled = not (owner or admin)
@@ -885,6 +904,8 @@ class ManageView(SafeView):
 
     async def interaction_check(self, interaction):
         p = self.cog.book.get(self.key)
+        if self.on_time and (interaction.data or {}).get('custom_id') == self.on_time.custom_id:
+            return self.on_time.accepts(interaction)
         if self.positions and self.positions.handles(interaction):
             return bool(self.positions.accepts(interaction))
         if self.initial and not self.current_panel(p):
