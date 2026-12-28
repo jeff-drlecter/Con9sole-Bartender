@@ -31,9 +31,10 @@ def package(source, folder, version, protocol):
 
 
 class Application:
-    def __init__(self, artifact, version):
+    def __init__(self, artifact, version, fault=''):
         self.path, self.digest = artifact
         self.version = version
+        self.fault = fault
         self.process = None
 
     async def start(self):
@@ -41,7 +42,9 @@ class Application:
             sys.executable, '-IB', str(self.path), cwd=self.path.parent,
             env={'DRINK_DATA_DIR': str(self.path.parent)},
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
-        async with asyncio.timeout(6):
+        if self.fault == 'startup-timeout':
+            self.process.send_signal(signal.SIGSTOP)
+        async with asyncio.timeout(.5 if self.fault == 'startup-timeout' else 6):
             hello = json.loads(await self.process.stdout.readline())
         matrix = [[m.path for m in _matches(q, c)] for q in TERMS for c in LANGUAGES]
         return hello == ['ready', 1, self.version, self.process.pid, self.digest, matrix]
@@ -54,11 +57,17 @@ class Application:
 
     async def propose(self, frame):
         proc = self.process
+        if frame[0] == '123' and self.fault == 'probe-timeout':
+            proc.send_signal(signal.SIGSTOP)
         proc.stdin.write(json.dumps(frame).encode() + b'\n')
         await proc.stdin.drain()
         values = json.loads(await proc.stdout.readline())
-        if values[:4] != ['proposal', self.version, proc.pid, frame[0]] or len(values) != 5:
+        if (not isinstance(values, list) or len(values) != 5
+                or values[:4] != ['proposal', self.version, proc.pid, frame[0]]
+                or not isinstance(values[4], dict)):
             raise ValueError('crossed proposal')
+        if frame[0] == '123' and self.fault == 'bad-probe':
+            return {'type': 4}
         return values[4]
 
 
@@ -82,18 +91,27 @@ class Gateway:
         self.queue.put_nowait(data)
 
     async def switch(self, second):
-        if not await second.start():
-            await second.close()
-            return False
-        async with self.lock:
-            # The prior handler must still answer, not merely have a live PID.
+        try:
+            if not await second.start():
+                return False
+            # Never hold up A's requests while probing the new application.
             probe = ['123', 3, dict(component_type=2, custom_id='bartender:quick:menu_search')]
             async with asyncio.timeout(.8):
-                for app in (self.first, second):
-                    if (await app.propose(probe))['type'] != 9:
+                if (await second.propose(probe)).get('type') != 9:
+                    return False
+            async with self.lock:
+                async with asyncio.timeout(.8):
+                    if (await self.first.propose(probe)).get('type') != 9:
                         return False
-            self.current = second
-            return True
+                if second.process.returncode is not None:
+                    return False
+                self.current = second
+                return True
+        except (OSError, ValueError, TimeoutError):
+            return False
+        finally:
+            if self.current is not second:
+                await second.close()
 
     async def route(self, frame):
         try:
@@ -161,10 +179,11 @@ async def exercise(folder, source, limited):
                 return result
 
             reference = await check(first)
-            for fault in ('incompatible', 'exit', 'stall', 'healthy'):
+            rejected = ('incompatible', 'startup-timeout', 'probe-timeout', 'bad-probe')
+            for fault in (*rejected, 'exit', 'stall', 'healthy'):
                 before = len(peer.acks)
                 opened = await callbacks.open(peer, actor)
-                candidate = Application(invalid if fault == 'incompatible' else new, 'B')
+                candidate = Application(invalid if fault == 'incompatible' else new, 'B', fault)
                 apps.append(candidate)
                 upgrade = group.create_task(owner.switch(candidate))
                 # Keep processing actual requests during package loading.
@@ -176,8 +195,11 @@ async def exercise(folder, source, limited):
                     served += int(owner.routes[-1] == first.process.pid)
                     await asyncio.sleep(.035)
                 require(served > 0 and len(peer.acks) > before, 'no traffic while preparing')
-                require(await upgrade == (fault != 'incompatible'), 'admission')
-                expected = first if fault == 'incompatible' else candidate
+                require(await upgrade == (fault not in rejected), 'admission')
+                if fault in rejected:
+                    require(candidate.process.returncode is not None and owner.current is first
+                            and not dispatcher.done(), 'rejection leaked B or stopped A')
+                expected = first if fault in rejected else candidate
                 require(await check(expected, opened) == reference, 'pre-switch form lost')
                 if limited:
                     memory()
