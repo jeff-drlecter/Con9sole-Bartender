@@ -19,6 +19,8 @@ COMMUNITY_DIRECTORY_SHARED_CHANNEL_IDS = frozenset({DAILY_CHECKIN_CHANNEL_ID})
 SQUAD_TEST_CHANNEL_ID: int = 1564479770014785577       # 功能測試區的體驗交流
 # Optional, explicitly approved layout only. Never populated from Discord names.
 CENTRAL_GAME_LAYOUT = os.getenv("CENTRAL_GAME_LAYOUT", "").strip()
+# Optional [original public category, original voice hub, reviewed overwrite digest].
+PUBLIC_VOICE_LAYOUT = os.getenv("PUBLIC_VOICE_LAYOUT", "").strip()
 TEMPLATE_CATEGORY_ID: int = 1417446665626849343        # 模板 Category
 TEMPLATE_FORUM_ID: Optional[int] = 1417446670526058519 # 可選；用作複製 forum tags
 
