@@ -204,6 +204,8 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([r['id'] for r in view.rows], keys[40:])
             self.assertIn('3/3', view.embed().footer.text)
             self.assertIn('Example 40', view.embed().description)
+            self.assertEqual([(o.label, o.description) for o in view.children[0].options],
+                             [('Example 40', '下次通知'), ('Example 41', '下次通知')])
             cards.reset_mock()
             await next(b for b in view.children if getattr(b, 'label', '') == '上一頁').callback(i)
             view = i.edit_original_response.await_args.kwargs['view']
@@ -214,7 +216,8 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
             view = i.edit_original_response.await_args.kwargs['view']
             self.assertEqual([c.args[0] for c in cards.call_args_list], keys[40:])
             self.assertNotIn('Example', view.embed().description)
-            self.assertFalse(any('Example' in option.label for option in view.children[0].options))
+            self.assertEqual([(o.value, o.label, o.description) for o in view.children[0].options],
+                             [(key, '無法查看來源的遊戲訂閱', '下次通知') for key in keys[40:]])
 
     async def test_same_game_reminders_show_local_date_and_state_before_selection(self):
         self.api.rows = [dict(self.plan(), id='late', start=1798732800, status='open'),
@@ -311,6 +314,60 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.api.rows[0]['enabled']);self.assertEqual(interest.preferences(self.topic['id']),{})
         self.assertEqual(len(self.api.writes),1)
 
+    async def test_masked_subscriptions_can_be_cancelled_by_kind_in_either_order(self):
+        self.api.rows = [self.plan()]
+        keys = []
+        for name in ('Alpha', 'Bravo'):
+            topic = interest.topic(self.guild.id, name)
+            interest.remember(topic)
+            keys.append(topic['id'])
+            interest.toggle(topic['id'], self.guild.id, 11, 'always')
+        for region, hidden in [('香港', '睇唔到來源嘅遊戲訂閱'), ('台灣', '無法查看來源的遊戲訂閱')]:
+            self.members[10].roles = [N(name='語境偏好｜' + region, managed=False,
+                                        permissions=discord.Permissions.none())]
+            for long_index in (0, 1):
+                with self.subTest(region=region, long_index=long_index):
+                    ongoing, once = keys[long_index], keys[1 - long_index]
+                    for key in keys:
+                        interest.cancel(key, self.guild.id, 10)
+                    interest.toggle(ongoing, self.guild.id, 10, 'always')
+                    interest.toggle(once, self.guild.id, 10, 'once')
+                    i = self.panel_click()
+                    await show_center(self.cog, i)
+                    home = i.followup.send.await_args.kwargs
+                    self.assertTrue(home['ephemeral'])
+                    button = next(b for b in home['view'].children if b.label == '遊戲訂閱')
+                    click = self.panel_click()
+                    await button.callback(click)
+                    panel = click.edit_original_response.await_args.kwargs
+                    pick = panel['view'].children[0]
+                    self.assertEqual([o.value for o in pick.options], keys)
+                    labels = ['下次通知', '下次通知']
+                    labels[long_index] = '長期跟局'
+                    self.assertEqual([(o.label, o.description) for o in pick.options],
+                                     [(hidden, label) for label in labels])
+                    self.assertEqual(panel['embed'].description.splitlines(),
+                                     [f'• {hidden} · {label}' for label in labels])
+                    pick._values = [o.value for o in pick.options if o.description == '長期跟局']
+                    await pick.callback(self.panel_click())
+                    self.assertEqual(interest.preferences(ongoing), {11: 'always'})
+                    self.assertEqual(interest.preferences(once), {10: 'once', 11: 'always'})
+                    self.assertEqual(self.api.writes, [])
+                    self.assertEqual(self.api.rows, [self.plan()])
+
+    async def test_revoked_panel_cannot_cancel_from_old_game_option(self):
+        key = self.topic['id']
+        interest.toggle(key, self.guild.id, 10)
+        i = self.panel_click()
+        await show_center(self.cog, i, section='games')
+        pick = i.followup.send.await_args.kwargs['view'].children[0]
+        pick._values = [pick.options[0].value]
+        self.permissions[10].view_channel = False
+        click = self.panel_click()
+        await pick.callback(click)
+        self.assertIsNone(click.edit_original_response.await_args.kwargs['view'])
+        self.assertEqual(interest.preferences(key), {10: 'once'})
+
     async def test_hidden_game_label_redacted_cancel_still_only_withdraws_own_consent(self):
         interest.toggle(self.topic['id'],self.guild.id,10);interest.toggle(self.topic['id'],self.guild.id,11)
         hidden=MagicMock(spec=discord.TextChannel);hidden.guild=self.guild
@@ -362,6 +419,8 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
         interest.reserve('s',self.topic['id'],[10])
         i=self.i();await show_center(self.cog,i,section='games')
         self.assertIn('待處理',i.followup.send.call_args.kwargs['embed'].description)
+        self.assertEqual(i.followup.send.await_args.kwargs['view'].children[0].options[0].description,
+                         '長期跟局 · 待處理')
         self.assertEqual(self.api.writes,[])
 
     async def test_reserved_plan_only_game_only_both_and_neither_are_separate(self):
@@ -406,6 +465,8 @@ class PrivateCenterTests(unittest.IsolatedAsyncioTestCase):
         interest.claim_delivery('uncertain',self.topic['id'],0)
         i=self.i();await show_center(self.cog,i,section='games')
         self.assertIn('結果未確認',i.followup.send.call_args.kwargs['embed'].description)
+        self.assertEqual(i.followup.send.await_args.kwargs['view'].children[0].options[0].description,
+                         '處理中／結果未確認')
         self.assertEqual(interest.pending_deliveries('uncertain',self.topic['id']),[])
 
     async def test_wrong_owner_guild_channel_and_private_thread_membership_fail_closed(self):
