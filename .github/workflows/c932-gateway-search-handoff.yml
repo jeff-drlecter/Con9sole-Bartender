@@ -14,6 +14,9 @@ on:
       - tests/test_search_pair.py
       - tests/gateway_sender.py
       - tests/gateway_sender_trial.py
+      - tests/gateway_original.py
+      - tests/gateway_original_trial.py
+      - tests/test_gateway_original.py
       - tests/test_gateway_sender.py
       - tests/gateway_restart.py
       - tests/gateway_restart_owner.py
@@ -60,4 +63,6 @@ jobs:
             -e PYTHONPATH=/app/tests -e DRINK_DATA_DIR=/tmp --entrypoint /bin/sh c932-gateway-search -ec '
           python -B -m gateway_search_trial --limited
           python -B -m gateway_restart --limited
-          python -B -m gateway_sender_trial --limited'
+          python -B -m gateway_sender_trial --limited
+          python -B -m gateway_original_trial --limited
+          python -B -m unittest test_gateway_original'

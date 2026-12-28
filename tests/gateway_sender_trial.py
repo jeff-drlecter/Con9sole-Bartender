@@ -46,14 +46,16 @@ async def sender(folder, job):
 
 
 class SenderWatch(Watch):
+    cases = ('queued', 'reserved', 'dropped', 'lost-ack', 'wrong-ack', 'late', 'confirmed', 'fresh')
+
     async def exercise(self, port, fault):
         await self.start(port, 'separate-sender')
         with closing(sqlite3.connect(Path(self.folder) / 'synthetic.sqlite3')) as db:
             db.execute('CREATE TABLE jobs(iid TEXT PRIMARY KEY, digest TEXT, state TEXT)')
-            for index, case in enumerate(('queued', 'reserved', 'dropped', 'lost-ack',
-                                          'wrong-ack', 'late', 'confirmed', 'fresh')):
+            for index, case in enumerate(self.cases):
                 form = await self.open(str(100000000000000001 + 2*index))
                 iid = str(100000000000000002 + 2*index)
+                self.started = monotonic()
                 await self.send(iid, form)
                 job = await self.next_record('offer')
                 key, name, payload = job
