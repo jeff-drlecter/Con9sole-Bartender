@@ -9,6 +9,7 @@ import tempfile
 from time import monotonic
 
 from gateway_restart import Watch, cleanup_group
+from gateway_notice_lookup import exercise_lookup
 from gateway_search_peer import require
 from gateway_search_trial import memory
 
@@ -95,6 +96,7 @@ async def main(limited):
                   ('base', 'accepted'), ('both', 'sent')]:
         with tempfile.TemporaryDirectory() as folder:
             await Dual(folder, limited).run(fault)
+            await exercise_lookup(Path(folder), fault[1])
     if limited:
         memory()
 

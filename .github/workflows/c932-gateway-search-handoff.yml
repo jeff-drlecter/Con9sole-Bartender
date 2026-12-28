@@ -20,6 +20,7 @@ on:
       - tests/gateway_requery.py
       - tests/gateway_dual_effects.py
       - tests/gateway_dual_trial.py
+      - tests/gateway_notice_lookup.py
       - tests/gateway_release_app.py
       - tests/gateway_release_trial.py
       - tests/test_gateway_sender.py

@@ -38,6 +38,8 @@ class Application:
         self.process = None
 
     async def start(self):
+        if hashlib.sha256(self.path.read_bytes()).hexdigest() != self.digest:
+            return False
         self.process = await asyncio.create_subprocess_exec(
             sys.executable, '-IB', str(self.path), cwd=self.path.parent,
             env={'DRINK_DATA_DIR': str(self.path.parent)},
@@ -83,12 +85,30 @@ class Gateway:
         self.lock = asyncio.Lock()
         self.routes = []
         self.rollbacks = 0
+        self.cold_starts = 0
 
     def dispatch(self, *args):
         pass
 
     def parse_interaction_create(self, data):
         self.queue.put_nowait(data)
+
+    async def restore(self):
+        # No warm process left. Use the original pinned fixture, not the failed B.
+        old = self.first
+        require(old.process.returncode is not None, 'A still alive')
+        replacement = Application((old.path, old.digest), old.version)
+        try:
+            if not await replacement.start():
+                raise ValueError('recovery artifact mismatch')
+            probe = ['123', 3, dict(component_type=2, custom_id='bartender:quick:menu_search')]
+            if (await replacement.propose(probe)).get('type') != 9:
+                raise ValueError('recovery probe failed')
+            self.first = replacement
+            self.cold_starts += 1
+        finally:
+            if self.first is not replacement:
+                await replacement.close()
 
     async def switch(self, second):
         try:
@@ -120,8 +140,11 @@ class Gateway:
         except (OSError, ValueError, TimeoutError):
             if self.current is self.first:
                 raise
-            failed, self.current = self.current, self.first
-            await failed.close()
+            await self.current.close()
+            if self.first.process.returncode is not None:
+                async with asyncio.timeout(1.1):
+                    await self.restore()
+            self.current = self.first
             self.rollbacks += 1
             async with asyncio.timeout(.5):
                 return await self.first.propose(frame)
@@ -165,6 +188,8 @@ async def exercise(folder, source, limited):
     apps = [first]
     callbacks = Responses()
     owner = Gateway(first, callbacks)
+    mismatch = Application((new[0], first.digest), 'A')
+    require(not await mismatch.start() and mismatch.process is None, 'wrong recovery package executed')
     actor = dict(user=dict(id='100', username='fixture', avatar=None, discriminator='0'),
                  roles=[], joined_at=None, flags=0)
     try:
@@ -180,7 +205,7 @@ async def exercise(folder, source, limited):
 
             reference = await check(first)
             rejected = ('incompatible', 'startup-timeout', 'probe-timeout', 'bad-probe')
-            for fault in (*rejected, 'exit', 'stall', 'healthy'):
+            for fault in (*rejected, 'exit', 'stall', 'cold-exit', 'cold-stall', 'healthy'):
                 before = len(peer.acks)
                 opened = await callbacks.open(peer, actor)
                 candidate = Application(invalid if fault == 'incompatible' else new, 'B', fault)
@@ -204,23 +229,32 @@ async def exercise(folder, source, limited):
                 if limited:
                     memory()
                 recovery = 0
-                if fault in ('exit', 'stall'):
-                    inflight = await callbacks.open(peer, actor)
-                    start = monotonic()
-                    candidate.process.send_signal(signal.SIGKILL if fault == 'exit' else signal.SIGSTOP)
-                    require(await check(first, inflight) == reference, 'automatic rollback')
-                    recovery = (monotonic()-start)*1000
-                    require(recovery < 1000 and owner.current is first, 'rollback budget')
-                if fault == 'healthy':
+                cold = fault in ('cold-exit', 'cold-stall')
+                if cold or fault == 'healthy':
                     await first.close()
                     require(first.process.returncode is not None and owner.current is candidate,
                             'retirement before healthy cutover')
+                    for _ in range(4):
+                        require(await check(candidate) == reference, 'B not serving alone')
+                if cold or fault in ('exit', 'stall'):
+                    inflight = await callbacks.open(peer, actor)
+                    start = monotonic()
+                    candidate.process.send_signal(signal.SIGKILL if fault.endswith('exit') else signal.SIGSTOP)
+                    result = await callbacks.submit(peer, actor, inflight, '公會')
+                    recovery = (monotonic()-start)*1000
+                    if cold:
+                        require(first.process.pid != owner.first.process.pid
+                                and first.digest == owner.first.digest, 'A not restored')
+                        first = owner.first
+                    require(result == reference and owner.routes[-1] == first.process.pid
+                            and candidate.process.returncode is not None, 'automatic rollback')
+                    require(recovery < (1500 if cold else 1000) and owner.current is first, 'rollback budget')
                 expected = candidate if fault == 'healthy' else first
                 for _ in range(4):
                     require(await check(expected) == reference, 'post-switch mismatch')
                 print('ROLLOUT', fault, 'prior_served', served, 'current', owner.current.version,
                       'rollback_ms %.2f' % recovery, 'pid', owner.current.process.pid, flush=True)
-            require(owner.rollbacks == 2 and not owner.forms and not owner.queue.qsize()
+            require(owner.rollbacks == 4 and owner.cold_starts == 2 and not owner.forms and not owner.queue.qsize()
                     and callbacks.starts.keys() == callbacks.sent.keys()
                     and len(callbacks.sent) == len(owner.seen) == len(owner.routes),
                     'lost or duplicate request')
@@ -228,9 +262,10 @@ async def exercise(folder, source, limited):
             require(all(future.done() and not future.cancelled()
                         for future in callbacks.waiting.values()), 'unfinished')
             print('ROLLOUT_TOTAL', len(owner.routes),
-                  'connections 1 rollback 2 missing 0 duplicate 0 prior_retired 1', flush=True)
+                  'connections 1 rollback 4 cold 2 missing 0 duplicate 0 prior_retired 1', flush=True)
             dispatcher.cancel()
     finally:
+        await owner.first.close()
         for app in apps:
             await app.close()
     if limited:

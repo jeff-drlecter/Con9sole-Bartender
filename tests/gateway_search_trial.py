@@ -70,7 +70,7 @@ class Responses:
                        member=actor, data=data)
         if message is not None:
             payload['message'] = message
-            payload['channel'] = dict(id='7', type=0, name='fixture', position=0,
+            payload['channel'] = dict(id=message['channel_id'], type=0, name='fixture', position=0,
                                       permission_overwrites=[])
         await peer.socket.send_json(dict(op=0, t='INTERACTION_CREATE', s=seq, d=payload))
         async with asyncio.timeout(1.5):
