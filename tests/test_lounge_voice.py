@@ -1,0 +1,279 @@
+"""Exercise the existing voice listener and slash command with a non-game member."""
+import asyncio
+import hashlib
+import json
+import unittest
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock, patch
+
+import discord
+import test_central_voice as sdk
+
+import config
+import utils
+from cogs import tempvc
+from features import lounge_voice, tempvc_storage
+from features.plan_delivery import PlanDelivery, same_audience
+from features.game_routing import voice_destination
+
+
+PUBLIC, HUB = 81, 82
+REAL_CLEANUP = tempvc.schedule_delete_if_empty
+
+
+def profile(*channels):
+    rows = [sorted((o.type, o.id, o.allow, o.deny) for o in c._overwrites) for c in channels]
+    digest = hashlib.sha256(json.dumps(rows, separators=(',', ':')).encode()).hexdigest()
+    return json.dumps([PUBLIC, HUB, digest])
+
+
+class LoungeTests(unittest.IsolatedAsyncioTestCase):
+    transition = sdk.CentralVoiceTests.transition
+
+    def setUp(self):
+        sdk.CentralVoiceTests.setUp(self)
+        self.user = self.guild.get_member(8)  # no game roles
+        self.cog.bot.get_channel.side_effect = self.guild.get_channel
+        self.cog.bot.get_cog.return_value = None
+        self.guild.default_role._permissions |= discord.Permissions(send_messages=True, read_message_history=True).value
+        self.category = self.add(PUBLIC, 4)
+        self.chat = self.add(config.PUBLIC_CHAT_CHANNEL_ID, 0, PUBLIC)
+        self.hub = self.add(HUB, 2, sdk.LAYOUT.hub_category_id, [sdk.grant(self.guild.id, stream=False)])
+        self.hub.name = '閒聊開房'
+        self.enterContext(patch.object(config, 'PUBLIC_VOICE_LAYOUT', profile(self.category, self.hub), create=True))
+        self.state.http.get_all_guild_channels = AsyncMock(return_value=[])
+        self.state.http.bulk_channel_update = AsyncMock()
+
+    def add(self, cid, kind, parent=None, grants=()):
+        cls = {0: discord.TextChannel, 2: discord.VoiceChannel, 4: discord.CategoryChannel}[kind]
+        c = cls(guild=self.guild, state=self.state, data=sdk.channel(cid, kind, parent, grants))
+        self.guild._add_channel(c)
+        return c
+
+    def create_payload(self, *args, **kwargs):
+        kwargs.setdefault('permission_overwrites', [])
+        return sdk.CentralVoiceTests.create_payload(self, *args, **kwargs)
+
+    def click(self, channel=None, uid=8):
+        i = sdk.CentralVoiceTests.interaction(self, uid=uid)
+        i.channel = channel or self.chat
+        i.channel_id = i.channel.id
+        i.response.is_done = lambda: False
+        i.response.send_message = AsyncMock()
+        return i
+
+    async def test_member_joins_once_and_controls_non_game_room_after_restart(self):
+        event = await self.transition(HUB, 8)
+        await self.cog.on_voice_state_update(*event)
+        await self.transition(HUB, 8)
+        self.create.assert_awaited_once()
+        room = self.guild.get_channel(501)
+        self.move.assert_awaited_once()
+        self.assertIs(self.move.await_args.args[0], room)
+        self.assertEqual(room.category_id, PUBLIC)
+        self.assertEqual(tempvc_storage.creator_id(room.id), 8)
+        self.assertNotIn(room.id, utils.TEMP_VC_CHATS)
+        self.assertIsNone(voice_destination(room, {str(PUBLIC): sdk.A.chat_id}))
+        self.assertIsNone(sdk.room_game(room))
+        await self.transition(room.id, 8)
+        utils.TEMP_VC_IDS.clear()
+        await utils.bootstrap_track_temp_vcs(self.guild, name_prefixes=[])
+        self.assertEqual(utils.TEMP_VC_IDS, {room.id})
+        self.assertEqual(self.cog._get_control_channel(self.click(room), room.id), (self.user, room, None))
+        panel = self.click(room)
+        with patch('features.voice_invite_trial.visible', return_value=True):
+            await self.cog.menu_entry(panel)
+        controls = panel.response.send_message.await_args.kwargs
+        self.assertTrue(controls['ephemeral'])
+        labels = [b.label for b in controls['view'].children]
+        self.assertIn('重新命名', labels)
+        self.assertNotIn(controls['view'].recruit_button, controls['view'].children)
+        self.assertFalse(tempvc.user_can_change_vc_limit(self.user))
+        await self.transition(None, 8)
+        self.cleanup_room.assert_any_await(room, force=True)
+
+    async def test_public_slash_creates_and_reuses_without_moving(self):
+        for _ in range(2):
+            i = self.click()
+            await self.cog.vc_new.callback(self.cog, i)
+            self.assertIn('<#501>', i.edit_original_response.await_args.kwargs['content'])
+        self.create.assert_awaited_once()
+        self.assertEqual(self.guild.get_channel(501).category_id, PUBLIC)
+        self.move.assert_not_awaited()
+
+    async def test_spoofs_wrong_parent_denies_and_missing_configuration(self):
+        fake = self.add(83, 2, PUBLIC)
+        fake.name = config.TEMP_VC_HUB_NAME
+        await self.transition(fake.id, 8)
+        self.hub.category_id = 401
+        self.hub.name = config.TEMP_VC_HUB_NAME
+        await self.transition(HUB, 8)
+        self.hub.category_id = 12
+        await self.transition(None, 8)
+        self.hub._fill_overwrites(dict(permission_overwrites=[sdk.grant(self.guild.id, connect=False)]))
+        await self.transition(HUB, 8)
+        self.assertFalse(tempvc.user_can_run_tempvc(self.click()))
+        self.assertFalse(tempvc.user_can_run_tempvc(self.click(uid=9)))
+        self.create.assert_not_awaited()
+        self.move.assert_not_awaited()
+        with patch.object(config, 'PUBLIC_VOICE_LAYOUT', ''):
+            self.assertFalse(tempvc._is_hub_channel(self.hub))
+
+    async def test_acl_change_during_creation_stops_move_and_schedules_cleanup(self):
+        old = self.create.side_effect
+        def revoke(*args, **kwargs):
+            self.category._fill_overwrites(dict(permission_overwrites=[sdk.grant(self.guild.id, speak=False)]))
+            return old(*args, **kwargs)
+        self.create.side_effect = revoke
+        await self.transition(HUB, 8)
+        self.create.assert_awaited_once()
+        self.move.assert_not_awaited()
+        self.cleanup_room.assert_awaited_once_with(self.guild.get_channel(501), force=False)
+
+    async def test_identity_before_and_after_move_and_rollback(self):
+        self.hub.category_id = PUBLIC
+        self.hub.name = config.TEMP_VC_HUB_NAME
+        self.assertTrue(tempvc.user_can_run_tempvc(self.click()))
+        await self.transition(HUB, 8)
+        self.assertEqual(self.move.await_args.args[0].category_id, PUBLIC)
+        await self.transition(None, 8)
+        self.hub.category_id = 12
+        self.hub.name = '閒聊開房'
+        await self.transition(HUB, 8)
+        self.assertEqual(self.move.await_count, 2)
+        self.assertEqual(self.move.await_args.args[0].category_id, PUBLIC)
+        self.hub.category_id = PUBLIC
+        self.hub.name = config.TEMP_VC_HUB_NAME
+        with patch.object(config, 'PUBLIC_VOICE_LAYOUT', ''):
+            self.assertTrue(tempvc._is_hub_channel(self.hub))
+            self.assertTrue(tempvc.user_can_run_tempvc(self.click()))
+
+    async def test_transfer_from_game_and_back_no_cross_routing(self):
+        for cid in (sdk.A.hub_id, 501, HUB, 502, sdk.B.hub_id):
+            await self.transition(cid, 7)
+        self.assertEqual([c.args[0].category_id for c in self.move.await_args_list], [13, PUBLIC, 13])
+        self.assertEqual(tempvc_storage.game_bindings(self.guild.id), {501: sdk.A.chat_id, 503: sdk.B.chat_id})
+        i = self.click(uid=7)
+        await self.cog.vc_new.callback(self.cog, i)
+        self.assertNotIn('<#503>', i.edit_original_response.await_args.kwargs['content'])
+        self.assertEqual(self.create.await_count, 3)
+
+    async def test_no_game_role_needed_but_original_access_required(self):
+        self.category._fill_overwrites(dict(permission_overwrites=[
+            sdk.grant(self.guild.id, connect=False), sdk.grant(301, connect=True)]))
+        config.PUBLIC_VOICE_LAYOUT = profile(self.category, self.hub)
+        await self.transition(HUB, 8)
+        self.assertFalse(tempvc.user_can_run_tempvc(self.click()))
+        self.create.assert_not_awaited()
+        self.category._fill_overwrites(dict(permission_overwrites=[]))
+        config.PUBLIC_VOICE_LAYOUT = profile(self.category, self.hub)
+        self.chat._fill_overwrites(dict(permission_overwrites=[sdk.grant(self.guild.id, view_channel=False)]))
+        self.assertFalse(tempvc.user_can_run_tempvc(self.click()))
+        self.user.pending = True
+        await self.transition(None, 8)
+        await self.transition(HUB, 8)
+        self.create.assert_not_awaited()
+
+    async def test_manual_revocation_during_ownership_lookup(self):
+        async def revoke(*args):
+            self.hub._fill_overwrites(dict(permission_overwrites=[sdk.grant(self.guild.id, connect=False)]))
+        self.cog._find_owned_room = revoke
+        i = self.click()
+        await self.cog.menu_entry(i)
+        self.create.assert_not_awaited()
+        self.assertNotIn('<#', i.edit_original_response.await_args.kwargs['content'])
+
+    async def test_concurrent_duplicate_dispatch_and_real_cleanup(self):
+        event = self.guild._update_voice_state(dict(user_id='8'), HUB)
+        await asyncio.gather(*(self.cog.on_voice_state_update(*event) for _ in range(2)))
+        self.move.assert_awaited_once()
+        room = self.guild.get_channel(501)
+        self.state.http.delete_channel = AsyncMock()
+        with patch('cogs.tempvc.get_timeout_seconds', return_value=0):
+            await REAL_CLEANUP(room)
+            await asyncio.gather(*utils._PENDING_DELETE_TASKS.values())
+        self.state.http.delete_channel.assert_awaited_once()
+        self.assertFalse(utils.is_temp_vc_id(room.id))
+        self.assertNotIn(HUB, tempvc_storage.tracked_ids(self.guild.id))
+
+    async def test_event_destination_uses_original_id_and_view_acl(self):
+        self.guild.me._roles.add(301)
+        self.guild.get_role(301)._permissions |= discord.Permissions(manage_events=True).value
+        other = self.add(84, 2, PUBLIC)
+        other.name = config.TEMP_VC_HUB_NAME
+        with patch.object(discord.Guild, 'fetch_channels', AsyncMock(return_value=[other, self.hub])):
+            voice = await PlanDelivery.destination(None, self.guild, self.chat, self.guild.me, {'status':'open'})
+        self.assertIs(voice, self.hub)
+        self.assertFalse(same_audience(self.chat, other, hub=True))
+        self.chat._fill_overwrites(dict(permission_overwrites=[sdk.grant(self.guild.id, view_channel=False)]))
+        self.assertFalse(same_audience(self.chat, self.hub, hub=True))
+
+    def test_reject_ambiguous_configuration(self):
+        for value in (True, '81', 0, HUB, sdk.A.hub_id, config.PUBLIC_CHAT_CHANNEL_ID, sdk.LAYOUT.active_category_id):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                lounge_voice.parse(json.dumps([value, HUB, '0'*64]), sdk.LAYOUT)
+        for value in ('{}', 'not json', '[]', '[81,82,""]'):
+            with self.assertRaises(ValueError):
+                lounge_voice.parse(value, sdk.LAYOUT)
+
+    def order_rows(self):
+        rows = [sdk.channel(PUBLIC, 4)]
+        for pos, cid in enumerate((sdk.B.hub_id, sdk.A.hub_id, HUB), 4):
+            self.guild.get_channel(cid).position = pos
+            row = sdk.channel(cid, 2, 12, [sdk.grant(self.guild.id, stream=False)] if cid == HUB else [])
+            rows.append(dict(row, position=pos))
+        self.state.http.get_all_guild_channels.return_value = rows
+        return rows
+
+    async def test_order_restored_by_voice_reorder_without_changing_game_order(self):
+        self.order_rows()
+        await self.cog.on_guild_channel_update(NS(position=3, category_id=12), self.hub)
+        update = self.state.http.bulk_channel_update
+        update.assert_awaited_once()
+        self.assertEqual(update.await_args.args[1], [dict(id=HUB, position=4),
+            dict(id=sdk.B.hub_id, position=5), dict(id=sdk.A.hub_id, position=6)])
+        self.hub.position = 3
+        await tempvc._order_temp_channels(self.guild, 12)
+        await tempvc._order_temp_channels(self.guild, PUBLIC)
+        update.assert_awaited_once()
+
+    async def test_no_order_write_on_drift_unknown_or_missing(self):
+        for reason in ('extra', 'acl', 'position', 'missing', 'duplicate'):
+            with self.subTest(reason=reason):
+                rows = self.order_rows()
+                if reason == 'extra':
+                    rows.append(sdk.channel(999, 2, 12))
+                elif reason == 'acl':
+                    rows[-1]['permission_overwrites'] = []
+                elif reason == 'position':
+                    rows[-1]['position'] += 1
+                elif reason == 'duplicate':
+                    rows[-1]['position'] = self.hub.position = 5
+                else:
+                    rows.pop()
+                await tempvc._order_temp_channels(self.guild, 12)
+                self.state.http.bulk_channel_update.assert_not_awaited()
+
+    async def test_order_for_all_eleven_game_hubs(self):
+        from pathlib import Path
+        import tomllib
+        from features.central_layout import production_layout
+        settings = tomllib.loads((Path(__file__).resolve().parents[1] / 'fly.toml').read_text())['env']
+        layout = production_layout(settings['CENTRAL_GAME_LAYOUT'])
+        self.assertEqual(len(layout.games), 11)
+        self.add(layout.hub_category_id, 4)
+        rows = [sdk.channel(PUBLIC, 4)]
+        games = [g.hub_id for g in reversed(layout.games)]
+        for pos, cid in enumerate(games, 1):
+            self.add(cid, 2, layout.hub_category_id).position = pos
+            rows.append(dict(sdk.channel(cid, 2, layout.hub_category_id), position=pos))
+        self.hub.category_id = layout.hub_category_id
+        self.hub.position = 12
+        rows.append(dict(sdk.channel(HUB, 2, layout.hub_category_id,
+                                     [sdk.grant(self.guild.id, stream=False)]), position=12))
+        self.state.http.get_all_guild_channels.return_value = rows
+        with patch('features.central_layout.PRODUCTION', layout):
+            await tempvc._order_temp_channels(self.guild, layout.hub_category_id)
+            changes = self.state.http.bulk_channel_update.await_args.args[1]
+            self.assertEqual([c['id'] for c in changes], [HUB, *games])
+            self.assertEqual([c['position'] for c in changes], list(range(1, 13)))

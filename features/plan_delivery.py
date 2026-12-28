@@ -170,11 +170,14 @@ class PlanDelivery:
         return guild, channel, bot_member
 
     async def destination(self, guild, source, bot_member, p):
+        from features.lounge_voice import for_channel
         from features.tempvc_settings import get_hub_channel_name
         channels = await guild.fetch_channels()
         live = p.get('voice') and p['status'] == 'live'
         if live:
             candidates = [c for c in channels if c.id == p['voice']]
+        elif lounge := for_channel(source):
+            candidates = [c for c in channels if c.id == lounge.hub]
         elif game := central_chat(source):
             candidates = [c for c in channels if c.id == game.hub_id]
         else:
