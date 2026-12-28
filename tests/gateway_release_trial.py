@@ -1,5 +1,6 @@
 """Keep the SDK Gateway running across disposable application package swaps."""
 import asyncio
+from collections import OrderedDict
 from contextlib import suppress
 import hashlib
 import json
@@ -84,7 +85,9 @@ class Gateway:
         self._connection = self
         self.forms = {}
         self.seen = set()
-        self.queue = asyncio.Queue(maxsize=32)
+        # Ordered keys allow a deadline to free its slot even during a stalled call.
+        self.queue = OrderedDict()
+        self.available = asyncio.Event()
         self.replays = self.peak = 0
         self.rejected = {}
         self.pending = {}
@@ -121,14 +124,18 @@ class Gateway:
                 return
             # Consume before admission, even if this submission later expires.
             del self.forms[request['custom_id']]
-        if self.queue.full():
+        if len(self.queue) >= 32:
             self.refuse(iid, 'busy')
             return
-        self.queue.put_nowait(data)
-        self.peak = max(self.peak, self.queue.qsize())
+        self.queue[iid] = data
+        self.available.set()
+        self.peak = max(self.peak, len(self.queue))
 
     def finish(self, iid, proposal):
         self.pending.pop(iid).cancel()
+        self.queue.pop(iid, None)
+        if not self.queue:
+            self.available.clear()
         key = int(iid)
         require(key not in self.callbacks.sent and not self.callbacks.waiting[key].done(), 'duplicate commit')
         self.latencies[key] = 1000 * (monotonic() - self.callbacks.starts[key])
@@ -206,8 +213,13 @@ class Gateway:
 
     async def serve(self):
         while True:
-            data = await self.queue.get()
+            await self.available.wait()
             async with self.lock:
+                if not self.queue:
+                    continue
+                _, data = self.queue.popitem(last=False)
+                if not self.queue:
+                    self.available.clear()
                 iid, kind, request = data['id'], data['type'], data['data']
                 user = data['member']['user']['id']
                 if iid not in self.pending:
@@ -317,12 +329,20 @@ async def overload(owner, wire):
                 await entered.wait()
             for i in range(1, 37):
                 tasks.create_task(request(i))
-    release.set()
     keys = list(cb.starts)[count:]
     reasons = [owner.rejected[key] for key in keys]
     require(reasons.count('busy') == 4 and reasons.count('deadline') == 33
             and max(owner.latencies[key] for key in keys) < 1500, 'queue limits')
-    print('OVERLOAD deadline 33 busy 4 private_replies 37 late_commits 0', flush=True)
+    require(not owner.queue and not owner.pending, 'expired work still occupies queue slots')
+    # Admit a new request before releasing the stalled proposal, without an idle turn.
+    async with asyncio.TaskGroup() as tasks:
+        fresh = tasks.create_task(cb.open(wire, FIXTURES['100']))
+        async with asyncio.timeout(1):
+            await owner.available.wait()
+        require(len(owner.queue) == 1 and not fresh.done(), 'fresh request not queued')
+        release.set()
+    print('OVERLOAD deadline 33 busy 4 private_replies 37 late_commits 0 admitted_during_stall 1', flush=True)
+    return fresh.result()
 
 
 async def missing_package(owner, wire, reference):
@@ -434,10 +454,10 @@ async def exercise(folder, source, limited):
                     require(await check(expected) == reference, 'post-switch mismatch')
                 print('ROLLOUT', fault, 'prior_served', served, 'current', owner.current.version,
                       'rollback_ms %.2f' % recovery, 'pid', owner.current.process.pid, flush=True)
-            await overload(owner, wire)
-            require(await check(owner.current) == reference, 'not serving after overload')
+            fresh = await overload(owner, wire)
+            require(await check(owner.current, fresh) == reference, 'not serving after overload')
             await missing_package(owner, wire, reference)
-            require(owner.rollbacks == 4 and owner.cold_starts == 3 and not owner.forms and not owner.queue.qsize()
+            require(owner.rollbacks == 4 and owner.cold_starts == 3 and not owner.forms and not owner.queue
                     and callbacks.starts.keys() == callbacks.sent.keys()
                     and not owner.pending and len(owner.rejected) == 68 and owner.replays == 125
                     and len(callbacks.sent) == len(owner.seen) == len(owner.routes) + len(owner.rejected),
