@@ -7,7 +7,7 @@ import tempfile
 from threading import Barrier
 import unittest
 
-from gateway_sender import claim, confirm, fingerprint, stage
+from gateway_sender import PrivateRelay, claim, confirm, fingerprint, stage
 
 
 class SenderTests(unittest.TestCase):
@@ -66,3 +66,71 @@ class SenderTests(unittest.TestCase):
             stage(self.db, '2', 'mine', {})
         self.assertEqual(self.db.execute('SELECT count(*) FROM forms').fetchone(), (2,))
         self.assertEqual(self.db.execute('SELECT iid FROM attempts').fetchall(), [('1',)])
+
+    def private(self, **changes):
+        self.db.execute("INSERT INTO forms VALUES ('mine', '100')")
+        data = dict(flags=64, allowed_mentions={'parse': []}, content='公會')
+        data.update(changes)
+        self.job = ['42', 'mine', {'type': 4, 'data': data}]
+        self.arrivals = []
+        self.assertTrue(stage(self.db, *self.job))
+        return self.relay()
+
+    def relay(self):
+        return PrivateRelay(self.db, 10, self.job, lambda: 10.1)
+
+    def ack(self, iid, payload):
+        self.arrivals.append((iid, payload))
+        return ['accepted', iid, fingerprint(*self.job)]
+
+    def test_only_survivor_can_finish_its_reservation(self):
+        relay = self.private()
+        self.assertTrue(relay.reserve())
+        self.assertEqual(self.relay().deliver(self.ack), 'held')
+        self.assertEqual(relay.deliver(self.ack), 'confirmed')
+        self.assertEqual(relay.deliver(self.ack), 'held')
+        self.assertEqual(self.relay().deliver(self.ack), 'held')
+        self.assertEqual(self.arrivals, [('42', self.job[2])])
+
+    def test_lost_sender_cannot_rebuild_a_grant_from_uncertain(self):
+        self.assertTrue(self.private().reserve())
+        self.assertEqual(self.relay().deliver(self.ack), 'held')
+        self.assertFalse(self.arrivals)
+
+    def test_deadline_does_not_restart_and_is_checked_after_commit(self):
+        relay = self.private()
+        relay.clock = lambda: 9
+        self.assertEqual(relay.deliver(self.ack), 'held')
+        relay.clock = iter([10.1, 11.5]).__next__
+        self.assertEqual(relay.deliver(self.ack), 'held')
+        self.assertFalse(self.arrivals)
+
+    def test_lost_ack_never_rearms(self):
+        relay = self.private()
+
+        def timeout(iid, payload):
+            self.ack(iid, payload)
+            self.assertEqual(relay.deliver(self.ack), 'held')
+            raise TimeoutError
+
+        self.assertEqual(relay.deliver(timeout), 'uncertain')
+        self.assertEqual(self.relay().deliver(self.ack), 'held')
+        self.assertEqual(len(self.arrivals), 1)
+
+    def test_refuse_public_even_when_digest_matches(self):
+        self.assertEqual(self.private(flags=0).deliver(self.ack), 'held')
+        self.assertFalse(self.arrivals)
+
+    def test_refuse_mentions_even_when_digest_matches(self):
+        relay = self.private(allowed_mentions={'parse': ['users']})
+        self.assertEqual(relay.deliver(self.ack), 'held')
+        self.assertFalse(self.arrivals)
+
+    def test_recheck_content_and_attempt(self):
+        relay = self.private()
+        self.job[2]['data']['content'] = 'changed'
+        self.assertEqual(self.relay().deliver(self.ack), 'held')
+        self.assertTrue(relay.reserve())
+        self.db.execute("DELETE FROM attempts")
+        self.assertEqual(relay.deliver(self.ack), 'held')
+        self.assertFalse(self.arrivals)
