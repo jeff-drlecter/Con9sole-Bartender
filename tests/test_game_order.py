@@ -190,6 +190,18 @@ class Batch(unittest.IsolatedAsyncioTestCase):
             await self.run_batch(approval="apply:stale")
         self.sent.assert_not_called()
 
+    async def test_fixed_voice_entrances_cannot_be_temporary(self):
+        del self.policy["games"]["apex"]
+        plan = preview(CAT, self.policy, BASE)
+        self.assertTrue(plan.changes())
+        for cid in (CAT.lounge, GAMES["apex"].voice):
+            self.assertNotIn(cid, dict(plan.sections)["voice"])
+            self.live = replace(self.live, temporary=frozenset({cid}))
+            with self.assertRaisesRegex(ValueError, "temporary channel"):
+                await self.run_batch(approval="apply:" + plan.fingerprint)
+        self.sent.assert_not_called()
+        self.assertEqual(list(self.args["journal"].iterdir()), [])
+
     async def test_partial_and_external_drift_stop_both_directions(self):
         async def partial(guild, rows):
             await self.patch(guild, rows[:2])

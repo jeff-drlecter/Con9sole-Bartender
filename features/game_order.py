@@ -25,7 +25,9 @@ def verify(state, catalog, expected, targets):
     validate_snapshot(catalog, state.cached)
     require(tuple(sorted(state.fresh)) == tuple(sorted(state.cached)) == expected,
             "incomplete readback or external drift")
-    require(targets <= state.manageable and not targets.intersection(state.temporary),
+    # Fixed voice entrances, including the lounge, must never be temporary rooms.
+    entrances = {c.id for c in expected if c.parent == catalog.voice}
+    require(targets <= state.manageable and (targets | entrances).isdisjoint(state.temporary),
             "unmanageable or temporary channel")
 
 
