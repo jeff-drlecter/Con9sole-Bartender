@@ -224,7 +224,7 @@ def _check_request(interaction, game: Game | None, room) -> None:
         if (game or lounge) and tempvc_storage.owned_ids(interaction.guild_id, interaction.user.id):
             raise ValueError("暫時無法核對原本的小隊房。")
         return
-    if lounge and (room.category_id != lounge.category or not is_temp_vc_id(room.id)
+    if lounge and (not lounge.room_matches(room)
                    or tempvc_storage.creator_id(room.id) != interaction.user.id
                    or not central_voice.can_join(room, interaction.guild.get_member(interaction.user.id))):
         raise ValueError("無法核對你原本的公海語音房。")
@@ -243,6 +243,12 @@ def _creation_options(guild, category, game: Game | None, name=None):
     if game:
         category, kwargs["overwrites"] = central_voice.creation_target(guild, game)
         base = f"{game.label} •"
+    elif (lounge := lounge_voice.binding(guild)) and getattr(category, 'id', None) == lounge.category:
+        pair = lounge.endpoints(guild)
+        if not pair:
+            raise ValueError("暫時無法核對公海語音權限。")
+        category = pair[0]
+        kwargs["overwrites"] = lounge_voice.room_grants(category)
     if name and name.strip():
         vc_name = f"{base} {name.strip()}"
     else:
@@ -899,7 +905,8 @@ class TempVC(commands.Cog):
 
         if lounge := lounge_voice.for_channel(channel):
             current = interaction.guild.get_member(member.id)
-            if (not lounge.allows(channel, current) or not central_voice.can_join(channel, current)
+            if (not lounge.room_matches(channel) or not lounge.allows(channel, current)
+                    or not central_voice.can_join(channel, current)
                     or getattr(getattr(current.voice, 'channel', None), 'id', None) != channel.id):
                 return member, None, "暫時無法核對公海語音權限。"
 
@@ -1365,7 +1372,7 @@ class TempVC(commands.Cog):
                 or tempvc_storage.creator_id(room.id) != member.id):
             return False
         if lounge := lounge_voice.for_channel(hub):
-            return (room.category_id == lounge.category and not central_voice.requires_binding(room)
+            return (lounge.room_matches(room)
                     and central_voice.can_join(room, member.guild.get_member(member.id)))
         if central_voice.requires_binding(hub):
             return (central_voice.room_game(room) == central_voice.hub_game(hub)

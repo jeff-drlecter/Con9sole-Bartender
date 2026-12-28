@@ -11,7 +11,7 @@ import discord
 
 import config
 from features.central_layout import GAME_CHATS, GAME_PARENTS, PRODUCTION, layout_for
-from features.central_voice import can_join
+from features.central_voice import can_join, requires_binding
 from utils import is_temp_vc_id
 
 
@@ -35,7 +35,7 @@ class Lounge:
                 or not isinstance(hub, discord.VoiceChannel) or is_temp_vc_id(hub.id)
                 or hub.category_id not in (self.category, layout.hub_category_id)
                 or not isinstance(hub.category, discord.CategoryChannel)
-                or overwrite_digest(category, hub) != self.digest):
+                or overwrite_digest(category, hub) != self.digest or room_grants(category) is None):
             return None
         return category, hub
 
@@ -56,9 +56,19 @@ class Lounge:
         else:
             current = guild.get_channel(source.id)
             if (not current or current.category_id != self.category or source.category_id != self.category
+                    or source.id in GAME_CHATS or requires_binding(source) or requires_binding(current)
                     or not current.permissions_for(member).view_channel):
                 return False
         return can_join(category, member) and can_join(hub, member)
+
+    def room_matches(self, room):
+        pair = self.endpoints(room.guild)
+        if not pair or not is_temp_vc_id(room.id):
+            return False
+        current = room.guild.get_channel(room.id)
+        return all(isinstance(c, discord.VoiceChannel) and c.category_id == self.category
+                   and not requires_binding(c) and raw_grants(c) == raw_grants(pair[0])
+                   for c in (room, current))
 
     def public_pair(self, source, voice):
         pair = self.endpoints(source.guild)
@@ -105,9 +115,25 @@ class Lounge:
             await guild._state.http.bulk_channel_update(guild.id, changes, reason="Keep lounge above game hubs")
 
 
+def raw_grants(channel):
+    return sorted((o.type, o.id, o.allow, o.deny) for o in channel._overwrites)
+
+
+def room_grants(category):
+    """Reject duplicate, unresolved or lossy SDK conversions before creating any room."""
+    grants = category.overwrites
+    encoded = []
+    for target, overwrite in grants.items():
+        if not isinstance(target, (discord.Role, discord.Member)):
+            return None
+        allow, deny = overwrite.pair()
+        encoded.append((int(isinstance(target, discord.Member)), target.id, allow.value, deny.value))
+    return grants if sorted(encoded) == raw_grants(category) else None
+
+
 def overwrite_digest(category, hub):
     # Fingerprint both raw sets separately, including unknown bits and member denies.
-    rows = [sorted((o.type, o.id, o.allow, o.deny) for o in c._overwrites) for c in (category, hub)]
+    rows = [raw_grants(category), raw_grants(hub)]
     return hashlib.sha256(json.dumps(rows, separators=(',', ':')).encode()).hexdigest()
 
 

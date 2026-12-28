@@ -183,6 +183,84 @@ class LoungeTests(unittest.IsolatedAsyncioTestCase):
         self.create.assert_not_awaited()
         self.assertNotIn('<#', i.edit_original_response.await_args.kwargs['content'])
 
+    async def test_misplaced_game_chat_cannot_inherit_public_route(self):
+        chat = self.guild.get_channel(sdk.A.chat_id)
+        chat.category_id = PUBLIC
+        self.assertTrue(tempvc.central_voice.requires_binding(chat))
+        i = self.click(chat)
+        await self.cog.vc_new.callback(self.cog, i)
+        self.create.assert_not_awaited()
+        i.response.send_message.assert_awaited_once()
+
+    def restrict_category(self):
+        self.category._fill_overwrites(dict(permission_overwrites=[
+            sdk.grant(self.guild.id, connect=False), sdk.grant(301, connect=True)]))
+        config.PUBLIC_VOICE_LAYOUT = profile(self.category, self.hub)
+
+    async def test_create_includes_every_original_deny_and_grant(self):
+        self.restrict_category()
+        await self.transition(HUB, 7)
+        self.move.assert_awaited_once()
+        room = self.guild.get_channel(501)
+        self.assertFalse(room.permissions_for(self.user).connect)
+        self.assertEqual(room.overwrites, self.category.overwrites)
+
+    async def test_unexpected_wider_room_is_never_used(self):
+        self.restrict_category()
+        create = self.create.side_effect
+        def wider(*args, **kwargs):
+            return dict(create(*args, **kwargs), permission_overwrites=[])
+        self.create.side_effect = wider
+        await self.transition(HUB, 7)
+        self.move.assert_not_awaited()
+        room = self.guild.get_channel(501)
+        self.cleanup_room.assert_awaited_once_with(room, force=False)
+        await self.transition(room.id, 7)
+        self.assertIsNone(self.cog._get_control_channel(self.click(room, uid=7), room.id)[1])
+        i = self.click(uid=7)
+        await self.cog.vc_new.callback(self.cog, i)
+        self.assertNotIn(room.mention, i.edit_original_response.await_args.kwargs['content'])
+
+    async def test_unknown_overwrite_target_does_not_become_a_member_grant(self):
+        self.category._fill_overwrites(dict(permission_overwrites=[sdk.grant(706, connect=False)]))
+        config.PUBLIC_VOICE_LAYOUT = profile(self.category, self.hub)
+        await self.transition(HUB, 8)
+        self.create.assert_not_awaited()
+
+    async def test_public_plan_and_slash_share_checked_room_but_not_on_acl_drift(self):
+        self.restrict_category()
+        i = self.click(uid=7)
+        with patch.object(discord.Guild, 'fetch_member', AsyncMock(return_value=i.user)):
+            room = await self.cog.room_for_plan(i)
+            await self.cog.vc_new.callback(self.cog, i)
+            self.assertIn(room.mention, i.edit_original_response.await_args.kwargs['content'])
+            self.assertEqual(room.overwrites, self.category.overwrites)
+            room._fill_overwrites(dict(permission_overwrites=[]))
+            with self.assertRaises(ValueError):
+                await self.cog.room_for_plan(i)
+        self.move.assert_not_awaited()
+        self.create.assert_awaited_once()
+
+    async def test_live_event_requires_the_original_tracked_room(self):
+        self.guild.me._roles.add(301)
+        self.guild.get_role(301)._permissions |= discord.Permissions(manage_events=True).value
+        await self.transition(HUB, 8)
+        room = self.guild.get_channel(501)
+        plan = dict(status='live', voice=room.id)
+        args = (None, self.guild, self.chat, self.guild.me, plan)
+        with patch.object(discord.Guild, 'fetch_channel', AsyncMock(return_value=room)):
+            self.assertIs(await PlanDelivery.destination(*args), room)
+            utils.untrack_temp_vc(room.id)
+            self.assertIsNone(await PlanDelivery.destination(*args))
+
+    async def test_unknown_raw_bit_stops_unrepresentable_create(self):
+        row = sdk.grant(self.guild.id, connect=False)
+        row['deny'] |= 1 << 60
+        self.category._fill_overwrites(dict(permission_overwrites=[row]))
+        config.PUBLIC_VOICE_LAYOUT = profile(self.category, self.hub)
+        await self.transition(HUB, 8)
+        self.create.assert_not_awaited()
+
     async def test_concurrent_duplicate_dispatch_and_real_cleanup(self):
         event = self.guild._update_voice_state(dict(user_id='8'), HUB)
         await asyncio.gather(*(self.cog.on_voice_state_update(*event) for _ in range(2)))
@@ -201,8 +279,10 @@ class LoungeTests(unittest.IsolatedAsyncioTestCase):
         self.guild.get_role(301)._permissions |= discord.Permissions(manage_events=True).value
         other = self.add(84, 2, PUBLIC)
         other.name = config.TEMP_VC_HUB_NAME
-        with patch.object(discord.Guild, 'fetch_channels', AsyncMock(return_value=[other, self.hub])):
+        with patch.object(discord.Guild, 'fetch_channels', AsyncMock(side_effect=discord.InvalidData('unknown type'))), \
+             patch.object(discord.Guild, 'fetch_channel', AsyncMock(return_value=self.hub)) as fetch:
             voice = await PlanDelivery.destination(None, self.guild, self.chat, self.guild.me, {'status':'open'})
+        fetch.assert_awaited_once_with(HUB)
         self.assertIs(voice, self.hub)
         self.assertFalse(same_audience(self.chat, other, hub=True))
         self.chat._fill_overwrites(dict(permission_overwrites=[sdk.grant(self.guild.id, view_channel=False)]))
