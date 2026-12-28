@@ -11,7 +11,7 @@ APP = '99'
 ACTOR = '100'
 
 
-def classify(message, iid, expected_id, result):
+def classify(message, iid, expected_id, result, pending_buttons=()):
     """Only a fresh response to GET @original can supply positive evidence."""
     if not isinstance(message, dict):
         return 'unknown'
@@ -29,7 +29,8 @@ def classify(message, iid, expected_id, result):
     if (message.get('content') == result['content']
             and message.get('components') == result['components']):
         return 'result'
-    if (expected_id and message.get('content') == PENDING and message.get('components') == []
+    if (expected_id and message.get('content') == PENDING
+            and message.get('components') == list(pending_buttons)
             and message.get('edited_timestamp', False) is None):
         return 'pending'
     return 'unknown'
@@ -47,6 +48,7 @@ class Original:
         self.iid, _, payload = job
         self.digest = fingerprint(*job)
         self.bound_id = None
+        self.pending_buttons = ()
         self.fixture = 'fixture-' + self.iid
         data = payload['data']
         if (payload['type'] != 4 or data['flags'] != 64 or data['allowed_mentions'] != {'parse': []}
@@ -63,7 +65,7 @@ class Original:
                 and self.db.execute('SELECT 1 FROM jobs WHERE iid=? AND digest=? AND state=?',
                                     (self.iid, self.digest, state)).fetchone() is not None)
 
-    async def prepare(self):
+    async def prepare(self, *, view=None):
         # Explicit type 4 placeholder, not an assumption that a deferred reply is readable.
         if fingerprint(*self.job) != self.digest:
             return False
@@ -77,7 +79,8 @@ class Original:
                 return False
         params = interaction_message_response_params(
             type=4, content=PENDING, flags=MessageFlags(ephemeral=True),
-            allowed_mentions=AllowedMentions.none())
+            allowed_mentions=AllowedMentions.none(), **({'view': view} if view is not None else {}))
+        self.pending_buttons = params.payload['data'].get('components', ())
         if not self.current('opening', 3):
             return False
         try:
@@ -110,7 +113,7 @@ class Original:
             return 'unknown'
         if not self.current('uncertain', 900):
             return 'unknown'
-        return classify(message, self.iid, self.bound_id, self.result)
+        return classify(message, self.iid, self.bound_id, self.result, self.pending_buttons)
 
     async def edit(self):
         if not self.bound_id or not self.current('uncertain', 900):

@@ -17,6 +17,11 @@ on:
       - tests/gateway_original.py
       - tests/gateway_original_trial.py
       - tests/test_gateway_original.py
+      - tests/gateway_requery.py
+      - tests/gateway_dual_effects.py
+      - tests/gateway_dual_trial.py
+      - tests/gateway_release_app.py
+      - tests/gateway_release_trial.py
       - tests/test_gateway_sender.py
       - tests/gateway_restart.py
       - tests/gateway_restart_owner.py
@@ -53,6 +58,8 @@ jobs:
               | docker build --tag c932-gateway-search -f - .
           fi
           name="gateway-search-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git archive --format=zip --output="$RUNNER_TEMP/app-source.zip" "$HEAD_SHA" -- \
+            bot.py config.py utils.py 'features/*.py' 'core/*.py' 'cogs/*.py' 'data/*.py'
           trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
           timeout -k 5s 90s docker run --rm --init --name "$name" --pull never \
             --network none --cpus 1 --memory 256m --memory-swap 256m \
@@ -60,9 +67,13 @@ jobs:
             --read-only --cap-drop ALL --security-opt no-new-privileges \
             --tmpfs /tmp:rw,nosuid,nodev,noexec,size=12m,mode=1777 \
             --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/app-source.zip,dst=/app/source.zip,readonly" \
             -e PYTHONPATH=/app/tests -e DRINK_DATA_DIR=/tmp --entrypoint /bin/sh c932-gateway-search -ec '
           python -B -m gateway_search_trial --limited
           python -B -m gateway_restart --limited
           python -B -m gateway_sender_trial --limited
           python -B -m gateway_original_trial --limited
-          python -B -m unittest test_gateway_original'
+          python -B -m unittest test_gateway_original
+          python -B -m gateway_requery
+          python -B -m gateway_dual_trial --limited
+          python -B -m gateway_release_trial /app/source.zip --limited'

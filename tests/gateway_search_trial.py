@@ -60,7 +60,7 @@ class Responses:
         return {'interaction': {'id': str(iid), 'type': payload['type'],
                                 'response_message_id': str(iid + 5000)}}
 
-    async def send(self, peer, actor, kind, data):
+    async def send(self, peer, actor, kind, data, *, message=None):
         seq = len(self.starts) + 1
         iid = 100000000000000000 + seq
         self.starts[iid] = monotonic()
@@ -68,6 +68,10 @@ class Responses:
         payload = dict(id=str(iid), type=kind, application_id='99', version=1,
                        attachment_size_limit=1024, token=f'fixture-{iid}', guild_id='1',
                        member=actor, data=data)
+        if message is not None:
+            payload['message'] = message
+            payload['channel'] = dict(id='7', type=0, name='fixture', position=0,
+                                      permission_overwrites=[])
         await peer.socket.send_json(dict(op=0, t='INTERACTION_CREATE', s=seq, d=payload))
         async with asyncio.timeout(1.5):
             return await self.waiting[iid]

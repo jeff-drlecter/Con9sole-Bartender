@@ -116,6 +116,11 @@ async def run(port, fault):
                     emit('connected', os.getpid())
                     require(await route.old.prepare() and await route.promote(Cached()), 'startup')
                     emit('ready', route.old._worker.pid, route.current._worker.pid)
+                    if fault.startswith('dual-'):
+                        from gateway_dual_effects import voice
+                        boundary = fault.removeprefix('dual-')
+                        await asyncio.to_thread(voice, boundary)
+                        emit('xp', boundary)
                     await receiver
         finally:
             await route.close()
