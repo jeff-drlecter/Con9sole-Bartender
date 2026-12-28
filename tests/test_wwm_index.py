@@ -165,6 +165,27 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
                 self.cog.translate_reviewed.assert_not_awaited()
                 self.channel.send.assert_not_awaited()
 
+    async def test_pending_follow_from_before_slug_support_is_checked_before_translation(self):
+        for links in (PATCH, OVERVIEW, PATCH + "\n" + OVERVIEW + "?ref=discord"):
+            with self.subTest(links=links):
+                self.setUp()
+                # An older worker stored only the Follow ID, without a website alias.
+                with patch.dict(feeds.HMT_ARTICLES, clear=True):
+                    msg = await self.follow(links, NOW)
+                self.assertEqual(self.rows("SELECT alias FROM auto_alias"), [("follow:" + str(msg.id),)])
+                self.assertEqual(self.rows("SELECT stage FROM auto_news"), [("pending",)])
+                self.restart()
+                await self.scan(ARCHIVE, NOW + 60)
+                await self.publish(NOW + 601)
+                self.restart()
+                await self.scan(ARCHIVE, NOW + 5000)
+                await self.publish(NOW + 6000)
+                self.cog.translate_reviewed.assert_not_awaited()
+                self.channel.send.assert_not_awaited()
+                self.assertCountEqual(self.rows("SELECT stage FROM auto_news"),
+                                      [("baseline",), ("baseline",), ("held",)])
+                self.assertEqual(self.rows("SELECT count(*) FROM posts"), [(0,)])
+
     async def test_mixed_follow_is_not_classified_as_an_archive(self):
         for other in (ROOT + "1226update.html", ROOT + "News.html"):
             with self.subTest(other=other):
@@ -174,6 +195,9 @@ class PublisherTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(item.keys, ("follow:" + str(msg.id),))
                 self.assertEqual(item.follow_kind, "english")
                 self.assertEqual(self.rows("SELECT stage FROM auto_news"), [("pending",)])
+                self.restart()
+                await self.publish(NOW + 601)
+                self.channel.send.assert_awaited_once()
 
     async def test_two_future_articles_same_day_and_headline_deliver_once_each(self):
         urls = (ROOT + "NewPatchNotes.html", ROOT + "NextOverview.html")
