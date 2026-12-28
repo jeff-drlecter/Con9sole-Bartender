@@ -43,6 +43,21 @@ class ColdTests(unittest.TestCase):
         self.assertEqual(self.sender.dispatch(self.accept), 'held')
         self.assertFalse(self.calls)
 
+    def test_missing_tables_at_first_start(self):
+        self.db.execute('DROP TABLE jobs')
+        self.assertEqual(self.sender.dispatch(self.accept), 'held')
+        self.sender.retain(10., self.job)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(ColdSender(db, self.card, lambda: 10.2).dispatch(self.accept), 'held')
+        self.assertFalse(self.calls)
+
+    def test_unrelated_sqlite_errors_are_not_swallowed(self):
+        self.enqueue()
+        self.db.execute('ALTER TABLE jobs RENAME COLUMN digest TO unexpected')
+        with self.assertRaises(sqlite3.OperationalError):
+            self.sender.dispatch(self.accept)
+        self.assertFalse(self.calls)
+
     def test_wrong_owner_or_interaction(self):
         for iid, form in [(IID, 'other'), ('wrong', 'form')]:
             with self.assertRaises(AssertionError):

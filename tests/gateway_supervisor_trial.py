@@ -82,13 +82,14 @@ async def supervisor(folder, fault, recovery, lease):
                 if adapter_fault == 'separate-sender':
                     job = await self.next_record('offer')
                     check(job[:2] == [iid, form['custom_id']], 'wrong offer')
-                    # Retain the volatile envelope outside the failing process group
-                    # BEFORE accepting responsibility for the form in SQLite.
+                    # Prepare a volatile envelope or a static template binding
+                    # before accepting responsibility for the form in SQLite.
                     envelope = [started, job]
-                    check(exchange('retain', envelope) == 'stored', 'missing volatile result')
-                    with closing(sqlite3.connect(folder / 'synthetic.sqlite3')) as db:
-                        db.execute('CREATE TABLE jobs(iid TEXT PRIMARY KEY, digest TEXT, state TEXT)')
-                        check(stage(db, *job), 'failed to stage')
+                    check(exchange('retain', envelope) == 'stored', 'missing result binding')
+                    if fault != 'retained':
+                        with closing(sqlite3.connect(folder / 'synthetic.sqlite3')) as db:
+                            db.execute('CREATE TABLE jobs(iid TEXT PRIMARY KEY, digest TEXT, state TEXT)')
+                            check(stage(db, *job), 'failed to stage')
                     if fault in ('reserved', 'accepted-no-ack', 'fenced', 'confirmed'):
                         check(exchange('reserve') == 'armed', 'failed fence')
                     if fault == 'fenced':
@@ -104,7 +105,7 @@ async def supervisor(folder, fault, recovery, lease):
             # The external peer explicitly redelivers the original synthetic submission.
             form = json.loads(sys.stdin.readline())
             await self.send(iid, form)
-            if fault == 'before-claim':
+            if fault in ('before-claim', 'retained'):
                 await self.result(iid)
             else:
                 check(await self.next_record('suppressed') == [iid], 'ambiguous request replay')

@@ -63,6 +63,12 @@ class ColdSender:
         return 'stored'
 
     def pending(self):
+        # The supervisor can die before either DDL statement. A partial
+        # initialization is not a job. Let unrelated SQLite errors propagate.
+        if self.db.execute("""SELECT count(*) FROM sqlite_master
+                WHERE type='table' AND name IN ('recipe','jobs','forms','attempts')"""
+                           ).fetchone() != (4,):
+            return None
         row = self.db.execute("""SELECT r.form, r.started, r.binding, j.digest, j.state
             FROM recipe r JOIN jobs j USING(iid) JOIN attempts a USING(iid)
             WHERE r.iid=? AND NOT EXISTS(SELECT 1 FROM forms f WHERE f.form=r.form)""",
@@ -209,7 +215,8 @@ async def trial(card, fault, expected):
             replacement.process.stdin.close()
             check(await replacement.process.wait() == 0, 'replacement sender failed')
         check(fresh_shape == shape and old != new and finish-start < 5, 'restart budget')
-        started, digest = first.observation
+        check((first.observation is None) == (fault == 'before-claim'), 'unexpected retention')
+        started, digest = first.observation or (None, None)
         prior = len(first.arrivals)
         automatic = len(replacement.arrivals)
         check((prior, automatic, replayed) == expected[:3], 'lost or duplicate submission')
@@ -218,10 +225,15 @@ async def trial(card, fault, expected):
             check(0 <= when-started < WINDOW and frame == [IID, json.loads(card), digest],
                   'late or changed result')
         with closing(sqlite3.connect(root / 'synthetic.sqlite3')) as db:
+            if expected[3] is None:
+                tables = set(db.execute("""SELECT name FROM sqlite_master WHERE type='table'
+                                           AND name IN ('recipe','jobs')"""))
+                check(tables == ({('recipe',)} if fault == 'retained' else set()), 'wrong boundary')
+            else:
+                check(db.execute('SELECT state FROM jobs').fetchall() == [(expected[3],)], 'bad job')
             check(db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
                   and db.execute('SELECT count(*) FROM attempts').fetchone() == (4,)
-                  and db.execute('SELECT count(*) FROM forms').fetchone() == (0,)
-                  and db.execute('SELECT state FROM jobs').fetchall() == [(expected[3],)],
+                  and db.execute('SELECT count(*) FROM forms').fetchone() == (0,),
                   'wrong recovered journal')
         elapsed = round(1000*(replacement.arrivals[0][0]-started), 2) if automatic else 'n/a'
         print('COLD', fault, 'both_killed 1 prior', prior, 'automatic', automatic,
@@ -237,7 +249,8 @@ async def run():
         raw, _ = await builder.communicate()
         check(builder.returncode == 0, 'fixture build failed')
         card = json.dumps(json.loads(raw))
-    cases = {'claimed-unsent': (0, 1, 0, 'confirmed'), 'reserved': (0, 1, 0, 'confirmed'),
+    cases = {'before-claim': (0, 0, 1, None), 'retained': (0, 0, 1, None),
+             'claimed-unsent': (0, 1, 0, 'confirmed'), 'reserved': (0, 1, 0, 'confirmed'),
              'fenced': (0, 0, 0, 'uncertain'), 'accepted-no-ack': (1, 0, 0, 'uncertain'),
              'confirmed': (1, 0, 0, 'confirmed'), 'expired': (0, 0, 0, 'reserved')}
     for fault, expected in cases.items():
