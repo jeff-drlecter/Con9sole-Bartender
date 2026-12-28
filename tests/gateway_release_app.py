@@ -51,10 +51,10 @@ async def run():
         state = bot._connection
         state.user = discord.ClientUser(state=state, data=dict(
             id='99', username='synthetic', avatar=None, discriminator='0', bot=True))
-        actor = dict(user=dict(id='100', username='fixture', avatar=None, discriminator='0'),
-                     roles=[], joined_at=None, flags=0)
+        actors = {str(uid): dict(user=dict(id=str(uid), username='fixture', avatar=None, discriminator='0'),
+                                 roles=[], joined_at=None, flags=0) for uid in range(100, 124)}
         state._guilds[1] = discord.Guild(state=state, data=dict(
-            id='1', name='fixture', owner_id='999', members=[actor],
+            id='1', name='fixture', owner_id='999', members=list(actors.values()),
             roles=[dict(id='1', name='@everyone', permissions='0')]))
         ranker = Ranker()
         with patch('cogs.menu.init_stats_db'):
@@ -64,7 +64,8 @@ async def run():
         emit('ready', PROTOCOL, VERSION, os.getpid(),
              hashlib.sha256(Path(sys.argv[0]).read_bytes()).hexdigest(), matrix)
         for line in sys.stdin:
-            iid, kind, data = json.loads(line)
+            iid, kind, data, uid = json.loads(line)
+            actor = actors[uid]
             if kind == 5:
                 # The supervisor already verified the actor, form, field and single use.
                 modal = MenuSearchModal(cog, ranker=ranker)
@@ -76,7 +77,7 @@ async def run():
             state.parse_interaction_create(dict(id=iid, type=kind, application_id='99', version=1,
                 token='fixture', attachment_size_limit=1024, guild_id='1', member=actor, data=data))
             payload = await asyncio.wait_for(capture.reply, 1)
-            emit('proposal', VERSION, os.getpid(), iid, payload)
+            emit('proposal', VERSION, os.getpid(), iid, uid, payload)
 
 
 if __name__ == '__main__':

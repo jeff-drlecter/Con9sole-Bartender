@@ -10,6 +10,7 @@ import signal
 import sys
 import tempfile
 from time import monotonic
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from features.menu_search import _matches
@@ -18,6 +19,8 @@ from gateway_search_peer import loopback, require
 from gateway_search_trial import Responses, memory
 
 ENTRY = Path(__file__).with_name('gateway_release_app.py')
+FIXTURES = {str(uid): dict(user=dict(id=str(uid), username='fixture', avatar=None, discriminator='0'),
+                           roles=[], joined_at=None, flags=0) for uid in range(100, 124)}
 
 
 def package(source, folder, version, protocol):
@@ -64,13 +67,13 @@ class Application:
         proc.stdin.write(json.dumps(frame).encode() + b'\n')
         await proc.stdin.drain()
         values = json.loads(await proc.stdout.readline())
-        if (not isinstance(values, list) or len(values) != 5
-                or values[:4] != ['proposal', self.version, proc.pid, frame[0]]
-                or not isinstance(values[4], dict)):
+        if (not isinstance(values, list) or len(values) != 6
+                or values[:5] != ['proposal', self.version, proc.pid, frame[0], frame[3]]
+                or not isinstance(values[5], dict)):
             raise ValueError('crossed proposal')
         if frame[0] == '123' and self.fault == 'bad-probe':
             return {'type': 4}
-        return values[4]
+        return values[5]
 
 
 class Gateway:
@@ -81,7 +84,13 @@ class Gateway:
         self._connection = self
         self.forms = {}
         self.seen = set()
-        self.queue = asyncio.Queue()
+        self.queue = asyncio.Queue(maxsize=32)
+        self.replays = self.peak = 0
+        self.rejected = {}
+        self.pending = {}
+        self.latencies = {}
+        self.retry_after = 0
+        self.restore_attempts = 0
         self.lock = asyncio.Lock()
         self.routes = []
         self.rollbacks = 0
@@ -91,17 +100,56 @@ class Gateway:
         pass
 
     def parse_interaction_create(self, data):
+        iid = data['id']
+        if iid in self.seen:
+            self.replays += 1
+            return
+        self.seen.add(iid)
+        # Only the supervisor can offer a reply. Timeouts need no application lock.
+        loop = asyncio.get_running_loop()
+        self.pending[iid] = loop.call_later(1.4, self.refuse, iid, 'deadline')
+        user = data['member']['user']['id']
+        if data['guild_id'] != '1' or user not in FIXTURES:
+            self.refuse(iid, 'identity')
+            return
+        if data['type'] == 5:
+            request = data['data']
+            field = request['components'][0]['components'][0]
+            if (self.forms.get(request['custom_id']) != (user, field['custom_id'])
+                    or field['value'] not in TERMS):
+                self.refuse(iid, 'form')
+                return
+            # Consume before admission, even if this submission later expires.
+            del self.forms[request['custom_id']]
+        if self.queue.full():
+            self.refuse(iid, 'busy')
+            return
         self.queue.put_nowait(data)
+        self.peak = max(self.peak, self.queue.qsize())
+
+    def finish(self, iid, proposal):
+        self.pending.pop(iid).cancel()
+        key = int(iid)
+        require(key not in self.callbacks.sent and not self.callbacks.waiting[key].done(), 'duplicate commit')
+        self.latencies[key] = 1000 * (monotonic() - self.callbacks.starts[key])
+        self.callbacks.sent[key] = proposal
+        self.callbacks.waiting[key].set_result(proposal)
+
+    def refuse(self, iid, reason):
+        self.rejected[int(iid)] = reason
+        self.finish(iid, dict(type=4, data=dict(flags=64, allowed_mentions={'parse': []},
+                                                 content='請重新開啟搜尋。', components=[])))
 
     async def restore(self):
         # No warm process left. Use the original pinned fixture, not the failed B.
+        self.restore_attempts += 1
         old = self.first
         require(old.process.returncode is not None, 'A still alive')
         replacement = Application((old.path, old.digest), old.version)
         try:
             if not await replacement.start():
                 raise ValueError('recovery artifact mismatch')
-            probe = ['123', 3, dict(component_type=2, custom_id='bartender:quick:menu_search')]
+            probe = ['123', 3, dict(component_type=2, custom_id='bartender:quick:menu_search'), '100']
             if (await replacement.propose(probe)).get('type') != 9:
                 raise ValueError('recovery probe failed')
             self.first = replacement
@@ -115,7 +163,7 @@ class Gateway:
             if not await second.start():
                 return False
             # Never hold up A's requests while probing the new application.
-            probe = ['123', 3, dict(component_type=2, custom_id='bartender:quick:menu_search')]
+            probe = ['123', 3, dict(component_type=2, custom_id='bartender:quick:menu_search'), '100']
             async with asyncio.timeout(.8):
                 if (await second.propose(probe)).get('type') != 9:
                     return False
@@ -134,6 +182,13 @@ class Gateway:
                 await second.close()
 
     async def route(self, frame):
+        if self.retry_after:
+            if monotonic() < self.retry_after:
+                return None
+            async with asyncio.timeout(1.1):
+                await self.restore()
+            self.current = self.first
+            self.retry_after = 0
         try:
             async with asyncio.timeout(.35):
                 return await self.current.propose(frame)
@@ -155,15 +210,21 @@ class Gateway:
             async with self.lock:
                 iid, kind, request = data['id'], data['type'], data['data']
                 user = data['member']['user']['id']
-                require(user == '100' and data['guild_id'] == '1' and iid not in self.seen, 'bad input')
-                self.seen.add(iid)
-                if kind == 5:
-                    field = request['components'][0]['components'][0]
-                    require(self.forms.pop(request['custom_id']) == (user, field['custom_id'])
-                            and field['value'] == '公會', 'form mismatch')
-                else:
+                if iid not in self.pending:
+                    continue
+                if kind != 5:
                     require(kind == 3 and request['custom_id'] == 'bartender:quick:menu_search', 'button')
-                proposal = await self.route([iid, kind, request])
+                try:
+                    proposal = await self.route([iid, kind, request, user])
+                except (OSError, ValueError, TimeoutError):
+                    await self.current.close()
+                    self.retry_after = monotonic() + .5
+                    proposal = None
+                if iid not in self.pending:
+                    continue  # late proposals cannot replace a timeout reply
+                if proposal is None:
+                    self.refuse(iid, 'unavailable')
+                    continue
                 if kind == 3:
                     require(proposal['type'] == 9, 'missing form')
                     form = proposal['data']
@@ -175,8 +236,129 @@ class Gateway:
                     require(proposal['type'] == 4 and body['flags'] == 64
                             and body['allowed_mentions'] == {'parse': []}, 'unsafe proposal')
                 self.routes.append(self.current.process.pid)
-                self.callbacks.sent[int(iid)] = proposal
-                self.callbacks.waiting[int(iid)].set_result(proposal)
+                self.finish(iid, proposal)
+
+
+class Wire:
+    """The same interaction can arrive more than once with different event sequences."""
+    def __init__(self, peer):
+        self.peer = peer
+        self.socket = self
+        self.seq = 0
+        self.repeat = False
+        self.last = None
+
+    async def send_json(self, event):
+        self.last = event
+        for _ in range(2 if self.repeat else 1):
+            self.seq += 1
+            await self.peer.socket.send_json(dict(event, s=self.seq))
+
+
+async def batch(owner, wire, fault, expected=None):
+    actors = list(FIXTURES.values())
+    cb = owner.callbacks
+    forms = await asyncio.gather(*(cb.open(wire, actor) for actor in actors))
+    require(len({form['custom_id'] for form in forms}) == len(actors), 'reused modal id')
+    if expected is None:
+        # A wrong user must not consume the legitimate user's form.
+        require(await cb.submit(wire, actors[1], forms[0], TERMS[0])
+                == ('請重新開啟搜尋。', ()), 'crossed form')
+    replays = owner.replays
+    owner.peak = 0
+    count = len(cb.starts)
+    wire.repeat = True
+    if expected is not None:
+        owner.current.process.send_signal(signal.SIGKILL if fault.endswith('exit') else signal.SIGSTOP)
+    results = await asyncio.gather(*(cb.submit(wire, actor, forms[i], TERMS[i % len(TERMS)])
+                                     for i, actor in enumerate(actors)))
+    wire.repeat = False
+    keys = list(cb.starts)[count:]
+    times = sorted(owner.latencies[k] for k in keys)
+    require(len(keys) == len(actors) and not set(keys).intersection(owner.rejected)
+            and times[-1] < 1500 and owner.peak > 1, 'batch expired or serialized at source')
+    require(len(set(results)) > 5 and (expected is None or results == expected),
+            'reply changed or reached another member')
+    require(owner.routes[-len(keys):] == [owner.first.process.pid] * len(keys), 'wrong worker')
+    # Replay one completion and submit the same form with a fresh interaction ID.
+    await wire.send_json(wire.last)
+    require(await cb.submit(wire, actors[-1], forms[-1], TERMS[0])
+            == ('請重新開啟搜尋。', ()), 'reused form')
+    require(owner.replays - replays == len(actors) + 1, 'duplicate event lost')
+    print('BURST', fault, 'users', len(keys), 'peak_queue', owner.peak,
+          'replays', owner.replays - replays, 'p50_ms %.2f p95_ms %.2f max_ms %.2f' %
+          (times[11], times[22], times[-1]), 'timeouts 0 duplicate 0', flush=True)
+    return results, owner.latencies[keys[0]]
+
+
+async def overload(owner, wire):
+    # Force a late in-flight result and a full queue independently of machine speed.
+    cb = owner.callbacks
+    route = owner.route
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(frame):
+        result = await route(frame)
+        entered.set()
+        await release.wait()
+        return result
+
+    async def request(i):
+        result = await cb.send(wire, FIXTURES[str(100+i % 24)], 3,
+                               dict(component_type=2, custom_id='bartender:quick:menu_search'))
+        require(result == dict(type=4, data=dict(flags=64, allowed_mentions={'parse': []},
+                                                 content='請重新開啟搜尋。', components=[])), 'unsafe timeout')
+
+    count = len(cb.starts)
+    with patch.object(owner, 'route', hold):
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(request(0))
+            async with asyncio.timeout(1):
+                await entered.wait()
+            for i in range(1, 37):
+                tasks.create_task(request(i))
+    release.set()
+    keys = list(cb.starts)[count:]
+    reasons = [owner.rejected[key] for key in keys]
+    require(reasons.count('busy') == 4 and reasons.count('deadline') == 33
+            and max(owner.latencies[key] for key in keys) < 1500, 'queue limits')
+    print('OVERLOAD deadline 33 busy 4 private_replies 37 late_commits 0', flush=True)
+
+
+async def missing_package(owner, wire, reference):
+    cb = owner.callbacks
+    actors = list(FIXTURES.values())
+    forms = await asyncio.gather(*(cb.open(wire, who) for who in actors))
+    old = owner.first
+    count = len(cb.starts)
+    attempts = owner.restore_attempts
+    saved = old.path.with_suffix('.saved')
+    old.path.rename(saved)
+    try:
+        owner.current.process.kill()
+        replies = await asyncio.gather(*(cb.submit(wire, who, form, '公會')
+                                         for who, form in zip(actors, forms)))
+        require(replies == [('請重新開啟搜尋。', ())] * len(actors)
+                and owner.restore_attempts == attempts + 1, 'failed recovery storm')
+        old.path.write_bytes(b'invalid synthetic package')
+        await asyncio.sleep(.51)
+        invalid = await cb.send(wire, actors[0], 3, dict(
+            component_type=2, custom_id='bartender:quick:menu_search'))
+        require(invalid['type'] == 4 and invalid['data']['flags'] == 64
+                and invalid['data']['allowed_mentions'] == {'parse': []}
+                and owner.first is old and owner.restore_attempts == attempts + 2
+                and all(owner.rejected[key] == 'unavailable' for key in list(cb.starts)[count:]),
+                'unverified package started')
+    finally:
+        saved.replace(old.path)
+    await asyncio.sleep(.51)
+    start = monotonic()
+    form = await cb.open(wire, actors[0])
+    require(await cb.submit(wire, actors[0], form, '公會') == reference and owner.current is owner.first
+            and owner.current.process.pid != old.process.pid and owner.current.digest == old.digest
+            and owner.restore_attempts == attempts + 3, 'next request did not recover')
+    print('ARTIFACT missing 24 attempts 1 mismatched 1 new_search 1 recovery_ms %.2f' %
+          (1000*(monotonic()-start)), flush=True)
 
 
 async def exercise(folder, source, limited):
@@ -196,26 +378,28 @@ async def exercise(folder, source, limited):
         require(await first.start(), 'baseline startup')
         async with loopback(owner) as (peer, gateway, reader), asyncio.TaskGroup() as group:
             dispatcher = group.create_task(owner.serve())
+            wire = Wire(peer)
 
             async def check(app, opened=None):
-                form = opened or await callbacks.open(peer, actor)
-                result = await callbacks.submit(peer, actor, form, '公會')
+                form = opened or await callbacks.open(wire, actor)
+                result = await callbacks.submit(wire, actor, form, '公會')
                 require(owner.routes[-1] == app.process.pid and '公會' in result[0], 'wrong app')
                 return result
 
             reference = await check(first)
+            expected_batch, _ = await batch(owner, wire, 'baseline')
             rejected = ('incompatible', 'startup-timeout', 'probe-timeout', 'bad-probe')
             for fault in (*rejected, 'exit', 'stall', 'cold-exit', 'cold-stall', 'healthy'):
                 before = len(peer.acks)
-                opened = await callbacks.open(peer, actor)
+                opened = await callbacks.open(wire, actor)
                 candidate = Application(invalid if fault == 'incompatible' else new, 'B', fault)
                 apps.append(candidate)
                 upgrade = group.create_task(owner.switch(candidate))
                 # Keep processing actual requests during package loading.
                 served = 0
                 while not upgrade.done():
-                    form = await callbacks.open(peer, actor)
-                    result = await callbacks.submit(peer, actor, form, '公會')
+                    form = await callbacks.open(wire, actor)
+                    result = await callbacks.submit(wire, actor, form, '公會')
                     require(result == reference, 'changed result during swap')
                     served += int(owner.routes[-1] == first.process.pid)
                     await asyncio.sleep(.035)
@@ -237,16 +421,12 @@ async def exercise(folder, source, limited):
                     for _ in range(4):
                         require(await check(candidate) == reference, 'B not serving alone')
                 if cold or fault in ('exit', 'stall'):
-                    inflight = await callbacks.open(peer, actor)
-                    start = monotonic()
-                    candidate.process.send_signal(signal.SIGKILL if fault.endswith('exit') else signal.SIGSTOP)
-                    result = await callbacks.submit(peer, actor, inflight, '公會')
-                    recovery = (monotonic()-start)*1000
+                    _, recovery = await batch(owner, wire, fault, expected_batch)
                     if cold:
                         require(first.process.pid != owner.first.process.pid
                                 and first.digest == owner.first.digest, 'A not restored')
                         first = owner.first
-                    require(result == reference and owner.routes[-1] == first.process.pid
+                    require(owner.routes[-1] == first.process.pid
                             and candidate.process.returncode is not None, 'automatic rollback')
                     require(recovery < (1500 if cold else 1000) and owner.current is first, 'rollback budget')
                 expected = candidate if fault == 'healthy' else first
@@ -254,14 +434,18 @@ async def exercise(folder, source, limited):
                     require(await check(expected) == reference, 'post-switch mismatch')
                 print('ROLLOUT', fault, 'prior_served', served, 'current', owner.current.version,
                       'rollback_ms %.2f' % recovery, 'pid', owner.current.process.pid, flush=True)
-            require(owner.rollbacks == 4 and owner.cold_starts == 2 and not owner.forms and not owner.queue.qsize()
+            await overload(owner, wire)
+            require(await check(owner.current) == reference, 'not serving after overload')
+            await missing_package(owner, wire, reference)
+            require(owner.rollbacks == 4 and owner.cold_starts == 3 and not owner.forms and not owner.queue.qsize()
                     and callbacks.starts.keys() == callbacks.sent.keys()
-                    and len(callbacks.sent) == len(owner.seen) == len(owner.routes),
+                    and not owner.pending and len(owner.rejected) == 68 and owner.replays == 125
+                    and len(callbacks.sent) == len(owner.seen) == len(owner.routes) + len(owner.rejected),
                     'lost or duplicate request')
-            await peer.check(gateway, reader, len(owner.routes))
+            await peer.check(gateway, reader, wire.seq)
             require(all(future.done() and not future.cancelled()
                         for future in callbacks.waiting.values()), 'unfinished')
-            print('ROLLOUT_TOTAL', len(owner.routes),
+            print('ROLLOUT_TOTAL', len(owner.routes), 'private_retry', len(owner.rejected), 'replays', owner.replays,
                   'connections 1 rollback 4 cold 2 missing 0 duplicate 0 prior_retired 1', flush=True)
             dispatcher.cancel()
     finally:
