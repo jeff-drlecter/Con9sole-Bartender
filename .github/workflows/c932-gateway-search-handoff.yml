@@ -21,6 +21,8 @@ on:
       - tests/gateway_dual_effects.py
       - tests/gateway_dual_trial.py
       - tests/gateway_notice_lookup.py
+      - tests/gateway_full_budget.py
+      - tests/gateway_supervisor_trial.py
       - tests/gateway_release_app.py
       - tests/gateway_release_trial.py
       - tests/test_gateway_sender.py
@@ -62,6 +64,17 @@ jobs:
           git archive --format=zip --output="$RUNNER_TEMP/app-source.zip" "$HEAD_SHA" -- \
             bot.py config.py utils.py 'features/*.py' 'core/*.py' 'cogs/*.py' 'data/*.py'
           trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          # Fresh cgroups keep each peak independent of earlier scenarios.
+          for trial in gateway_full_budget gateway_supervisor_trial; do
+            echo "ISOLATED $trial"
+            timeout -k 5s 90s docker run --rm --init --name "$name" --pull never \
+              --network none --cpus 1 --memory 256m --memory-swap 256m \
+              --cgroupns private --pids-limit 48 --user 10001:10001 \
+              --read-only --cap-drop ALL --security-opt no-new-privileges \
+              --tmpfs /tmp:rw,nosuid,nodev,noexec,size=12m,mode=1777 \
+              --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
+              -e PYTHONPATH=/app/tests --entrypoint python c932-gateway-search -B -m "$trial" --limited
+          done
           timeout -k 5s 90s docker run --rm --init --name "$name" --pull never \
             --network none --cpus 1 --memory 256m --memory-swap 256m \
             --cgroupns private --pids-limit 48 --user 10001:10001 \
