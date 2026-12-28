@@ -2,11 +2,12 @@
 
 只用臨時資料及本機回環，沒有登入或對外傳送。現有 Draft 的 Linux 工作流用同一個測試映像，分別開兩個用完即棄的容器。每個容器單核、256 MiB、無 swap、無外網、非 root、唯讀根目錄。沿用原有的 216 MiB 峰值上限。兩次量度有獨立的 cgroup，不能把兩個峰值相加當成單一部署的實測。
 
-在隔離 checkout 裝好相同的依賴後可執行以下指令。只在符合上述 Linux 容器條件時加上 `--limited`。本機不帶參數只驗流程，不作資源證據。
+在隔離 checkout 啟用已裝好相同依賴的 Python 3.11 或 3.13 虛擬環境，先取得解譯器的完整路徑，再清空測試環境變數。只在符合上述 Linux 容器條件時加上 `--limited`。本機不帶參數只驗流程，不作資源證據。
 
 ```sh
-env -i PYTHONPATH=tests python3 -B -m gateway_full_budget
-env -i PYTHONPATH=tests python3 -B -m gateway_supervisor_trial
+py="$(python3 -c 'import sys; print(sys.executable)')"
+env -i PYTHONPATH=tests "$py" -B -m gateway_full_budget
+env -i PYTHONPATH=tests "$py" -B -m gateway_supervisor_trial
 ```
 
 ## 完整模組
