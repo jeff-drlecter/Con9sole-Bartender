@@ -62,7 +62,7 @@ class ColdSender:
                             (iid, form, started, fingerprint(iid, started, digest)))
         return 'stored'
 
-    def pending(self):
+    def record(self):
         # The supervisor can die before either DDL statement. A partial
         # initialization is not a job. Let unrelated SQLite errors propagate.
         if self.db.execute("""SELECT count(*) FROM sqlite_master
@@ -77,10 +77,15 @@ class ColdSender:
             return None
         form, started, binding, digest, state = row
         if (digest != fingerprint(IID, form, self.card)
-                or binding != fingerprint(IID, started, digest)
-                or not 0 <= self.clock() - started < WINDOW):
+                or binding != fingerprint(IID, started, digest)):
             return None
-        return digest, state
+        return form, started, digest, state
+
+    def pending(self):
+        row = self.record()
+        if row and 0 <= self.clock() - row[1] < WINDOW:
+            return row[2:]
+        return None
 
     def advance(self, states, target):
         with self.db:
@@ -235,10 +240,37 @@ async def trial(card, fault, expected):
                   and db.execute('SELECT count(*) FROM attempts').fetchone() == (4,)
                   and db.execute('SELECT count(*) FROM forms').fetchone() == (0,),
                   'wrong recovered journal')
+        if fault in ('fenced', 'accepted-no-ack', 'confirmed', 'expired'):
+            await verify_lookup(root, fault)
         elapsed = round(1000*(replacement.arrivals[0][0]-started), 2) if automatic else 'n/a'
         print('COLD', fault, 'both_killed 1 prior', prior, 'automatic', automatic,
               'auto_ms', elapsed, 'duplicate 0 replayed', replayed, 'state', expected[3],
               'fresh 1 recovery_ms %.2f' % (1000*(finish-start)), flush=True)
+
+
+async def verify_lookup(root, fault):
+    from gateway_full_budget import cpu, sample
+    path = root / 'synthetic.sqlite3'
+    before = path.read_bytes()
+    start, used = monotonic(), cpu()
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, '-B', '-m', 'gateway_private_lookup', env=sandbox(root),
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE)
+    try:
+        async with asyncio.timeout(12):
+            raw, _ = await proc.communicate()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    check(proc.returncode == 0 and path.read_bytes() == before, 'lookup failed or journal changed')
+    result = json.loads(raw.splitlines()[-1])
+    expected = int(fault != 'confirmed')
+    check(result['edits'] == result['controls'] == expected and result['new_messages'] == 0
+          and result['replays'] == 2 * expected,
+          'wrong lookup result')
+    sample('lookup_' + fault, start, used)
+    print('LOOKUP', fault, json.dumps(result, sort_keys=True), 'journal_unchanged 1', flush=True)
 
 
 async def run():

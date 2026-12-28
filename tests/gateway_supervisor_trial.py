@@ -45,6 +45,9 @@ async def full_owner(folder, port, fault):
                 menu = bot.get_cog('Menu')
                 menu.search_ranker = route
                 parser = adapter.install(bot, menu)
+                if fault == 'separate-sender' and (folder / 'template.json').is_file():
+                    from gateway_private_lookup import capture
+                    parser = capture(db, parser)
                 async with connect(bot, port, parser) as (_, receiver):
                     emit('connected', os.getpid(), fingerprint)
                     check(await route.old.prepare() and await route.promote(Cached()), 'worker startup')
@@ -60,6 +63,8 @@ async def supervisor(folder, fault, recovery, lease):
     from gateway_restart_owner import emit
 
     class Supervisor(Watch):
+        with_lookup = (folder / 'template.json').is_file()
+
         async def exercise(self, port, _):
             check(os.getpgrp() == os.getpid(), 'not a private process group')
             adapter_fault = 'before-claim' if fault == 'before-claim' else 'separate-sender'

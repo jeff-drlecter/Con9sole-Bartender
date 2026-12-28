@@ -24,6 +24,8 @@ on:
       - tests/gateway_full_budget.py
       - tests/gateway_supervisor_trial.py
       - tests/gateway_cold_relay.py
+      - tests/gateway_private_lookup.py
+      - tests/test_gateway_private_lookup.py
       - tests/test_gateway_cold_relay.py
       - tests/gateway_release_app.py
       - tests/gateway_release_trial.py

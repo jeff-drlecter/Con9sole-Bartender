@@ -92,6 +92,10 @@ class Watch:
         message = dict(id=iid, type=5 if 'components' in data else 3, application_id='99',
                        version=1, attachment_size_limit=1024, token='fixture-' + iid,
                        guild_id='1', member=actor, data=data)
+        if getattr(self, 'with_lookup', False):
+            actor.update(joined_at='2023-11-14T22:13:20.000000+00:00', permissions='1024')
+            message.update(channel_id='72', channel=dict(id='72', type=0, name='fixture',
+                                                        position=0, permission_overwrites=[]))
         await self.live.socket.send_json(dict(op=0, t='INTERACTION_CREATE', s=self.seq, d=message))
 
     async def open(self, iid):
