@@ -76,8 +76,9 @@ def identity(i):
 
 
 class Lookup:
-    def __init__(self, root, resolve, source):
+    def __init__(self, root, resolve, source, read=read_result):
         self.root, self.resolve = root, resolve
+        self.read = read
         self.active = False
         self.used = False
         self.seen = set()
@@ -86,8 +87,10 @@ class Lookup:
 
     def bind(self, bar, view):
         # This hook is installed on the isolated private /menu render only.
-        if (self.used or not self.owner or self.resolve(self.owner) is not True
-                or not read_result(self.root, self.owner)):
+        if self.used or not self.owner or self.resolve(self.owner) is not True:
+            return
+        self.offered = self.read(self.root, self.owner)
+        if not self.offered:
             return
         self.bar, self.view = bar, view
         button = discord.ui.Button(label=LABEL, style=discord.ButtonStyle.secondary, row=4)
@@ -116,8 +119,9 @@ class Lookup:
             return await i.response.defer()
         self.active = self.bar.busy = True
         try:
-            result = await asyncio.to_thread(read_result, self.root, key)
-            if not result or not self.eligible(i, key) or monotonic() >= result[1]:
+            result = await asyncio.to_thread(self.read, self.root, key)
+            if (not result or result != self.offered or not self.eligible(i, key)
+                    or monotonic() >= result[1]):
                 return await i.response.defer()
             self.used = True
             view = discord.ui.View()
@@ -130,6 +134,7 @@ class Lookup:
 
 
 class Clicks(Responses):
+    event_base = 200000000000000000
     sequence = 0
     repeat = False
     returns = 0
@@ -159,7 +164,7 @@ class Clicks(Responses):
 
     async def event(self, peer, actor, kind, data, message=None):
         seq = len(self.starts) + 1
-        iid = 200000000000000000 + seq
+        iid = self.event_base + seq
         self.starts[iid] = monotonic()
         self.waiting[iid] = asyncio.get_running_loop().create_future()
         channel = message['channel_id'] if message else '72'
