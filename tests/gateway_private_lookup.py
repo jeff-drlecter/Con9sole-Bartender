@@ -86,7 +86,8 @@ class Lookup:
 
     def bind(self, bar, view):
         # This hook is installed on the isolated private /menu render only.
-        if not self.owner or self.resolve(self.owner) is not True or not read_result(self.root, self.owner):
+        if (self.used or not self.owner or self.resolve(self.owner) is not True
+                or not read_result(self.root, self.owner)):
             return
         self.bar, self.view = bar, view
         button = discord.ui.Button(label=LABEL, style=discord.ButtonStyle.secondary, row=4)
@@ -131,6 +132,30 @@ class Lookup:
 class Clicks(Responses):
     sequence = 0
     repeat = False
+    returns = 0
+
+    async def edit_original_interaction_response(self, application_id, token, *, payload, **kwargs):
+        self.returns += 1
+        require(self.returns == 1 and application_id == 99 and token == self.back_token
+                and self.back_card['flags'] == 64, 'unexpected original edit')
+        home = dict(self.back_card, **payload)
+        self.returned.set_result(home)
+        return home
+
+    async def back(self, peer, actor, message, edit):
+        self.repeat = False
+        self.returned = asyncio.get_running_loop().create_future()
+        self.back_card = dict(message, **edit)
+        self.back_token = 'fixture-' + str(200000000000000001 + len(self.starts))
+        button = edit['components'][0]['components'][0]
+        data = dict(component_type=2, custom_id=button['custom_id'])
+        async with asyncio.timeout(1.5):
+            ack = await self.event(peer, actor, 3, data, self.back_card)
+            home = await self.returned
+        labels = [b.get('label') for row in home['components'] for b in row['components']]
+        require(ack['type'] == 6 and home['id'] == message['id'] and home['flags'] == 64
+                and len(labels) > 1 and LABEL not in labels and not home.get('content'),
+                'stale lookup button or wrong private home')
 
     async def event(self, peer, actor, kind, data, message=None):
         seq = len(self.starts) + 1
@@ -228,11 +253,15 @@ async def exercise(bot, root, callbacks):
             edit, = [p['data'] for p in replies if p['type'] == 7]
             require(edit['content'].endswith(expected[0]) and edit['allowed_mentions'] == {'parse': []}
                     and edit['components'][0]['components'][0]['label'] == '返回主選單', 'unsafe result')
+            with (patch('features.menu_actions.banner_file', return_value=None),
+                  patch('features.menu_actions.add_member_hint', new_callable=AsyncMock),
+                  patch('features.menu_actions.record_usage', new_callable=AsyncMock)):
+                await callbacks.back(peer, actor, message, edit)
         await peer.check(gateway, reader, callbacks.sequence)
     kinds = [p['type'] for p in callbacks.sent.values()]
     require(not callbacks.duplicates and len(kinds) == len(callbacks.starts), 'duplicate reply')
     print(json.dumps(dict(edits=kinds.count(7), new_messages=kinds.count(4)-2,
-                          replays=callbacks.sequence-len(kinds),
+                          replays=callbacks.sequence-len(kinds), returns=callbacks.returns,
                           silent=kinds.count(6), controls=len(buttons))), flush=True)
 
 

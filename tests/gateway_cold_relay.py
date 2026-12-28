@@ -266,7 +266,7 @@ async def verify_lookup(root, fault):
     check(proc.returncode == 0 and path.read_bytes() == before, 'lookup failed or journal changed')
     result = json.loads(raw.splitlines()[-1])
     expected = int(fault != 'confirmed')
-    check(result['edits'] == result['controls'] == expected and result['new_messages'] == 0
+    check(result['edits'] == result['controls'] == result['returns'] == expected and result['new_messages'] == 0
           and result['replays'] == 2 * expected,
           'wrong lookup result')
     sample('lookup_' + fault, start, used)
