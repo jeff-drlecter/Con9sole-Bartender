@@ -6,13 +6,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import py_compile
 import shutil
 import signal
 import sys
 import tempfile
 from time import monotonic
 from unittest.mock import patch
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from features.menu_search import _matches
 from features.search_handoff import TERMS, LANGUAGES
@@ -24,11 +25,34 @@ FIXTURES = {str(uid): dict(user=dict(id=str(uid), username='fixture', avatar=Non
                            roles=[], joined_at=None, flags=0) for uid in range(100, 124)}
 
 
-def package(source, folder, version, protocol):
+def prepare_source(source, folder):
+    # Build once, before starting the Gateway. No compilation storm on cold restore.
+    compiled = folder / 'compiled.zip'
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        script = Path(tmp) / 'input.py'
+        cache = Path(tmp) / 'output.pyc'
+        with ZipFile(source) as inputs, ZipFile(compiled, 'w', ZIP_DEFLATED, compresslevel=1) as output:
+            for entry in inputs.infolist():
+                if entry.is_dir():
+                    output.writestr(entry.filename, b'')
+                    continue
+                require(entry.filename.endswith('.py'), 'unexpected archive')
+                script.write_bytes(inputs.read(entry))
+                py_compile.compile(str(script), cfile=str(cache), dfile=entry.filename, doraise=True,
+                                   invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)
+                output.write(cache, entry.filename + 'c')
+    print('PREPARED', sys.version_info[:2], 'package_bytes', compiled.stat().st_size, flush=True)
+    return compiled
+
+
+def package(source, folder, version, protocol, *, consume=False):
     dest = folder / f'{version}-{protocol}.pyz'
-    shutil.copyfile(source, dest)
+    if consume:
+        source.rename(dest)
+    else:
+        shutil.copyfile(source, dest)
     with ZipFile(dest, 'a') as archive:
-        require(all(name.endswith(('/', '.py')) for name in archive.namelist()), 'unexpected archive')
+        require(all(name.endswith(('/', '.pyc')) for name in archive.namelist()), 'unexpected archive')
         archive.write(ENTRY, '__main__.py')
         archive.writestr('revision.py', f'VERSION = {version!r}\nPROTOCOL = {protocol}\n')
     return dest, hashlib.sha256(dest.read_bytes()).hexdigest()
@@ -150,18 +174,24 @@ class Gateway:
     async def restore(self):
         # No warm process left. Use the original pinned fixture, not the failed B.
         self.restore_attempts += 1
+        start = monotonic()
+        stage = 'startup'
         old = self.first
         require(old.process.returncode is not None, 'A still alive')
         replacement = Application((old.path, old.digest), old.version)
         try:
             if not await replacement.start():
                 raise ValueError('recovery artifact mismatch')
+            stage = 'probe'
             probe = ['123', 3, dict(component_type=2, custom_id='bartender:quick:menu_search'), '100']
             if (await replacement.propose(probe)).get('type') != 9:
                 raise ValueError('recovery probe failed')
             self.first = replacement
             self.cold_starts += 1
+            stage = 'ready'
         finally:
+            print('RESTORE', self.restore_attempts, stage, 'elapsed_ms %.2f' %
+                  (1000 * (monotonic() - start)), flush=True)
             if self.first is not replacement:
                 await replacement.close()
 
@@ -287,8 +317,11 @@ async def batch(owner, wire, fault, expected=None):
     wire.repeat = False
     keys = list(cb.starts)[count:]
     times = sorted(owner.latencies[k] for k in keys)
-    require(len(keys) == len(actors) and not set(keys).intersection(owner.rejected)
-            and times[-1] < 1500 and owner.peak > 1, 'batch expired or serialized at source')
+    require(len(keys) == len(actors), 'wrong batch size')
+    rejected = [owner.rejected[k] for k in keys if k in owner.rejected]
+    require(not rejected, f'{fault} incomplete batch {rejected}')
+    require(times[-1] < 1500, f'{fault} late completion')
+    require(owner.peak > 1, f'{fault} serialized at source')
     require(len(set(results)) > 5 and (expected is None or results == expected),
             'reply changed or reached another member')
     require(owner.routes[-len(keys):] == [owner.first.process.pid] * len(keys), 'wrong worker')
@@ -382,9 +415,10 @@ async def missing_package(owner, wire, reference):
 
 
 async def exercise(folder, source, limited):
+    source = prepare_source(source, folder)
     first = Application(package(source, folder, 'A', 1), 'A')
     new = package(source, folder, 'B', 1)
-    invalid = package(source, folder, 'B', 2)
+    invalid = package(source, folder, 'B', 2, consume=True)
     require(len({first.digest, new[1], invalid[1]}) == 3, 'indistinct releases')
     print('PACKAGES A', first.digest, 'B', new[1], 'incompatible', invalid[1], flush=True)
     apps = [first]

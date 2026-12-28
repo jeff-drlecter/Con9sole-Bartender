@@ -45,6 +45,10 @@ class Capture:
 
 
 async def run():
+    for module in ('bot', 'cogs.menu', 'features.menu_search'):
+        location = Path(sys.modules[module].__file__)
+        if location.suffix != '.pyc' or not location.is_relative_to(Path(sys.argv[0])):
+            raise RuntimeError('unexpected application source')
     capture = Capture()
     async_context.set(capture)
     async with Bot() as bot:
