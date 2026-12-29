@@ -91,6 +91,23 @@ def allowed(interaction, channel=None):
             and channel.permissions_for(interaction.user).send_messages)
 
 
+def _check_lounge_writer(guild, user_id, channel):
+    """Recheck gateway changes since the REST reads, under the plan lock."""
+    if channel.id != config.PUBLIC_CHAT_CHANNEL_ID:
+        return
+    from features.lounge_voice import public_chat
+    current = guild.get_channel(channel.id)
+    user = guild.get_member(user_id)
+    actor = SimpleNamespace(guild_id=guild.id, user=user, channel=current)
+    if (not public_chat(current) or current.category_id != channel.category_id
+            or not user or user.bot or user.pending or user.is_timed_out()
+            or not can_read(actor) or not allowed(actor)):
+        raise ValueError('原頻道目前無法發起約局。')
+    perms = current.permissions_for(guild.me) if guild.me else None
+    if not perms or not all((perms.view_channel, perms.send_messages, perms.embed_links, perms.read_message_history)):
+        raise ValueError('Bot 需要查看、發訊息、嵌入連結及讀取歷史權限。')
+
+
 def game_hint(channel):
     return squad_modes.category_game(channel)
 
@@ -105,17 +122,22 @@ def _pinned_destination(cog, channel):
 
 
 def squad_channel(channel, cog=None):
+    from features.lounge_voice import public_chat
     if not isinstance(channel, discord.TextChannel) or getattr(channel, 'category_id', None) == config.TEMPLATE_CATEGORY_ID:
         return False
+    if channel.id == config.PUBLIC_CHAT_CHANNEL_ID:
+        return public_chat(channel)
     if channel.id in GAME_CHATS or channel.category_id in GAME_PARENTS or reserved_channel(channel):
         return _pinned_destination(cog, channel)
-    if game_chat_destination(channel) or plain_channel_name(channel.name) == '公海吹水':
+    if game_chat_destination(channel):
         return True
     return ('測試' in getattr(getattr(channel, 'category', None), 'name', '')
             and plain_channel_name(channel.name).endswith('體驗交流'))
 
 
 def same_chat_destination(cog, initial, channel, *, scheduled_guild=None):
+    if getattr(channel, 'id', None) == config.PUBLIC_CHAT_CHANNEL_ID:
+        return initial is None and squad_channel(channel, cog)
     # Legacy scheduled chats depend on their original prefix. The REST copy
     # can predate a gateway update during role or bot permission reads.
     if scheduled_guild is not None and initial and not initial.strict:
@@ -343,6 +365,7 @@ class PlanForm(SafeModal):
                         raise ValueError('找不到此約局。')
                     if linked(p):
                         raise ValueError('已連接語音，請從原卡「名單／房控」修改。')
+                    _check_lounge_writer(interaction.guild, interaction.user.id, channel)
                     p = self.cog.book.act(self.plan_id, interaction.user.id, 'edit', changes=changes)
                     refreshed = await self.cog.refresh(p)
                 else:
@@ -370,6 +393,7 @@ class PlanForm(SafeModal):
                         raise ValueError('組隊頻道已變更，請重新選擇。')
                     if self.pre_create is not None:
                         self.pre_create(channel, start)
+                    _check_lounge_writer(interaction.guild, interaction.user.id, channel)
                     p = self.cog.book.create(guild=interaction.guild_id, channel=channel.id,
                         owner=interaction.user.id, owner_label=member_label(member), instant=self.instant,
                         analytics_test=test_channel(channel), delivery_options=self.delivery_options,
@@ -1100,10 +1124,32 @@ async def prepare_plan_voice(cog, interaction, p):
     room_id = p.get('voice')
     from features.central_voice import can_join, entry_game, requires_binding
     from features.central_layout import layout_for
+    from features.lounge_voice import binding
+    lounge = binding(interaction.guild) if p['channel'] == config.PUBLIC_CHAT_CHANNEL_ID else None
     central = layout_for(interaction.guild) and (
         requires_binding(interaction.channel) or requires_binding(interaction.guild.get_channel(p['channel']))
         or (room_id and requires_binding(interaction.guild.get_channel(room_id))))
-    if central:
+    if lounge:
+        def require_route(room=None):
+            from features.tempvc_storage import creator_id
+            cards = cog.bot.get_cog('SquadCards')
+            routes = route_table(cards.state.get('settings') or {}) if cards else {}
+            if routes.get(str(lounge.category)) != config.PUBLIC_CHAT_CHANNEL_ID:
+                raise ValueError('閒聊場次記錄未設定，請由管理員核對。')
+            source = interaction.guild.get_channel(p['channel'])
+            member = interaction.guild.get_member(owner)
+            if (not lounge.chat_matches(source) or not lounge.chat_matches(interaction.channel)
+                    or not lounge.allows(interaction.channel, member)
+                    or (room is not None and (not lounge.room_matches(room) or creator_id(room.id) != owner
+                                             or not can_join(room, member)))):
+                raise ValueError('閒聊房或頻道已變更，請重新核對原卡。')
+        require_route()
+        if room_id:
+            room = interaction.guild.get_channel(room_id)
+            if not room or room.id != room_id:
+                raise ValueError('目前無法核對本局語音。')
+            require_route(room)
+    elif central:
         cards = cog.bot.get_cog('SquadCards')
         def require_route(room=None):
             source = interaction.guild.get_channel(p['channel'])
@@ -1138,11 +1184,14 @@ async def prepare_plan_voice(cog, interaction, p):
         routes = dict(settings.get('routes', {}))
         if 'category' in settings:
             routes.setdefault(str(settings['category']), settings['destination'])
-        if not central and str(getattr(interaction.channel, 'category_id', None)) not in routes:
+        if not lounge and not central and str(getattr(interaction.channel, 'category_id', None)) not in routes:
             raise ValueError('此遊戲區尚未設定場次記錄，請由管理員核對；現有約局保留。')
-        room = await tempvc.room_for_plan(interaction,
-            before_create=lambda: cog.book.begin_voice_attempt(key, owner))
-        if central:
+        def begin_attempt():
+            if lounge:
+                require_route()
+            cog.book.begin_voice_attempt(key, owner)
+        room = await tempvc.room_for_plan(interaction, before_create=begin_attempt)
+        if lounge or central:
             require_route(room)
         session = cards.state.get('sessions', {}).get(str(room.id))
         if session and session.get('ended') is not None:
@@ -1152,10 +1201,12 @@ async def prepare_plan_voice(cog, interaction, p):
         room_id = room.id
     names_synced = await sync_community_rooms(cog, p)
     await cog.refresh(p)
-    if central:
+    if lounge or central:
         require_route(room)
     url = f'https://discord.com/channels/{p["guild"]}/{room_id}'
-    message = f'本局語音已備妥：[加入語音]({url})。有人加入後才開始記錄實際場次。'
+    message = f'本局語音已備妥：[加入語音]({url})。'
+    if not lounge:
+        message += '有人加入後才開始記錄實際場次。'
     return message if names_synced else message + '\n公會房名仍待同步。'
 
 
