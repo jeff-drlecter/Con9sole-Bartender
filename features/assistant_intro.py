@@ -15,6 +15,7 @@ GUIDE = (
     "第一次來？先選遊戲。已經選好了？按下方「找隊友」看看今晚有哪些約局。\n\n"
     "🎮 **選擇遊戲**\n"
     "到伺服器頂部的「頻道與身分組」（Channels & Roles），勾選平台和遊戲，可複選。"
+    "看不到已選的分類？到「瀏覽頻道」勾選想顯示的頻道。"
     "玩舊版可選「舊版本遊戲／歷史討論區」。想調整新聞或聊天區的顯示，也可回到這裡更改。\n\n"
     "📅 **找隊友或約一局**\n"
     "到「聊天組隊」找對應遊戲，或按「找隊友」選擇時間、平台、模式和人數。"
@@ -33,7 +34,8 @@ GUIDE = (
     "🪪 **認識彼此**　從會員卡設定遊戲 ID，雙方同意後才在招募卡私下交換。\n"
     "🤝 **再玩一局**　從賽後紀念票讚賞隊友或再約，等人時可到「俱樂部娛樂」玩小遊戲。\n\n"
     "🎮 **比對目前遊戲**\n在私人 Live Board 按「比對目前遊戲」，看看有沒有漏選的遊戲專區。結果只有你看得到，不會自動加入專區、報名或通知他人。\n即使沒有按下按鈕，Discord 也可能將你在伺服器分享的即時活動傳給助手，並暫存在記憶體。助手只在你按下時比對，不記錄遊玩歷史。你可以在 Discord 隱私設定中關閉活動分享。\n\n"
-    "💡 **不用記指令**\n在聊天頻道單獨提及 **@Con9sole｜俱樂部助手**，就能開啟選單。"
+    "💡 **不用記指令**\n按「認識助手」查看私人指南，包括邀請朋友、語言設定和語音教學。"
+    "在聊天頻道單獨提及 **@Con9sole｜俱樂部助手**，就能開啟選單。"
     "手機長按或電腦右鍵點選玩家的訊息，選 Apps →「查看會員卡」。需要協助可在主選單按「聯絡 Helper」。"
 )
 
@@ -100,6 +102,8 @@ def guide_payload(i):
 
 
 class Intro(SafeView):
+    menu_row = 2
+
     def __init__(self, i, code):
         super().__init__(timeout=14 * 60)
         self.owner, self.channel = i.user.id, i.channel_id
@@ -107,7 +111,7 @@ class Intro(SafeView):
             self.team.label, self.friends.label = "搵隊友", "識新朋友"
         elif code == "tw":
             self.team.label, self.friends.label = "揪團", "認識新朋友"
-        menu = MainMenuButton(row=2)
+        menu = MainMenuButton(row=self.menu_row)
         menu.label = "全部功能"
         self.add_item(menu)
 
@@ -134,6 +138,65 @@ class Intro(SafeView):
         await route(i, "games")
 
 
+class GuideIntro(Intro):
+    """Additional private shortcuts on the original guide only, including after restart."""
+
+    menu_row = 4
+
+    @discord.ui.button(label="選擇遊戲", emoji="🎮", row=0)
+    async def choose(self, i, button):
+        from core.newcomer_routes import show_route
+        await show_route(i, "games")
+
+    @discord.ui.button(label="我的會員卡", emoji="🪪", row=1)
+    async def card(self, i, button):
+        await route(i, "card")
+
+    @discord.ui.button(label="語音教學", emoji="🎧", row=2)
+    async def voice(self, i, button):
+        await i.response.send_message(
+            "第一次開房？到「開個 Call」選對應遊戲，或選「閒聊開房」。助手會把你移到「進行中」。"
+            "開房人留在房內 5 秒後，可在房內文字聊天開啟「房控選單」。\n"
+            "回原房請直接在「進行中」選房。再按開房入口會另開新房。空房 120 秒後回收。"
+            "看不到遊戲入口？到「頻道與身分組」選擇平台和遊戲，可複選，再到「瀏覽頻道」勾選。",
+            ephemeral=True, allowed_mentions=NONE)
+
+    @discord.ui.button(label="邀請朋友", emoji="🔗", row=2)
+    async def invite(self, i, button):
+        # The existing invite action can create a persistent link. Reading the guide must not.
+        await i.response.send_message(
+            "要取得邀請連結，請到「全部功能」→「社群資訊」→「邀請朋友」。"
+            "這份指引不會產生連結或傳送邀請。", ephemeral=True, allowed_mentions=NONE)
+
+    @discord.ui.button(label="通知設定", emoji="🔔", row=2)
+    async def notifications(self, i, button):
+        settings = "偏好同設定" if language(i.user) == "hk" else "偏好與設定"
+        await i.response.send_message(
+            f"「全部功能」→「{settings}」→「我的組隊通知」可管理本局提醒和遊戲訂閱。"
+            "「下次通知我」只提醒一次，「每次通知我」會持續提醒。查看指引不會改動設定。",
+            ephemeral=True, allowed_mentions=NONE)
+
+    @discord.ui.button(label="語言設定", emoji="🌐", row=3)
+    async def preferences(self, i, button):
+        cog = i.client.get_cog("LanguagePreferences")
+        if cog is None:
+            return await i.response.send_message("語言設定暫時無法使用，請稍後再試。", ephemeral=True)
+        await cog.menu_entry(i)
+
+    @discord.ui.button(label="聯絡 Helper", emoji="🤝", row=3)
+    async def help(self, i, button):
+        from core.newcomer_routes import show_route
+        await show_route(i, "help")
+
+
+def original_guide(i):
+    from cogs.member_entry import BARTENDER_GUIDE_CHANNEL_ID, BARTENDER_GUIDE_MESSAGE_ID
+    return (i.channel_id == BARTENDER_GUIDE_CHANNEL_ID and i.message is not None
+            and i.message.id == BARTENDER_GUIDE_MESSAGE_ID and not i.message.webhook_id
+            and not i.message.flags.ephemeral and i.client.user is not None
+            and i.message.author.id == i.client.user.id)
+
+
 async def open_intro(i):
     if not accessible(i):
         return await unavailable(i)
@@ -151,7 +214,14 @@ async def open_intro(i):
             f"同意守則後，可以在聊天頻道打招呼、找隊友。\n在 {channel} 任何一張歡迎卡按「我是人類」，即可用助手約局和查看公會目錄。"
         )
     footer = "只有你看到這個選單，查看不會報名或通知其他人。"
-    view = Intro(i, code)
+    if original_guide(i):
+        title = TITLE
+        body += ("\n\n平台同遊戲可以揀多過一款。搵唔到已揀嘅分類？去「頻道與身分組」→「瀏覽頻道」剔返想睇嘅頻道。"
+                 if code == "hk" else
+                 "\n\n平台和遊戲都可複選。找不到已選的分類？到「頻道與身分組」→「瀏覽頻道」勾選想看的頻道。")
+        view = GuideIntro(i, code)
+    else:
+        view = Intro(i, code)
     if not i.app_permissions.embed_links:
         return await show_private_menu(i, content=f"**{title}**\n{body}\n{footer}", view=view)
     embed = discord.Embed(title=title, description=body, colour=0xEFAB57)
