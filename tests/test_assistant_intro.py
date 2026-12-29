@@ -6,10 +6,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import discord
 
 import config
-from cogs.member_entry import MemberEntryView
+from cogs.member_entry import BARTENDER_GUIDE_CHANNEL_ID, BARTENDER_GUIDE_MESSAGE_ID, MemberEntryView
 from cogs.menu import Menu
 from cogs.squad_plans import SquadPlans
-from features.assistant_intro import GuideActions, guide_payload, open_intro
+from features.assistant_intro import GuideActions, GuideIntro, guide_payload, open_intro
 from features.menu_search import find_paths
 from features.menu_views import QuickBarView
 from quick_bar_fakes import interaction
@@ -28,6 +28,114 @@ def click(*, private=False, verified=True):
 
 def button(view, key):
     return next(item for item in view.children if item.custom_id == key)
+
+
+def guide_click(**kwargs):
+    i = click(**kwargs)
+    i.channel_id = i.channel.id = BARTENDER_GUIDE_CHANNEL_ID
+    i.message.id = BARTENDER_GUIDE_MESSAGE_ID
+    i.message.webhook_id = None
+    i.message.author.id = i.client.user.id = 123
+    return i
+
+
+class ServiceGuideTests(unittest.IsolatedAsyncioTestCase):
+    async def open(self, i):
+        # Use the same persistent ID registered on restart, without editing the public card.
+        await button(MemberEntryView(welcome=True), 'entry:intro:v2').callback(i)
+        reply = i.response.send_message.await_args.kwargs
+        self.assertTrue(reply['ephemeral'])
+        i.message.edit.assert_not_awaited()
+        i.channel.send.assert_not_called()
+        return reply['view']
+
+    async def test_guide_only_with_or_without_game_or_embed_access(self):
+        for verified in (True, False):
+            i = guide_click(verified=verified)
+            i.app_permissions.embed_links = verified
+            view = await self.open(i)
+            self.assertIsInstance(view, GuideIntro)
+            self.assertEqual({c.label for c in view.children}, {
+                '找隊友', '認識新朋友', '設定遊戲 ID', '俱樂部娛樂', '全部功能', '選擇遊戲',
+                '我的會員卡', '語音教學', '邀請朋友', '通知設定', '語言設定', '聯絡 Helper'})
+            self.assertEqual([len(row['components']) for row in view.to_components()], [3, 3, 3, 2, 1])
+            if not verified:
+                self.assertIn('我是人類', i.response.send_message.await_args.kwargs['content'])
+                j = guide_click(private=True, verified=False)
+                await view.team.callback(j)
+                j.client.get_cog.assert_not_called()
+                self.assertTrue(j.response.send_message.await_args.kwargs['ephemeral'])
+        for fault in ('channel', 'message', 'webhook', 'author', 'private'):
+            i = guide_click(private=fault == 'private')
+            if fault == 'channel':
+                i.channel_id = config.WELCOME_CHANNEL_ID
+            if fault == 'message':
+                i.message.id += 1
+            if fault == 'webhook':
+                i.message.webhook_id = 11
+            if fault == 'author':
+                i.message.author.id += 1
+            if fault == 'private':
+                await open_intro(i)
+                view = i.response.edit_message.await_args.kwargs['view']
+            else:
+                view = await self.open(i)
+            self.assertNotIsInstance(view, GuideIntro)
+
+    async def test_private_owner_and_instructions_do_not_invite_or_change_settings(self):
+        view = await self.open(guide_click())
+        for name, expected in [('invite', '社群資訊'), ('voice', '120 秒'), ('notifications', '我的組隊通知')]:
+            i = guide_click(private=True)
+            self.assertTrue(await view.interaction_check(i))
+            await getattr(view, name).callback(i)
+            self.assertIn(expected, i.response.send_message.await_args.args[0])
+            self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+            i.client.get_cog.assert_not_called()
+            i.channel.create_invite.assert_not_called()
+            i.channel.send.assert_not_called()
+        for fault in ('lost', 'other', 'channel', 'public'):
+            i = guide_click(private=fault != 'public')
+            if fault == 'lost':
+                i.permissions.view_channel = False
+            if fault == 'other':
+                i.user.id += 1
+            if fault == 'channel':
+                i.channel_id += 1
+            self.assertFalse(await view.interaction_check(i))
+            self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+
+    async def test_access_routes_use_existing_destinations_and_deny_lost_access(self):
+        view = await self.open(guide_click())
+        for verified, target in [(True, config.SUPPORT_CHANNEL_ID), (False, config.WELCOME_CHANNEL_ID)]:
+            for action in ('help', 'choose'):
+                for allowed in (True, False):
+                    i = guide_click(private=True, verified=verified)
+                    dest = MagicMock(spec=discord.TextChannel)
+                    dest.id, dest.guild, dest.nsfw, dest.mention = target, i.guild, False, f'<#{target}>'
+                    dest.permissions_for.return_value = discord.Permissions.all()
+                    dest.permissions_for.return_value.send_messages = allowed
+                    with patch('core.newcomer_routes.fresh_access', AsyncMock(return_value=(i.user, dest))) as lookup, \
+                            patch('core.private_source.fresh_access', AsyncMock(return_value=(i.user, i.channel))):
+                        await getattr(view, action).callback(i)
+                    reply = i.followup.send.await_args.kwargs
+                    self.assertTrue(reply['ephemeral'])
+                    if action == 'help':
+                        lookup.assert_awaited_once_with(i.guild, i.user.id, target)
+                        self.assertEqual(dest.mention in reply['content'], allowed)
+                    else:
+                        self.assertIn('<id:customize>', reply['content'])
+                        lookup.assert_not_called()
+                    i.channel.send.assert_not_called()
+
+    async def test_card_and_language_reuse_handlers(self):
+        view = await self.open(guide_click())
+        for action, cog in [('card', 'CommunityLevels'), ('preferences', 'LanguagePreferences')]:
+            i = guide_click(private=True)
+            handler = AsyncMock()
+            i.client.get_cog.return_value = N(menu_entry=handler)
+            await getattr(view, action).callback(i)
+            i.client.get_cog.assert_called_once_with(cog)
+            handler.assert_awaited_once_with(i)
 
 
 class IntroTests(unittest.IsolatedAsyncioTestCase):
