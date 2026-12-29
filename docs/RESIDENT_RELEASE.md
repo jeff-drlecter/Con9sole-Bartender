@@ -22,7 +22,9 @@ rollout, confirm Linux Machine Exec runs as root, the owner is UID 10001
 and the existing Machine can prove memory headroom. No new listener on the
 network, mount, Machine, token, remote code loader or polling service.
 
-Only after verifying that installation should the authorized operator set the
+The feature path requires the exact repository and a positive GitHub
+`GITHUB_REF_PROTECTED` signal. This does not establish a particular approval
+or replace human review. Only after verifying that installation should the authorized operator set the
 production Actions variable `RESIDENT_SEARCH` to `1` for the branch of the
 workflow which accepts packages. The Bot switch and Actions switch are
 independent. With the Actions switch off, pushes still use image deployment.
@@ -54,6 +56,9 @@ available. A serial handoff waits for the current pipe operation to finish.
 The nine checks still verify the unchanged installed image. A separate
 readback must match the active feature SHA. Record **both** SHAs.
 GitHub's main SHA by itself is insufficient evidence of current behavior.
+The existing emergency procedure can refuse a release when it requires the
+installed image to equal the merge's first parent. Keep that veto. Reconcile
+the image through ordinary approved maintenance before relying on it again.
 
 ## Failure and rollback
 
@@ -63,7 +68,8 @@ GitHub's main SHA by itself is insufficient evidence of current behavior.
 - Exit of the active worker drops it. A bad reply or a 200 ms pipe timeout on
   a lookup or health probe discards that worker and resolves on the prior
   worker, falling back to the baked dictionary if necessary. Keep at most the
-  current and previous workers after staging. No user action is retried.
+  current and previous workers after staging. A third can overlap temporarily
+  while the next version is being checked. No user action is retried.
 - An uncertain control reply or failed post-check holds the job. Never infer
   rollback or deploy another image automatically. Inspect the installed image
   and the active revision before a separately approved recovery.

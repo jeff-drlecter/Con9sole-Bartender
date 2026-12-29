@@ -65,8 +65,9 @@ async def setup(bot, data):
     print('FULL extensions', len(expected), 'cogs', len(bot.cogs), 'commands', len(commands), flush=True)
 
 
-async def deliver(path, target, query, reference):
-    packet = json.dumps(dict(image=IMAGE, before=IMAGE, target=target, aliases={ALIAS: '約局'}, schema=1))
+async def deliver(path, target, query, reference, *, before=IMAGE, aliases=None):
+    packet = json.dumps(dict(image=IMAGE, before=before, target=target,
+                             aliases={ALIAS: '約局'} if aliases is None else aliases, schema=1))
     child = await asyncio.create_subprocess_exec(
         sys.executable, '-B', '-m', 'scripts.resident_release', 'deliver', str(path),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
@@ -132,14 +133,39 @@ async def exercise(owner, path, calls, sample):
         print('ROLLBACK', fault, 'target', target[0], 'overlapping_searches', count,
               'preopened_modal_ok 1 fallback_ms %.2f' % elapsed, flush=True)
 
+    # Stage with both the current and its predecessor still alive. Change the
+    # dictionary on each release and check the first lookup after losing F.
+    workers = []
+    for name, aliases, expected in [('d', {ALIAS: '公會'}, guild),
+                                    ('e', {ALIAS: '約局'}, plan),
+                                    ('f', {'齊齊來玩': '公會'}, missing)]:
+        target = name * 40
+        await deliver(path, target, query, guild, before=owner.active, aliases=aliases)
+        check(owner.active == target and await query(ALIAS) == expected, 'wrong active dictionary')
+        workers.append(owner.worker)
+        sample('chain_' + name)
+    check(workers[0].returncode is not None and workers[1].returncode is None, 'wrong retire order')
+    workers[2].kill()
+    await workers[2].wait()
+    check(await query(ALIAS) == plan and owner.active == 'e' * 40, 'previous dictionary unavailable')
+    print('CHAIN versions 3 old_retired 1 previous_recovered 1', flush=True)
+
 
 async def run(root, sample):
     from discord.webhook.async_ import async_context
     from bot import Bot
-    from features.resident_search import ResidentSearch
+    from features.resident_search import ResidentSearch, check_capacity
     from resident_peer import Responses, loopback, members
 
-    owner = ResidentSearch(IMAGE)
+    checks = []
+
+    def capacity():
+        if limited:
+            check_capacity()
+        checks.append(len(checks))
+        sample('capacity_' + str(len(checks)))
+
+    owner = ResidentSearch(IMAGE, capacity=capacity)
     async with Bot(resident=owner) as bot:
         await setup(bot, root)
         sample('setup')
@@ -154,6 +180,7 @@ async def run(root, sample):
                 await peer.check(gateway, reader, len(calls.starts))
         finally:
             async_context.reset(ctx)
+    check(len(checks) == 10, 'missing capacity checks')
     check(not calls.duplicates and calls.starts.keys() == calls.sent.keys(), 'lost or duplicate reply')
     check(len(calls.submits) * 2 == len(calls.sent), 'incomplete modal')
     check(max(calls.durations) < 1500, 'slow response')

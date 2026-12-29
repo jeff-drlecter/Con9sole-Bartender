@@ -56,6 +56,9 @@ def plan(env):
     paths = changed(before, target)
     if PATH.encode() not in paths:
         return None
+    if (env.get('GITHUB_REF_PROTECTED') != 'true'
+            or env.get('GITHUB_REPOSITORY') != 'jeff-drlecter/Con9sole-Bartender'):
+        raise ValueError('protected main required for feature delivery')
     if (paths != [PATH.encode()] or set(changed(image, before)) - {PATH.encode()}
             or not git('ls-tree', target, '--', PATH).startswith(b'100644 blob ')):
         raise ValueError('mixed or incompatible release')

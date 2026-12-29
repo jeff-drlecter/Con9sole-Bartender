@@ -104,6 +104,16 @@ class Swap(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.owner.active, B)
         self.assertEqual(await self.owner.resolve(TERM), '約局')
 
+    async def test_first_lookup_after_exit_uses_previous_dictionary(self):
+        await self.owner.install(packet())
+        await self.owner.install(dict(packet(C, B), aliases={'齊齊來玩': '公會'}))
+        self.assertIsNone(await self.owner.resolve(TERM))
+        child = self.owner.worker
+        child.kill()
+        await child.wait()
+        self.assertEqual(await self.owner.resolve(TERM), '約局')
+        self.assertEqual(self.owner.active, B)
+
     async def test_unusable_worker_never_becomes_active(self):
         with patch('features.resident_search.WORKER', ROOT / 'missing-worker.py'):
             with self.assertRaises((ValueError, OSError)):
@@ -123,6 +133,7 @@ class GitPlan(unittest.TestCase):
         self.file.write_bytes(encode({'schema': 1, 'aliases': {TERM: '約局'}}))
         self.target = self.commit()
         self.env = dict(RESIDENT_ENABLED='1', RESIDENT_BEFORE=self.base, REQUEST='ordinary',
+                        GITHUB_REPOSITORY='jeff-drlecter/Con9sole-Bartender', GITHUB_REF_PROTECTED='true',
                         IMAGE='registry.fly.io/con9sole-bartender:git-' + self.base,
                         GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/main', GITHUB_SHA=self.target,
                         GITHUB_RUN_ID='7', GITHUB_RUN_ATTEMPT='1', MACHINE='abc', RUNNER_TEMP=str(self.root))
@@ -149,6 +160,17 @@ class GitPlan(unittest.TestCase):
         for change in (dict(REQUEST='emergency'), dict(GITHUB_SHA=self.base), dict(GITHUB_REF='refs/heads/test')):
             with self.assertRaises(ValueError):
                 release.plan(self.env | change)
+
+    def test_protection_and_repository_must_be_explicit(self):
+        for key in ('GITHUB_REF_PROTECTED', 'GITHUB_REPOSITORY'):
+            for value in (None, 'false', 'other'):
+                env = self.env.copy()
+                if value is None:
+                    env.pop(key)
+                else:
+                    env[key] = value
+                with self.assertRaises(ValueError):
+                    release.plan(env)
 
     def test_mixed_or_skipped_image_change_cannot_hot_swap(self):
         (self.root / 'bot.py').write_text('# changed')

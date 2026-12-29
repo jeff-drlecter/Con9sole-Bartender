@@ -160,13 +160,19 @@ class ResidentSearch:
     async def resolve(self, text):
         if self.closed or not self.current:
             return self.baked.get(text)
-        if text and text not in self.current.aliases:
-            return None
         async with self.pipe:
             for _ in range(2):
                 version = self.current
                 if not version:
                     break
+                # The process can exit before its watcher is scheduled. Reconcile
+                # the generation before treating a term as absent from its table.
+                if version.process.returncode is not None:
+                    self._drop(version)
+                    continue
+                if (text and text not in version.aliases and text not in self.baked
+                        and (not self.previous or text not in self.previous.aliases)):
+                    return None
                 try:
                     async with asyncio.timeout(.20):
                         return await version.resolve(text)
