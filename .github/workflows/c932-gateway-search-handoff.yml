@@ -1,0 +1,99 @@
+name: C9-32 isolated Gateway search handoff
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/c932-gateway-search-handoff.yml
+      - cogs/menu.py
+      - docs/GATEWAY_SEARCH_HANDOFF.md
+      - features/menu_search.py
+      - features/search_handoff.py
+      - features/search_worker.py
+      - tests/gateway_cached_worker.py
+      - tests/gateway_search_pair.py
+      - tests/test_search_pair.py
+      - tests/gateway_sender.py
+      - tests/gateway_sender_trial.py
+      - tests/gateway_original.py
+      - tests/gateway_original_trial.py
+      - tests/test_gateway_original.py
+      - tests/gateway_requery.py
+      - tests/gateway_dual_effects.py
+      - tests/gateway_dual_trial.py
+      - tests/gateway_notice_lookup.py
+      - tests/gateway_full_budget.py
+      - tests/gateway_supervisor_trial.py
+      - tests/gateway_cold_relay.py
+      - tests/gateway_private_lookup.py
+      - tests/test_gateway_private_lookup.py
+      - tests/gateway_multi_lookup.py
+      - tests/test_gateway_multi_lookup.py
+      - tests/test_gateway_cold_relay.py
+      - tests/gateway_release_app.py
+      - tests/gateway_release_trial.py
+      - tests/test_gateway_sender.py
+      - tests/gateway_restart.py
+      - tests/gateway_restart_owner.py
+      - tests/test_gateway_restart.py
+      - tests/gateway_search_peer.py
+      - tests/gateway_search_trial.py
+      - tests/test_search_handoff.py
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/c932-gateway-search-handoff' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Exercise private searches and forced worker failures over a loopback Gateway
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          echo "Candidate $HEAD_SHA"
+          # If the public mirror alone is throttled, use the same pinned
+          # official image digest. Keep the canonical validate job unchanged.
+          if ! docker build --tag c932-gateway-search . 2>&1 | tee "$RUNNER_TEMP/build.log"; then
+            grep -Eq 'ERROR: .*https://public[.]ecr[.]aws/v2/docker/library/python/(manifests|blobs)/sha256:[0-9a-f]{64}: 429 Too Many Requests' "$RUNNER_TEMP/build.log"
+            grep -Eq '^FROM public[.]ecr[.]aws/docker/library/python:3[.]13-slim@sha256:[0-9a-f]{64}$' Dockerfile
+            sed '1s|^FROM public[.]ecr[.]aws/docker/library/python:|FROM docker.io/library/python:|' Dockerfile \
+              | docker build --tag c932-gateway-search -f - .
+          fi
+          name="gateway-search-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git archive --format=zip --output="$RUNNER_TEMP/app-source.zip" "$HEAD_SHA" -- \
+            bot.py config.py utils.py 'features/*.py' 'core/*.py' 'cogs/*.py' 'data/*.py'
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          # Fresh cgroups keep each peak independent of earlier scenarios.
+          for trial in gateway_full_budget gateway_supervisor_trial gateway_cold_relay gateway_multi_lookup; do
+            echo "ISOLATED $trial"
+            timeout -k 5s 90s docker run --rm --init --name "$name" --pull never \
+              --network none --cpus 1 --memory 256m --memory-swap 256m \
+              --cgroupns private --pids-limit 48 --user 10001:10001 \
+              --read-only --cap-drop ALL --security-opt no-new-privileges \
+              --tmpfs /tmp:rw,nosuid,nodev,noexec,size=12m,mode=1777 \
+              --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
+              -e PYTHONPATH=/app/tests --entrypoint python c932-gateway-search -B -m "$trial" --limited
+          done
+          timeout -k 5s 90s docker run --rm --init --name "$name" --pull never \
+            --network none --cpus 1 --memory 256m --memory-swap 256m \
+            --cgroupns private --pids-limit 48 --user 10001:10001 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=12m,mode=1777 \
+            --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/app-source.zip,dst=/app/source.zip,readonly" \
+            -e PYTHONPATH=/app/tests -e DRINK_DATA_DIR=/tmp --entrypoint /bin/sh c932-gateway-search -ec '
+          python -B -m gateway_search_trial --limited
+          python -B -m gateway_restart --limited
+          python -B -m gateway_sender_trial --limited
+          python -B -m gateway_original_trial --limited
+          python -B -m unittest test_gateway_original
+          python -B -m gateway_requery
+          python -B -m gateway_dual_trial --limited
+          python -B -m gateway_release_trial /app/source.zip --limited'

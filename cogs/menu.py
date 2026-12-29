@@ -43,7 +43,8 @@ from features.role_tools_actions import (
 
 
 class Menu(commands.Cog):
-    def __init__(self, bot: commands.Bot):
+    def __init__(self, bot: commands.Bot, *, search_ranker=None):
+        self.search_ranker = search_ranker
         self.bot = bot
         self._views_registered = False
         init_stats_db()
@@ -177,7 +178,7 @@ class Menu(commands.Cog):
 
     async def open_search_from_button(self, interaction: discord.Interaction) -> None:
         from features.menu_search import MenuSearchModal
-        await interaction.response.send_modal(MenuSearchModal(self))
+        await interaction.response.send_modal(MenuSearchModal(self, ranker=self.search_ranker))
 
     async def open_help_from_button(self, interaction: discord.Interaction) -> None:
         await run_open_help_menu(self, interaction)
