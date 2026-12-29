@@ -12,7 +12,7 @@ import test_central_voice as sdk
 import config
 import utils
 from cogs import tempvc
-from cogs.squad_plans import prepare_plan_voice, squad_channel
+from cogs.squad_plans import PlanForm, prepare_plan_voice, squad_channel
 from features.plan_inspiration import lobby
 from features import lounge_voice, tempvc_storage
 from features.plan_delivery import PlanDelivery, same_audience
@@ -157,6 +157,46 @@ class LoungeTests(unittest.IsolatedAsyncioTestCase):
         self.create.assert_awaited_once()
         self.move.assert_awaited_once()
 
+    async def test_confirm_lounge_draft_rechecks_live_access_after_bot_read(self):
+        self.centralize()
+        self.guild.default_role._permissions |= discord.Permissions(embed_links=True).value
+        for target in (self.user, self.guild.me):
+            with self.subTest(target=target.id):
+                self.chat._fill_overwrites(dict(permission_overwrites=[]))
+                i = self.click()
+                i.followup = NS(send=AsyncMock())
+                book = NS(create=MagicMock(side_effect=AssertionError('unexpected create')), clock=lambda: 1)
+                cog = NS(book=book, lock=asyncio.Lock(), bot=self.cog.bot)
+                form = PlanForm(cog, self.chat, confirmed=True, seed={'game': '桌遊', 'start': '明天 21:30'})
+                async def fetch(uid):
+                    if uid == self.guild.me.id:
+                        deny = sdk.grant(target.id, send_messages=False)
+                        deny['type'] = 1
+                        self.chat._fill_overwrites(dict(permission_overwrites=[deny]))
+                    return self.guild.get_member(uid)
+                with (patch('cogs.squad_plans.is_verified_member', return_value=True),
+                      patch.object(discord.Guild, 'fetch_member', side_effect=fetch),
+                      patch.object(discord.Guild, 'fetch_channel', return_value=self.chat),
+                      patch.object(discord.Guild, 'fetch_roles', return_value=self.guild.roles)):
+                    await form.on_submit(i)
+                book.create.assert_not_called()
+                i.followup.send.assert_awaited_once()
+                self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+                self.assertIn('原頻道' if target == self.user else 'Bot 需要', i.followup.send.await_args.args[0])
+
+    async def test_bad_destination_never_starts_plan_attempt(self):
+        self.centralize()
+        active = self.guild.get_channel(sdk.LAYOUT.active_category_id)
+        active.nsfw = True
+        attempt = MagicMock()
+        with patch.object(discord.Guild, 'fetch_member', return_value=self.user):
+            for _ in range(2):
+                with self.assertRaises(ValueError):
+                    await self.cog.room_for_plan(self.click(), before_create=attempt)
+                self.guild._remove_channel(active)
+        attempt.assert_not_called()
+        self.create.assert_not_awaited()
+
     async def test_public_plan_requires_original_route_and_rechecks_after_refresh(self):
         self.centralize()
         i = self.click()
@@ -177,9 +217,28 @@ class LoungeTests(unittest.IsolatedAsyncioTestCase):
             self.create.assert_not_awaited()
             routes.clear()
             routes[str(PUBLIC)] = self.chat.id
-            self.assertIn('/501', await prepare_plan_voice(cog, i, plan))
+            create = self.create.side_effect
+            def revoke(*args, **kwargs):
+                routes.clear()
+                return create(*args, **kwargs)
+            self.create.side_effect = revoke
+            with self.assertRaisesRegex(ValueError, '場次記錄'):
+                await prepare_plan_voice(cog, i, plan)
+            book.link_voice.assert_not_called()
+            routes[str(PUBLIC)] = self.chat.id
+            message = await prepare_plan_voice(cog, i, plan)
+            self.assertIn('/501', message)
+            self.assertNotIn('記錄實際場次', message)
             self.move.assert_not_awaited()
             book.link_voice.assert_called_once_with('example', 8, 501)
+            routes.clear()
+            with self.assertRaisesRegex(ValueError, '場次記錄'):
+                await prepare_plan_voice(cog, i, {**plan, 'voice': 501})
+            routes[str(PUBLIC)] = self.chat.id
+            cog.refresh.side_effect = lambda _: routes.clear()
+            with self.assertRaisesRegex(ValueError, '場次記錄'):
+                await prepare_plan_voice(cog, i, {**plan, 'voice': 501})
+            routes[str(PUBLIC)] = self.chat.id
             with patch.object(tempvc_storage, 'creator_id', return_value=7):
                 with self.assertRaises(ValueError):
                     await prepare_plan_voice(cog, i, {**plan, 'voice': 501})

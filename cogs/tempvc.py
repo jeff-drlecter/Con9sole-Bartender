@@ -1143,6 +1143,9 @@ class TempVC(commands.Cog):
                 raise ValueError('你在另一個遊戲區已有小隊房；請先處理該房，這裡不會自動重用。')
             if room is None:
                 if before_create:
+                    lounge = lounge_voice.for_channel(interaction.channel)
+                    if lounge:
+                        lounge.destination(interaction.guild)
                     before_create()
                 room = await self._create_manual_temp_vc(interaction.guild, category, creator_id=member.id, game=game)
                 _check_request(interaction, game, room)
