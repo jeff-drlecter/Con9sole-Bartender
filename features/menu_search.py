@@ -9,6 +9,7 @@ from core.card_navigation import MainMenuButton
 from core.ui import SafeModal
 from data.menu_registry import MenuItem, QUICK_MENU_ITEMS, SECTION_MENU_ITEMS
 from features.channel_locator import channel_links
+from features.resident_search import ResidentSearch
 from features.language_preferences import language, localize_menu, menu_text
 
 # Only labels/aliases affect matching. Never use admin, retired or member-specific data.
@@ -106,6 +107,11 @@ class MenuSearchModal(SafeModal, title="搜尋功能"):
     async def on_submit(self, interaction):
         code = language(interaction.user)
         matches = _matches(self.query.value, code)
+        resident = getattr(getattr(self.cog, "bot", None), "resident_search", None)
+        if not matches and isinstance(resident, ResidentSearch):
+            alias = await resident.resolve(self.query.value)
+            if alias:
+                matches = _matches(alias, code)
         if matches:
             heading = "喺主選單可以咁搵：" if code == "hk" else "你可以在這些位置找到功能："
             message = heading + "\n" + "\n".join(f"• {match.path}" for match in matches)
