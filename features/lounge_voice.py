@@ -12,6 +12,7 @@ import discord
 import config
 from features.central_layout import GAME_CHATS, GAME_PARENTS, PRODUCTION, layout_for
 from features.central_voice import can_join, requires_binding
+import utils
 from utils import is_temp_vc_id
 
 
@@ -23,7 +24,20 @@ class Lounge:
 
     def covers(self, channel):
         return (getattr(channel, 'category_id', None) == self.category
+                or utils.TEMP_VC_CHATS.get(getattr(channel, 'id', None)) == config.PUBLIC_CHAT_CHANNEL_ID
                 or getattr(channel, 'id', None) in (config.PUBLIC_CHAT_CHANNEL_ID, self.hub))
+
+    def chat_matches(self, chat):
+        if not isinstance(chat, discord.TextChannel) or chat.id != config.PUBLIC_CHAT_CHANNEL_ID:
+            return False
+        layout = layout_for(chat.guild)
+        current = chat.guild.get_channel(chat.id)
+        return bool(layout and not chat.guild.unavailable and isinstance(current, discord.TextChannel)
+                    and chat.category_id in (self.category, layout.chat_category_id)
+                    and current.category_id == chat.category_id
+                    and isinstance(current.category, discord.CategoryChannel)
+                    and chat.type == current.type == discord.ChannelType.text
+                    and not chat.nsfw and not current.nsfw)
 
     def endpoints(self, guild):
         layout = layout_for(guild)
@@ -31,13 +45,28 @@ class Lounge:
         hub = guild.get_channel(self.hub)
         chat = guild.get_channel(config.PUBLIC_CHAT_CHANNEL_ID)
         if (not layout or guild.unavailable or not isinstance(category, discord.CategoryChannel)
-                or not isinstance(chat, discord.TextChannel) or chat.category_id != self.category
+                or not self.chat_matches(chat)
                 or not isinstance(hub, discord.VoiceChannel) or is_temp_vc_id(hub.id)
                 or hub.category_id not in (self.category, layout.hub_category_id)
                 or not isinstance(hub.category, discord.CategoryChannel)
                 or overwrite_digest(category, hub) != self.digest or room_grants(category) is None):
             return None
         return category, hub
+
+    def destination(self, guild):
+        # The original category remains the checked ACL template, even after the move.
+        pair = self.endpoints(guild)
+        if not pair:
+            raise ValueError('暫時無法核對閒聊語音權限。')
+        template, hub = pair
+        if guild.get_channel(config.PUBLIC_CHAT_CHANNEL_ID).category_id == self.category:
+            return template, room_grants(template), None
+        layout = layout_for(guild)
+        active = guild.get_channel(layout.active_category_id)
+        if (hub.category_id != layout.hub_category_id or not isinstance(active, discord.CategoryChannel)
+                or active.nsfw):
+            raise ValueError('暫時無法核對閒聊開房位置。')
+        return active, room_grants(template), config.PUBLIC_CHAT_CHANNEL_ID
 
     def allows(self, source, member):
         if (not isinstance(member, discord.Member) or member.guild.id != config.GUILD_ID
@@ -53,6 +82,13 @@ class Lounge:
         if source.id == self.hub:
             if not isinstance(source, discord.VoiceChannel) or source.category_id != hub.category_id:
                 return False
+        elif source.id == config.PUBLIC_CHAT_CHANNEL_ID:
+            if not self.chat_matches(source) or not all(
+                    c.permissions_for(member).view_channel for c in (source, guild.get_channel(source.id))):
+                return False
+        elif is_temp_vc_id(source.id):
+            if not self.room_matches(source) or not can_join(guild.get_channel(source.id), member):
+                return False
         else:
             current = guild.get_channel(source.id)
             if (not current or current.category_id != self.category or source.category_id != self.category
@@ -63,17 +99,25 @@ class Lounge:
 
     def room_matches(self, room):
         pair = self.endpoints(room.guild)
-        if not pair or not is_temp_vc_id(room.id):
+        if not pair or not is_temp_vc_id(room.id) or room.id == self.hub:
             return False
         current = room.guild.get_channel(room.id)
-        return all(isinstance(c, discord.VoiceChannel) and c.category_id == self.category
-                   and not requires_binding(c) and raw_grants(c) == raw_grants(pair[0])
+        marker = utils.TEMP_VC_CHATS.get(room.id)
+        if marker is None:
+            parent = self.category
+        elif marker == config.PUBLIC_CHAT_CHANNEL_ID:
+            parent = layout_for(room.guild).active_category_id
+        else:
+            return False
+        return all(isinstance(c, discord.VoiceChannel) and c.category_id == parent and not c.nsfw
+                   and isinstance(c.category, discord.CategoryChannel) and not c.category.nsfw
+                   and (marker is not None or not requires_binding(c))
+                   and raw_grants(c) == raw_grants(pair[0])
                    for c in (room, current))
 
     def public_pair(self, source, voice):
         pair = self.endpoints(source.guild)
-        return bool(pair and source.id == config.PUBLIC_CHAT_CHANNEL_ID
-                    and source.category_id == self.category and voice.id == self.hub
+        return bool(pair and self.chat_matches(source) and voice.id == self.hub
                     and voice.category_id == pair[1].category_id
                     and overwrite_digest(pair[0], voice) == self.digest)
 
@@ -166,6 +210,21 @@ def binding(guild):
 def for_channel(channel):
     lounge = binding(getattr(channel, 'guild', None))
     return lounge if lounge and lounge.covers(channel) else None
+
+
+def public_chat(channel):
+    """A display name never selects a destination in the shared lane."""
+    if (not isinstance(channel, discord.TextChannel) or channel.id != config.PUBLIC_CHAT_CHANNEL_ID
+            or getattr(channel.guild, 'id', None) != config.GUILD_ID):
+        return False
+    lounge = binding(channel.guild)
+    if lounge:
+        return lounge.chat_matches(channel)
+    from core.channel_names import plain_channel_name
+    return (not layout_for(channel.guild) and channel.category_id not in GAME_PARENTS
+            and channel.category_id != config.TEMPLATE_CATEGORY_ID
+            and channel.type == discord.ChannelType.text and not channel.nsfw
+            and plain_channel_name(channel.name) == '公海吹水')
 
 
 if config.PUBLIC_VOICE_LAYOUT:

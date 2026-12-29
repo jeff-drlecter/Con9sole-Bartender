@@ -40,6 +40,7 @@ class BarTopicTests(IsolatedAsyncioTestCase):
         i.guild.get_member.return_value = i.user
         target = MagicMock(spec=discord.TextChannel)
         target.id, target.type, target.guild = config.PUBLIC_CHAT_CHANNEL_ID, discord.ChannelType.text, i.guild
+        target.name, target.category_id, target.nsfw = '公海吹水', 7, False
         target.jump_url = f'https://discord.com/channels/1/{target.id}'
         target.permissions_for.return_value = discord.Permissions(view_channel=True, send_messages=True)
         i.guild.get_channel.return_value = target
@@ -70,7 +71,7 @@ class BarTopicTests(IsolatedAsyncioTestCase):
             self.assertEqual(field.value, daily_topic(hk))
             self.assertNotIn('@', field.value)
             button = result['view'].children[-1]
-            self.assertEqual(button.label, '去公海傾吓' if hk else '去公海聊聊')
+            self.assertEqual(button.label, '去綜合閒聊傾吓' if hk else '前往綜合閒聊')
             self.assertEqual(button.url, target.jump_url)
             self.assertNotIn('custom_id', button.to_component_dict())
             self.assertLessEqual(len(result['view'].to_components()), 5)

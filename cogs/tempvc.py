@@ -120,7 +120,7 @@ def user_can_run_tempvc(inter: discord.Interaction) -> bool:
         return False
     source = inter.channel.parent if isinstance(inter.channel, discord.Thread) else inter.channel
     if lounge := lounge_voice.for_channel(source):
-        return source.category_id == lounge.category and lounge.allows(source, member)
+        return (source.category_id == lounge.category or lounge.chat_matches(source)) and lounge.allows(source, member)
     if central_voice.requires_binding(inter.channel):
         return central_voice.entry_game(inter.channel, member) is not None
     perms = member.guild_permissions
@@ -202,8 +202,9 @@ def _requested_game(interaction, member=None) -> Game | None:
     source = interaction.channel.parent if isinstance(interaction.channel, discord.Thread) else interaction.channel
     if lounge := lounge_voice.for_channel(source):
         member = member or interaction.guild.get_member(interaction.user.id)
-        if source.category_id != lounge.category or not lounge.allows(source, member):
-            raise ValueError("暫時無法核對公海語音權限。")
+        if ((source.category_id != lounge.category and not lounge.chat_matches(source))
+                or not lounge.allows(source, member)):
+            raise ValueError("暫時無法核對閒聊語音權限。")
         return None
     if not central_voice.requires_binding(interaction.channel):
         return None
@@ -224,10 +225,11 @@ def _check_request(interaction, game: Game | None, room) -> None:
         if (game or lounge) and tempvc_storage.owned_ids(interaction.guild_id, interaction.user.id):
             raise ValueError("暫時無法核對原本的小隊房。")
         return
-    if lounge and (not lounge.room_matches(room)
-                   or tempvc_storage.creator_id(room.id) != interaction.user.id
-                   or not central_voice.can_join(room, interaction.guild.get_member(interaction.user.id))):
-        raise ValueError("無法核對你原本的公海語音房。")
+    if lounge:
+        if (not lounge.room_matches(room) or tempvc_storage.creator_id(room.id) != interaction.user.id
+                or not central_voice.can_join(room, interaction.guild.get_member(interaction.user.id))):
+            raise ValueError("無法核對你原本的閒聊語音房。")
+        return
     if game is None:
         if not central_voice.requires_binding(room):
             return
@@ -239,23 +241,31 @@ def _check_request(interaction, game: Game | None, room) -> None:
 
 def _creation_options(guild, category, game: Game | None, name=None):
     kwargs: Dict[str, object] = {"bitrate": guild.bitrate_limit}
+    chat_id = game.chat_id if game else None
     base = get_temp_channel_base_name()
     if game:
         category, kwargs["overwrites"] = central_voice.creation_target(guild, game)
         base = f"{game.label} •"
     elif (lounge := lounge_voice.binding(guild)) and getattr(category, 'id', None) == lounge.category:
-        pair = lounge.endpoints(guild)
-        if not pair:
-            raise ValueError("暫時無法核對公海語音權限。")
-        category = pair[0]
-        kwargs["overwrites"] = lounge_voice.room_grants(category)
+        category, kwargs["overwrites"], chat_id = lounge.destination(guild)
+        if chat_id:
+            base = "閒聊 •"
     if name and name.strip():
         vc_name = f"{base} {name.strip()}"
     else:
         channels = category.channels if category else guild.channels
         names = [channel.name for channel in channels if isinstance(channel, discord.VoiceChannel)]
         vc_name = next_temp_channel_name(names, base=base)
-    return category, vc_name, kwargs
+    return category, vc_name, kwargs, chat_id
+
+
+def _request_category(interaction):
+    channel = interaction.channel
+    source = channel.parent if isinstance(channel, discord.Thread) else channel
+    lounge = lounge_voice.for_channel(source)
+    if lounge and lounge.chat_matches(source):
+        return interaction.guild.get_channel(lounge.category)
+    return _category_from_ctx_channel(channel)
 
 
 async def _order_temp_channels(guild: discord.Guild, category_id: int | None) -> None:
@@ -908,9 +918,13 @@ class TempVC(commands.Cog):
             if (not lounge.room_matches(channel) or not lounge.allows(channel, current)
                     or not central_voice.can_join(channel, current)
                     or getattr(getattr(current.voice, 'channel', None), 'id', None) != channel.id):
-                return member, None, "暫時無法核對公海語音權限。"
+                return member, None, "暫時無法核對閒聊語音權限。"
 
-        if central_voice.requires_binding(channel) or central_voice.requires_binding(interaction.channel):
+            source = interaction.channel
+            if (central_voice.requires_binding(source) and source.id != channel.id
+                    and not (lounge.chat_matches(source) and lounge.allows(source, current))):
+                return member, None, "請在原本的閒聊房使用房控。"
+        elif central_voice.requires_binding(channel) or central_voice.requires_binding(interaction.channel):
             game = central_voice.room_game(channel)
             current = interaction.guild.get_member(member.id)
             source = interaction.channel
@@ -1052,7 +1066,7 @@ class TempVC(commands.Cog):
         creator_id: int | None = None,
         game: Game | None = None,
     ) -> discord.VoiceChannel:
-        category, vc_name, kwargs = _creation_options(guild, category, game, name)
+        category, vc_name, kwargs, chat_id = _creation_options(guild, category, game, name)
         kwargs["user_limit"] = normalize_limit(limit, default=32)
 
         ch = await guild.create_voice_channel(
@@ -1062,7 +1076,7 @@ class TempVC(commands.Cog):
             **kwargs,
         )
         try:
-            track_temp_vc(ch.id, guild_id=guild.id, creator_id=creator_id, chat_id=game.chat_id if game else None)
+            track_temp_vc(ch.id, guild_id=guild.id, creator_id=creator_id, chat_id=chat_id)
         except Exception:
             await ch.delete(reason="Could not persist temp VC ownership")
             raise
@@ -1116,7 +1130,7 @@ class TempVC(commands.Cog):
         from core.permissions import is_verified_member, is_server_admin
         game = _requested_game(interaction)
         member = await interaction.guild.fetch_member(interaction.user.id)
-        category = _category_from_ctx_channel(interaction.channel)
+        category = _request_category(interaction)
         if (not category or not (is_verified_member(member) or is_server_admin(member)) or member.pending or member.bot
                 or member.is_timed_out() or not user_can_run_tempvc(interaction)):
             raise ValueError('請先選擇遊戲身份，並在有權加入語音的遊戲區開局。')
@@ -1125,7 +1139,7 @@ class TempVC(commands.Cog):
         async with shared_async_lock('voice-create', interaction.guild_id):
             room = await self._find_owned_room(interaction.guild, member.id)
             _check_request(interaction, game, room)
-            if room and not game and room.category_id != category.id:
+            if room and not game and room.category_id != category.id and not lounge_voice.for_channel(interaction.channel):
                 raise ValueError('你在另一個遊戲區已有小隊房；請先處理該房，這裡不會自動重用。')
             if room is None:
                 if before_create:
@@ -1138,10 +1152,10 @@ class TempVC(commands.Cog):
 
     async def _create_default_room(self, interaction: discord.Interaction, *, name: str | None = None, limit: int | None = None) -> None:
         if not interaction.guild or not user_can_run_tempvc(interaction):
-            hint = "請喺有權加入嘅遊戲區或公海使用，並確認你可以加入語音入口。"
+            hint = "請喺有權加入嘅遊戲區或綜合閒聊使用，並確認你可以加入語音入口。"
             lounge = lounge_voice.binding(interaction.guild)
             if lounge and (pair := lounge.endpoints(interaction.guild)) and pair[1].category_id != lounge.category:
-                hint = "請喺有權加入嘅遊戲區或公海使用。公海語音請揀「閒聊開房」。"
+                hint = "請喺有權加入嘅遊戲區或綜合閒聊使用。閒聊語音請揀「閒聊開房」。"
             await send_or_followup(interaction, content=wording_text(interaction.user, hint), ephemeral=True)
             return
         game = _requested_game(interaction)
@@ -1170,7 +1184,7 @@ class TempVC(commands.Cog):
                     else:
                         try:
                             room = await self._create_manual_temp_vc(
-                                guild, _category_from_ctx_channel(interaction.channel), name=name, game=game,
+                                guild, _request_category(interaction), name=name, game=game,
                                 limit=normalize_limit(limit, default=get_auto_vc_user_limit() or 32), creator_id=interaction.user.id,
                             )
                             _check_request(interaction, game, room)
@@ -1403,7 +1417,10 @@ class TempVC(commands.Cog):
             category = guild.get_channel(lounge.category)
         elif not game and central_voice.requires_binding(source_channel):
             return None
-        category, vc_name, kwargs = _creation_options(guild, category, game)
+        try:
+            category, vc_name, kwargs, chat_id = _creation_options(guild, category, game)
+        except ValueError:
+            return None
 
         default_limit = get_auto_vc_user_limit()
         if default_limit is not None:
@@ -1424,7 +1441,7 @@ class TempVC(commands.Cog):
             return None
 
         try:
-            track_temp_vc(ch.id, guild_id=guild.id, creator_id=member.id, chat_id=game.chat_id if game else None)
+            track_temp_vc(ch.id, guild_id=guild.id, creator_id=member.id, chat_id=chat_id)
         except Exception:
             await ch.delete(reason="Could not persist temp VC ownership")
             raise

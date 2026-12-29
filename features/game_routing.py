@@ -54,11 +54,14 @@ def voice_destination(room, routes):
 
 
 def paired_voice(source, voice, *, hub=False):
-    if hub:
-        from features.lounge_voice import for_channel
-        lounge = for_channel(source) or for_channel(voice)
-        if lounge:
-            return source.guild.id == voice.guild.id and lounge.public_pair(source, voice)
+    from features.lounge_voice import for_channel
+    lounge = for_channel(source) or for_channel(voice)
+    if lounge:
+        if source.guild.id != voice.guild.id:
+            return False
+        if hub:
+            return lounge.public_pair(source, voice)
+        return lounge.chat_matches(source) and lounge.room_matches(voice)
     if not (reserved_channel(source) or reserved_channel(voice)):
         from features.central_voice import requires_binding
         return (source.category_id == voice.category_id and not requires_binding(voice)
