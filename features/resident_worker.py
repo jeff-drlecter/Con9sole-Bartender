@@ -1,4 +1,4 @@
-"""Pure lookup of compiled public aliases. No Discord, query text or application imports."""
+"""Pure lookup of compiled public aliases and feature modes. No Discord, query text or application imports."""
 import json
 import sys
 

@@ -1,11 +1,11 @@
-"""Protected ordinary release adapter for one data file. Never accepts Python as a package."""
+"""Protected ordinary release adapter for one feature at a time. Never accepts Python as a package."""
 import os
 import socket
 import struct
 import subprocess
 import sys
 
-from features.resident_package import ENDPOINT, MAX_BYTES, PATH, encode, sha, unpack
+from features.resident_package import ENDPOINT, MAX_BYTES, PATHS, encode, package, sha, unpack
 
 
 def exchange(path, wire):
@@ -54,17 +54,23 @@ def plan(env):
     if git('rev-parse', 'HEAD').decode().strip() != target or before == target:
         raise ValueError('wrong checkout')
     paths = changed(before, target)
-    if PATH.encode() not in paths:
+    allowed = {path.encode() for path in PATHS}
+    if not allowed.intersection(paths):
         return None
     if (env.get('GITHUB_REF_PROTECTED') != 'true'
             or env.get('GITHUB_REPOSITORY') != 'jeff-drlecter/Con9sole-Bartender'):
         raise ValueError('protected main required for feature delivery')
-    if (paths != [PATH.encode()] or set(changed(image, before)) - {PATH.encode()}
-            or not git('ls-tree', target, '--', PATH).startswith(b'100644 blob ')):
+    if len(paths) != 1 or set(changed(image, before)) - allowed:
         raise ValueError('mixed or incompatible release')
-    if int(git('cat-file', '-s', target + ':' + PATH)) > MAX_BYTES:
-        raise ValueError('oversize')
-    payload = unpack(git('show', target + ':' + PATH))
+
+    def read(path):
+        if not git('ls-tree', target, '--', path).startswith(b'100644 blob '):
+            raise ValueError('expected a regular feature file')
+        if int(git('cat-file', '-s', target + ':' + path)) > MAX_BYTES:
+            raise ValueError('oversize')
+        return git('show', target + ':' + path)
+
+    payload = package(read)
     wire = encode(dict(payload, image=image, before=before, target=target))
     unpack(wire, envelope=True)
     return wire

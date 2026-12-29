@@ -1,4 +1,4 @@
-"""One Gateway owner. Only validated, public menu aliases can change independently."""
+"""One Gateway owner. Swap one validated policy at a time without changing listeners."""
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -8,7 +8,7 @@ import socket
 import struct
 import sys
 
-from features.resident_package import ENDPOINT, MAX_BYTES, PATH, TARGETS, encode, sha, unpack
+from features.resident_package import ENDPOINT, MAX_BYTES, MODES, TARGETS, encode, package, sha, unpack
 
 WORKER = Path(__file__).with_name('resident_worker.py')
 
@@ -39,6 +39,14 @@ def validate_routes(aliases):
             raise ValueError('ambiguous menu route')
 
 
+async def feature_mode(interaction, name):
+    """Only the feature name selects a slot. The worker never sees the interaction."""
+    resident = getattr(getattr(interaction, 'client', None), 'resident_search', None)
+    if isinstance(resident, ResidentSearch):
+        return await resident.resolve('', feature=name)
+    return 'standard'
+
+
 async def retire(process):
     if process.returncode is None:
         try:
@@ -52,23 +60,30 @@ async def retire(process):
 class Version:
     revision: str
     aliases: dict
+    modes: dict
     process: asyncio.subprocess.Process
     serial: int = 0
 
-    async def resolve(self, term):
-        # Slot zero probes liveness even for empty or unrelated dictionaries.
-        slot = list(self.aliases).index(term) + 1 if term in self.aliases else 0
+    async def resolve(self, term, feature=None):
+        # Slot zero probes liveness. Other slots use disjoint indices, so user
+        # search text can never name a policy or be written to the pipe.
+        if feature is not None:
+            slot = 1 + list(MODES).index(feature)
+            expected = self.modes[feature]
+            value = int(expected == MODES[feature])
+        else:
+            slot = 1 + len(MODES) + list(self.aliases).index(term) if term in self.aliases else 0
+            expected = self.aliases.get(term)
+            value = TARGETS.index(expected) if expected else -1
         self.serial += 1
         self.process.stdin.write(encode([self.serial, slot]) + b'\n')
         await self.process.stdin.drain()
-        expected = self.aliases.get(term)
-        value = TARGETS.index(expected) if expected else -1
         if await self.process.stdout.readline() != encode([self.serial, value]) + b'\n':
             raise ValueError('invalid worker result')
         return expected
 
 
-async def prepare(revision, aliases):
+async def prepare(revision, aliases, modes):
     validate_routes(aliases)
     spawn = asyncio.create_task(asyncio.create_subprocess_exec(
         sys.executable, '-ISB', str(WORKER), cwd=WORKER.parent, env={},
@@ -81,9 +96,12 @@ async def prepare(revision, aliases):
         raise
     try:
         async with asyncio.timeout(1):
-            table = [-1] + [TARGETS.index(v) for v in aliases.values()]
+            table = [-1] + [int(modes[name] == MODES[name]) for name in MODES]
+            table.extend(TARGETS.index(v) for v in aliases.values())
             child.stdin.write(encode(table) + b'\n')
-            version = Version(revision, aliases, child)
+            version = Version(revision, aliases, modes, child)
+            for feature in MODES:
+                await version.resolve('', feature)
             for word in ('', *aliases):
                 await version.resolve(word)
             return version
@@ -93,10 +111,11 @@ async def prepare(revision, aliases):
 
 
 class ResidentSearch:
-    def __init__(self, image, baked=None, *, capacity=None):
+    def __init__(self, image, baked=None, *, modes=None, capacity=None):
         self.image = sha(image)
         self.capacity = capacity
         self.baked = baked or {}
+        self.modes = modes or dict.fromkeys(MODES, 'standard')
         validate_routes(self.baked)
         self.current = self.previous = None
         self.admin = asyncio.Lock()
@@ -107,8 +126,10 @@ class ResidentSearch:
 
     @classmethod
     def installed(cls):
-        raw = (Path(__file__).resolve().parents[1] / PATH).read_bytes()
-        return cls(os.environ['APP_COMMIT'], unpack(raw)['aliases'], capacity=check_capacity)
+        root = Path(__file__).resolve().parents[1]
+        obj = package(lambda path: (root / path).read_bytes())
+        return cls(os.environ['APP_COMMIT'], obj['aliases'],
+                   modes={name: obj[name] for name in MODES}, capacity=check_capacity)
 
     @property
     def active(self):
@@ -135,10 +156,16 @@ class ResidentSearch:
             if (self.closed or obj['image'] != self.image or obj['before'] != self.active
                     or target in self.seen or len(self.seen) >= 256):
                 raise ValueError('out of sequence')
+            modes = {key: obj[key] for key in MODES}
+            previous_modes = self.current.modes if self.current else self.modes
+            previous_aliases = self.current.aliases if self.current else self.baked
+            changes = sum(previous_modes[k] != modes[k] for k in MODES)
+            if changes + (previous_aliases != obj['aliases']) != 1:
+                raise ValueError('expected one changed feature')
             self.seen.add(target)
             if self.capacity:
                 self.capacity()
-            version = await prepare(target, obj['aliases'])
+            version = await prepare(target, obj['aliases'], modes)
             try:
                 async with self.pipe:
                     if self.capacity:
@@ -157,9 +184,10 @@ class ResidentSearch:
             if obsolete:
                 await retire(obsolete.process)
 
-    async def resolve(self, text):
+    async def resolve(self, text, *, feature=None):
+        default = self.modes[feature] if feature is not None else self.baked.get(text)
         if self.closed or not self.current:
-            return self.baked.get(text)
+            return default
         async with self.pipe:
             for _ in range(2):
                 version = self.current
@@ -175,13 +203,13 @@ class ResidentSearch:
                     return None
                 try:
                     async with asyncio.timeout(.20):
-                        return await version.resolve(text)
+                        return await version.resolve(text, feature)
                 except (OSError, TimeoutError, ValueError, asyncio.CancelledError) as exc:
                     self._drop(version)
                     await retire(version.process)
                     if isinstance(exc, asyncio.CancelledError):
                         raise
-            return self.baked.get(text)
+            return default
 
     async def _receive(self, reader, writer, production):
         try:

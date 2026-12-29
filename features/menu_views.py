@@ -256,11 +256,14 @@ class BaseMenuView(SafeView):
 
 
 class RegistryMenuView(BaseMenuView):
-    def __init__(self, cog: object, layer: str) -> None:
+    def __init__(self, cog: object, layer: str, *, tonight_first: bool = False) -> None:
         super().__init__(cog, timeout=None)
         self.layer = layer
 
-        for item in get_menu_items(layer):
+        items = get_menu_items(layer)
+        if layer == "quick" and tonight_first:
+            items = sorted(items, key=lambda item: item.id != "tonight")
+        for item in items:
             self.add_item(RegistryButton(item))
 
     async def handle_item(self, interaction: discord.Interaction, item: MenuItem) -> None:
@@ -328,8 +331,9 @@ class RegistryMenuView(BaseMenuView):
 
 
 class QuickBarView(RegistryMenuView):
-    def __init__(self, cog: object, *, include_admin: bool = False, private_home: bool = False) -> None:
-        super().__init__(cog, "quick")
+    def __init__(self, cog: object, *, include_admin: bool = False, private_home: bool = False,
+                 tonight_first: bool = False) -> None:
+        super().__init__(cog, "quick", tonight_first=private_home and tonight_first)
         for button in list(self.children):
             if not include_admin and button.item.admin_only:
                 self.remove_item(button)

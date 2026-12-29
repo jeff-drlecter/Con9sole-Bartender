@@ -10,7 +10,7 @@ from time import monotonic
 import unittest
 from unittest.mock import Mock, patch
 
-from features.resident_package import PATH, encode, unpack
+from features.resident_package import FILES, MODES, PATH, encode, unpack
 from features.resident_search import ResidentSearch, check_capacity, validate_routes
 from scripts import resident_release as release, voice_cutover as gate
 
@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def packet(target=B, before=A, route='約局'):
-    return dict(schema=1, image=A, before=before, target=target, aliases={TERM: route})
+    return dict(schema=2, image=A, before=before, target=target, aliases={TERM: route},
+                **dict.fromkeys(MODES, 'standard'))
 
 
 class Package(unittest.TestCase):
@@ -30,7 +31,7 @@ class Package(unittest.TestCase):
         self.assertEqual(unpack(encode(packet()), envelope=True), packet())
 
     def test_refuse_other_shapes_code_and_unsupported_versions(self):
-        for obj in (dict(packet(), schema=True), dict(packet(), schema=2),
+        for obj in (dict(packet(), schema=True), dict(packet(), schema=1),
                     dict(packet(), script='anything'), packet(target=A),
                     packet(target='0'*40), packet(route='admin'), packet(route=''),
                     dict(packet(), aliases={'<@123>': '約局'})):
@@ -128,6 +129,8 @@ class GitPlan(unittest.TestCase):
         self.git('init', '-q')
         self.file = self.root / PATH
         self.file.parent.mkdir()
+        for path in FILES.values():
+            (self.root / path).write_bytes(encode({'schema': 1, 'mode': 'standard'}))
         self.file.write_bytes(encode({'schema': 1, 'aliases': {}}))
         self.base = self.commit()
         self.file.write_bytes(encode({'schema': 1, 'aliases': {TERM: '約局'}}))

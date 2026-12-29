@@ -116,7 +116,7 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: flyctl machine list --app con9sole-bartender --json | python scripts/release_machine.py
 
-      - name: Select image or isolated public search package
+      - name: Select image or isolated feature package
         id: route
         env:
           RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
