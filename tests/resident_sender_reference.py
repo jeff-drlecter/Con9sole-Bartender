@@ -1,17 +1,10 @@
-"""Installed CPython Machine Exec sender. No checkout, site or Bot imports."""
+"""Workstation reference for the Linux sender wire format. Never shipped."""
 import _socket as socket
 import posix
 import struct
-import sys
 import zlib
 
-# The pinned CPython image provides SHA-256 directly. Avoid loading the
-# OpenSSL dispatcher and its providers into a second process just to hash
-# one frame. Older local interpreters use the same algorithm via hashlib.
-try:
-    from _sha2 import sha256
-except ImportError:
-    from hashlib import sha256
+from hashlib import sha256
 
 ENDPOINT = '\0con9sole-resident-search-v1'
 
@@ -34,7 +27,7 @@ def deliver(image, packed_hex, digest):
         raise ValueError('delivery mismatch')
     decoder = zlib.decompressobj()
     wire = decoder.decompress(packed, 4097)
-    if not decoder.eof or decoder.unused_data or not 0 < len(wire) <= 4096 or b'\n' in wire:
+    if not decoder.eof or decoder.unused_data or not 0 < len(wire) <= 4096 or b'\n' in wire or b'\0' in wire:
         raise ValueError('invalid frame')
 
     conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -55,11 +48,3 @@ def deliver(image, packed_hex, digest):
         raise ValueError('oversize reply')
     finally:
         conn.close()
-
-
-if __name__ == '__main__':
-    try:
-        image, packed_hex, digest = sys.argv[1:]
-        sys.stdout.buffer.write(deliver(image, packed_hex, digest))
-    except (ValueError, OSError, zlib.error, struct.error):
-        sys.exit(1)

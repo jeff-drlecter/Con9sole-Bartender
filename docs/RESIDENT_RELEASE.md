@@ -90,8 +90,11 @@ builtins with an empty environment. Neither the package nor a member query
 becomes shell code. The Bot checks every slot before activation and matches
 the sequence number and value on every lookup.
 
-Feature Machine Exec uses a single isolated CPython sender from the installed
-image. It checks the image switch, SHA, compressed payload digest and peer UID.
+Feature Machine Exec uses a small native Linux sender from the installed
+image. A separate digest-pinned build stage compiles it. Only the executable
+is copied from that stage, linked to the runtime's existing libcrypto,
+zlib and libc. Rebuild with the pinned builder when changing the sender.
+It checks the image switch, SHA, compressed payload digest and peer UID.
 A fixed shell emits the completion marker only after a successful process exit.
 The owner still checks for a root caller on the Linux abstract socket. The
 paired voice check uses its original independent execution path.
@@ -122,10 +125,12 @@ Run `python -m unittest discover -s tests -p 'test_resident_release.py'`
 and `python scripts/verify.py all`. On a public standard GitHub runner the
 PR-only trial runs with one CPU, 256 MiB, no swap, no external network and a
 read-only filesystem. It exercises the real SDK menu and a separate local
-delivery process. The Linux trial runs the installed sender with the actual
+delivery process. Three fresh Linux trials run the installed sender with the actual
 argument vector and abstract socket in a network-isolated container. Its
-test server accepts the non-root fixture sender. Workstations substitute
-a private filesystem socket without peer checks. Neither tests Fly Exec
+test server accepts the non-root fixture sender. Separate network-isolated
+fixtures exercise the installed binary with valid and invalid frames, including
+an endpoint owned by the wrong UID. Workstations use a Python protocol reference
+and a private filesystem socket without peer checks. Neither tests Fly Exec
 or production root authorization. Compare raw cgroup current and cumulative
 peak bytes at startup, before sends, during all staging checks and after
 shutdown. Do not infer guest MemAvailable from a cgroup limit alone. A healthy switch must keep one Gateway connection, acknowledge every

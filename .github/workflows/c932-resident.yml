@@ -6,7 +6,8 @@ on:
       - '.github/workflows/c932-resident.yml'
       - '.github/workflows/fly-deploy.yml'
       - 'scripts/resident_release.py'
-      - 'scripts/resident_sender.py'
+      - 'scripts/resident_sender.c'
+      - 'Dockerfile'
       - 'features/resident_worker.sh'
       - 'scripts/voice_cutover.py'
       - 'releases/*.json'
@@ -44,15 +45,23 @@ jobs:
           if ! docker build --tag c932-resident . 2>&1 | tee "$RUNNER_TEMP/build.log"; then
             grep -Eq 'ERROR: .*https://public[.]ecr[.]aws/v2/docker/library/python/(manifests|blobs)/sha256:[0-9a-f]{64}: 429 Too Many Requests' "$RUNNER_TEMP/build.log"
             grep -Eq '^FROM public[.]ecr[.]aws/docker/library/python:3[.]13-slim@sha256:[0-9a-f]{64}$' Dockerfile
-            sed '1s|^FROM public[.]ecr[.]aws/docker/library/python:|FROM docker.io/library/python:|' Dockerfile \
+            sed 's|^FROM public[.]ecr[.]aws/docker/library/python:|FROM docker.io/library/python:|' Dockerfile \
               | docker build --tag c932-resident -f - .
           fi
           name="resident-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
-          timeout -k 5s 90s docker run --rm --init --name "$name" --pull never \
-            --network none --cpus 1 --memory 256m --memory-swap 256m \
-            --cgroupns private --pids-limit 48 --user 10001:10001 \
-            --read-only --cap-drop ALL --security-opt no-new-privileges \
-            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=12m,mode=1777 \
-            --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
-            -e PYTHONPATH=/app/tests --entrypoint python c932-resident -B -m resident_gateway_trial --limited
+          run_fixture() {
+            timeout -k 5s 90s docker run --rm --init --name "$name" --pull never \
+              --network none --cpus 1 --memory 256m --memory-swap 256m \
+              --cgroupns private --pids-limit 48 --user "$1:$1" \
+              --read-only --cap-drop ALL --security-opt no-new-privileges \
+              --tmpfs /tmp:rw,nosuid,nodev,noexec,size=12m,mode=1777 \
+              --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
+              -e PYTHONPATH=/app/tests --entrypoint python c932-resident -B -m "${@:2}"
+          }
+          for trial in 1 2 3; do
+            echo "Fresh container $trial"
+            run_fixture 10001 resident_gateway_trial --limited
+          done
+          run_fixture 10001 resident_sender_trial
+          run_fixture 10002 resident_sender_trial

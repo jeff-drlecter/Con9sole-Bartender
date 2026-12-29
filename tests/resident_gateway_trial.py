@@ -43,6 +43,7 @@ def budget(phase):
           (current, peak, int(cpu['usage_usec']) / 1000), flush=True)
     check(0 < current <= peak <= 216 and all(events[k] == '0' for k in ('high', 'max', 'oom', 'oom_kill')),
           'insufficient headroom')
+    return current_bytes, peak_bytes
 
 
 def offline(event, args):
@@ -99,11 +100,11 @@ async def deliver(path, target, query, reference, *, before=IMAGE, aliases=None,
     if path is not None:
         # Developer workstation only. Use a private temporary socket instead
         # of Linux abstract IPC. No sender options can change its live endpoint.
-        args[4:7] = [sys.executable, '-ISBu', '-c',
+        args[4:5] = [sys.executable, '-ISBu', '-c',
                      "import sys; sys.path.insert(0, sys.argv[1]); "
-                     "from scripts import resident_sender as s; s.ENDPOINT = sys.argv[2]; "
+                     "import resident_sender_reference as s; s.ENDPOINT = sys.argv[2]; "
                      "s.check_owner = lambda conn: None; sys.stdout.buffer.write(s.deliver(*sys.argv[3:]))",
-                     os.getcwd(), str(path)]
+                     str(Path(__file__).resolve().parent), str(path)]
     if limited:
         budget('send_' + target[0])
     child = await asyncio.create_subprocess_exec(
@@ -251,7 +252,7 @@ async def run(root, sample):
     owner = ResidentSearch(IMAGE, capacity=capacity)
     async with Bot(resident=owner) as bot:
         await setup(bot, root)
-        sample('setup')
+        baseline = sample('setup')
         calls = Responses(members(bot))
         panels = Panels(bot, root)
         ctx = async_context.set(calls)
@@ -270,7 +271,9 @@ async def run(root, sample):
     check(max(calls.durations) < 1500, 'slow response')
     print('RESIDENT interactions', len(calls.sent), 'duplicate 0 missing 0 max_ms %.2f' %
           max(calls.durations), 'ready_event 0', flush=True)
-    sample('shutdown')
+    result = sample('shutdown')
+    if limited:
+        print('PEAK_DELTA_BYTES', result[1] - baseline[0], flush=True)
 
 
 if __name__ == '__main__':

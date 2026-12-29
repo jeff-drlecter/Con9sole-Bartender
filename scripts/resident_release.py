@@ -70,13 +70,13 @@ def plan(env):
     return wire
 
 
-# Use an installed sender, not a second Python interpreter around it. The
+# Use the pinned image's local sender, with the packet only in data arguments. The
 # fixed shell waits for successful exit before writing the completion marker.
 def sender_args(wire, image):
     packed = zlib.compress(wire, 9)
     digest = hashlib.sha256(image.encode('ascii') + b'\0' + packed).hexdigest()
     return ['/bin/sh', '-c', '"$@" && printf "guard-exited-zero\\n"', 'resident',
-            'python', '-ISBu', '/app/scripts/resident_sender.py', image, packed.hex(), digest]
+            '/usr/local/bin/resident-sender', image, packed.hex(), digest]
 
 
 def release(env, action, snapshot=None):

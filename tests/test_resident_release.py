@@ -14,7 +14,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from features.resident_package import FILES, MODES, PATH, encode, unpack
 from features.resident_search import ResidentSearch, check_capacity, validate_routes
-from scripts import resident_release as release, resident_sender as sender, voice_cutover as gate
+from scripts import resident_release as release, voice_cutover as gate
+from tests import resident_sender_reference as sender
 
 A, B, C = (c * 40 for c in 'abc')
 TERM = '相約開波'
@@ -60,7 +61,7 @@ class Sender(unittest.TestCase):
         from features.resident_package import ENDPOINT
         self.assertEqual(sender.ENDPOINT, ENDPOINT)
         cmd = release.sender_args(encode(packet()), A)
-        self.assertEqual(cmd[4:7], ['python', '-ISBu', '/app/scripts/resident_sender.py'])
+        self.assertEqual(cmd[4], '/usr/local/bin/resident-sender')
         image, packed, digest = cmd[-3:]
         with (patch.object(sender.posix, 'environ', {b'APP_COMMIT': A.encode(), b'RESIDENT_SEARCH': b'1'}),
               patch.object(sender.socket, 'socket') as make):
