@@ -65,9 +65,11 @@ async def setup(bot, data):
     print('FULL extensions', len(expected), 'cogs', len(bot.cogs), 'commands', len(commands), flush=True)
 
 
-async def deliver(path, target, query, reference, *, before=IMAGE, aliases=None):
+async def deliver(path, target, query, reference, *, before=IMAGE, aliases=None,
+                  tonight='standard', club='standard', bar='standard'):
     packet = json.dumps(dict(image=IMAGE, before=before, target=target,
-                             aliases={ALIAS: '約局'} if aliases is None else aliases, schema=1))
+                             aliases={ALIAS: '約局'} if aliases is None else aliases, schema=2,
+                             tonight=tonight, club=club, bar=bar))
     child = await asyncio.create_subprocess_exec(
         sys.executable, '-B', '-m', 'scripts.resident_release', 'deliver', str(path),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
@@ -94,7 +96,7 @@ async def deliver(path, target, query, reference, *, before=IMAGE, aliases=None)
     return count
 
 
-async def exercise(owner, path, calls, sample):
+async def exercise(bot, owner, path, calls, sample, panels):
     async def query(text):
         return await calls.submit(await calls.open(), text)
 
@@ -150,12 +152,47 @@ async def exercise(owner, path, calls, sample):
     check(await query(ALIAS) == plan and owner.active == 'e' * 40, 'previous dictionary unavailable')
     print('CHAIN versions 3 old_retired 1 previous_recovered 1', flush=True)
 
+    # E already has the plan alias. Each subsequent delivery changes one panel only.
+    async def stage(name, *, club='standard', bar='standard'):
+        target = name * 40
+        count = await deliver(path, target, query, guild, before=owner.active,
+                              tonight='soonest', club=club, bar=bar)
+        worker = owner.worker
+        check(owner.active == target and worker and worker.returncode is None, 'inactive panel release')
+        await panels.verify(soonest=True, mine_first=club == 'mine_first')
+        check(await query(ALIAS) == plan and owner.active == target, 'panel delivery lost search')
+        sample('panel_' + name)
+        print('PANEL_RELEASE', name, 'overlapping_searches', count, flush=True)
+        return worker
+
+    await panels.verify(soonest=False, mine_first=False)
+    await stage('1')
+    worker = await stage('2', club='mine_first')
+    worker.kill()
+    await asyncio.wait_for(worker.wait(), 1)
+    await panels.verify(soonest=True, mine_first=False)
+    check(owner.active == '1' * 40 and await query(ALIAS) == plan, 'club rollback lost previous revision')
+    await stage('3', club='mine_first')
+
+    from resident_bar import verify_bar
+    await verify_bar(bot, 'standard')
+    worker = await stage('4', club='mine_first', bar='tonight_first')
+    await verify_bar(bot, 'tonight_first')
+    worker.send_signal(signal.SIGSTOP)
+    await verify_bar(bot, 'standard')
+    await asyncio.wait_for(worker.wait(), 1)
+    await panels.verify(soonest=True, mine_first=True)
+    check(owner.active == '3' * 40 and await query(ALIAS) == plan, 'bar rollback lost previous revision')
+    print('PANEL_ROLLBACK club_exit 1 bar_stall 1 previous_preserved 2', flush=True)
+    panels.report()
+
 
 async def run(root, sample):
     from discord.webhook.async_ import async_context
     from bot import Bot
     from features.resident_search import ResidentSearch, check_capacity
     from resident_peer import Responses, loopback, members
+    from resident_panels import Panels
 
     checks = []
 
@@ -170,17 +207,18 @@ async def run(root, sample):
         await setup(bot, root)
         sample('setup')
         calls = Responses(members(bot))
+        panels = Panels(bot, root)
         ctx = async_context.set(calls)
         try:
             control = root / 'control'
             control.mkdir(mode=0o700)
             async with owner.serve(control) as path, loopback(bot) as (peer, gateway, reader):
                 calls.peer = peer
-                await exercise(owner, path, calls, sample)
+                await exercise(bot, owner, path, calls, sample, panels)
                 await peer.check(gateway, reader, len(calls.starts))
         finally:
             async_context.reset(ctx)
-    check(len(checks) == 10, 'missing capacity checks')
+    check(len(checks) == 18, 'missing capacity checks')
     check(not calls.duplicates and calls.starts.keys() == calls.sent.keys(), 'lost or duplicate reply')
     check(len(calls.submits) * 2 == len(calls.sent), 'incomplete modal')
     check(max(calls.durations) < 1500, 'slow response')
