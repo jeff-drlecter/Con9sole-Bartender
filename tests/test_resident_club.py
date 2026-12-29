@@ -16,7 +16,7 @@ from quick_bar_fakes import interaction, member
 
 class ResidentClubTests(IsolatedAsyncioTestCase):
     def setUp(self):
-        self.mode = self.enterContext(patch('features.resident_search.feature_mode', new=AsyncMock(), create=True))
+        self.mode = self.enterContext(patch('features.resident_search.feature_mode', new=AsyncMock()))
         self.bot = MagicMock()
         self.plans = N(bot=self.bot, book=MagicMock())
         self.plans.book.clock.return_value = 100

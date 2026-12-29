@@ -56,6 +56,8 @@ def plan(env):
     paths = changed(before, target)
     allowed = {path.encode() for path in PATHS}
     if not allowed.intersection(paths):
+        if any(path == b'releases' or path.startswith(b'releases/') for path in paths):
+            raise ValueError('unknown release path')
         return None
     if (env.get('GITHUB_REF_PROTECTED') != 'true'
             or env.get('GITHUB_REPOSITORY') != 'jeff-drlecter/Con9sole-Bartender'):
@@ -63,14 +65,16 @@ def plan(env):
     if len(paths) != 1 or set(changed(image, before)) - allowed:
         raise ValueError('mixed or incompatible release')
 
-    def read(path):
-        if not git('ls-tree', target, '--', path).startswith(b'100644 blob '):
+    def read(revision, path):
+        if not git('ls-tree', revision, '--', path).startswith(b'100644 blob '):
             raise ValueError('expected a regular feature file')
-        if int(git('cat-file', '-s', target + ':' + path)) > MAX_BYTES:
+        if int(git('cat-file', '-s', revision + ':' + path)) > MAX_BYTES:
             raise ValueError('oversize')
-        return git('show', target + ':' + path)
+        return git('show', revision + ':' + path)
 
-    payload = package(read)
+    payload = package(lambda path: read(target, path))
+    if payload == package(lambda path: read(before, path)):
+        raise ValueError('unchanged feature')
     wire = encode(dict(payload, image=image, before=before, target=target))
     unpack(wire, envelope=True)
     return wire

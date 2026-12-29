@@ -19,7 +19,7 @@ class ResidentTonight(IsolatedAsyncioTestCase):
         self.guild = N(id=config.GUILD_ID)
         self.cog = N(book=self.book, bot=N(get_cog=lambda _: None))
         self.mode = self.enterContext(patch('features.resident_search.feature_mode',
-                                            new=AsyncMock(return_value='soonest'), create=True))
+                                            new=AsyncMock(return_value='soonest')))
         self.source = self.enterContext(patch('features.plan_services.source', new=AsyncMock()))
 
     def plan(self, game, channel, start, capacity=3):

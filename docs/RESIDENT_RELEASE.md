@@ -1,13 +1,14 @@
-# Single-machine resident search (Beta)
+# Single-machine resident features (Beta)
 
 ## Scope
 
 This Draft adds a second path inside the protected Fly release job. The same
 Bot owns Discord, permissions, the channel lookup, SQLite, timers and replies.
-Only an exact public menu alias can route to one of five existing searches.
+Each release updates one of four reviewed features. Only an exact public
+menu alias can route to one of five existing searches.
 The module package is declarative. It cannot install Python, change a command,
 grant a role, change notification recipients or select a Discord destination.
-Only numeric table slots reach the child. If a normal menu or game-channel
+Only numeric entries, slots and request counters reach the child. If a normal menu or game-channel
 query would collide with an alias, validation rejects the package.
 
 ## Installation and authorization
@@ -28,23 +29,39 @@ or replace human review. Only after verifying that installation should the autho
 production Actions variable `RESIDENT_SEARCH` to `1` for the branch of the
 workflow which accepts packages. The Bot switch and Actions switch are
 independent. With the Actions switch off, pushes still use image deployment.
-Do not merge an alias-only release expecting an uninterrupted switch until
+Do not merge a feature-only release expecting an uninterrupted switch until
 both sides are ready. Keep the existing CI, independent review, authorization,
 serial production lock and manual readiness procedures for every change.
 
 ## Delivery
 
-Change only `releases/search.json` in a new reviewed commit. Schema 1 accepts
-up to 16 exact aliases of 2–12 Han characters. For example an entry mapping
-`相約開波` to `約局` opens the normal private search result for that path.
-The checked-in initial dictionary is empty.
+Change exactly one of these files in a reviewed commit. The initial presets
+select the original layouts and an empty dictionary.
 
-The planner reads the committed blob, not the working copy. It checks the
+| File under releases/ | Example contents | Effect on next render |
+| --- | --- | --- |
+| search.json | `{"schema":1,"aliases":{"相約開波":"約局"}}` | Up to 16 exact aliases of 2–12 Han characters |
+| tonight.json | `{"schema":1,"mode":"soonest"}` | Order private Tonight results by start time and ID before pagination |
+| club.json | `{"schema":1,"mode":"mine_first"}` | Move My Plans to the front of the private club panel |
+| bar.json | `{"schema":1,"mode":"tonight_first"}` | Move Tonight to the front of private /menu |
+
+Select `standard` to restore the original behavior of a preset. The public
+card stays unchanged. Existing buttons retain their handlers. A refreshed
+page can reflect a different ordering. Source and eligibility checks for
+Tonight and the club panel stay in the Bot after the policy lookup.
+
+The planner packages all four committed settings in one schema 2 envelope.
+Install the matching image before enabling delivery. Each release has one
+predecessor and one target SHA for the whole snapshot. The receiver checks
+that exactly one setting changes. Serialize releases and revalidate each
+successor. Behavior outside the table still requires an image release.
+
+The planner reads committed blobs only. It checks the
 installed image, push predecessor and checked-out target, ancestry, the
-entire intervening tree difference and file mode. A mixed package change
-stops. Normal code changes and separately approved maintenance dispatches
-use image deployment. An image includes the checked-in dictionary, so check
-it before an image release, particularly after a failed feature rollout.
+entire intervening tree difference and file mode. Mixed, unknown and formatting-only
+package changes stop. Normal code changes and separately approved maintenance dispatches
+use image deployment. An image includes all settings, so check
+them before an image release, particularly after a failed feature rollout.
 
 For eligible main pushes the workflow skips image build and replacement.
 The preflight, persistent backup, plan fingerprint and second paired voice
@@ -67,16 +84,16 @@ the image through ordinary approved maintenance before relying on it again.
   small guest, and no swap in use. The isolated 216 MiB peak check is separate.
 - Exit of the active worker drops it. A bad reply or a 200 ms pipe timeout on
   a lookup or health probe discards that worker and resolves on the prior
-  worker, falling back to the baked dictionary if necessary. Keep at most the
+  worker and its complete snapshot, then image defaults if needed. Keep at most the
   current and previous workers after staging. A third can overlap temporarily
   while the next version is being checked. No user action is retried.
 - An uncertain control reply or failed post-check holds the job. Never infer
   rollback or deploy another image automatically. Inspect the installed image
   and the active revision before a separately approved recovery.
 - This is volatile. Restart of the owner or the Machine loses hot packages and
-  resets to the image dictionary. After automatic fallback or restart the next
+  resets to the image settings. After automatic fallback or restart the next
   incremental push with a mismatched predecessor is refused. Reconcile the
-  reviewed dictionary and use a separately approved full maintenance release.
+  reviewed settings and use a separately approved full maintenance release.
   For complete withdrawal disable package selection before removing the
   receiver through ordinary maintenance. No database migration or data rewind.
 
@@ -90,7 +107,12 @@ delivery process. A local fixture socket substitutes for privileged Machine
 Exec. A healthy switch must keep one Gateway connection, acknowledge every
 heartbeat, handle a pre-opened form using the new version and preserve
 existing routes. Both child exit and stall must restore A without missing or
-duplicating a callback. Tests do not prove live Discord availability, remote
+duplicating a callback. Alongside SDK searches, synthetic interactions invoke
+the three private entry handlers on the loaded Bot. Confirm that a Tonight
+worker exit restores the previous order, a club rollback preserves the new
+order, and a stalled bar worker retains both earlier changes. Count these
+fixture replies separately from SDK exchanges. The fixtures stub Discord
+responses and access lookups. Tests do not prove live Discord availability, remote
 transport identity, effects of real caches, host availability or invoice totals.
 
 Before a real switch check gross organization usage before credits including

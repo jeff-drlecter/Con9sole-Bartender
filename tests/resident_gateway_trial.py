@@ -166,6 +166,11 @@ async def exercise(bot, owner, path, calls, sample, panels):
         return worker
 
     await panels.verify(soonest=False, mine_first=False)
+    worker = await stage('5')
+    worker.kill()
+    await asyncio.wait_for(worker.wait(), 1)
+    await panels.verify(soonest=False, mine_first=False)
+    check(owner.active == 'e' * 40 and await query(ALIAS) == plan, 'tonight rollback lost search')
     await stage('1')
     worker = await stage('2', club='mine_first')
     worker.kill()
@@ -183,7 +188,7 @@ async def exercise(bot, owner, path, calls, sample, panels):
     await asyncio.wait_for(worker.wait(), 1)
     await panels.verify(soonest=True, mine_first=True)
     check(owner.active == '3' * 40 and await query(ALIAS) == plan, 'bar rollback lost previous revision')
-    print('PANEL_ROLLBACK club_exit 1 bar_stall 1 previous_preserved 2', flush=True)
+    print('PANEL_ROLLBACK tonight_exit 1 club_exit 1 bar_stall 1 previous_preserved 3', flush=True)
     panels.report()
 
 
@@ -218,7 +223,7 @@ async def run(root, sample):
                 await peer.check(gateway, reader, len(calls.starts))
         finally:
             async_context.reset(ctx)
-    check(len(checks) == 18, 'missing capacity checks')
+    check(len(checks) == 20, 'missing capacity checks')
     check(not calls.duplicates and calls.starts.keys() == calls.sent.keys(), 'lost or duplicate reply')
     check(len(calls.submits) * 2 == len(calls.sent), 'incomplete modal')
     check(max(calls.durations) < 1500, 'slow response')

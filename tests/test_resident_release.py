@@ -46,6 +46,15 @@ class Package(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_routes({word: '約局'})
 
+    def test_envelope_rejects_missing_or_cross_feature_settings(self):
+        for key in MODES:
+            missing = packet()
+            missing.pop(key)
+            for data in (missing, dict(packet(), **{key: True}), dict(packet(), **{key: 'admin'}),
+                         dict(packet(), **{key: ['standard']})):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    unpack(encode(data), envelope=True)
+
     def test_vm_and_container_memory_limits(self):
         def read(path):
             return metrics[path.name]
@@ -114,6 +123,15 @@ class Swap(unittest.IsolatedAsyncioTestCase):
         await child.wait()
         self.assertEqual(await self.owner.resolve(TERM), '約局')
         self.assertEqual(self.owner.active, B)
+
+    async def test_noop_or_multifeature_delivery_cannot_displace_active_version(self):
+        await self.owner.install(packet())
+        for changes in ({}, dict(bar='tonight_first', club='mine_first'),
+                        dict(tonight='soonest', aliases={})):
+            with self.assertRaises(ValueError):
+                await self.owner.install(dict(packet(C, B), **changes))
+        self.assertEqual(self.owner.active, B)
+        self.assertEqual(await self.owner.resolve(TERM), '約局')
 
     async def test_unusable_worker_never_becomes_active(self):
         with patch('features.resident_search.WORKER', ROOT / 'missing-worker.py'):
@@ -184,6 +202,57 @@ class GitPlan(unittest.TestCase):
         self.file.write_bytes(encode({'schema': 1, 'aliases': {}}))
         with self.assertRaises(ValueError):
             release.plan(dict(self.env, RESIDENT_BEFORE=mixed, GITHUB_SHA=self.commit()))
+
+    def test_successive_single_file_git_releases_and_rollback_from_loaded_image(self):
+        targets = [self.target]
+        packets = [unpack(release.plan(self.env), envelope=True)]
+        for key in MODES:
+            (self.root / FILES[key]).write_bytes(encode({'schema': 1, 'mode': MODES[key]}))
+            target = self.commit()
+            # Read unchanged settings from this commit, never the worktree.
+            self.file.write_text('not the committed blob')
+            raw = release.plan(dict(self.env, RESIDENT_BEFORE=targets[-1], GITHUB_SHA=target))
+            packets.append(unpack(raw, envelope=True))
+            self.file.write_bytes(encode({'schema': 1, 'aliases': {TERM: '約局'}}))
+            targets.append(target)
+        self.assertEqual(packets[-1], {**packet(), **MODES, 'image': self.base,
+                                       'before': targets[-2], 'target': targets[-1]})
+
+        async def replay():
+            owner = ResidentSearch(self.base)
+            try:
+                for data in packets:
+                    await owner.install(data)
+                self.assertIsNone(await owner.resolve('bar'))
+                self.assertEqual(await owner.resolve('', feature='bar'), 'tonight_first')
+                child = owner.worker
+                child.kill()
+                await child.wait()
+                self.assertEqual(await owner.resolve('', feature='bar'), 'standard')
+                self.assertEqual(await owner.resolve('', feature='club'), 'mine_first')
+                self.assertEqual(await owner.resolve('', feature='tonight'), 'soonest')
+                self.assertEqual(await owner.resolve(TERM), '約局')
+                self.assertEqual(owner.active, targets[-2])
+            finally:
+                await owner.close()
+
+        asyncio.run(replay())
+
+    def test_format_only_change_stops_before_cutover(self):
+        self.file.write_bytes(self.file.read_bytes() + b' ')
+        with self.assertRaises(ValueError):
+            release.plan(dict(self.env, RESIDENT_BEFORE=self.target, GITHUB_SHA=self.commit()))
+
+    def test_reject_invalid_preset_mixed_files_and_unrecognized_release(self):
+        previous = self.target
+        for changes in ({'bar': 'soonest'}, {'bar': 'standard', 'club': 'mine_first'},
+                        {'extra': 'tonight_first'}):
+            for name, mode in changes.items():
+                (self.root / 'releases' / (name + '.json')).write_bytes(encode({'schema': 1, 'mode': mode}))
+            target = self.commit()
+            with self.assertRaises(ValueError):
+                release.plan(dict(self.env, RESIDENT_BEFORE=previous, GITHUB_SHA=target))
+            previous = target
 
     def test_real_pair_consumed_before_one_feature_exec_and_readback(self):
         snapshot = 'f' * 64
