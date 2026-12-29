@@ -1,33 +1,12 @@
 """Protected ordinary release adapter for one feature at a time. Never accepts Python as a package."""
+import hashlib
 import os
-import socket
-import struct
+import shlex
 import subprocess
 import sys
+import zlib
 
-from features.resident_package import ENDPOINT, MAX_BYTES, PATHS, encode, package, sha, unpack
-
-
-def exchange(path, wire):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-        conn.settimeout(4)
-        conn.connect(path)
-        if path == ENDPOINT:
-            _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-            if uid != 10001:
-                raise ValueError('wrong owner')
-        conn.sendall(wire + b'\n')
-        conn.shutdown(socket.SHUT_WR)
-        with conn.makefile('rb') as source:
-            return source.read(256)
-
-
-def local_delivery(path):
-    obj = unpack(sys.stdin.buffer.read(MAX_BYTES + 1), envelope=True)
-    expected = encode({'image': obj['image'], 'active': obj['target']}) + b'\n'
-    if exchange(path, encode(obj)) != expected:
-        raise ValueError('unconfirmed delivery')
-    print(expected.decode().strip())
+from features.resident_package import MAX_BYTES, PATHS, encode, package, sha, unpack
 
 
 def git(*args):
@@ -91,17 +70,13 @@ def plan(env):
     return wire
 
 
-# Use the same fixed Machine Exec envelope as the final idle gate. The receiver
-# lives in the installed image. It never executes anything from the package.
-REMOTE = """
-import os, sys
-from features.resident_package import ENDPOINT
-from scripts.resident_release import exchange
-source, expected = sys.argv[1:]
-if os.environ.get('APP_COMMIT') != expected or os.environ.get('RESIDENT_SEARCH') != '1':
-    sys.exit(1)
-sys.stdout.buffer.write(exchange(ENDPOINT, source.encode('ascii')))
-"""
+# Use an installed sender, not a second Python interpreter around it. The
+# fixed shell waits for successful exit before writing the completion marker.
+def sender_args(wire, image):
+    packed = zlib.compress(wire, 9)
+    digest = hashlib.sha256(image.encode('ascii') + b'\0' + packed).hexdigest()
+    return ['/bin/sh', '-c', '"$@" && printf "guard-exited-zero\\n"', 'resident',
+            'python', '-ISBu', '/app/scripts/resident_sender.py', image, packed.hex(), digest]
 
 
 def release(env, action, snapshot=None):
@@ -114,7 +89,9 @@ def release(env, action, snapshot=None):
         raise ValueError('not a feature-only release')
     context = gate.identity(env)
     target, image, machine, _ = context
-    command = gate._command(machine, REMOTE, wire.decode() if action == 'apply' else 'status', image)
+    remote = shlex.join(sender_args(wire if action == 'apply' else b'status', image))
+    command = ['flyctl', 'machine', 'exec', '--app', 'con9sole-bartender',
+               '--json', '--timeout', str(gate.REPLY_WINDOW), machine, remote]
     expected = encode({'image': image, 'active': target}) + b'\n'
     if action == 'apply':
         gate.consume(env, context, snapshot)
@@ -125,10 +102,7 @@ def release(env, action, snapshot=None):
 
 
 def main(args):
-    if len(args) == 2 and args[0] == 'deliver':
-        # Local fixture path only. Production uses the abstract Linux endpoint.
-        local_delivery(args[1])
-    elif args in (['plan'], ['verify']) or len(args) == 2 and args[0] == 'apply':
+    if args in (['plan'], ['verify']) or len(args) == 2 and args[0] == 'apply':
         release(os.environ, *args)
     else:
         raise ValueError('unknown action')

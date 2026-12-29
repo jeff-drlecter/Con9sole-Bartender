@@ -6,6 +6,8 @@ on:
       - '.github/workflows/c932-resident.yml'
       - '.github/workflows/fly-deploy.yml'
       - 'scripts/resident_release.py'
+      - 'scripts/resident_sender.py'
+      - 'features/resident_worker.sh'
       - 'scripts/voice_cutover.py'
       - 'releases/*.json'
       - 'features/club_hub.py'

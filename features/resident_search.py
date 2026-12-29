@@ -6,11 +6,10 @@ import os
 from pathlib import Path
 import socket
 import struct
-import sys
 
 from features.resident_package import ENDPOINT, MAX_BYTES, MODES, TARGETS, encode, package, sha, unpack
 
-WORKER = Path(__file__).with_name('resident_worker.py')
+WORKER = Path(__file__).with_name('resident_worker.sh')
 
 
 def check_capacity():
@@ -76,7 +75,7 @@ class Version:
             expected = self.aliases.get(term)
             value = TARGETS.index(expected) if expected else -1
         self.serial += 1
-        self.process.stdin.write(encode([self.serial, slot]) + b'\n')
+        self.process.stdin.write(f'{self.serial} {slot}\n'.encode('ascii'))
         await self.process.stdin.drain()
         if await self.process.stdout.readline() != encode([self.serial, value]) + b'\n':
             raise ValueError('invalid worker result')
@@ -85,8 +84,12 @@ class Version:
 
 async def prepare(revision, aliases, modes):
     validate_routes(aliases)
+    # The immutable script receives only bounded integers. No package text,
+    # user input or application environment is exposed to the interpreter.
+    table = [-1] + [int(modes[name] == MODES[name]) for name in MODES]
+    table.extend(TARGETS.index(v) for v in aliases.values())
     spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-        sys.executable, '-ISB', str(WORKER), cwd=WORKER.parent, env={},
+        '/bin/sh', str(WORKER), *map(str, table), cwd=WORKER.parent, env={},
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL, limit=256))
     try:
@@ -96,9 +99,6 @@ async def prepare(revision, aliases, modes):
         raise
     try:
         async with asyncio.timeout(1):
-            table = [-1] + [int(modes[name] == MODES[name]) for name in MODES]
-            table.extend(TARGETS.index(v) for v in aliases.values())
-            child.stdin.write(encode(table) + b'\n')
             version = Version(revision, aliases, modes, child)
             for feature in MODES:
                 await version.resolve('', feature)

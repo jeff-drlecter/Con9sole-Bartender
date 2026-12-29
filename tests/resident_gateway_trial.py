@@ -1,6 +1,7 @@
 """Offline SDK handoff trial. Run PYTHONPATH=tests python -B -m resident_gateway_trial."""
 import argparse
 import asyncio
+from contextlib import asynccontextmanager
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,9 @@ import sys
 import tempfile
 from time import monotonic
 from unittest.mock import AsyncMock
+
+from features.resident_package import encode
+from scripts.resident_release import sender_args
 
 IMAGE = 'a' * 40
 ALIAS = '相約開波'
@@ -30,8 +34,11 @@ def budget(phase):
     check(value('memory.swap.max') == value('memory.swap.current') == 0, 'swap')
     events = dict(row.split() for row in (CG / 'memory.events').read_text().splitlines())
     cpu = dict(row.split() for row in (CG / 'cpu.stat').read_text().splitlines())
-    current = value('memory.current') / 1024**2
-    peak = value('memory.peak') / 1024**2
+    current_bytes = value('memory.current')
+    peak_bytes = value('memory.peak')
+    current = current_bytes / 1024**2
+    peak = peak_bytes / 1024**2
+    print('RAW_MEMORY', phase, current_bytes, peak_bytes, flush=True)
     print('BUDGET', phase, 'cpu 1 memory_MiB 256 swap 0 current_MiB %.2f peak_MiB %.2f cpu_total_ms %.2f' %
           (current, peak, int(cpu['usage_usec']) / 1000), flush=True)
     check(0 < current <= peak <= 216 and all(events[k] == '0' for k in ('high', 'max', 'oom', 'oom_kill')),
@@ -65,18 +72,48 @@ async def setup(bot, data):
     print('FULL extensions', len(expected), 'cogs', len(bot.cogs), 'commands', len(commands), flush=True)
 
 
+@asynccontextmanager
+async def control_channel(owner, control):
+    if not limited:
+        async with owner.serve(control) as path:
+            yield path
+        return
+    # In the network-none container both peers are UID 10001. Exercise the
+    # installed sender unchanged. Only this fixture omits the root caller check.
+    from features.resident_package import ENDPOINT, MAX_BYTES
+    server = await asyncio.start_unix_server(
+        lambda r, w: owner._receive(r, w, False), ENDPOINT, limit=MAX_BYTES, backlog=2)
+    try:
+        async with server:
+            yield None
+    finally:
+        await owner.close()
+
+
 async def deliver(path, target, query, reference, *, before=IMAGE, aliases=None,
                   tonight='standard', club='standard', bar='standard'):
     packet = json.dumps(dict(image=IMAGE, before=before, target=target,
                              aliases={ALIAS: '約局'} if aliases is None else aliases, schema=2,
                              tonight=tonight, club=club, bar=bar))
+    args = sender_args(packet.encode(), IMAGE)
+    if path is not None:
+        # Developer workstation only. Use a private temporary socket instead
+        # of Linux abstract IPC. No sender options can change its live endpoint.
+        args[4:7] = [sys.executable, '-ISBu', '-c',
+                     "import sys; sys.path.insert(0, sys.argv[1]); "
+                     "from scripts import resident_sender as s; s.ENDPOINT = sys.argv[2]; "
+                     "s.check_owner = lambda conn: None; sys.stdout.buffer.write(s.deliver(*sys.argv[3:]))",
+                     os.getcwd(), str(path)]
+    if limited:
+        budget('send_' + target[0])
     child = await asyncio.create_subprocess_exec(
-        sys.executable, '-B', '-m', 'scripts.resident_release', 'deliver', str(path),
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        *args, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=dict(os.environ, PATH='/usr/local/bin:' + os.defpath, APP_COMMIT=IMAGE, RESIDENT_SEARCH='1'))
     count = 0
     try:
         async with asyncio.timeout(8):
-            delivery = asyncio.create_task(child.communicate(packet.encode()))
+            delivery = asyncio.create_task(child.communicate())
             try:
                 await asyncio.sleep(0)
                 while not delivery.done():
@@ -84,7 +121,9 @@ async def deliver(path, target, query, reference, *, before=IMAGE, aliases=None,
                     if not delivery.done():
                         count += 1
                         await asyncio.sleep(.01)
-                await delivery
+                stdout, stderr = await delivery
+                expected = encode({'active': target, 'image': IMAGE}) + b'\nguard-exited-zero\n'
+                check(stdout == expected and not stderr, 'invalid delivery receipt')
                 check(child.returncode == 0 and count, 'delivery failed or no overlapping response')
             finally:
                 delivery.cancel()
@@ -113,6 +152,7 @@ async def exercise(bot, owner, path, calls, sample, panels):
         check(owner.active == IMAGE and owner.worker is None, 'unexpected initial version')
         # A second member can keep a modal open while the first keeps searching.
         opened = await calls.open(other=True)
+        sample('before_' + target[0])
         count = await deliver(path, target, query, guild)
         worker = owner.worker
         check(owner.active == target and worker and worker.returncode is None, 'worker unavailable')
@@ -137,6 +177,7 @@ async def exercise(bot, owner, path, calls, sample, panels):
 
     # Stage with both the current and its predecessor still alive. Change the
     # dictionary on each release and check the first lookup after losing F.
+    sample('before_chain')
     workers = []
     for name, aliases, expected in [('d', {ALIAS: '公會'}, guild),
                                     ('e', {ALIAS: '約局'}, plan),
@@ -217,7 +258,7 @@ async def run(root, sample):
         try:
             control = root / 'control'
             control.mkdir(mode=0o700)
-            async with owner.serve(control) as path, loopback(bot) as (peer, gateway, reader):
+            async with control_channel(owner, control) as path, loopback(bot) as (peer, gateway, reader):
                 calls.peer = peer
                 await exercise(bot, owner, path, calls, sample, panels)
                 await peer.check(gateway, reader, len(calls.starts))

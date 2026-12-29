@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import textwrap
@@ -12,7 +13,7 @@ from unittest.mock import Mock, patch
 
 from features.resident_package import FILES, MODES, PATH, encode, unpack
 from features.resident_search import ResidentSearch, check_capacity, validate_routes
-from scripts import resident_release as release, voice_cutover as gate
+from scripts import resident_release as release, resident_sender as sender, voice_cutover as gate
 
 A, B, C = (c * 40 for c in 'abc')
 TERM = '相約開波'
@@ -22,6 +23,49 @@ ROOT = Path(__file__).resolve().parents[1]
 def packet(target=B, before=A, route='約局'):
     return dict(schema=2, image=A, before=before, target=target, aliases={TERM: route},
                 **dict.fromkeys(MODES, 'standard'))
+
+
+class Sender(unittest.TestCase):
+    def test_installed_sender_fails_closed_before_connecting(self):
+        from features.resident_package import ENDPOINT
+        self.assertEqual(sender.ENDPOINT, ENDPOINT)
+        cmd = release.sender_args(encode(packet()), A)
+        self.assertEqual(cmd[4:7], ['python', '-ISBu', '/app/scripts/resident_sender.py'])
+        image, packed, digest = cmd[-3:]
+        with patch.dict(os.environ, APP_COMMIT=A, RESIDENT_SEARCH='1'), patch.object(sender.socket, 'socket') as make:
+            for data in ((B, packed, digest), (image, packed, '0' * 64), (image, packed + '00', digest),
+                         release.sender_args(b'x' * 4097, A)[-3:], release.sender_args(b'status\nstatus', A)[-3:]):
+                with self.assertRaises(ValueError):
+                    sender.deliver(*data)
+            with patch.dict(os.environ, RESIDENT_SEARCH='0'), self.assertRaises(ValueError):
+                sender.deliver(image, packed, digest)
+            make.assert_not_called()
+
+    def test_peer_before_send_exact_readback_and_bounded_reply(self):
+        with (patch.dict(os.environ, APP_COMMIT=A, RESIDENT_SEARCH='1'),
+              patch.object(sender.socket, 'SO_PEERCRED', 17, create=True),
+              patch.object(sender.socket, 'socket') as make):
+            args = release.sender_args(b'status', A)[-3:]
+            conn = make.return_value
+            conn.getsockopt.return_value = struct.pack('3i', 42, 10000, 10001)
+            with self.assertRaisesRegex(ValueError, 'wrong owner'):
+                sender.deliver(*args)
+            conn.sendall.assert_not_called()
+            conn.getsockopt.return_value = struct.pack('3i', 42, 10001, 10001)
+            conn.recv.side_effect = [b'par', b'tial\n', b'']
+            self.assertEqual(sender.deliver(*args), b'partial\n')
+            conn.sendall.assert_called_once_with(b'status\n')
+            for data in (b'', b'partial', b'one\ntwo\n', b'x' * 256):
+                conn.recv.side_effect = [data, b'']
+                with self.assertRaises(ValueError):
+                    sender.deliver(*args)
+
+    def test_marker_only_after_process_success(self):
+        args = release.sender_args(b'status', A)
+        for code in (0, 1):
+            done = subprocess.run(args[:4] + ['/bin/sh', '-c', 'exit ' + str(code)], capture_output=True)
+            self.assertEqual(done.returncode, code)
+            self.assertEqual(done.stdout, b'guard-exited-zero\n' if not code else b'')
 
 
 class Package(unittest.TestCase):
@@ -84,6 +128,14 @@ class Swap(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.owner = ResidentSearch(A)
         self.addAsyncCleanup(self.owner.close)
+
+    async def test_all_twenty_numeric_slots_round_trip(self):
+        from features.resident_package import TARGETS
+        aliases = {'相約開波' + chr(0x4e00 + i): TARGETS[i % len(TARGETS)] for i in range(16)}
+        await self.owner.install(dict(packet(), aliases=aliases))
+        for word, value in reversed(list(aliases.items())):
+            self.assertEqual(await self.owner.resolve(word), value)
+        self.assertEqual(self.owner.active, B)
 
     async def test_only_one_of_two_contenders_can_advance(self):
         outcomes = await asyncio.gather(self.owner.install(packet()), self.owner.install(packet(C)),

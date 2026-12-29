@@ -81,6 +81,19 @@ The existing emergency procedure can refuse a release when it requires the
 installed image to equal the merge's first parent. Keep that veto. Reconcile
 the image through ordinary approved maintenance before relying on it again.
 
+### Runtime memory
+
+The image includes a fixed numeric lookup script. It uses only POSIX shell
+builtins with an empty environment. Neither the package nor a member query
+becomes shell code. The Bot checks every slot before activation and matches
+the sequence number and value on every lookup.
+
+Feature Machine Exec uses a single isolated CPython sender from the installed
+image. It checks the image switch, SHA, compressed payload digest and peer UID.
+A fixed shell emits the completion marker only after a successful process exit.
+The owner still checks for a root caller on the Linux abstract socket. The
+paired voice check uses its original independent execution path.
+
 ## Failure and rollback
 
 - Keep A on invalid data, memory pressure, failed staging or stale predecessor.
@@ -107,8 +120,13 @@ Run `python -m unittest discover -s tests -p 'test_resident_release.py'`
 and `python scripts/verify.py all`. On a public standard GitHub runner the
 PR-only trial runs with one CPU, 256 MiB, no swap, no external network and a
 read-only filesystem. It exercises the real SDK menu and a separate local
-delivery process. A local fixture socket substitutes for privileged Machine
-Exec. A healthy switch must keep one Gateway connection, acknowledge every
+delivery process. The Linux trial runs the installed sender with the actual
+argument vector and abstract socket in a network-isolated container. Its
+test server accepts the non-root fixture sender. Workstations substitute
+a private filesystem socket without peer checks. Neither tests Fly Exec
+or production root authorization. Compare raw cgroup current and cumulative
+peak bytes at startup, before sends, during all staging checks and after
+shutdown. Do not infer guest MemAvailable from a cgroup limit alone. A healthy switch must keep one Gateway connection, acknowledge every
 heartbeat, handle a pre-opened form using the new version and preserve
 existing routes. Both child exit and stall must restore A without missing or
 duplicating a callback. Alongside SDK searches, synthetic interactions invoke
