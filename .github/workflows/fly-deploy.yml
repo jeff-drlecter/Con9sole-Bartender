@@ -79,6 +79,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Python
@@ -115,7 +116,23 @@ jobs:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: flyctl machine list --app con9sole-bartender --json | python scripts/release_machine.py
 
+      - name: Select image or isolated public search package
+        id: route
+        env:
+          RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
+          RESIDENT_BEFORE: ${{ github.event.before }}
+          MACHINE: ${{ steps.existing.outputs.machine }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
+          MODE: ${{ steps.request.outputs.mode }}
+        run: |
+          route="$(REQUEST="$MODE" python -m scripts.resident_release plan)"
+          case "$route" in
+            image|feature) echo "route=$route" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+
       - name: Build release image without starting another Bot
+        if: steps.route.outputs.route == 'image'
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
@@ -155,6 +172,9 @@ jobs:
       - name: Deploy to Fly.io
         id: cutover
         env:
+          RESIDENT_ROUTE: ${{ steps.route.outputs.route }}
+          RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
+          RESIDENT_BEFORE: ${{ github.event.before }}
           MACHINE: ${{ steps.existing.outputs.machine }}
           IMAGE: ${{ steps.existing.outputs.rollback_image }}
           REQUEST: ${{ steps.request.outputs.mode }}
@@ -170,6 +190,12 @@ jobs:
           esac
           # Require one matching fingerprint from each successful step.
           snapshot="$(python scripts/preflight_release.py --compare "$RUNNER_TEMP/plan-preflight.log" "$RUNNER_TEMP/plan-backup.log")"
+          if [[ "$RESIDENT_ROUTE" == feature ]]; then
+            # Same one-use final gate. An uncertain reply MUST NOT fall back to a machine update.
+            [[ "$REQUEST" == ordinary ]] || exit 1
+            exec python -m scripts.resident_release apply "$snapshot"
+          fi
+          [[ "$RESIDENT_ROUTE" == image ]] || exit 1
           if [[ "$REQUEST" == ordinary ]]; then
             # Recheck persisted state then voice over one fresh SSH session.
             guard=(python -m scripts.voice_cutover after-backup "$snapshot")
@@ -197,20 +223,39 @@ jobs:
 
       - name: Verify Fly.io machine status
         env:
+          RESIDENT_ROUTE: ${{ steps.route.outputs.route }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
         run: |
           flyctl machine list --app con9sole-bartender --json | python scripts/release_machine.py
+          if [[ "$RESIDENT_ROUTE" == feature ]]; then
+            CHECKED_IMAGE_SHA="${IMAGE#*:git-}"
+            CHECKED_IMAGE_SHA="${CHECKED_IMAGE_SHA%%@*}"
+          fi
           # Use the checked-out verifier even if Fly is still running the previous image.
           checks="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/verify_release.py").read_text()))')"
-          flyctl ssh console --app con9sole-bartender -C "$checks $GITHUB_SHA"
+          flyctl ssh console --app con9sole-bartender -C "$checks ${CHECKED_IMAGE_SHA:-$GITHUB_SHA}"
+
+      - name: Confirm live feature revision separately from installed image
+        if: steps.route.outputs.route == 'feature'
+        env:
+          RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
+          RESIDENT_BEFORE: ${{ github.event.before }}
+          MACHINE: ${{ steps.existing.outputs.machine }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: REQUEST=ordinary python -m scripts.resident_release verify
 
       - name: Report recovery boundary
         if: failure()
         env:
           CUTOVER: ${{ steps.cutover.outcome }}
+          RESIDENT_ROUTE: ${{ steps.route.outputs.route }}
           PREVIOUS: ${{ steps.existing.outputs.rollback_image }}
         run: |
-          if [[ "$CUTOVER" == "success" || "$CUTOVER" == "failure" ]]; then
+          if [[ "$RESIDENT_ROUTE" == feature ]]; then
+            echo "Check both resident and active revisions. Do not retry or deploy an image automatically." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$CUTOVER" == "success" || "$CUTOVER" == "failure" ]]; then
             echo "Check the running commit and Discord readiness before retrying. See docs/OPERATIONS.md." >> "$GITHUB_STEP_SUMMARY"
             echo "Previous image candidate (verify before rollback): $PREVIOUS" >> "$GITHUB_STEP_SUMMARY"
           else

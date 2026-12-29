@@ -19,6 +19,13 @@ Never place Discord, Twitch, GitHub, or Fly.io tokens in repository files or log
 5. Confirm the workflow's `Verify Fly.io machine status` step succeeds. It verifies the runtime commit and runs the nine checks in `scripts/verify_release.py` over one SSH connection. Each check runs in a separate Python process. The log names and times each check. A failure stops the remaining checks. If the connection drops, verify the live image and investigate the last started check before considering a retry.
 6. Run `/ping` and one read-only command such as `/menu` in Discord.
 
+## Resident search packages (Beta, disabled by default)
+
+Only public search aliases qualify. See [scope, installation order, rollback
+and acceptance](RESIDENT_RELEASE.md). The image SHA and the in-memory search
+revision can differ. Retain all manual, backup and idle checks. Never retry an
+ambiguous feature cutover as an image deployment.
+
 ## Optional private Live Board game check
 
 Disabled by default. Only the exact environment value `GAME_DISCOVERY_ENABLED=1`

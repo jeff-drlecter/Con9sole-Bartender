@@ -1,0 +1,229 @@
+"""Only temporary Git histories, synthetic release receipts and local processes."""
+import asyncio
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
+from time import monotonic
+import unittest
+from unittest.mock import Mock, patch
+
+from features.resident_package import PATH, encode, unpack
+from features.resident_search import ResidentSearch, check_capacity, validate_routes
+from scripts import resident_release as release, voice_cutover as gate
+
+A, B, C = (c * 40 for c in 'abc')
+TERM = '相約開波'
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def packet(target=B, before=A, route='約局'):
+    return dict(schema=1, image=A, before=before, target=target, aliases={TERM: route})
+
+
+class Package(unittest.TestCase):
+    def test_baked_file_and_live_dictionary(self):
+        obj = unpack((ROOT / PATH).read_bytes())
+        validate_routes(obj['aliases'])
+        self.assertEqual(unpack(encode(packet()), envelope=True), packet())
+
+    def test_refuse_other_shapes_code_and_unsupported_versions(self):
+        for obj in (dict(packet(), schema=True), dict(packet(), schema=2),
+                    dict(packet(), script='anything'), packet(target=A),
+                    packet(target='0'*40), packet(route='admin'), packet(route=''),
+                    dict(packet(), aliases={'<@123>': '約局'})):
+            with self.subTest(obj=obj), self.assertRaises(ValueError):
+                unpack(encode(obj), envelope=True)
+        for raw in (b' ' * 4097, b'{"schema":1,"schema":1,"aliases":{}}', b'null'):
+            with self.assertRaises(ValueError):
+                unpack(raw)
+
+    def test_no_replacement_of_existing_routes(self):
+        for word in ('公會', '聯盟戰棋', '今晚有空', '每日任務'):
+            with self.assertRaises(ValueError):
+                validate_routes({word: '約局'})
+
+    def test_vm_and_container_memory_limits(self):
+        def read(path):
+            return metrics[path.name]
+        metrics = {'memory.max': str(256 << 20), 'memory.current': str(192 << 20),
+                   'memory.swap.current': '0'}
+        with patch.object(Path, 'read_text', read), patch.object(Path, 'exists', return_value=True):
+            check_capacity()
+            metrics['memory.swap.current'] = '1'
+            with self.assertRaises(ValueError):
+                check_capacity()
+            metrics['memory.swap.current'] = '0'
+            metrics['memory.current'] = str(193 << 20)
+            with self.assertRaises(ValueError):
+                check_capacity()
+            metrics.update({'memory.max': 'max', 'meminfo': 'MemTotal: 235000 kB\nMemAvailable: 70000 kB\nSwapTotal: 0 kB'})
+            check_capacity()
+            metrics['meminfo'] = 'MemTotal: 235000 kB'
+            with self.assertRaises(ValueError):
+                check_capacity()
+
+
+class Swap(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.owner = ResidentSearch(A)
+        self.addAsyncCleanup(self.owner.close)
+
+    async def test_only_one_of_two_contenders_can_advance(self):
+        outcomes = await asyncio.gather(self.owner.install(packet()), self.owner.install(packet(C)),
+                                        return_exceptions=True)
+        self.assertEqual(sum(isinstance(x, ValueError) for x in outcomes), 1)
+        self.assertEqual(await self.owner.resolve(TERM), '約局')
+        with self.assertRaises(ValueError):
+            await self.owner.install(dict(packet(C, self.owner.active), image='d'*40))
+        self.assertIsNone(await self.owner.resolve('私人未知搜尋'))
+
+    async def test_retains_previous_active_generation_and_rejects_replay(self):
+        await self.owner.install(packet())
+        old = self.owner.worker
+        await self.owner.install(packet(C, B, '公會'))
+        self.assertEqual(await self.owner.resolve(TERM), '公會')
+        new = self.owner.worker
+        new.kill()
+        await new.wait()
+        self.assertEqual(await self.owner.resolve(TERM), '約局')
+        self.assertIs(self.owner.worker, old)
+        with self.assertRaises(ValueError):
+            await self.owner.install(packet(C, B, '公會'))
+        await self.owner.close()
+        self.assertIsNotNone(old.returncode)
+        self.assertEqual(self.owner.active, A)
+
+    async def test_memory_pressure_during_preparation_keeps_working_version(self):
+        await self.owner.install(packet())
+        self.owner.capacity = Mock(side_effect=[None, ValueError('stop')])
+        with self.assertRaises(ValueError):
+            await self.owner.install(packet(C, B))
+        self.assertEqual(self.owner.active, B)
+        self.assertEqual(await self.owner.resolve(TERM), '約局')
+
+    async def test_unusable_worker_never_becomes_active(self):
+        with patch('features.resident_search.WORKER', ROOT / 'missing-worker.py'):
+            with self.assertRaises((ValueError, OSError)):
+                await self.owner.install(packet())
+        self.assertIsNone(self.owner.worker)
+        self.assertEqual(self.owner.active, A)
+
+
+class GitPlan(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.git('init', '-q')
+        self.file = self.root / PATH
+        self.file.parent.mkdir()
+        self.file.write_bytes(encode({'schema': 1, 'aliases': {}}))
+        self.base = self.commit()
+        self.file.write_bytes(encode({'schema': 1, 'aliases': {TERM: '約局'}}))
+        self.target = self.commit()
+        self.env = dict(RESIDENT_ENABLED='1', RESIDENT_BEFORE=self.base, REQUEST='ordinary',
+                        IMAGE='registry.fly.io/con9sole-bartender:git-' + self.base,
+                        GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/main', GITHUB_SHA=self.target,
+                        GITHUB_RUN_ID='7', GITHUB_RUN_ATTEMPT='1', MACHINE='abc', RUNNER_TEMP=str(self.root))
+        self.enterContext(patch.object(release, 'git', self.git))
+
+    def git(self, *args):
+        return subprocess.check_output(['git', '-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid',
+                                        '-c', 'commit.gpgsign=false', *args], cwd=self.root, timeout=5,
+                                       env={'PATH': os.environ['PATH'], 'GIT_CONFIG_NOSYSTEM': '1',
+                                            'GIT_CONFIG_GLOBAL': os.devnull})
+
+    def commit(self):
+        self.git('add', '.')
+        self.git('commit', '-qm', 'fixture')
+        return self.git('rev-parse', 'HEAD').decode().strip()
+
+    def test_exact_blob_from_git_and_default_image(self):
+        self.file.write_text('invalid working copy')
+        wire = release.plan(self.env)
+        self.assertEqual(unpack(wire, envelope=True), dict(packet(), image=self.base,
+                                                          before=self.base, target=self.target))
+        for change in (dict(RESIDENT_ENABLED=''), dict(GITHUB_EVENT_NAME='workflow_dispatch')):
+            self.assertIsNone(release.plan(self.env | change))
+        for change in (dict(REQUEST='emergency'), dict(GITHUB_SHA=self.base), dict(GITHUB_REF='refs/heads/test')):
+            with self.assertRaises(ValueError):
+                release.plan(self.env | change)
+
+    def test_mixed_or_skipped_image_change_cannot_hot_swap(self):
+        (self.root / 'bot.py').write_text('# changed')
+        mixed = self.commit()
+        with self.assertRaises(ValueError):
+            release.plan(dict(self.env, GITHUB_SHA=mixed))
+        self.assertIsNone(release.plan(dict(self.env, RESIDENT_BEFORE=self.target, GITHUB_SHA=mixed)))
+        self.file.write_bytes(encode({'schema': 1, 'aliases': {}}))
+        with self.assertRaises(ValueError):
+            release.plan(dict(self.env, RESIDENT_BEFORE=mixed, GITHUB_SHA=self.commit()))
+
+    def test_real_pair_consumed_before_one_feature_exec_and_readback(self):
+        snapshot = 'f' * 64
+        with patch.object(gate, 'check', side_effect=lambda *args: monotonic()) as checks:
+            gate.run(self.env, ['preflight'])
+            reply = encode({'active': self.target, 'image': self.base}).decode() + '\nguard-exited-zero\n'
+            result = subprocess.CompletedProcess([], 0, encode({'stdout': reply}), b'')
+            wire = release.plan(self.env)
+            with (patch.object(release, 'plan', return_value=wire),
+                  patch.object(subprocess, 'run', return_value=result) as send,
+                  patch.object(os, 'execvp') as image):
+                release.release(self.env, 'apply', snapshot)
+                self.assertEqual(checks.call_args.args[0], 'after-backup')
+                self.assertEqual(checks.call_args.args[-1], snapshot)
+                with self.assertRaises(FileExistsError):
+                    release.release(self.env, 'apply', snapshot)
+                self.assertEqual(send.call_count, 1)
+                self.assertEqual(send.call_args.args[0][:3], ['flyctl', 'machine', 'exec'])
+                release.release(self.env, 'verify')
+                image.assert_not_called()
+
+    def test_busy_or_expired_final_check_never_delivers(self):
+        wire = release.plan(self.env)
+        with patch.object(release, 'plan', return_value=wire), patch.object(subprocess, 'run') as send:
+            for attempt, stop in enumerate([gate.Hold('occupied'), monotonic()-10], 1):
+                env = dict(self.env, GITHUB_RUN_ATTEMPT=str(attempt))
+                with patch.object(gate, 'check', side_effect=[monotonic(), stop]):
+                    gate.run(env, ['preflight'])
+                    with self.assertRaises(gate.Hold):
+                        release.release(env, 'apply', 'e'*64)
+            send.assert_not_called()
+
+    def test_uncertain_reply_is_not_retried(self):
+        wire = release.plan(self.env)
+        with (patch.object(release, 'plan', return_value=wire),
+              patch.object(gate, 'check', side_effect=lambda *args: monotonic()),
+              patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('exec', 5)) as send):
+            gate.run(self.env, ['preflight'])
+            with self.assertRaises(subprocess.TimeoutExpired):
+                release.release(self.env, 'apply', 'e'*64)
+            with self.assertRaises(FileExistsError):
+                release.release(self.env, 'apply', 'e'*64)
+            self.assertEqual(send.call_count, 1)
+
+    def test_actual_cutover_shell_exits_with_feature_status_never_updates_image(self):
+        workflow = (ROOT / '.github/workflows/fly-deploy.yml').read_text()
+        section = workflow.split('- name: Deploy to Fly.io', 1)[1].split('\n      - name:', 1)[0]
+        script = textwrap.dedent(section.split('run: |\n', 1)[1])
+        script = script.replace('${{ steps.existing.outputs.machine }}', 'abc')
+        stub = self.root / 'python'
+        stub.write_text("""#!/bin/sh
+case "$1 $2" in
+  "scripts/preflight_release.py --compare") echo snapshot ;;
+  "-m scripts.resident_release")
+     test "$3 $4" = "apply snapshot" || exit 8
+     echo feature >> trace
+     exit "$RESULT" ;;
+  *) echo unexpected >> trace; exit 9 ;;
+esac
+""")
+        stub.chmod(0o700)
+        for route, code in [('feature', 0), ('feature', 19), ('', 1), ('unknown', 1)]:
+            trace = self.root / 'trace'
+            trace.unlink(missing_ok=True)
+            env = dict(self.env, RESIDENT_ROUTE=route, PATH=str(self.root), RESULT=str(code))
+            result = subprocess.run(['/bin/bash', '-ec', script], cwd=self.root, env=env, timeout=4)
+            self.assertEqual(result.returncode, code)
+            self.assertEqual(trace.read_text() if trace.exists() else '', 'feature\n' if route == 'feature' else '')

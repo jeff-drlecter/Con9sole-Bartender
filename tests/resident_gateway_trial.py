@@ -1,0 +1,177 @@
+"""Offline SDK handoff trial. Run PYTHONPATH=tests python -B -m resident_gateway_trial."""
+import argparse
+import asyncio
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import tempfile
+from time import monotonic
+from unittest.mock import AsyncMock
+
+IMAGE = 'a' * 40
+ALIAS = '相約開波'
+CG = Path('/sys/fs/cgroup')
+
+
+def check(condition, reason):
+    if not condition:
+        raise AssertionError(reason)
+
+
+def budget(phase):
+    def value(file):
+        return int((CG / file).read_text())
+
+    check(os.getuid() == 10001 and os.listdir('/sys/class/net') == ['lo'], 'isolation')
+    quota, period = map(int, (CG / 'cpu.max').read_text().split())
+    check(quota == period > 0 and value('memory.max') == 256 * 1024**2, 'limits')
+    check(value('memory.swap.max') == value('memory.swap.current') == 0, 'swap')
+    events = dict(row.split() for row in (CG / 'memory.events').read_text().splitlines())
+    cpu = dict(row.split() for row in (CG / 'cpu.stat').read_text().splitlines())
+    current = value('memory.current') / 1024**2
+    peak = value('memory.peak') / 1024**2
+    print('BUDGET', phase, 'cpu 1 memory_MiB 256 swap 0 current_MiB %.2f peak_MiB %.2f cpu_total_ms %.2f' %
+          (current, peak, int(cpu['usage_usec']) / 1000), flush=True)
+    check(0 < current <= peak <= 216 and all(events[k] == '0' for k in ('high', 'max', 'oom', 'oom_kill')),
+          'insufficient headroom')
+
+
+def offline(event, args):
+    if event in ('socket.connect', 'socket.bind', 'socket.getaddrinfo'):
+        if event != 'socket.getaddrinfo' and isinstance(args[1], (str, bytes)):
+            return  # Unix domain socket to the release process.
+        host = args[0] if event == 'socket.getaddrinfo' else args[1][0]
+        check(host in ('127.0.0.1', '::1'), 'external network disabled')
+
+
+async def setup(bot, data):
+    import cogs
+    import config
+    import discord
+    from core.storage_paths import DATA_DIR
+
+    check(DATA_DIR == data, 'wrong data root')
+    expected = {'cogs.' + p.stem for p in Path(cogs.__file__).parent.glob('*.py')
+                if not p.name.startswith('_') and '.' not in p.stem}
+    bot._connection.application_id = 101
+    bot.http.bulk_upsert_global_commands = AsyncMock(return_value=[])
+    bot.http.bulk_upsert_guild_commands = AsyncMock(return_value=[])
+    await bot.setup_hook()
+    check(expected and set(bot.extensions) == expected, 'incomplete extension load')
+    commands = bot.tree.get_commands(guild=discord.Object(config.GUILD_ID))
+    check(commands and bot.http.bulk_upsert_guild_commands.await_count == 1, 'registration')
+    print('FULL extensions', len(expected), 'cogs', len(bot.cogs), 'commands', len(commands), flush=True)
+
+
+async def deliver(path, target, query, reference):
+    packet = json.dumps(dict(image=IMAGE, before=IMAGE, target=target, aliases={ALIAS: '約局'}, schema=1))
+    child = await asyncio.create_subprocess_exec(
+        sys.executable, '-B', '-m', 'scripts.resident_release', 'deliver', str(path),
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+    count = 0
+    try:
+        async with asyncio.timeout(8):
+            delivery = asyncio.create_task(child.communicate(packet.encode()))
+            try:
+                await asyncio.sleep(0)
+                while not delivery.done():
+                    check(await query('公會') == reference, 'existing search changed during delivery')
+                    if not delivery.done():
+                        count += 1
+                        await asyncio.sleep(.01)
+                await delivery
+                check(child.returncode == 0 and count, 'delivery failed or no overlapping response')
+            finally:
+                delivery.cancel()
+                await asyncio.gather(delivery, return_exceptions=True)
+    finally:
+        if child.returncode is None:
+            child.kill()
+            await child.wait()
+    return count
+
+
+async def exercise(owner, path, calls, sample):
+    async def query(text):
+        return await calls.submit(await calls.open(), text)
+
+    guild = await query('公會')
+    plan = await query('約局')
+    missing = await query(ALIAS)
+    check('公會' in guild[0] and '喺主選單' in guild[0], 'missing guild result')
+    check('喺主選單' in plan[0] and '約局' in plan[0], 'missing plan result')
+    check('未搵到' in missing[0], 'alias already configured')
+    check('bartender:quick:guild_cards' in dict(guild[1])
+          and 'bartender:quick:squad_plans' in dict(plan[1])
+          and 'bartender:quick:squad_plans' not in dict(missing[1]), 'unexpected search buttons')
+    for target, fault in [('b' * 40, 'exit'), ('c' * 40, 'stall')]:
+        check(owner.active == IMAGE and owner.worker is None, 'unexpected initial version')
+        # A second member can keep a modal open while the first keeps searching.
+        opened = await calls.open(other=True)
+        count = await deliver(path, target, query, guild)
+        worker = owner.worker
+        check(owner.active == target and worker and worker.returncode is None, 'worker unavailable')
+        check(await calls.submit(opened, ALIAS, other=True) == plan, 'pre-cutover modal did not use new version')
+        check(await query('公會') == guild and await query(ALIAS) == plan, 'unexpected result on B')
+        check(owner.worker is worker and owner.active == target, 'lost B')
+        sample('active_' + target[0])
+        pending = await calls.open()
+        start = monotonic()
+        if fault == 'exit':
+            worker.kill()
+            await worker.wait()
+        else:
+            worker.send_signal(signal.SIGSTOP)
+        check(await calls.submit(pending, ALIAS) == missing, 'bad fallback during fault')
+        elapsed = (monotonic() - start) * 1000
+        check(owner.active == IMAGE and owner.worker is None, 'owner did not recover')
+        await asyncio.wait_for(worker.wait(), 1)
+        check(await query('公會') == guild and await query(ALIAS) == missing, 'A not restored')
+        print('ROLLBACK', fault, 'target', target[0], 'overlapping_searches', count,
+              'preopened_modal_ok 1 fallback_ms %.2f' % elapsed, flush=True)
+
+
+async def run(root, sample):
+    from discord.webhook.async_ import async_context
+    from bot import Bot
+    from features.resident_search import ResidentSearch
+    from resident_peer import Responses, loopback, members
+
+    owner = ResidentSearch(IMAGE)
+    async with Bot(resident=owner) as bot:
+        await setup(bot, root)
+        sample('setup')
+        calls = Responses(members(bot))
+        ctx = async_context.set(calls)
+        try:
+            control = root / 'control'
+            control.mkdir(mode=0o700)
+            async with owner.serve(control) as path, loopback(bot) as (peer, gateway, reader):
+                calls.peer = peer
+                await exercise(owner, path, calls, sample)
+                await peer.check(gateway, reader, len(calls.starts))
+        finally:
+            async_context.reset(ctx)
+    check(not calls.duplicates and calls.starts.keys() == calls.sent.keys(), 'lost or duplicate reply')
+    check(len(calls.submits) * 2 == len(calls.sent), 'incomplete modal')
+    check(max(calls.durations) < 1500, 'slow response')
+    print('RESIDENT interactions', len(calls.sent), 'duplicate 0 missing 0 max_ms %.2f' %
+          max(calls.durations), 'ready_event 0', flush=True)
+    sample('shutdown')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--limited', action='store_true')
+    limited = parser.parse_args().limited
+    sys.addaudithook(offline)
+    if limited:
+        budget('start')
+    with tempfile.TemporaryDirectory(dir='/tmp') as folder:
+        os.environ.clear()
+        os.environ.update(PYTHONPATH='tests', DRINK_DATA_DIR=folder, LOG_LEVEL='CRITICAL',
+                          TWITCH_RELAY_CONFIG='[]', RSS_TRIAL_STOP='1', RSS_DELIVERY_SOURCES='',
+                          RSS_DIGEST_CONFIG='', HELPER_SANDBOX='', PYTHON_DOTENV_DISABLED='1')
+        asyncio.run(asyncio.wait_for(run(Path(folder), budget if limited else lambda phase: None), 30))

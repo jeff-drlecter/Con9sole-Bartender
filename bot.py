@@ -51,13 +51,14 @@ class Con9soleCommandTree(app_commands.CommandTree):
 
 
 class Bot(commands.Bot):
-    def __init__(self) -> None:
+    def __init__(self, *, resident=None) -> None:
         super().__init__(
             command_prefix=commands.when_mentioned_or("/"),
             intents=intents,
             tree_cls=Con9soleCommandTree,
             http_trace=qa_trace(),
         )
+        self.resident_search = resident
         self.qa = QAGateway(self, DATA_DIR / "qa-bartender")
         self.command_sync = CommandSync(self.tree, DATA_DIR)
         self._reported_release_ready = False
@@ -103,6 +104,8 @@ class Bot(commands.Bot):
         super().dispatch(event, *args, **kwargs)
 
     async def close(self):
+        if self.resident_search is not None:
+            await self.resident_search.close()
         if self._voice_probe is not None:
             server, self._voice_probe = self._voice_probe, None
             self._voice_monitor.invalidate()
@@ -254,13 +257,17 @@ def _get_token() -> str:
 
 
 async def main() -> None:
-    bot = Bot()
-
     token = _get_token()
     if not token:
         raise RuntimeError("DISCORD_TOKEN/DISCORD_BOT_TOKEN not set in env or config")
 
-    await bot.start(token)
+    if os.getenv("FLY_APP_NAME") == "con9sole-bartender" and os.getenv("RESIDENT_SEARCH") == "1":
+        from features.resident_search import ResidentSearch
+        resident = ResidentSearch.installed()
+        async with resident.serve():
+            await Bot(resident=resident).start(token)
+    else:
+        await Bot().start(token)
 
 
 if __name__ == "__main__":
