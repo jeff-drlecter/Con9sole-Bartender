@@ -1,10 +1,17 @@
 """Installed CPython Machine Exec sender. No checkout, site or Bot imports."""
 import _socket as socket
-import hashlib
-import os
+import posix
 import struct
 import sys
 import zlib
+
+# The pinned CPython image provides SHA-256 directly. Avoid loading the
+# OpenSSL dispatcher and its providers into a second process just to hash
+# one frame. Older local interpreters use the same algorithm via hashlib.
+try:
+    from _sha2 import sha256
+except ImportError:
+    from hashlib import sha256
 
 ENDPOINT = '\0con9sole-resident-search-v1'
 
@@ -16,12 +23,14 @@ def check_owner(conn):
 
 
 def deliver(image, packed_hex, digest):
-    if os.environ.get('APP_COMMIT') != image or os.environ.get('RESIDENT_SEARCH') != '1':
+    # This one-shot sender needs only the original exec environment.
+    if (posix.environ.get(b'APP_COMMIT') != image.encode('ascii')
+            or posix.environ.get(b'RESIDENT_SEARCH') != b'1'):
         raise ValueError('image unavailable')
     if len(packed_hex) > 8256:
         raise ValueError('oversize')
     packed = bytes.fromhex(packed_hex)
-    if hashlib.sha256(image.encode('ascii') + b'\0' + packed).hexdigest() != digest:
+    if sha256(image.encode('ascii') + b'\0' + packed).hexdigest() != digest:
         raise ValueError('delivery mismatch')
     decoder = zlib.decompressobj()
     wire = decoder.decompress(packed, 4097)

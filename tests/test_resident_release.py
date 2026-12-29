@@ -32,17 +32,18 @@ class Sender(unittest.TestCase):
         cmd = release.sender_args(encode(packet()), A)
         self.assertEqual(cmd[4:7], ['python', '-ISBu', '/app/scripts/resident_sender.py'])
         image, packed, digest = cmd[-3:]
-        with patch.dict(os.environ, APP_COMMIT=A, RESIDENT_SEARCH='1'), patch.object(sender.socket, 'socket') as make:
+        with (patch.object(sender.posix, 'environ', {b'APP_COMMIT': A.encode(), b'RESIDENT_SEARCH': b'1'}),
+              patch.object(sender.socket, 'socket') as make):
             for data in ((B, packed, digest), (image, packed, '0' * 64), (image, packed + '00', digest),
                          release.sender_args(b'x' * 4097, A)[-3:], release.sender_args(b'status\nstatus', A)[-3:]):
                 with self.assertRaises(ValueError):
                     sender.deliver(*data)
-            with patch.dict(os.environ, RESIDENT_SEARCH='0'), self.assertRaises(ValueError):
+            with patch.dict(sender.posix.environ, {b'RESIDENT_SEARCH': b'0'}), self.assertRaises(ValueError):
                 sender.deliver(image, packed, digest)
             make.assert_not_called()
 
     def test_peer_before_send_exact_readback_and_bounded_reply(self):
-        with (patch.dict(os.environ, APP_COMMIT=A, RESIDENT_SEARCH='1'),
+        with (patch.object(sender.posix, 'environ', {b'APP_COMMIT': A.encode(), b'RESIDENT_SEARCH': b'1'}),
               patch.object(sender.socket, 'SO_PEERCRED', 17, create=True),
               patch.object(sender.socket, 'socket') as make):
             args = release.sender_args(b'status', A)[-3:]
