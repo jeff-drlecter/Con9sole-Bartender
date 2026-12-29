@@ -39,11 +39,30 @@ def changed(old, new):
     return git('diff', '--no-renames', '--no-ext-diff', '--name-only', '-z', old, new, '--').split(b'\0')[:-1]
 
 
+def committed_package(revision):
+    def read(path):
+        if not git('ls-tree', revision, '--', path).startswith(b'100644 blob '):
+            raise ValueError('expected a regular feature file')
+        if int(git('cat-file', '-s', revision + ':' + path)) > MAX_BYTES:
+            raise ValueError('oversize')
+        return git('show', revision + ':' + path)
+
+    payload = package(read)
+    from features.resident_search import validate_routes
+    validate_routes(payload['aliases'])
+    return payload
+
+
 def plan(env):
     # Only protected main pushes qualify. Initial installation, maintenance and
     # emergency releases retain the existing image route.
     if env.get('RESIDENT_ENABLED', '') not in ('', '0', '1'):
         raise ValueError('invalid release setting')
+    # Even an ordinary image can include a previously rejected feature file.
+    # Require a bootable snapshot before selecting either path, including on
+    # first installation when only the Bot-side switch might be enabled.
+    checkout = sha(git('rev-parse', 'HEAD').decode().strip())
+    payload = committed_package(checkout)
     if env.get('RESIDENT_ENABLED') != '1' or env['GITHUB_EVENT_NAME'] != 'push':
         return None
     if env['GITHUB_REF'] != 'refs/heads/main' or env['REQUEST'] != 'ordinary' or env.get('CANDIDATE'):
@@ -51,7 +70,7 @@ def plan(env):
     from scripts.voice_compare import identity
     target, image, _, _ = identity(env)
     before = sha(env['RESIDENT_BEFORE'])
-    if git('rev-parse', 'HEAD').decode().strip() != target or before == target:
+    if checkout != target or before == target:
         raise ValueError('wrong checkout')
     paths = changed(before, target)
     allowed = {path.encode() for path in PATHS}
@@ -65,15 +84,7 @@ def plan(env):
     if len(paths) != 1 or set(changed(image, before)) - allowed:
         raise ValueError('mixed or incompatible release')
 
-    def read(revision, path):
-        if not git('ls-tree', revision, '--', path).startswith(b'100644 blob '):
-            raise ValueError('expected a regular feature file')
-        if int(git('cat-file', '-s', revision + ':' + path)) > MAX_BYTES:
-            raise ValueError('oversize')
-        return git('show', revision + ':' + path)
-
-    payload = package(lambda path: read(target, path))
-    if payload == package(lambda path: read(before, path)):
+    if payload == committed_package(before):
         raise ValueError('unchanged feature')
     wire = encode(dict(payload, image=image, before=before, target=target))
     unpack(wire, envelope=True)

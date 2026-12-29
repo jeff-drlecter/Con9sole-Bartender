@@ -56,6 +56,10 @@ predecessor and one target SHA for the whole snapshot. The receiver checks
 that exactly one setting changes. Serialize releases and revalidate each
 successor. Behavior outside the table still requires an image release.
 
+All image paths also validate the four committed files before selecting a
+route. A rejected preset must be corrected before an unrelated image release.
+The full test suite exercises the actual startup loader even with switches off.
+
 The planner reads committed blobs only. It checks the
 installed image, push predecessor and checked-out target, ancestry, the
 entire intervening tree difference and file mode. Mixed, unknown and formatting-only

@@ -26,8 +26,12 @@ def packet(target=B, before=A, route='約局'):
 
 class Package(unittest.TestCase):
     def test_baked_file_and_live_dictionary(self):
-        obj = unpack((ROOT / PATH).read_bytes())
-        validate_routes(obj['aliases'])
+        # Use the actual startup loader, including all private panel settings.
+        with patch.dict(os.environ, APP_COMMIT=A):
+            owner = ResidentSearch.installed()
+        self.assertEqual(owner.image, A)
+        self.assertEqual(set(owner.modes), set(MODES))
+        self.assertEqual(owner.baked, unpack((ROOT / PATH).read_bytes())['aliases'])
         self.assertEqual(unpack(encode(packet()), envelope=True), packet())
 
     def test_refuse_other_shapes_code_and_unsupported_versions(self):
@@ -237,6 +241,22 @@ class GitPlan(unittest.TestCase):
                 await owner.close()
 
         asyncio.run(replay())
+
+    def test_rejected_preset_cannot_ride_an_unrelated_image_push(self):
+        club = self.root / FILES['club']
+        club.write_bytes(encode({'schema': 1, 'mode': 'soonest'}))
+        invalid = self.commit()
+        with self.assertRaisesRegex(ValueError, 'unsupported preset'):
+            release.plan(dict(self.env, RESIDENT_BEFORE=self.target, GITHUB_SHA=invalid))
+        (self.root / 'bot.py').write_text('# unrelated image release')
+        image = dict(self.env, RESIDENT_BEFORE=invalid, GITHUB_SHA=self.commit())
+        for options in ({}, {'RESIDENT_ENABLED': ''}, {'GITHUB_EVENT_NAME': 'workflow_dispatch'}):
+            with self.assertRaisesRegex(ValueError, 'unsupported preset'):
+                release.plan(image | options)
+        club.write_bytes(encode({'schema': 1, 'mode': 'standard'}))
+        corrected = self.commit()
+        self.assertIsNone(release.plan(dict(image, GITHUB_EVENT_NAME='workflow_dispatch',
+                                            GITHUB_SHA=corrected)))
 
     def test_format_only_change_stops_before_cutover(self):
         self.file.write_bytes(self.file.read_bytes() + b' ')
