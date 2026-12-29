@@ -7,9 +7,10 @@ import struct
 import subprocess
 import tempfile
 import textwrap
+import tomllib
 from time import monotonic
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from features.resident_package import FILES, MODES, PATH, encode, unpack
 from features.resident_search import ResidentSearch, check_capacity, validate_routes
@@ -23,6 +24,35 @@ ROOT = Path(__file__).resolve().parents[1]
 def packet(target=B, before=A, route='約局'):
     return dict(schema=2, image=A, before=before, target=target, aliases={TERM: route},
                 **dict.fromkeys(MODES, 'standard'))
+
+
+class Installation(unittest.IsolatedAsyncioTestCase):
+    async def test_reviewed_fly_configuration_starts_only_the_local_receiver(self):
+        import bot
+
+        config = tomllib.loads((ROOT / 'fly.toml').read_text())
+        enabled = config['env']['RESIDENT_SEARCH']
+        self.assertEqual(enabled, '1')
+        for app, switch, expected in ((config['app'], enabled, True), (config['app'], '0', False),
+                                      ('fixture', enabled, False)):
+            with (self.subTest(app=app, switch=switch),
+                  patch.dict(os.environ, FLY_APP_NAME=app, RESIDENT_SEARCH=switch, APP_COMMIT=A),
+                  patch.object(bot, '_get_token', return_value='fixture'),
+                  patch.object(bot, 'Bot') as client,
+                  patch.object(ResidentSearch, 'serve') as serve):
+                client.return_value.start = AsyncMock()
+                await bot.main()
+                client.return_value.start.assert_awaited_once_with('fixture')
+                if expected:
+                    serve.assert_called_once_with()
+                    serve.return_value.__aenter__.assert_awaited_once()
+                    owner = client.call_args.kwargs['resident']
+                    self.assertEqual(owner.active, A)
+                    self.assertIsNone(owner.worker)
+                    self.assertIs(owner.capacity, check_capacity)
+                else:
+                    serve.assert_not_called()
+                    client.assert_called_once_with()
 
 
 class Sender(unittest.TestCase):

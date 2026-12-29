@@ -13,10 +13,12 @@ query would collide with an alias, validation rejects the package.
 
 ## Installation and authorization
 
-Keep both switches off for the first review. Do not merge or change settings
-as part of the experiment. After separate approval, use one ordinary idle
-maintenance window for the initial image on the existing Machine with
-`RESIDENT_SEARCH=1` in the Bot environment. This step can disconnect.
+The initial image release sets the Bot-side `RESIDENT_SEARCH=1` in the
+reviewed Fly configuration. Leave the separate Actions variable unset or
+off throughout this approved idle maintenance window. Startup binds the
+local receiver with the baked settings and no feature worker. This first
+image replacement can disconnect. Confirm the installed environment and
+read back the image and active revision before any subsequent package.
 Confirm the image SHA, all nine checks, both private manual voice checks,
 Gateway readiness and private menu operation. Before authorizing a feature
 rollout, confirm Linux Machine Exec runs as root, the owner is UID 10001
