@@ -105,10 +105,8 @@ class DirectoryView(discord.ui.View):
             self.button('編輯公會／交接 PIC', partial(self.cog.open_form, card=card),
                         style=discord.ButtonStyle.primary)
         if is_server_admin(member):
-            if card['archived']:
-                self.button('還原公會', partial(self.cog.restore_card, key=key))
-            else:
-                self.button('封存公會', partial(self.cog.archive_card, key=key))
+            self.button('還原公會' if card['archived'] else '封存公會',
+                        partial(self.cog.set_archived, key=key, archived=not card['archived'], expected=card))
 
 
 class DirectoryForm(discord.ui.Modal):

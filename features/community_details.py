@@ -7,7 +7,7 @@ import re
 
 from core.json_storage import atomic_write_json
 from features.community_game import canonical_game
-from features.community_numbers import PREFIXES, next_number
+from features.community_numbers import FC, PREFIXES, fc_sequence, next_number
 
 # Existing guide inventory in config.GAME_GUIDE_FORUM_IDS. Editions are labels
 # for members, never inputs to squad/voice routing or guesses from this year's date.
@@ -21,6 +21,8 @@ EMPTY = {'revision': 0, 'alias': None, 'edition': None, 'jobs': {}}
 
 def game_label(card, info):
     edition = info['edition']
+    if edition == 'FC 27' and canonical_game(card['game']) == FC:
+        return 'EA SPORTS FC・FC 27'
     return f"{canonical_game(card['game'])} · {edition}" if edition else card['game']
 
 
@@ -32,9 +34,10 @@ def valid_number(key, game):
 
 def proposed_number(card, cards, details):
     key = card['key']
-    if details.get(key, EMPTY)['alias'] or valid_number(key, card['game']):
+    sequence = fc_sequence(cards, details)
+    if key in sequence or details.get(key, EMPTY)['alias'] or valid_number(key, card['game']):
         return None
-    reserved = set(cards) | {info['alias'] for info in details.values()}
+    reserved = set(cards) | set(sequence.values()) | {info['alias'] for info in details.values()}
     return next_number(card['game'], reserved)
 
 

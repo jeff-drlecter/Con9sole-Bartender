@@ -46,6 +46,8 @@ class Card:
             title = f"{prefix} · {self.actions()[0][1]}"
         embed = discord.Embed(title=title, colour=0x5865F2,
                               description="選擇下方功能，開啟只有你能看見的私人頁面。")
+        if self.game == "fc" and self.kind in ("clubs", "tools"):
+            embed.description = "**EA SPORTS FC・FC 27**\n" + embed.description
         embed.set_footer(text="點選時會核對權限，不會自動報名或發送通知。")
         return embed
 
