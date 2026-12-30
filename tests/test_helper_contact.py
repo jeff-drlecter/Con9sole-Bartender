@@ -12,6 +12,7 @@ from cogs.helper_sandbox import ROOM_ID
 from cogs.member_entry import MemberEntryView
 from cogs.menu import Menu
 from core.newcomer_routes import show_route
+from core.contact_inbox import Inbox, MAX_AGE
 from core.private_source import SourceUnavailable
 from features import helper_contact as contact
 from features.assistant_intro import GuideIntro
@@ -40,7 +41,8 @@ class ContactFlow(unittest.IsolatedAsyncioTestCase):
         board.is_nsfw.return_value = False
         board.overwrites = {}
         board.overwrites_for.return_value = discord.PermissionOverwrite(view_channel=False)
-        self.cog = N(enabled=True, channel=board)
+        self.cog = N(enabled=True, channel=board, inbox=Inbox())
+        self.addCleanup(self.cog.inbox.shutdown)
         i.client.get_cog.return_value = self.cog
         self.role = MagicMock(spec=discord.Role)
         self.role.id, self.role.managed = config.HELPER_ROLE_IDS[0], False
@@ -175,11 +177,144 @@ class ContactFlow(unittest.IsolatedAsyncioTestCase):
         args, kwargs = self.board.send.await_args
         self.assertNotIn('測試求助', args[0])
         self.assertEqual(kwargs['allowed_mentions'].to_dict(), {'roles': [self.role.id], 'parse': []})
-        self.assertEqual(kwargs['embed'].title, '舉報')
-        self.assertNotIn('@everyone', kwargs['embed'].description)
+        self.assertEqual(args, (f'{self.role.mention} 有新的私人留言。',))
+        self.assertNotIn('embed', kwargs)
+        self.assertEqual([b.label for b in kwargs['view'].children], ['查看'])
+        self.assertTrue(contact.Notice(timeout=None).is_persistent())
+        self.assertNotIn('舉報', str(self.board.send.await_args))
         self.assertNotIn('測試求助'.encode(), self.db.read_bytes())
         self.assertNotIn('測試求助', str(self.i.edit_original_response.await_args_list))
         self.i.channel.send.assert_not_called()
+
+    def staff(self, uid=555):
+        i = interaction()
+        i.guild_id = self.i.guild_id
+        i.guild = i.user.guild = self.i.guild
+        i.user.id, i.user.pending = uid, False
+        i.user.is_timed_out.return_value = False
+        i.user.roles = [self.role]
+        i.channel = i.message.channel = self.board
+        i.channel_id = ROOM_ID
+        i.client = self.i.client
+        i.message.author.id, i.message.id = i.client.user.id, 111
+        i.message.webhook_id = None
+        self.authorize.return_value = (i.user, self.board)
+        return i
+
+    async def read_private(self, i):
+        await contact.Notice(timeout=None).inspect_case.callback(i)
+        i.response.defer.assert_awaited_with(ephemeral=True, thinking=True)
+        return i.edit_original_response.await_args.kwargs
+
+    async def test_private_read_and_finish_all_readers(self):
+        form = await self.form(1)
+        await form.on_submit(self.i)
+        first = self.staff()
+        reply = await self.read_private(first)
+        self.assertEqual(reply['embed'].title, '舉報')
+        self.assertEqual(reply['embed'].fields[0].value, f'<@{self.i.user.id}>')
+        self.assertIn('測試求助', reply['embed'].description)
+        self.assertNotIn('@everyone', reply['embed'].description)
+        self.assertEqual(reply['allowed_mentions'].to_dict(), {'parse': []})
+        admin = self.staff(556)
+        admin.user.roles = []
+        admin.user.guild_permissions = discord.Permissions(administrator=True)
+        second = await self.read_private(admin)
+        admin.message.flags = discord.MessageFlags(ephemeral=True)
+        await reply['view'].finish.callback(admin)
+        self.assertIsNotNone(self.cog.inbox.read(111))
+        await second['view'].finish.callback(admin)
+        self.assertIsNone(self.cog.inbox.read(111))
+        self.assertNotIn(111, self.cog.inbox.readers)
+        self.assertEqual(first.edit_original_response.await_args.kwargs['content'], contact.GONE)
+        self.assertEqual((await self.read_private(self.staff()))['content'], contact.GONE)
+        self.board.send.assert_awaited_once()
+
+    async def test_staff_revocation_on_both_buttons(self):
+        await (await self.form()).on_submit(self.i)
+        i = self.staff()
+        view = (await self.read_private(i))['view']
+        i.user.roles = []
+        i.message.flags = discord.MessageFlags(ephemeral=True)
+        await view.finish.callback(i)
+        self.assertIsNotNone(self.cog.inbox.read(111))
+        self.assertEqual((await self.read_private(i))['content'], contact.DENIED)
+        i.user.roles = [self.role]
+        self.authorize.side_effect = SourceUnavailable()
+        self.assertEqual((await self.read_private(i))['content'], contact.DENIED)
+        self.board.send.assert_awaited_once()
+
+    async def test_foreign_notice_denied(self):
+        await (await self.form()).on_submit(self.i)
+        for target, attr, value in [('message','webhook_id',9), ('self','channel_id',12),
+                                    ('self','guild_id',8), ('author','id',11)]:
+            i = self.staff()
+            setattr({'self':i,'message':i.message,'author':i.message.author}[target], attr, value)
+            self.assertEqual((await self.read_private(i))['content'], contact.DENIED)
+        i = self.staff()
+        i.message.id = 112
+        self.assertEqual((await self.read_private(i))['content'], contact.GONE)
+
+    async def test_seven_day_boundary_and_reader_timeout(self):
+        with patch('core.contact_inbox.time.time', return_value=1000000):
+            await (await self.form()).on_submit(self.i)
+        with patch('core.contact_inbox.time.time', return_value=1000000+MAX_AGE-1):
+            view = (await self.read_private(self.staff()))['view']
+            await view.on_timeout()
+            self.assertTrue(view.is_finished())
+            self.assertFalse(self.cog.inbox.readers)
+        with patch('core.contact_inbox.time.time', return_value=1000000+MAX_AGE):
+            self.assertEqual((await self.read_private(self.staff()))['content'], contact.GONE)
+            self.assertFalse(self.cog.inbox.cases)
+
+    async def test_restart_and_checked_backup_have_no_private_case(self):
+        from scripts.backup_runtime import backup, verified_backup_bytes
+        self.i.user.id = 123456789876543210
+        form = await self.form()
+        await form.on_submit(self.i)
+        self.assertIsNotNone(self.cog.inbox.read(111))
+        self.assertIn('重啟', self.i.followup.send.await_args.kwargs['content'])
+        self.assertIn('七天', self.i.followup.send.await_args.kwargs['content'])
+        folder, manifest = await asyncio.to_thread(backup, Path(self.tmp), 'f'*40, environ={})
+        self.assertTrue(manifest['ready'])
+        self.assertGreater(verified_backup_bytes(folder), 0)
+        for path in Path(self.tmp).rglob('*'):
+            if path.is_file():
+                data = path.read_bytes()
+                for marker in ('測試求助', str(self.i.user.id), 'example.invalid'):
+                    self.assertNotIn(marker.encode(), data)
+        previous = self.cog.inbox
+        previous.shutdown()
+        self.assertFalse(previous.cases or previous.timers or previous.senders)
+        self.cog.inbox = Inbox()
+        self.addCleanup(self.cog.inbox.shutdown)
+        await form.on_submit(self.i)
+        self.board.send.assert_awaited_once()
+        self.assertEqual((await self.read_private(self.staff()))['content'], contact.GONE)
+
+    async def test_recheck_after_queue_and_capacity(self):
+        form = await self.form()
+        async with self.cog.inbox.lock:
+            task = asyncio.create_task(form.on_submit(self.i))
+            await asyncio.sleep(0)
+            self.authorize.side_effect = SourceUnavailable()
+        await task
+        self.board.send.assert_not_awaited()
+        self.authorize.side_effect = None
+        with patch('core.contact_inbox.MAX_OPEN', 0):
+            await form.on_submit(self.i)
+        self.board.send.assert_not_awaited()
+
+    async def test_expiry_timer_removes_active_views(self):
+        await (await self.form()).on_submit(self.i)
+        i = self.staff()
+        view = (await self.read_private(i))['view']
+        self.cog.inbox.expire(111)
+        await asyncio.sleep(0)
+        self.assertTrue(view.is_finished())
+        self.assertFalse(self.cog.inbox.readers or self.cog.inbox.cases or self.cog.inbox.timers)
+        self.assertIsNone(view.reader)
+        self.assertIsNone(i.edit_original_response.await_args.kwargs['embed'])
 
     async def test_new_member_and_unconfirmed_delivery(self):
         self.i.user.roles = []
@@ -235,12 +370,14 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
         from core.contact_receipts import reserve
         with tempfile.TemporaryDirectory() as folder:
             db = Path(folder) / 'synthetic.sqlite3'
-            results = await asyncio.gather(*(asyncio.to_thread(reserve, db, 1, 1, 1000) for _ in range(8)))
+            results = await asyncio.gather(*(asyncio.to_thread(reserve, db, 1, 1000) for _ in range(8)))
             self.assertEqual(sum(results), 1)
-            self.assertFalse(reserve(db, 2, 1, 1059))
-            self.assertFalse(reserve(db, 1, 1, 1060))
-            self.assertTrue(reserve(db, 2, 1, 1060))
+            inbox = Inbox()
+            self.assertTrue(inbox.reserve_sender(1))
+            self.assertFalse(inbox.reserve_sender(1))
+            self.assertFalse(reserve(db, 1, 1060))
+            self.assertTrue(reserve(db, 2, 1060))
             for n in range(3, 7):
-                self.assertTrue(reserve(db, n, n, 1060))
-            self.assertFalse(reserve(db, 7, 7, 1119))
-            self.assertTrue(reserve(db, 7, 7, 1120))
+                self.assertTrue(reserve(db, n, 1060))
+            self.assertFalse(reserve(db, 7, 1119))
+            self.assertTrue(reserve(db, 7, 1120))

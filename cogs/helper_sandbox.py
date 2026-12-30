@@ -1,4 +1,4 @@
-"""Opt-in Helper demo: no real help alerts or copying cross-channel content."""
+"""Helper dashboard. Only explicit member submissions trigger private case notices."""
 import asyncio
 import logging
 import os
@@ -114,6 +114,8 @@ class HelperSandbox(commands.Cog):
         self.pulse=None
         self.channel=None
         self.panel=None
+        self.inbox = None
+        self.notice = None
         self.tester_id=None
         self.window=ActivityWindow(time.time())
         self.lock=asyncio.Lock()
@@ -126,6 +128,11 @@ class HelperSandbox(commands.Cog):
         await asyncio.to_thread(self.store.set,'overview_version','1')
         self.panel=HelperPanel(self)
         self.bot.add_view(self.panel)
+        from core.contact_inbox import Inbox
+        from features.helper_contact import Notice
+        self.inbox = Inbox()
+        self.notice = Notice(timeout=None)
+        self.bot.add_view(self.notice)
         self.tick.start()
         self.backfill.start()
 
@@ -134,6 +141,10 @@ class HelperSandbox(commands.Cog):
         self.backfill.cancel()
         self.tick.cancel()
         if self.panel: self.panel.stop()
+        if self.notice:
+            self.notice.stop()
+        if self.inbox:
+            self.inbox.shutdown()
 
     def game_categories(self,guild):
         return {c.category_id for c in guild.voice_channels if c.name==config.TEMP_VC_HUB_NAME and c.category_id and c.category
