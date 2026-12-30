@@ -7,8 +7,8 @@ import unicodedata
 from pathlib import Path
 
 from core.json_storage import atomic_write_json
-from features.community_numbers import next_number
-from features.community_details import Details
+from features.community_numbers import FC, fc_sequence, next_number
+from features.community_details import Details, EMPTY
 from features.community_game import canonical_game
 
 MAX_CARDS = 500
@@ -94,8 +94,31 @@ class Directory:
             raise DirectoryUnavailable from exc
 
     def cards(self, *, archived: bool = False) -> list[dict]:
-        return sorted((c for c in self._load()['cards'].values() if c['archived'] == archived),
+        cards = self._load()['cards']
+        rows = sorted((c for c in cards.values() if c['archived'] == archived),
                       key=lambda c: (c['name'].casefold(), c['key']))
+        sequence = fc_sequence(cards, self.details.read(cards))
+        if sequence:
+            # Only reorder FC slots. Keep the relative positions of unrelated games.
+            def number(card):
+                return sequence.get(card['key'], card['key'])
+
+            slots = [n for n, card in enumerate(rows) if canonical_game(card['game']) == FC]
+            for n, card in zip(slots, sorted((rows[n] for n in slots), key=number)):
+                rows[n] = card
+        return rows
+
+    def display_details(self):
+        """Presentation-only overlay. Never pass this to a write or a consent check."""
+        cards = self._load()['cards']
+        details = self.details.read(cards)
+        for key, code in fc_sequence(cards, details).items():
+            info = details.get(key, EMPTY)
+            details[key] = dict(info, alias=code, edition=info['edition'] or 'FC 27')
+        return details
+
+    def public_code(self, key):
+        return self.display_details().get(key, EMPTY)['alias'] or key
 
     def get(self, key: str) -> dict:
         card = self._load()['cards'].get(stable_key(key))
@@ -107,15 +130,20 @@ class Directory:
         # Only manual directory lookups accept public aliases. Recruitment links
         # and historical plans continue to resolve the immutable internal key.
         value = stable_key(value)
-        cards = self._load()['cards']
-        details = self.details.read(cards)
-        return next((k for k, info in details.items() if info['alias'] == value), value)
+        details = self.display_details()
+        for key, info in details.items():
+            if info['alias'] == value:
+                if details.get(value, EMPTY)['alias']:
+                    raise DirectoryError('此代碼曾用於另一公會。請用 /公會 列表 按名稱重新選擇，再從公會卡操作。')
+                return key
+        return value
 
     def save(self, key: str | None, *, create: bool = False, **changes) -> dict:
         state = self._load()
         cards = state['cards']
         details = self.details.read(cards)
-        aliases = {i['alias'] for i in details.values() if i['alias']}
+        sequence = fc_sequence(cards, details)
+        aliases = set(sequence.values()) | {i['alias'] for i in details.values() if i['alias']}
         if create and key is None:
             key = next_number(changes['game'], set(cards) | aliases)
             if key is None:
@@ -134,6 +162,8 @@ class Directory:
         validate_card(card)
         if any(c['key'] != key and c['name'].casefold() == card['name'].casefold() for c in cards.values()):
             raise DirectoryError('請使用另一個公會名稱，或加上分隊名稱。')
+        if key in sequence and canonical_game(cards[key]['game']) != canonical_game(card['game']):
+            raise DirectoryError('已有遊戲代碼，不能轉到另一款遊戲。請另建公會卡。')
         invalidated = False
         if key in details:
             old, info = cards[key], details[key]

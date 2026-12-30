@@ -124,7 +124,7 @@ async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
     view = Panel(cog, owner)
     show = partial(mine, cog=cog, owner=owner, joined=joined)
     view.button('重新整理', show)
-    lines = ['**我的入會申請 (Beta)**', '只供本人查看 · 結果保留 7 日。']
+    lines = ['**我的入會申請 (Beta)**', '只供本人查看 · 結果保留 7 日。下列為原申請識別碼，公會現行代碼可能不同。']
     if withdraw:
         lines.append('已撤回，審批人無法再查閱該份 Game ID。')
     if not rows:
@@ -177,8 +177,10 @@ class Admission:
 
     @property
     def title(self):
-        code = self.info['alias'] or self.card['key']
-        return f"**{safe(self.card['name'])}** · {safe(game_label(self.card, self.info))} · `{code}`"
+        key = self.card['key']
+        display = self.cog.directory.display_details().get(key, self.info)
+        code = display['alias'] or key
+        return f"**{safe(self.card['name'])}** · {safe(game_label(self.card, display))} · `{code}`"
 
     @property
     def providers(self):

@@ -178,7 +178,7 @@ class CommunityDirectory(commands.Cog):
         embed = discord.Embed(title=title, colour=0x268878,
                               description='先看遊戲與招募狀態，再選擇公會查看聯絡 PIC。\n也可用 /公會 查看 輸入代碼；PIC 是聯絡人，不代表管理權限。')
         visible = cards[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
-        details = self.directory.details.read()
+        details = self.directory.display_details()
         for card in visible:
             info = details.get(card['key'], EMPTY)
             code = info['alias'] or card['key']
@@ -249,13 +249,14 @@ class CommunityDirectory(commands.Cog):
         if self.directory.get(key) != card:
             raise DirectoryError('公會資料剛有更新，請重新開啟公會卡。')
         info = self.directory.details.read().get(key, EMPTY)
+        display = self.directory.display_details().get(key, EMPTY)
         notes = safe_text(card['notes']) or '尚未填寫公開簡介。'
         # Escaped 700-character notes fit the embed description, but can exceed a field.
         embed = discord.Embed(title=safe_text(card['name']), description=(
-            f"🎮 {safe_text(game_label(card, info))} · **{STATUSES[card['status']]}**\n"
+            f"🎮 {safe_text(game_label(card, display))} · **{STATUSES[card['status']]}**\n"
             f"**聯絡 PIC**　{pic}\n\n**公開簡介**\n{notes}"
         ))
-        embed.add_field(name='公會代碼', value=info['alias'] or card['key'], inline=False)
+        embed.add_field(name='公會代碼', value=display['alias'] or card['key'], inline=False)
         lookup = getattr(interaction.guild, 'get_member', None)
         cached = lookup(viewer.id) if lookup else None
         current = (viewer.id == interaction.user.id and eligible(cached) and cached.id == viewer.id)
@@ -278,7 +279,7 @@ class CommunityDirectory(commands.Cog):
 
             if not card['archived']:
                 view.button('版本與分工' if not is_server_admin(viewer) else '版本、分工與代碼', manage)
-            elif is_server_admin(viewer) and not info['alias']:
+            elif is_server_admin(viewer) and not display['alias']:
                 view.button('預覽代碼', manage)
         # A direct lookup by code must still let the nominee withdraw after
         # losing a game section. No acceptance or other assignments outside it.

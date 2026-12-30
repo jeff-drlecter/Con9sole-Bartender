@@ -59,7 +59,7 @@ class ShareTests(unittest.IsolatedAsyncioTestCase):
         directory.directory = N(cards=Mock(return_value=[
             dict(key="fc1", name="Private Club", game="FC27", pic_id=123456, status="open"),
             dict(key="other", name="Different Game", game="TFT", pic_id=333, status="open")]),
-                                details=N(read=Mock(return_value={})))
+                                display_details=Mock(return_value={}))
         self.message = N(id=800, channel=self.guild.get_channel(FC), author=state.user, webhook_id=None,
                          flags=discord.MessageFlags(), edit=AsyncMock())
         self.send = self.enterContext(patch.object(discord.http.HTTPClient, "send_message", new_callable=AsyncMock))
