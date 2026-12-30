@@ -121,7 +121,7 @@ class ContactModal(SafeModal):
 
 
 DISCLOSURE = ('提交後只會通知 Helper。有權限的 Helper 或管理員按「查看」才可私下看到你的帳戶和內容。'
-              'Bot 最多暫存七天，結案或重啟即清空。更新後未處理的問題可能需要重新提交。'
+              '未結案的留言保留七天，更新或重啟不會延長期限。結案即從 Bot 清除。平台備份可能額外保留五天。'
               '已開啟的私人畫面可能仍然可見。請勿提供密碼或驗證碼。')
 
 
@@ -168,7 +168,7 @@ async def deliver(i, form, body):
     if not inbox:
         return DENIED
     async with inbox.lock:
-        if len(inbox.cases) >= MAX_OPEN:
+        if len(inbox.timers) >= MAX_OPEN:
             return '目前收件已滿，未送出。請稍後再試。'
         if inbox.throttled(i.user.id):
             return '每分鐘可提交一次，請勿重複提交。'
@@ -191,6 +191,7 @@ async def deliver(i, form, body):
 
 
 async def notify(board, role, inbox, key, uid, kind, body):
+    submitted = time.time()
     try:
         sent = await board.send(
             f'{role.mention} 有新的私人留言。', view=Notice(timeout=120),
@@ -201,13 +202,16 @@ async def notify(board, role, inbox, key, uid, kind, body):
         return UNKNOWN
     if not sent or sent.channel.id != board.id:
         return UNKNOWN
-    if inbox.closed or sent.id in inbox.cases:
+    if inbox.closed or sent.id in inbox.timers:
         return UNKNOWN
-    inbox.put(sent.id, uid, kind, body)
-    return '已通知 Helper。Bot 最多暫存七天，結案或重啟即清空。'
+    try:
+        await inbox.put(sent.id, uid, kind, body, submitted)
+    except Exception:
+        return UNKNOWN
+    return '已通知 Helper。未結案的留言保留七天，結案即從 Bot 清除。'
 
 
-GONE = '個案已處理、到期，或已因 Bot 重啟而清除。'
+GONE = '個案已處理、到期或無法讀取。'
 
 
 async def authorize_staff(i, inbox):
@@ -254,7 +258,7 @@ class Notice(StaffView):
                 await authorize_staff(i, inbox)
             except (SourceUnavailable, discord.HTTPException, OSError):
                 return await i.edit_original_response(content=DENIED)
-            case = inbox.read(key)
+            case = await inbox.read(key)
             if not case:
                 return await i.edit_original_response(content=GONE)
             uid, kind, body = case
@@ -265,7 +269,7 @@ class Notice(StaffView):
             card.set_footer(text='只限你查看 · 閱後請關閉此卡，完成跟進後請結案')
             view = CaseActions(inbox, key, i)
             await i.edit_original_response(embed=card, allowed_mentions=NONE, view=view)
-            if not inbox.read(key):
+            if not await inbox.read(key):
                 await view.erase()
             else:
                 inbox.readers.setdefault(key, set()).add(view)
@@ -308,7 +312,7 @@ class CaseActions(StaffView):
                 return await i.edit_original_response(content=DENIED)
             if self.is_finished():
                 return await i.edit_original_response(content=GONE)
-            deleted = inbox.clear(self.key)
+            deleted = await inbox.clear(self.key)
             views = inbox.readers.pop(self.key, set())
         await asyncio.gather(*(view.erase() for view in views))
         await i.edit_original_response(content='已結案，Bot 已清除暫存。請關閉仍顯示的私人卡。' if deleted else GONE)

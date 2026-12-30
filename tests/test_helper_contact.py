@@ -12,7 +12,7 @@ from cogs.helper_sandbox import ROOM_ID
 from cogs.member_entry import MemberEntryView
 from cogs.menu import Menu
 from core.newcomer_routes import show_route
-from core.contact_inbox import Inbox, MAX_AGE
+from core.contact_inbox import Inbox, MAX_AGE, FILENAME
 from core.private_source import SourceUnavailable
 from features import helper_contact as contact
 from features.assistant_intro import GuideIntro
@@ -41,7 +41,8 @@ class ContactFlow(unittest.IsolatedAsyncioTestCase):
         board.is_nsfw.return_value = False
         board.overwrites = {}
         board.overwrites_for.return_value = discord.PermissionOverwrite(view_channel=False)
-        self.cog = N(enabled=True, channel=board, inbox=Inbox())
+        self.cog = N(enabled=True, channel=board, inbox=Inbox(Path(self.tmp)))
+        await self.cog.inbox.start()
         self.addCleanup(self.cog.inbox.shutdown)
         i.client.get_cog.return_value = self.cog
         self.role = MagicMock(spec=discord.Role)
@@ -222,9 +223,9 @@ class ContactFlow(unittest.IsolatedAsyncioTestCase):
         second = await self.read_private(admin)
         admin.message.flags = discord.MessageFlags(ephemeral=True)
         await reply['view'].finish.callback(admin)
-        self.assertIsNotNone(self.cog.inbox.read(111))
+        self.assertIsNotNone(await self.cog.inbox.read(111))
         await second['view'].finish.callback(admin)
-        self.assertIsNone(self.cog.inbox.read(111))
+        self.assertIsNone(await self.cog.inbox.read(111))
         self.assertNotIn(111, self.cog.inbox.readers)
         self.assertEqual(first.edit_original_response.await_args.kwargs['content'], contact.GONE)
         self.assertEqual((await self.read_private(self.staff()))['content'], contact.GONE)
@@ -241,7 +242,7 @@ class ContactFlow(unittest.IsolatedAsyncioTestCase):
         current = (await self.read_private(second))['view']
         second.message.flags = discord.MessageFlags(ephemeral=True)
         await current.finish.callback(second)
-        self.assertFalse(self.cog.inbox.cases or self.cog.inbox.readers)
+        self.assertFalse(self.cog.inbox.timers or self.cog.inbox.readers)
         self.assertTrue(stale.is_finished())
         self.assertIsNone(stale.reader)
         response = second.edit_original_response.await_args.kwargs['content']
@@ -262,7 +263,7 @@ class ContactFlow(unittest.IsolatedAsyncioTestCase):
         i.user.roles = []
         i.message.flags = discord.MessageFlags(ephemeral=True)
         await view.finish.callback(i)
-        self.assertIsNotNone(self.cog.inbox.read(111))
+        self.assertIsNotNone(await self.cog.inbox.read(111))
         self.assertEqual((await self.read_private(i))['content'], contact.DENIED)
         i.user.roles = [self.role]
         self.authorize.side_effect = SourceUnavailable()
@@ -290,31 +291,44 @@ class ContactFlow(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.cog.inbox.readers)
         with patch('core.contact_inbox.time.time', return_value=1000000+MAX_AGE):
             self.assertEqual((await self.read_private(self.staff()))['content'], contact.GONE)
-            self.assertFalse(self.cog.inbox.cases)
+            self.assertFalse(self.cog.inbox.timers)
 
-    async def test_restart_and_checked_backup_have_no_private_case(self):
+    async def test_restart_preserves_pending_but_release_backup_omits_case(self):
         from scripts.backup_runtime import backup, verified_backup_bytes
         self.i.user.id = 123456789876543210
         form = await self.form()
         await form.on_submit(self.i)
-        self.assertIsNotNone(self.cog.inbox.read(111))
-        self.assertIn('重啟', self.i.followup.send.await_args.kwargs['content'])
+        self.assertIsNotNone(await self.cog.inbox.read(111))
+        self.assertIn('結案即從 Bot 清除', self.i.followup.send.await_args.kwargs['content'])
         self.assertIn('七天', self.i.followup.send.await_args.kwargs['content'])
         folder, manifest = await asyncio.to_thread(backup, Path(self.tmp), 'f'*40, environ={})
         self.assertTrue(manifest['ready'])
         self.assertGreater(verified_backup_bytes(folder), 0)
+        self.assertEqual(manifest['schema_only'], [FILENAME])
+        self.assertIn('測試求助'.encode(), (Path(self.tmp)/FILENAME).read_bytes())
         for path in Path(self.tmp).rglob('*'):
-            if path.is_file():
+            if path.is_file() and path != Path(self.tmp)/FILENAME:
                 data = path.read_bytes()
                 for marker in ('測試求助', str(self.i.user.id), 'example.invalid'):
                     self.assertNotIn(marker.encode(), data)
         previous = self.cog.inbox
         previous.shutdown()
-        self.assertFalse(previous.cases or previous.timers or previous.senders)
-        self.cog.inbox = Inbox()
+        self.assertFalse(previous.timers or previous.senders)
+        self.cog.inbox = Inbox(Path(self.tmp))
+        await self.cog.inbox.start()
         self.addCleanup(self.cog.inbox.shutdown)
         await form.on_submit(self.i)
         self.board.send.assert_awaited_once()
+        i = self.staff()
+        reply = await self.read_private(i)
+        self.assertIn('測試求助', reply['embed'].description)
+        i.message.flags = discord.MessageFlags(ephemeral=True)
+        await reply['view'].finish.callback(i)
+        self.assertNotIn('測試求助'.encode(), (Path(self.tmp)/FILENAME).read_bytes())
+        self.cog.inbox.shutdown()
+        self.cog.inbox = Inbox(Path(self.tmp))
+        await self.cog.inbox.start()
+        self.addCleanup(self.cog.inbox.shutdown)
         self.assertEqual((await self.read_private(self.staff()))['content'], contact.GONE)
 
     async def test_recheck_after_queue_and_capacity(self):
@@ -334,10 +348,10 @@ class ContactFlow(unittest.IsolatedAsyncioTestCase):
         await (await self.form()).on_submit(self.i)
         i = self.staff()
         view = (await self.read_private(i))['view']
-        self.cog.inbox.expire(111)
+        await self.cog.inbox.expire(111)
         await asyncio.sleep(0)
         self.assertTrue(view.is_finished())
-        self.assertFalse(self.cog.inbox.readers or self.cog.inbox.cases or self.cog.inbox.timers)
+        self.assertFalse(self.cog.inbox.readers or self.cog.inbox.timers)
         self.assertIsNone(view.reader)
         self.assertIsNone(i.edit_original_response.await_args.kwargs['embed'])
 
@@ -397,7 +411,7 @@ class ReceiptTests(unittest.IsolatedAsyncioTestCase):
             db = Path(folder) / 'synthetic.sqlite3'
             results = await asyncio.gather(*(asyncio.to_thread(reserve, db, 1, 1000) for _ in range(8)))
             self.assertEqual(sum(results), 1)
-            inbox = Inbox()
+            inbox = Inbox(Path(folder))
             self.assertTrue(inbox.reserve_sender(1))
             self.assertFalse(inbox.reserve_sender(1))
             self.assertFalse(reserve(db, 1, 1060))

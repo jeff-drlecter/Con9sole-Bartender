@@ -121,6 +121,10 @@ class HelperSandbox(commands.Cog):
         self.lock=asyncio.Lock()
 
     async def cog_load(self):
+        from core.contact_inbox import Inbox, FILENAME
+        if self.enabled or (DATA_DIR / FILENAME).exists():
+            self.inbox = Inbox(DATA_DIR)
+            await self.inbox.start()
         if not self.enabled: return
         self.store=DetectionStore(DATA_DIR/'helper_sandbox.sqlite3')
         await asyncio.to_thread(self.store.set,'pulse_version','disabled-round2')
@@ -128,9 +132,7 @@ class HelperSandbox(commands.Cog):
         await asyncio.to_thread(self.store.set,'overview_version','1')
         self.panel=HelperPanel(self)
         self.bot.add_view(self.panel)
-        from core.contact_inbox import Inbox
         from features.helper_contact import Notice
-        self.inbox = Inbox()
         self.notice = Notice(timeout=None)
         self.bot.add_view(self.notice)
         self.tick.start()
@@ -144,7 +146,8 @@ class HelperSandbox(commands.Cog):
         if self.notice:
             self.notice.stop()
         if self.inbox:
-            self.inbox.shutdown()
+            async with self.inbox.lock:
+                self.inbox.shutdown()
 
     def game_categories(self,guild):
         return {c.category_id for c in guild.voice_channels if c.name==config.TEMP_VC_HUB_NAME and c.category_id and c.category

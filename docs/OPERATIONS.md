@@ -335,6 +335,33 @@ flyctl logs --app con9sole-bartender --no-tail
 
 Then run `/ping`, `/menu`, and the feature affected by the incident.
 
+### Private Helper inbox and rollback
+
+The live `private_helper_inbox.sqlite3` on the existing volume holds only open
+cases. The deadline is seven days from submission, including downtime. Loading
+the cog clears overdue rows before enabling reads and schedules the original
+deadlines even when the dashboard is disabled. Closing a case deletes its live
+row. Discord may still display a previously opened private response.
+
+For both image and resident releases the standalone backup script checks the live
+schema and integrity, creates an empty database from the fixed schema, and
+verifies the restored copy has no rows. Its manifest marks this file
+`schema_only`. All other stores keep their regular backup and recovery checks.
+Never substitute the empty backup for a functioning live inbox during an update.
+Never export the live case file or include it in a diagnostic bundle.
+
+Before first intake confirm the platform snapshot policy and the recovery path.
+Volume snapshots are separate from release backups and can retain older content.
+When recovering a whole volume, exclude this inbox and its sidecars before
+starting the bot. Restoring an old inbox can reopen closed cases. A disaster
+restore may lose pending cases. Do not replay notices.
+
+A rollback with open cases must retain the inbox reader, expiry worker and
+schema-only backup script. Roll back unrelated changes independently. Do not run
+a pre-inbox backup script against a volume containing this store. If the previous
+image lacks these protections, stop and prepare a compatible rollback or a
+forward fix under the usual release checks. Do not restore an older receipt store.
+
 ## Persistent data
 
 - `/data/drink_state.json`: cooldown and recent-drink state.
