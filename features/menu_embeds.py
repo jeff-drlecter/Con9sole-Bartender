@@ -35,6 +35,7 @@ def build_main_menu_embed(user: discord.abc.User) -> discord.Embed:
 
 def build_help_embed(user: discord.abc.User) -> discord.Embed:
     from features.language_preferences import language
+    from core.newcomer_routes import private_intake
     if language(user) == "hk":
         description = (
             "🎮 **搵隊友／約局**　即玩、預約或睇現有約局。開房同房控用「開房／房控」。\n"
@@ -43,7 +44,8 @@ def build_help_embed(user: discord.abc.User) -> discord.Embed:
             "🎲 **俱樂部娛樂**　今日小任務、買大細／圍骰、21 點、鬥大點數、飲酒、加油同無名告白。\n"
             "ℹ️ **社群資訊**　邀請朋友、IG、Threads、使用說明同綜合閒聊入口。\n"
             "⚙️ **偏好同設定**　入「我的組隊通知」管理本局提醒同遊戲訂閱，亦可改語言、遊戲身份同情報偏好。\n"
-            "🛟 **搵 Helper**　取得你可以留言嘅求助頻道連結。"
+            + ("🛟 **搵 Helper**　私下填寫求助、舉報或建議，提交先通知 Helper。"
+               if private_intake() else "🛟 **搵 Helper**　取得求助頻道連結。請勿公開敏感資料。")
         )
     else:
         description = (
@@ -53,7 +55,8 @@ def build_help_embed(user: discord.abc.User) -> discord.Embed:
             "🎲 **俱樂部娛樂**　每日小任務、猜大小／圍骰、21 點、鬥大點數、喝酒、加油與匿名告白。\n"
             "ℹ️ **社群資訊**　邀請朋友、IG、Threads、使用說明與公開討論區。\n"
             "⚙️ **偏好與設定**　在「我的組隊通知」管理本局提醒與遊戲訂閱，亦可調整語言、遊戲身分組與情報偏好。\n"
-            "🛟 **聯絡 Helper**　取得可留言的求助頻道連結。"
+            + ("🛟 **聯絡 Helper**　私下填寫求助、舉報或建議，提交後才會通知 Helper。"
+               if private_intake() else "🛟 **聯絡 Helper**　取得求助頻道連結。請勿公開敏感資料。")
         )
     return discord.Embed(title="ℹ️ 使用說明", description=description, color=MENU_COLOR)
 
