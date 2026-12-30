@@ -180,6 +180,14 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
         from scripts.verify_release import check_scheduled
         with patch.dict(os.environ, DRINK_DATA_DIR=str(self.root)):
             check_scheduled(digest)
+        # Same inline postcheck as the workflow with nine offline stand-ins.
+        from scripts.verify_release import CHECKS
+        for name in CHECKS:
+            (self.root/'scripts'/f'{name}.py').write_text('pass')
+        post = self.run_inline('-c', (ROOT/'scripts/verify_release.py').read_text(), 'b'*40, digest)
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertEqual(post.stdout.count('Passed verify_'), 9)
+        self.assertIn('Scheduled plan book matches verified backup', post.stdout)
         p = PlanBook(self.file).get(self.key)
         before = self.file.read_bytes()
         bot = Mock()
@@ -242,6 +250,37 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(failed.positions.unavailable)
         self.assertEqual(failed.get(self.key), p)
         self.assertEqual(self.file.read_bytes(), saved)
+
+    def test_running_picker_never_overwrites_unreconciled_receipt(self):
+        self.change(guild=config.GUILD_ID, channel=FC, game=GAME_LABELS['fc'], mode=MODE_PRESETS['fc'][0])
+        book = PlanBook(self.file)
+        p = book.get(self.key)
+        page, _ = book.positions.apply(book, p, 10)
+        book.positions.apply(book, p, 10, page=page, value='GK')
+        saved = self.file.read_bytes()
+        private, = self.root.glob('*.fc-*.tmp')
+        original = private.read_bytes()
+        for damage in ('missing', 'permissions', 'mismatch'):
+            with self.subTest(damage=damage):
+                private.write_bytes(original)
+                private.chmod(0o600)
+                self.file.write_bytes(saved)
+                book = PlanBook(self.file)
+                page, _ = book.positions.apply(book, p, 10)
+                if damage == 'missing':
+                    private.unlink()
+                elif damage == 'permissions':
+                    private.chmod(0o644)
+                else:
+                    private.write_bytes(b'{}')
+                self.blocked()
+                self.assertIsNone(book.positions.apply(book, p, 10, page=page, value='CM'))
+                self.assertTrue(book.positions.unavailable)
+                self.assertEqual(saved, self.file.read_bytes())
+                book.act(self.key, 20, 'join_only', generation=1)
+                self.assertIn(20, book.get(self.key)['members'])
+                self.assertEqual(book.state['fc_choices_v1'], json.loads(saved)['fc_choices_v1'])
+                self.blocked()
 
     def test_picker_also_protects_host_only_instant_and_mixed_book(self):
         policy = self.policy.read_bytes()
@@ -443,7 +482,7 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
             self.blocked()
 
     def run_inline(self, *args):
-        env = dict(DRINK_DATA_DIR=str(self.root), PATH=os.environ['PATH'],
+        env = dict(DRINK_DATA_DIR=str(self.root), PATH=os.environ['PATH'], APP_COMMIT='b'*40,
                    PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE='1')
         return subprocess.run([sys.executable, *args], cwd=self.root, env=env,
                               capture_output=True, text=True, timeout=20)

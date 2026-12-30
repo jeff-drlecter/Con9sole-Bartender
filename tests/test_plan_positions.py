@@ -662,6 +662,16 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('你：未選', (await self.panel(2))[1])
         self.assertNotIn('fc_choices_v1', self.book.state)
 
+    async def test_legacy_card_without_revision_can_open_roster_but_not_select(self):
+        raw = json.loads(self.book.path.read_bytes())
+        raw['plans'][self.key].pop('revision')
+        self.book.path.write_text(json.dumps(raw))
+        self.reboot()
+        view, intro = await self.panel(2)
+        self.assertIsNone(view.positions)
+        self.assertNotIn('今場踢咩位', intro)
+        self.assertNotIn('fc_choices_v1', self.book.state)
+
     async def test_crash_before_pointer_commit_and_after_replacement(self):
         view, _ = await self.panel(2)
         await self.choose(view, 'RB')

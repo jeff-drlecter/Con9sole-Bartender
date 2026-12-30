@@ -47,7 +47,6 @@ class Positions:
 
     def __init__(self):
         self.entries = {}
-
         self.unavailable = False
 
     def retained(self, plans, now, entries=None):
@@ -71,13 +70,15 @@ class Positions:
         with book.lock:
             now = book.clock()
             plans = book.state['plans']
-            if self.unavailable:
+            from features.plan_position_store import available
+            if not available(book) or type(checked.get('revision')) is not int:
                 if page is None:
                     raise PositionsFull
                 return None
             self.entries = self.retained(plans, now)
             plan = plans.get(checked['id'])
-            if (not eligible(plan, uid, now) or occurrence(plan) != occurrence(checked)
+            if (not eligible(plan, uid, now) or type(plan.get('revision')) is not int
+                    or occurrence(plan) != occurrence(checked)
                     or plan.get('revision') != checked.get('revision')):
                 return None
             key = (plan['id'], uid)

@@ -35,7 +35,9 @@ def check_scheduled(expected):
         raise SystemExit("Plan book changed after cutover. Reconcile before further release; do not overwrite.")
     book = json.loads(payload)
     if 'fc_choices_v1' in book:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        # The Fly workflow runs the verifier inline from the image workdir.
+        if '__file__' in globals() and Path(__file__).resolve().parent.name == 'scripts':
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from features.plan_position_store import load
         try:
             load(path, book, time.time(), margin=0)

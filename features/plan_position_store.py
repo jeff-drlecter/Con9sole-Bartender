@@ -32,11 +32,8 @@ def _rows(entries, plans):
             for (key, uid), entry in sorted(entries.items()) if entry.choice is not None]
 
 
-def load(path, book, now, *, margin=None):
-    """Read-only. Boot skips naturally expired choices. A release must account for all."""
-    if REF not in book:
-        return {}, False
-    path = _file(path, book[REF])
+def _read(path, ref):
+    path = _file(path, ref)
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o077
             or info.st_size > LIMIT * 512):
@@ -44,9 +41,34 @@ def load(path, book, now, *, margin=None):
     data = json.loads(path.read_bytes())
     if (not isinstance(data, dict) or data.keys() != {'nonce', 'rows'}
             or not re.fullmatch('[0-9a-f]{32}', data['nonce'])
-            or _digest(data) != book[REF] or not isinstance(data['rows'], list)
+            or _digest(data) != ref or not isinstance(data['rows'], list)
             or not 0 < len(data['rows']) <= LIMIT):
         raise ValueError('Invalid private position snapshot')
+    return data
+
+
+def available(book):
+    """A missing or damaged committed generation must never be silently replaced."""
+    positions = book.positions
+    if positions.unavailable:
+        return False
+    if positions.ref is not None:
+        try:
+            _read(book.path, positions.ref)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            positions.unavailable = True
+            positions.entries.clear()
+            positions.saved = []
+            logging.getLogger(__name__).warning('Private position reconciliation required')
+            return False
+    return True
+
+
+def load(path, book, now, *, margin=None):
+    """Read-only. Boot skips naturally expired choices. A release must account for all."""
+    if REF not in book:
+        return {}, False
+    data = _read(path, book[REF])
     entries, seen = {}, set()
     for key, uid, choice, expires, revision, scope in data['rows']:
         p = book['plans'][key]
@@ -132,7 +154,9 @@ def needs_cleanup(positions, kept, plans):
 
 def commit(book, state, plans, selections, write):
     positions = book.positions
-    if positions.unavailable:
+    if not available(book):
+        if selections is not None:
+            raise OSError('Private position reconciliation required')
         write(book.path, dict(state, plans=plans))
         book.state = state
         return
