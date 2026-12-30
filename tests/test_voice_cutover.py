@@ -155,7 +155,10 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         with sqlite3.connect(self.root / 'community_stats.sqlite3') as db:
             db.executescript("CREATE TABLE squad_interest_delivery(session_id TEXT,users TEXT,state TEXT);"
                              "CREATE TABLE squad_ended_sessions(session_id TEXT); CREATE TABLE squad_card_posts(state TEXT);")
-        (self.root / 'python').symlink_to(sys.executable)
+        # A symlink outside the venv loses the installed PlanBook dependencies.
+        python = self.root / 'python'
+        python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        python.chmod(0o700)
         (self.root / 'fake.py').write_text(REMOTE)
         (self.root / 'socket_fixture.py').write_text(SOCKET_FIXTURE)
         fly = self.root / 'flyctl'
@@ -199,6 +202,23 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.trace().count('persisted'), 1)
         self.assertTrue((self.root / 'voice-123.2' / 'observe').exists())
         self.assertLess(self.trace().index('preflight'), self.trace().index('persisted'))
+        self.assertLess(self.trace().index('persisted'), self.trace().index('after-backup'))
+
+    async def test_future_plan_checked_inside_paired_probe(self):
+        import time
+        from features.squad_plans import PlanBook
+        from features.plan_delivery import options
+        file = self.root / 'squad_plans.json'
+        book = PlanBook(file)
+        p = book.create(guild=2, channel=3, owner=4, game='TFT', mode='Duo',
+                        start=int(time.time())+7200, party=1, capacity=4,
+                        assembly_host=True, delivery_options=options(1,4))
+        book.publish(p['id'], 5)
+        expected = hashlib.sha256(file.read_bytes()).hexdigest()
+        await self.begin()
+        result = await self.shell(SNAPSHOT=expected)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.trace().count('deploy'), 1)
         self.assertLess(self.trace().index('persisted'), self.trace().index('after-backup'))
 
     async def test_observed_busy_success_is_a_stop(self):

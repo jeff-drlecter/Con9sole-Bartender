@@ -1,5 +1,7 @@
 """Run the post-deploy checks in one Fly session, one Python process per check."""
+import hashlib
 import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -19,7 +21,20 @@ CHECKS = (
 )
 
 
-def main(expected):
+def check_scheduled(expected):
+    if expected == "none":
+        return
+    if not re.fullmatch(r"[a-f0-9]{64}", expected):
+        raise SystemExit("Invalid scheduled plan evidence")
+    root = Path(os.getenv("DRINK_DATA_DIR") or "/data").resolve(strict=True)
+    path = (root / "squad_plans.json").resolve(strict=True)
+    path.relative_to(root)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        raise SystemExit("Plan book changed after cutover. Reconcile before further release; do not overwrite.")
+    print("Scheduled plan book matches verified backup", flush=True)
+
+
+def main(expected, scheduled):
     if not re.fullmatch(r"[0-9a-f]{40}", expected) or os.environ.get("APP_COMMIT") != expected:
         raise SystemExit("Unexpected runtime commit")
     print(f"runtime_commit={expected}", flush=True)
@@ -31,7 +46,10 @@ def main(expected):
         if result.returncode:
             raise SystemExit(f"{check} failed (exit {result.returncode}, {elapsed:.1f}s)")
         print(f"Passed {check} ({elapsed:.1f}s)", flush=True)
+    check_scheduled(scheduled)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    if len(sys.argv) != 3:
+        raise SystemExit("Expected runtime and plan evidence")
+    main(*sys.argv[1:])

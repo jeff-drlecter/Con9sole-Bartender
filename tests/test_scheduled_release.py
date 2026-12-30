@@ -1,0 +1,167 @@
+"""Exercise the real schedule, backup, cutover and restart entry points offline."""
+import json
+import os
+from pathlib import Path
+import shlex
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from cogs import squad_plans
+from features.plan_delivery import options
+from features.plan_positions import FC, GAME_LABELS, MODE_PRESETS, config
+from features.squad_plans import PlanBook
+from scripts import inspect_round_readiness as guard
+from scripts.preflight_release import command, compare, scheduled_check
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = (ROOT / 'scripts/inspect_round_readiness.py').read_text()
+
+
+class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / 'cogs').mkdir()
+        self.file = self.root / 'squad_plans.json'
+        self.now = int(time.time())
+        self.book = PlanBook(self.file, clock=lambda: self.now - 600)
+        self.key = self.create(10, 11)
+        (self.root / 'squad_cards.json').write_text('{"sessions":{}}')
+        with sqlite3.connect(self.root / 'community_stats.sqlite3') as db:
+            db.executescript("CREATE TABLE squad_interest_delivery(session_id TEXT,users TEXT,state TEXT);"
+                             "CREATE TABLE squad_ended_sessions(session_id TEXT); CREATE TABLE squad_card_posts(state TEXT);")
+
+    def create(self, owner, message):
+        row = self.book.create(guild=2, channel=3, owner=owner, game="TFT", mode="Duo",
+                               start=self.now+7200, party=1, capacity=4, assembly_host=True,
+                               delivery_options=options(1, 4))
+        self.book.publish(row['id'], message)
+        return row['id']
+
+    def inspect(self):
+        return guard.inspect(self.root, {}, app_root=self.root, snapshot=True)
+
+    def blocked(self):
+        with self.assertRaises(ValueError):
+            guard.require_idle(self.inspect(), preserve_instant=True)
+
+    def change(self, **fields):
+        book = json.loads(self.file.read_bytes())
+        book['plans'][self.key].update(fields)
+        self.file.write_text(json.dumps(book))
+
+    def join(self):
+        p = self.book.act(self.key, 20, 'join_due', generation=1)
+        self.book.availability(self.key, 'available')
+        self.book.clean(self.key, p['revision'])
+        self.blocked()  # host notification still queued
+        delivery = p['delivery']
+        delivery['notices'][0].update(state='sent', message=123, delivered=self.now-500)
+        self.change(delivery=delivery)
+        self.book = PlanBook(self.file)
+
+    def test_strict_read_and_all_other_vetoes(self):
+        result = self.inspect()
+        self.assertTrue(result['resumable_scheduled'])
+        self.assertFalse(result['resumable_instant_only'])
+        guard.require_idle(result, preserve_instant=True)
+        with self.assertRaises(ValueError):
+            guard.require_idle(result)
+        with self.assertRaises(ValueError):
+            guard.require_idle(dict(result, voice_records_verified=True, receipt_origin_column=True),
+                               preserve_instant=True, emergency=True)
+        for field in result:
+            if field.endswith('_present') and field != 'active_plans_present':
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    guard.require_idle({**result, field: True}, preserve_instant=True)
+        for bad in (False, 1, 'true', None):
+            with self.assertRaises(ValueError):
+                guard.require_idle(dict(result, resumable_scheduled=bad), preserve_instant=True)
+
+    def test_one_unsafe_plan_stops_all(self):
+        self.create(12, 13)
+        self.join()
+        guard.require_idle(self.inspect(), preserve_instant=True)
+        before = self.file.read_bytes()
+        p = self.book.get(self.key)
+        a, d = p['assembly'], p['delivery']
+        for changes in (
+                dict(status='gathering'), dict(status='live'), dict(status='due'), dict(status='posting'),
+                dict(instant=True), dict(analytics_test=True), dict(voice=9), dict(voice_attempt=True),
+                dict(session='old'), dict(future_feature=True), dict(dirty=True), dict(message=None),
+                dict(message=13), dict(availability='card_deleted'), dict(availability='denied'),
+                dict(community_rooms_pending=[3]), dict(start=self.now-1), dict(origin='unknown'),
+                dict(members=[20,20]), dict(unconfirmed=[20]), dict(assembly=dict(a, waiting=[20])),
+                dict(assembly=dict(a, opened=True)), dict(assembly=dict(a, retired=[99])),
+                dict(delivery=dict(d, event={'state':'linked','id':99})),
+                dict(delivery=dict(d, settings=dict(d['settings'], minimum=2))),
+                dict(delivery=dict(d, notices=[dict(d['notices'][0], message=None)])),
+                dict(guild=config.GUILD_ID, channel=FC, game=GAME_LABELS['fc'], mode=MODE_PRESETS['fc'][0]),
+                *(dict(delivery=dict(d, notices=[dict(d['notices'][0], state=s)]))
+                  for s in ('sending','unknown','future'))):
+            with self.subTest(fields=list(changes)):
+                self.file.write_bytes(before)
+                self.change(**changes)
+                self.blocked()
+
+    def test_clock_rechecked_without_changes(self):
+        boundary = self.book.get(self.key)['start'] - guard.SCHEDULED_MARGIN
+        with patch.object(guard.time, 'time', return_value=boundary-1):
+            result = self.inspect()
+            guard.require_idle(result, preserve_instant=True)
+        with patch.object(guard.time, 'time', return_value=boundary):
+            self.assertEqual(self.inspect()['plan_snapshot'], result['plan_snapshot'])
+            self.blocked()
+
+    def run_inline(self, *args):
+        env = dict(DRINK_DATA_DIR=str(self.root), PATH=os.environ['PATH'],
+                   PYTHONPATH=str(ROOT), PYTHONDONTWRITEBYTECODE='1')
+        return subprocess.run([sys.executable, *args], cwd=self.root, env=env,
+                              capture_output=True, text=True, timeout=20)
+
+    async def test_backup_cutover_restart_card_and_consent(self):
+        self.join()
+        before = self.file.read_bytes()
+        p = self.book.get(self.key)
+        (self.root / 'inspect_round_readiness.py').write_text(SOURCE)
+        for name in ('verify_community_runtime', 'verify_news_category_state'):
+            (self.root / (name + '.py')).write_text('pass')
+        report = self.run_inline('-c', SOURCE, '--report-plans')
+        state = json.loads(report.stdout)
+        self.assertTrue(state['resumable_scheduled'])
+        self.assertFalse(state['deployment_approved'])
+        self.assertNotIn('plan_snapshot', state)
+        first = self.run_inline(*shlex.split(command(self.root, record_plans=True))[1:])
+        self.assertEqual(first.returncode, 0, first.stderr)
+        backup = self.run_inline('-c', (ROOT/'scripts/backup_runtime.py').read_text(), 'b'*40)
+        self.assertEqual(backup.returncode, 0, backup.stderr)
+        digest = compare(first.stdout, backup.stdout)
+        self.assertEqual(scheduled_check(first.stdout, digest), digest)
+        for bad in ('', first.stdout*2, first.stdout.replace('scheduled_check=', 'missing='),
+                    first.stdout.replace('scheduled_check='+digest, 'scheduled_check='+'1'*64)):
+            with self.assertRaises(ValueError):
+                compare(bad, backup.stdout)
+        def cutover():
+            return self.run_inline('-c', SOURCE, '--require-idle', '--match-plans', digest)
+        self.assertEqual(cutover().returncode, 0)
+        copy = next(self.root.glob('release_backups/*/stores/squad_plans.json'))
+        self.assertEqual(PlanBook(copy).get(self.key), p)
+        bot = Mock()
+        with patch.object(squad_plans, 'DATA_DIR', self.root):
+            cog = squad_plans.SquadPlans(bot)
+        with patch.object(cog.tick, 'start'):
+            await cog.cog_load()
+        await cog.tick()
+        self.assertEqual([c.kwargs.get('message_id') for c in bot.add_view.call_args_list], [None, 11])
+        self.assertEqual(cog.book.get(self.key), p)
+        self.assertEqual(before, self.file.read_bytes())
+        bot.get_channel.assert_not_called()
+        # Consent can change even without an RSVP revision bump.
+        self.book.act(self.key, 20, 'join_only', generation=1)
+        self.assertEqual(self.book.get(self.key)['revision'], p['revision'])
+        self.assertNotEqual(cutover().returncode, 0)

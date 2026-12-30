@@ -82,6 +82,58 @@ def quiet_instant(key, plan, now):
     return n is None or (type(n) is int and 1 <= n <= (capacity or 198))
 
 
+# Reserve the whole deploy job timeout even after the build. Re-evaluate against the clock at cutover.
+SCHEDULED_MARGIN = 30 * 60
+
+
+def quiet_scheduled(key, p, now):
+    """Called only after validating the complete book with the installed reader."""
+    from features.plan_positions import eligible as can_pick_position
+
+    required = set('id guild channel owner game mode start party capacity members status message '
+                   'dirty instant late unconfirmed reminders withdrawn revision created_at '
+                   'analytics_test origin delivery assembly'.split())
+    if not required <= p.keys() <= required | {'owner_label', 'play_style', 'community_key', 'availability'}:
+        return False
+    if not (re.fullmatch('[0-9a-f]{32}', key) and p['status'] == 'open'
+            and p['instant'] is False and p['origin'] == 'scheduled'
+            and p['message'] and p['dirty'] is False and p['analytics_test'] is False
+            and type(p['revision']) is int and p['revision'] >= 0
+            and type(p['created_at']) in (int, float) and 0 < p['created_at'] <= now
+            and type(p['start']) is int and now + SCHEDULED_MARGIN < p['start'] <= now + 14 * 86400
+            and p['party'] <= 99 and p['owner'] not in p['members'] and not p['unconfirmed']
+            and (p['capacity'] is None or p['party'] + len(p['members']) <= p['capacity'] <= p['party'] + 99)
+            and isinstance(p.get('owner_label', ''), str)):
+        return False
+    # Newly published cards acquire availability only on their first refresh.
+    if p.get('availability') != 'available' and (
+            'availability' in p or p['revision'] or p['members']):
+        return False
+    if can_pick_position(p, p['owner'], now):  # Private choices live only in process memory.
+        return False
+    a = p['assembly']
+    if (a.keys() != {'generation', 'host', 'members', 'waiting', 'due', 'nudge', 'retired'}
+            or a['generation'] != 1 or a['waiting'] or a['due'] or a['nudge'] or a['retired']):
+        return False
+    d = p['delivery']
+    settings = d['settings']
+    if (d.keys() != {'settings', 'event', 'notices', 'seen'} or d['event']
+            or settings.keys() != {'auto_event', 'minimum', 'host_notices'}
+            or not set(p['members']).issubset(d['seen'])
+            or settings['auto_event'] and p['party'] + len(p['members']) >= settings['minimum']):
+        return False
+    return all(n['state'] in {'failed', 'skipped', 'skipped_disabled', 'skipped_restart', 'skipped_access'}
+               or (n['state'] == 'sent' and type(n.get('message')) is int and n['message'] > 0)
+               for n in d['notices'])
+
+
+def scheduled_snapshot(book, current, now):
+    # Do not infer compatibility from a schema number, nor migrate on inspection.
+    check_delivery_records(book)
+    return (all(quiet_scheduled(k, p, now) or quiet_instant(k, p, now) for k, p in current)
+            and len({p['message'] for _, p in current}) == len(current))
+
+
 def check_voice_records(cards):
     """Do not promote a truncated or unrecognised row to verified active voice."""
     if any(cards.get(key, {}) != {} for key in (
@@ -186,7 +238,12 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False, emergency=Fals
         now = time.time()
         eligible = (book.get('schema') == 2 and bool(current)
                     and all(quiet_instant(k, p, now) for k, p in current))
-        evidence.update(plan_snapshot=hashlib.sha256(payload).hexdigest(),
+        scheduled = (not emergency and bool(current) and not eligible
+                     and any(p['status'] == 'open' for _, p in current)
+                     and scheduled_snapshot(book, current, now))
+        if scheduled:
+            check_voice_records(cards)
+        evidence.update(resumable_scheduled=scheduled, plan_snapshot=hashlib.sha256(payload).hexdigest(),
                         resumable_instant_only=eligible)
     return dict(**legacy, **evidence, inspection='completed_read_only',notification_store='integrity_checked',
         receipt_origin_column=has_origins,unclassified_active_receipts_present=unknown,
@@ -226,7 +283,8 @@ def require_idle(result, *, preserve_instant=False, emergency=False):
     voice = 'persisted_active_voice_sessions_present'
     verified_active = emergency and result.get(voice) is True
     resumable = (not emergency and preserve_instant and result.get('active_plans_present') is True
-                 and result.get('resumable_instant_only') is True)
+                 and (result.get('resumable_instant_only') is True
+                      or result.get('resumable_scheduled') is True))
     blocked = [key for key in flags if result.get(key) is not False
                and not (key == voice and verified_active)
                and not (key == 'active_plans_present' and resumable)]
@@ -250,9 +308,10 @@ def require_idle(result, *, preserve_instant=False, emergency=False):
 if __name__=='__main__':
     try:
         args = sys.argv[1:]
+        report = args == ['--report-plans']
         recording = args == ['--require-idle', '--record-plans']
         matching = len(args) == 3 and args[:2] == ['--require-idle', '--match-plans']
-        if args and args != ['--require-idle'] and not (recording or matching):
+        if args and args != ['--require-idle'] and not (recording or matching or report):
             raise ValueError('Unknown inspection arguments')
         # Only the protected runner builds this inline script. Neither argv nor
         # the machine environment selects an emergency exception.
@@ -261,17 +320,20 @@ if __name__=='__main__':
         if emergency and (not (recording or matching) or not re.fullmatch('[a-f0-9]{40}', previous)
                           or os.environ.get('APP_COMMIT') != previous):
             raise ValueError('Unexpected deployed base')
-        result=inspect(os.getenv('DRINK_DATA_DIR') or '/data', snapshot=recording or matching,
+        result=inspect(os.getenv('DRINK_DATA_DIR') or '/data', snapshot=recording or matching or report,
                        emergency=emergency)
         if matching and result['plan_snapshot'] != args[2]:
             raise SystemExit('Plan book changed after preflight. Deployment held.')
     except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,AttributeError,ImportError):
         raise SystemExit('Readiness inspection unavailable; deployment remains unverified') from None
+    if report:
+        result.pop('plan_snapshot')
     print(json.dumps(result,ensure_ascii=False))
     if '--require-idle' in sys.argv:
         try:
             require_idle(result, preserve_instant=recording or matching, emergency=emergency)
             if recording:
                 print('checked_plans=' + result['plan_snapshot'])
+                print('scheduled_check=' + (result['plan_snapshot'] if result['resumable_scheduled'] else 'none'))
         except ValueError as exc:
             raise SystemExit(str(exc)) from None

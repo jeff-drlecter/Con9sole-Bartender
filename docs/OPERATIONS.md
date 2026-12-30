@@ -200,7 +200,7 @@ Admin `/reload` always syncs the guild. If Discord's command list was changed ex
 
 After syncing the Welcome verification message command, grant the configured Helper role access to that single command in Discord Integrations. [Setup and acceptance](WELCOME_VERIFICATION.md)
 
-### Restart with an untouched instant recruitment
+### Restart with an untouched instant recruitment or a quiet future booking
 
 The normal readiness report still counts every active plan. A bare `--require-idle`
 still holds all of them. The reviewed deployment runs `--require-idle --record-plans`
@@ -211,11 +211,40 @@ Never create markers by hand. Check live Discord voice occupancy separately.
 
 Only published, unchanged instant cards for a single host with no participants, prior
 joins, edits, events, reminders, voice work or other activity qualify. Hold during
-the first and last five minutes. Scheduled and unknown plan variants never qualify.
+the first and last five minutes. Unknown plan variants never qualify.
 The bot restores persistent controls on the same messages. Do not cancel, archive,
 or replay a card for a restart. After startup check the original card and plan
 record. These checks are point-in-time observations, not a global lock.
 If reverting, restore the workflow and its scripts together.
+
+#### Future bookings (Beta, ordinary releases only)
+
+The read-only workflow uses `--report-plans`. An active plan still counts as active.
+Only consider an exception if the report explicitly shows `resumable_scheduled=true`
+or the existing untouched-instant flag, all other guards are clear, and both manual
+voice checks are performed at their usual times. A missing flag, an old workflow or
+a successful inspection alone grants no exception. Keep bare `--require-idle` strict.
+Do not use this exception during an emergency release.
+
+Check every active card against the installed schema-2 reader. Future bookings must
+be published, clean, open and more than 30 minutes from assembly at both checks.
+This reserves the entire deployment job timeout. Confirmed RSVPs and reminder
+consent may remain. Hold for pending delivery, an Event or a reached auto-Event
+threshold, room work, uncertain card state, a new occurrence, unknown fields or
+FC position selection stored only in memory. A fresh card with no edits or signups
+may have no refresh status yet. The existing instant-card rules still apply to any
+other active card in the same book.
+
+For this path, match the entire plan file again on the running machine after the
+nine health checks using the digest verified against the backup. The extra read
+uses the existing SSH session and logs no roster. Recheck the original card and
+controls before closing the release. A late signup, a change of consent or even an
+unrelated plan edit after the final preflight can cause a mismatch. Stop further
+releases and reconcile the current records with the verified backup. Never restore
+a stale file over newer signups, resend a reminder or retry deployment automatically.
+The file checks do not freeze writes or guarantee uninterrupted interactions.
+Rollback the workflow and the inspector, preflight and runtime verifier together.
+No storage migration is involved.
 
 ### Emergency voice release (Beta, manual only)
 
