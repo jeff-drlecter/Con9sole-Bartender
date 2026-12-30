@@ -175,6 +175,8 @@ class PlanBook(InterestState):
         state = json.loads(raw) if raw is not None else {'plans': {}, 'schema': 2}
         self.validate_loaded(state)
         self.state = state
+        from features.plan_position_store import restore
+        restore(self)
         if state.get('schema', 1) < 2:
             backup = self.path.with_suffix(self.path.suffix + '.before-unified-v2')
             if raw is not None and backup.exists() and backup.read_bytes() != raw:
@@ -251,7 +253,7 @@ class PlanBook(InterestState):
             validate_context(p.get('team_context'), p['game'], p.get('play_style'))
         validate_interests(state)
 
-    def _write(self, state):
+    def _write(self, state, *, selections=None):
         # Schema 2 readers require capacity > party. Keep the last valid target
         # on disk and scope a zero-extra-slots override to this exact revision.
         plans = state['plans'].copy()
@@ -260,10 +262,8 @@ class PlanBook(InterestState):
                 fallback = next((edit.get('capacity') for edit in reversed(plan['live_edits'])
                                  if edit.get('capacity') != plan['party']), None)
                 plans[key] = dict(plan, capacity=fallback, closed_at_party=[plan['party'], plan['revision']])
-        atomic_write_json(self.path, dict(state, plans=plans))
-        self.state = state
-        if self.positions.entries:
-            self.positions.prune(plans, self.clock())
+        from features.plan_position_store import commit
+        commit(self, state, plans, selections, atomic_write_json)
 
     def get(self, key):
         with self.lock:
@@ -785,8 +785,13 @@ class PlanBook(InterestState):
                     changed = True
             if changed:
                 self._write(state)
-            elif self.positions.entries:
-                self.positions.prune(state['plans'], now)
+            elif not self.positions.unavailable:
+                kept = self.positions.retained(state['plans'], now)
+                from features.plan_position_store import needs_cleanup
+                if needs_cleanup(self.positions, kept, state['plans']):
+                    self._write(state)
+                else:
+                    self.positions.entries = kept
 
 
 def reminder_recipients(plan):

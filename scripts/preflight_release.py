@@ -28,6 +28,15 @@ for name, source, flags in {checks!r}:
     return shlex.join(["python", "-c", script])
 
 
+def scheduled_check(first, digest):
+    markers = [line for line in first.splitlines() if line.startswith("scheduled_check=")]
+    if markers == ["scheduled_check=none"]:
+        return "none"
+    if markers != ["scheduled_check=" + digest]:
+        raise ValueError("Missing or inconsistent scheduled plan evidence")
+    return digest
+
+
 def compare(first, backup):
     def marker(text):
         values = [line for line in text.splitlines() if line.startswith("checked_plans=")]
@@ -38,12 +47,15 @@ def compare(first, backup):
     digest = marker(first)
     if digest != marker(backup):
         raise ValueError("Plan backup does not match preflight")
+    scheduled_check(first, digest)
     return digest
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--compare":
-        print(compare(Path(sys.argv[2]).read_text(), Path(sys.argv[3]).read_text()))
+    if len(sys.argv) == 4 and sys.argv[1] in ("--compare", "--postcheck"):
+        first = Path(sys.argv[2]).read_text()
+        digest = compare(first, Path(sys.argv[3]).read_text())
+        print(digest if sys.argv[1] == "--compare" else scheduled_check(first, digest))
     elif len(sys.argv) == 1:
         print(command(Path(__file__).resolve().parent, record_plans=True))
     else:
