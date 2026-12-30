@@ -1,0 +1,18 @@
+# Review in version control. Each game is [English sort name, displayed edition].
+# The edition is descriptive only. Changing a binding requires a separate review.
+revision = 1
+promoted = ["gta", "tft"]
+frequent = ["fc", "2k"]
+
+[games]
+gta = ["Grand Theft Auto VI", "VI"]
+tft = ["Teamfight Tactics", "TFT"]
+fc = ["EA SPORTS FC 27", "FC27"]
+2k = ["NBA 2K27", "2K27"]
+apex = ["Apex Legends", "Apex"]
+bf = ["Battlefield 6", "BF6"]
+df = ["Delta Force", "Delta"]
+hd2 = ["Helldivers 2", "HD2"]
+mh = ["Monster Hunter Wilds", "Wilds"]
+tfd = ["The First Descendant", "TFD"]
+wwm = ["Where Winds Meet", "WWM"]

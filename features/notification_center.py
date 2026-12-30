@@ -164,12 +164,15 @@ class CenterView(SafeView):
 
     def game_line(self,r):
         label=discord.utils.escape_mentions(discord.utils.escape_markdown(r['label']))[:140]
+        return f"• {label} · {self.game_status(r)}"
+
+    def game_status(self, r):
         status=text(self.member,r['kind'])
         if r.get('uncertain'):
             status=(status+' · ' if r['kind']!='pending' else '')+text(self.member,'delivery_uncertain')
         elif r.get('pending') and r['kind']!='pending':
             status+=' · '+text(self.member,'pending')
-        return f"• {label} · {status}"
+        return status
 
     def plan_status(self, row):
         state = row['status'] if row['status'] in PLAN_STATES else 'unknown'
@@ -178,7 +181,8 @@ class CenterView(SafeView):
 
     def option(self, row):
         if self.section == 'games':
-            return discord.SelectOption(label=row['label'][:100], value=row['id'])
+            return discord.SelectOption(label=row['label'][:100], value=row['id'],
+                                        description=self.game_status(row))
         # Discord select descriptions are plain text, so include the timezone.
         start = plan_start(row)
         when = start.strftime('%d/%m %H:%M UTC+8 · ') if start else ''

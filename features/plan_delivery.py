@@ -170,16 +170,28 @@ class PlanDelivery:
         return guild, channel, bot_member
 
     async def destination(self, guild, source, bot_member, p):
+        from features.lounge_voice import for_channel
         from features.tempvc_settings import get_hub_channel_name
-        channels = await guild.fetch_channels()
         live = p.get('voice') and p['status'] == 'live'
-        if live:
-            candidates = [c for c in channels if c.id == p['voice']]
-        elif game := central_chat(source):
-            candidates = [c for c in channels if c.id == game.hub_id]
+        if lounge := for_channel(source):
+            target = p['voice'] if live else lounge.hub
+            try:
+                voice = await guild.fetch_channel(target)
+            except (discord.InvalidData, discord.NotFound):
+                return None
+            if (not isinstance(voice, discord.VoiceChannel) or voice.id != target
+                    or voice.guild.id != guild.id or (live and not lounge.room_matches(voice))):
+                return None
+            candidates = [voice]
         else:
-            candidates = [c for c in channels if isinstance(c, discord.VoiceChannel)
-                          and c.category_id == source.category_id and c.name.strip() == get_hub_channel_name()]
+            channels = await guild.fetch_channels()
+            if live:
+                candidates = [c for c in channels if c.id == p['voice']]
+            elif game := central_chat(source):
+                candidates = [c for c in channels if c.id == game.hub_id]
+            else:
+                candidates = [c for c in channels if isinstance(c, discord.VoiceChannel)
+                              and c.category_id == source.category_id and c.name.strip() == get_hub_channel_name()]
         for voice in candidates:
             voice.guild = source.guild
         candidates = [c for c in candidates if same_audience(source, c, hub=not live)]

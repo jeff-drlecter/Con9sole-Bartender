@@ -29,7 +29,7 @@ WORKFLOW = (ROOT / '.github/workflows/fly-deploy.yml').read_text()
 MACHINE = '123abc'
 SHA = 'b' * 40
 IMAGE = 'registry.fly.io/con9sole-bartender:git-'
-ENV = dict(MACHINE=MACHINE, IMAGE=IMAGE + 'a'*40, GITHUB_SHA=SHA,
+ENV = dict(MACHINE=MACHINE, IMAGE=IMAGE + 'a'*40, GITHUB_SHA=SHA, RESIDENT_ROUTE='image',
            GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2', REQUEST='ordinary')
 
 # Stub unrelated checks, backup and observer. Do not replace the guard or deploy line.
