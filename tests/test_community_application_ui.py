@@ -132,6 +132,40 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('Private_FC', self.text)
         return await self.act(200, queue, '選擇待批編號，私人核對', queue.children[-1].options[0].value)
 
+    async def test_overlapping_fc_codes_use_the_same_receipt_through_withdrawal(self):
+        fourth = 'ea-sports-fc-001'
+        for key in ('1', '2', '3', fourth):
+            card = self.directory.save(key, create=True, game='FC27', name='Club ' + key,
+                                       pic_id=100, status='open', notes='')
+            self.directory.details.change(card, EMPTY, jobs={'review': {'uid': 200, 'accepted': True}})
+        receipts = []
+        for key, number in [('1', '001'), (fourth, '004')]:
+            await self.enable(key)
+            await self.act(300, await self.preview(key), '同意分享並提交')
+            token = self._latest_result().request_id
+            receipts.append(token)
+            self.assertIn('ea-sports-fc-' + number, self.text)
+            self.assertIn(token[:8], self.text)
+        view = await self.results()
+        self.assertNotIn(fourth, self.text)
+        for token in receipts:
+            self.assertIn(token[:8], self.text)
+        select = view.children[-1]
+        token = receipts[1]
+        option = next(item for item in select.options if item.value == token)
+        self.assertIn(token[:8], option.label)
+        self.assertNotIn(fourth, option.label)
+        with patch.object(self.directory, 'display_details', side_effect=AssertionError):
+            confirm = await self.act(300, view, '選擇要撤回的申請', token)
+            self.assertIn(token[:8], self.text)
+            self.assertNotIn(fourth, self.text)
+            await self.act(300, confirm, '確認撤回')
+        await self.inbox(key='1')
+        self.assertIn('待批 1', self.text)
+        await self.inbox(key=fourth)
+        self.assertIn('待批 0', self.text)
+        self.dm.assert_not_awaited()
+
     async def test_approve_then_reject_reapplication(self):
         await self.enable()
         nonces = set()

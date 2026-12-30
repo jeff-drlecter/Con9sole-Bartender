@@ -124,7 +124,7 @@ async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
     view = Panel(cog, owner)
     show = partial(mine, cog=cog, owner=owner, joined=joined)
     view.button('重新整理', show)
-    lines = ['**我的入會申請 (Beta)**', '只供本人查看 · 結果保留 7 日。下列為原申請識別碼，公會現行代碼可能不同。']
+    lines = ['**我的入會申請 (Beta)**', '只供本人查看 · 結果保留 7 日。請核對提交回條的申請編號。']
     if withdraw:
         lines.append('已撤回，審批人無法再查閱該份 Game ID。')
     if not rows:
@@ -132,11 +132,11 @@ async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
     page = min(page, max(0, (len(rows)-1)//10))
     options = []
     for row in pages(view, rows, page, show):
-        # Only the stable team code from the user's own receipt. Do not
-        # rediscover team names or other users after loss of section access.
-        lines.append(f'`{row.key}` · {row.request_id[:8]}　{RESULTS[row.status]}')
+        # A historic team key can now be another club's public number.
+        # Only use the owner's receipt here, even after loss of section access.
+        lines.append(f'申請編號 `{row.request_id[:8]}`　{RESULTS[row.status]}')
         if row.status == 'pending':
-            options.append(discord.SelectOption(label=f'{row.key} · {row.request_id[:8]}', value=row.request_id))
+            options.append(discord.SelectOption(label=f'申請編號 {row.request_id[:8]}', value=row.request_id))
     if options:
         async def confirm(click, value):
             await members(cog, click, owner, joined)
@@ -144,7 +144,7 @@ async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
             require(row)
             prompt = Panel(cog, owner)
             withdraw_button(prompt, partial(show, withdraw=value))
-            await cog.reply(click, f'撤回 `{row.key}` 的申請？已看過的資料無法收回。', view=prompt)
+            await cog.reply(click, f'確認撤回申請編號 `{row.request_id[:8]}`？已看過的資料無法收回。', view=prompt)
         select(view, '選擇要撤回的申請', options, confirm)
     await cog.reply(interaction, '\n'.join(lines), view=view)
 
@@ -316,9 +316,11 @@ class Admission:
             view.stop()
             current, _ = await self.check(click)
             require(current == grant and self.cog.application_drafts.get(self.owner) is view)
+            code = self.cog.directory.public_code(self.card['key'])
             store.submit(*self.team, grant, self.owner, self.joined, handle, request_id,
                          previous=previous, primary_revision=primary_revision, result_dm=True)
-            await self.cog.reply(click, '已送交指定 PIC 私人核對。請到公會列表 → 我的申請查看結果或撤回。')
+            await self.cog.reply(click, f'公會 `{code}` · 申請編號 `{request_id[:8]}`\n'
+                                 '已送交指定 PIC 私人核對。請到公會列表 → 我的申請查看結果或撤回。')
 
         async def cancel(click):
             require(click.user.id == self.owner and not view.is_finished())
