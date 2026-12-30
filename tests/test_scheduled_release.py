@@ -28,6 +28,9 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / 'cogs').mkdir()
+        self.policy = self.root / 'scripts/scheduled_restart.version'
+        self.policy.parent.mkdir()
+        self.policy.write_bytes((ROOT / 'scripts/scheduled_restart.version').read_bytes())
         self.file = self.root / 'squad_plans.json'
         self.now = int(time.time())
         self.book = PlanBook(self.file, clock=lambda: self.now - 600)
@@ -84,6 +87,33 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
         for bad in (False, 1, 'true', None):
             with self.assertRaises(ValueError):
                 guard.require_idle(dict(result, resumable_scheduled=bad), preserve_instant=True)
+
+    def test_first_install_cannot_grant_itself_the_scheduled_exception(self):
+        self.change(guild=config.GUILD_ID, channel=FC, game=GAME_LABELS['fc'], mode=MODE_PRESETS['fc'][0])
+        digest = self.inspect()['plan_snapshot']
+        valid = self.policy.read_bytes()
+        self.policy.unlink()
+        # The candidate's own module is on PYTHONPATH, but the running image is old.
+        report = self.run_inline('-c', SOURCE, '--report-plans')
+        self.assertFalse(json.loads(report.stdout)['resumable_scheduled'])
+        for action in (('--record-plans',), ('--match-plans', digest)):
+            held = self.run_inline('-c', SOURCE, '--require-idle', *action)
+            self.assertNotEqual(held.returncode, 0)
+            self.assertIn('active_plans_present', held.stderr)
+            self.assertNotIn('checked_plans=', held.stdout)
+        for bad in (b'', b'unknown', valid + valid):
+            self.policy.write_bytes(bad)
+            self.blocked()
+        self.policy.unlink()
+        self.policy.symlink_to(ROOT / 'scripts/scheduled_restart.version')
+        self.blocked()
+        self.policy.unlink()
+        self.book = PlanBook(self.file)
+        self.book.act(self.key, 10, 'cancel')
+        self.book.clean(self.key)
+        idle = self.run_inline('-c', SOURCE, '--require-idle', '--record-plans')
+        self.assertEqual(idle.returncode, 0, idle.stderr)
+        self.assertIn('scheduled_check=none', idle.stdout)
 
     def test_one_unsafe_plan_stops_all(self):
         self.create(12, 13)

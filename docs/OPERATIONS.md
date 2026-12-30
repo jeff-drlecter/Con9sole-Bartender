@@ -227,7 +227,11 @@ a successful inspection alone grants no exception. Keep bare `--require-idle` st
 Do not use this exception during an emergency release.
 
 Install this change only in a window allowed by the previous main. Never use a
-candidate inspection to authorize its own installation.
+candidate inspection to authorize its own installation. The report, preflight
+and final read require the running image's matching `scripts/scheduled_restart.version`
+for this exception. Old images can still restart when idle or under the original
+instant-card policy. Ship and roll back the policy file with the inspector.
+Never supply the file through a volume or create it on a running machine.
 
 Check every active card against the installed schema-2 reader. Future bookings must
 be published, clean, open and more than 30 minutes from assembly at both checks.

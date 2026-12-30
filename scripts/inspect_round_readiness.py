@@ -86,6 +86,14 @@ def quiet_instant(key, plan, now):
 SCHEDULED_MARGIN = 30 * 60
 
 
+def installed_scheduled_policy(app_root):
+    """Inline checks come from the candidate. Only the running image may opt in."""
+    scripts = (Path.cwd() if app_root is None else Path(app_root)) / 'scripts'
+    policy = scripts / 'scheduled_restart.version'
+    return (not scripts.is_symlink() and not policy.is_symlink() and policy.is_file()
+            and policy.read_bytes() == b'quiet-future-v1\n')
+
+
 def quiet_scheduled(key, p, now):
     """Called only after validating the complete book with the installed reader."""
     required = set('id guild channel owner game mode start party capacity members status message '
@@ -266,6 +274,7 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False, emergency=Fals
                     and all(quiet_instant(k, p, now) for k, p in current))
         scheduled = (not emergency and bool(current) and not eligible
                      and any(p['status'] == 'open' for _, p in current)
+                     and installed_scheduled_policy(app_root)
                      and scheduled_snapshot(book, current, now))
         if scheduled:
             check_voice_records(cards)
