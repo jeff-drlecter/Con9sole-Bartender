@@ -363,18 +363,11 @@ async def rules(i, cog):
 
 
 async def directory(i, cog, *, partners=False, page=0):
+    from features.share_streams import visible_stream_channel
     s = cog.store.state
     rows = []
     for login, e in sorted(s["entries"].items()):
-        # Reclassification does not move an existing card or a reserved send.
-        if e.get("message_id") or e.get("message_channel"):
-            source = e.get("message_channel")
-        elif e.get("pending"):
-            source = e["pending"].get("channel")
-        else:
-            source = s[e["group"] + "_channel"]
-        channel = i.guild.get_channel(source) if source else None
-        if not channel or not channel.permissions_for(i.user).view_channel or not e["enabled"]:
+        if not e["enabled"] or not visible_stream_channel(i.guild, i.user, s, e):
             continue
         if (partners and e["group"] == "partner") or (not partners and s["enabled"] and live(e)):
             rows.append(link(login))
@@ -438,7 +431,10 @@ class CenterButton(discord.ui.Button):
 
     async def callback(self, i):
         async def show(event, cog):
-            await event.response.send_message(**center_card(event), ephemeral=True)
+            from features.share_access import add_share
+            panel = center_card(event)
+            add_share(panel["view"], event, None, "streams")
+            await event.response.send_message(**panel, ephemeral=True)
         await guarded(i, show)
 
 
