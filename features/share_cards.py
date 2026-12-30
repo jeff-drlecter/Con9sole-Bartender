@@ -9,6 +9,7 @@ import discord
 from core.sqlite_storage import connect_sqlite
 from core.ui import SafeView
 from features.central_layout import GAME_CHATS
+from features.plan_browse_ui import words
 from features.share_access import CHATS, NONE
 
 STREAMS = (("members", "成員台"), ("partners", "合作友台"), ("live", "正在直播"),
@@ -44,8 +45,8 @@ class Card:
             prefix = TITLES[self.game] if self.game else "直播"
             title = f"{prefix} · {self.actions()[0][1]}"
         embed = discord.Embed(title=title, colour=0x5865F2,
-                              description="揀一個入口，開啟只有你睇到嘅私人頁面。")
-        embed.set_footer(text="按入去先核對你嘅權限 · 唔會自動報名或發通知")
+                              description="選擇下方功能，開啟只有你能看見的私人頁面。")
+        embed.set_footer(text="點選時會核對權限，不會自動報名或發送通知。")
         return embed
 
 
@@ -114,13 +115,13 @@ class Preview(Buttons):
     async def decide(self, i, *, confirm):
         if (self.used or self.is_finished() or self.owner != i.user.id or self.channel != i.channel_id
                 or not i.message.flags.ephemeral or i.client.get_cog("Share") is not self.cog):
-            await i.response.send_message("請重新開啟你自己嘅分享預覽。", ephemeral=True, allowed_mentions=NONE)
+            await i.response.send_message("請重新開啟自己的分享預覽。", ephemeral=True, allowed_mentions=NONE)
             return
         # Claim before the first await, including cancellation. Never replay an uncertain send.
         self.used = True
         self.stop()
         if not confirm:
-            await i.response.edit_message(content="已取消，冇發出分享。", embed=None, view=None)
+            await i.response.edit_message(content=words(i, "已取消，未發出分享。", "已取消，冇發出分享。"), embed=None, view=None)
             return
         await i.response.defer()
         await self.cog.publish(i, self.card, self.nonce)

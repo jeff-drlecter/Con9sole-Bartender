@@ -32,11 +32,11 @@ def game_actions(game: str) -> tuple[tuple[str, str], ...]:
     if game not in _ROUTES:
         return ()
     if game == 'fc':
-        actions = [('clubs', '公會目錄'), ('find', '搵隊友'), ('voice', '開房指引')]
+        actions = [('clubs', '公會目錄'), ('find', '找隊友'), ('voice', '開房指引')]
     elif game == 'tft':
         actions = [('find', '雙人搭檔'), ('live', '即時看板'), ('updates', '官方更新')]
     else:
-        actions = [('find', '搵隊友'), ('live', '即時看板'), ('voice', '開房指引')]
+        actions = [('find', '找隊友'), ('live', '即時看板'), ('voice', '開房指引')]
     actions.append(('notify', '組隊通知'))
     if provider := _provider(game):
         label = {'riot': 'Riot ID', 'ea': 'EA ID'}.get(provider)
