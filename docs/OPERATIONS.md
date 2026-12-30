@@ -233,7 +233,9 @@ consent may remain. Hold for pending delivery, an Event or a reached auto-Event
 threshold, room work, uncertain card state, a new occurrence, unknown fields or
 FC position selection stored only in memory. A fresh card with no edits or signups
 may have no refresh status yet. The existing instant-card rules still apply to any
-other active card in the same book.
+other active card in the same book. When preserving scheduled bookings, also
+hold for invalid historical cards, outstanding refreshes or an interest or instant
+card due to expire within the same 30-minute margin.
 
 For this path, match the entire plan file again on the running machine after the
 nine health checks using the digest verified against the backup. The extra read

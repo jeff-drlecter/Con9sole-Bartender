@@ -119,19 +119,47 @@ def quiet_scheduled(key, p, now):
     settings = d['settings']
     if (d.keys() != {'settings', 'event', 'notices', 'seen'} or d['event']
             or settings.keys() != {'auto_event', 'minimum', 'host_notices'}
+            or type(settings['auto_event']) is not bool
             or not set(p['members']).issubset(d['seen'])
             or settings['auto_event'] and p['party'] + len(p['members']) >= settings['minimum']):
         return False
-    return all(n['state'] in {'failed', 'skipped', 'skipped_disabled', 'skipped_restart', 'skipped_access'}
-               or (n['state'] == 'sent' and type(n.get('message')) is int and n['message'] > 0)
-               for n in d['notices'])
+    fields = set('id state boot due users created attempted recipients message delivered'.split())
+    for notice in d['notices']:
+        if not notice.keys() <= fields:
+            return False
+        if notice['state'] == 'sent':
+            if (type(notice.get('message')) is not int or notice['message'] <= 0
+                    or notice.get('recipients') != [p['owner']]
+                    or any(type(notice.get(k)) not in (int, float) or not 0 < notice[k] <= now
+                           for k in ('created', 'attempted', 'delivered'))):
+                return False
+        elif notice['state'] not in {'failed', 'skipped', 'skipped_disabled', 'skipped_restart', 'skipped_access'}:
+            return False
+    return True
 
 
 def scheduled_snapshot(book, current, now):
-    # Do not infer compatibility from a schema number, nor migrate on inspection.
+    # Loading the cog also registers historical cards and expires interests.
     check_delivery_records(book)
-    return (all(quiet_scheduled(k, p, now) or quiet_instant(k, p, now) for k, p in current)
-            and len({p['message'] for _, p in current}) == len(current))
+    horizon = now + SCHEDULED_MARGIN
+    if any(row['status'] == 'open' and row['expires'] <= horizon
+           for row in book.get('interests', {}).values()):
+        return False
+    messages = set()
+    for key, p in book['plans'].items():
+        if ('capacity' not in p or 'message' not in p or p.get('dirty') is not False
+                or not re.fullmatch('[0-9a-f]{32}', key)):
+            return False
+        if p['message'] is not None:
+            if p['message'] in messages:
+                return False
+            messages.add(p['message'])
+        if ('assembly' in p and not p['assembly'].get('closed')
+                and p['start'] + 7200 <= horizon):
+            return False
+    return all(quiet_scheduled(k, p, now) or (
+        quiet_instant(k, p, now) and p['start'] + 6 * 3600 > horizon)
+        for k, p in current)
 
 
 def check_voice_records(cards):

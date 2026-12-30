@@ -61,7 +61,8 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
         self.book.clean(self.key, p['revision'])
         self.blocked()  # host notification still queued
         delivery = p['delivery']
-        delivery['notices'][0].update(state='sent', message=123, delivered=self.now-500)
+        delivery['notices'][0].update(state='sent', message=123, attempted=self.now-501,
+                                      delivered=self.now-500, recipients=[p['owner']])
         self.change(delivery=delivery)
         self.book = PlanBook(self.file)
 
@@ -100,13 +101,42 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
                 dict(assembly=dict(a, opened=True)), dict(assembly=dict(a, retired=[99])),
                 dict(delivery=dict(d, event={'state':'linked','id':99})),
                 dict(delivery=dict(d, settings=dict(d['settings'], minimum=2))),
+                dict(delivery=dict(d, settings=dict(d['settings'], auto_event=None, minimum=1))),
                 dict(delivery=dict(d, notices=[dict(d['notices'][0], message=None)])),
+                dict(delivery=dict(d, notices=[dict(d['notices'][0], future_field=True)])),
+                dict(delivery=dict(d, notices=[dict(d['notices'][0], recipients=[53])])),
                 dict(guild=config.GUILD_ID, channel=FC, game=GAME_LABELS['fc'], mode=MODE_PRESETS['fc'][0]),
                 *(dict(delivery=dict(d, notices=[dict(d['notices'][0], state=s)]))
                   for s in ('sending','unknown','future'))):
             with self.subTest(fields=list(changes)):
                 self.file.write_bytes(before)
                 self.change(**changes)
+                self.blocked()
+
+    def test_history_must_also_be_loadable_on_restart(self):
+        old = self.create(21, 22)
+        self.book.act(old, 21, 'cancel')
+        self.book.clean(old)
+        guard.require_idle(self.inspect(), preserve_instant=True)
+        before = self.file.read_bytes()
+        for field in ('message', 'capacity', 'dirty'):
+            with self.subTest(field=field):
+                book = json.loads(before)
+                del book['plans'][old][field]
+                self.file.write_text(json.dumps(book))
+                self.blocked()
+
+    def test_interest_expiry_before_restart_stops_even_if_roster_is_stable(self):
+        from features.squad_plans import tonight_end
+        cutoff = tonight_end(self.now)
+        self.book.clock = lambda: cutoff - 3600
+        item, _ = self.book.begin_interest(guild=2, channel=3, owner=7, prompt=8, game='FC')
+        self.book.publish_interest(item['id'], 24)
+        self.change(start=cutoff + 7200, created_at=cutoff-3600)
+        with patch.object(guard.time, 'time', return_value=cutoff-1801):
+            guard.require_idle(self.inspect(), preserve_instant=True)
+        for now in (cutoff-1800, cutoff-4, cutoff+1):
+            with patch.object(guard.time, 'time', return_value=now):
                 self.blocked()
 
     def test_clock_rechecked_without_changes(self):
