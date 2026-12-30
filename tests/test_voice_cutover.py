@@ -204,7 +204,7 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(self.trace().index('preflight'), self.trace().index('persisted'))
         self.assertLess(self.trace().index('persisted'), self.trace().index('after-backup'))
 
-    async def test_future_plan_checked_inside_paired_probe(self):
+    def future_plan_snapshot(self):
         import time
         from features.squad_plans import PlanBook
         from features.plan_delivery import options
@@ -214,7 +214,22 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
                         start=int(time.time())+7200, party=1, capacity=4,
                         assembly_host=True, delivery_options=options(1,4))
         book.publish(p['id'], 5)
-        expected = hashlib.sha256(file.read_bytes()).hexdigest()
+        return hashlib.sha256(file.read_bytes()).hexdigest()
+
+    async def test_future_plan_rejected_inside_probe_on_first_install(self):
+        expected = self.future_plan_snapshot()
+        await self.begin()
+        result = await self.shell(SNAPSHOT=expected)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'persisted_blocked', result.stderr)
+        self.assertNotIn('after-backup', self.trace())
+        self.assertNotIn('deploy', self.trace())
+
+    async def test_future_plan_checked_inside_paired_probe(self):
+        (self.root / 'scripts').mkdir()
+        policy = Path('scripts/scheduled_restart.version')
+        shutil.copyfile(ROOT / policy, self.root / policy)
+        expected = self.future_plan_snapshot()
         await self.begin()
         result = await self.shell(SNAPSHOT=expected)
         self.assertEqual(result.returncode, 0, result.stderr)
