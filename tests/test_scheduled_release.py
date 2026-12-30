@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from cogs import squad_plans
 from features.plan_delivery import options
@@ -84,18 +84,23 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
             if field.endswith('_present') and field != 'active_plans_present':
                 with self.subTest(field=field), self.assertRaises(ValueError):
                     guard.require_idle({**result, field: True}, preserve_instant=True)
+        for key in ('plan_memory_only_possible', 'plan_policy_installed'):
+            for bad in (None, 1, 'false', not result[key]):
+                with self.assertRaises(ValueError):
+                    guard.require_idle({**result, key: bad}, preserve_instant=True)
         for bad in (False, 1, 'true', None):
             with self.assertRaises(ValueError):
                 guard.require_idle(dict(result, resumable_scheduled=bad), preserve_instant=True)
 
     def test_first_install_cannot_grant_itself_the_scheduled_exception(self):
-        self.change(guild=config.GUILD_ID, channel=FC, game=GAME_LABELS['fc'], mode=MODE_PRESETS['fc'][0])
+        self.assertTrue(self.inspect()['resumable_scheduled'])
         digest = self.inspect()['plan_snapshot']
         valid = self.policy.read_bytes()
         self.policy.unlink()
         # The candidate's own module is on PYTHONPATH, but the running image is old.
         report = self.run_inline('-c', SOURCE, '--report-plans')
         self.assertFalse(json.loads(report.stdout)['resumable_scheduled'])
+        self.assertFalse(json.loads(report.stdout)['plan_policy_installed'])
         for action in (('--record-plans',), ('--match-plans', digest)):
             held = self.run_inline('-c', SOURCE, '--require-idle', *action)
             self.assertNotEqual(held.returncode, 0)
@@ -163,11 +168,9 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
         d['notices'][-1].update(state='sent', message=124, attempted=self.now, delivered=self.now,
                                 recipients=[p['owner']])
         self.change(delivery=d)
-        result = self.inspect()
-        self.assertTrue(result['resumable_scheduled'])
-        guard.require_idle(result, preserve_instant=True)
-        with self.assertRaises(ValueError):
-            guard.require_idle(result)
+        self.assertTrue(self.inspect()['plan_memory_only_possible'])
+        # Simulating a restart proves this choice would be lost. A real release must hold.
+        self.blocked()
         p = PlanBook(self.file).get(self.key)
         before = self.file.read_bytes()
         bot = Mock()
@@ -190,12 +193,137 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('GK ×', fresh)
         bot.get_channel.assert_not_called()
         self.assertEqual(before, self.file.read_bytes())
-        for changes in (dict(positions={}), dict(voice=9), dict(session='old'),
-                        dict(status='gathering'), dict(start=self.now+guard.SCHEDULED_MARGIN)):
-            with self.subTest(fields=list(changes)):
-                self.file.write_bytes(before)
-                self.change(**changes)
+
+    def test_picker_also_protects_host_only_instant_and_mixed_book(self):
+        row = self.book.create(guild=config.GUILD_ID, channel=FC, owner=12, game=GAME_LABELS['fc'],
+                               mode=MODE_PRESETS['fc'][0], party=1, capacity=4, start=self.now-600,
+                               instant=True, delivery_options=options(1, 4, instant=True))
+        self.book.publish(row['id'], 13)
+        self.blocked()
+        self.book.act(self.key, 10, 'cancel')
+        self.book.clean(self.key)
+        self.assertTrue(self.inspect()['plan_memory_only_possible'])
+        self.assertFalse(self.inspect()['resumable_instant_only'])
+        self.blocked()
+
+    def boot(self):
+        bot = Mock()
+        with patch.object(squad_plans, 'DATA_DIR', self.root):
+            cog = squad_plans.SquadPlans(bot)
+        return cog, bot
+
+    async def test_joined_instant_alone_needs_full_backup_and_no_inflight_work(self):
+        self.book.act(self.key, 10, 'cancel')
+        self.book.clean(self.key)
+        row = self.book.create(guild=2, channel=3, owner=12, game='TFT', mode='Duo',
+                               party=1, capacity=4, start=self.now-600, instant=True,
+                               delivery_options=options(1, 4, instant=True, notices=False))
+        self.key = row['id']
+        self.book.publish(self.key, 13)
+        self.book.act(self.key, 21, 'late')
+        self.book.act(self.key, 21, 'remind_on')
+        self.book.availability(self.key, 'available')
+        self.book.clean(self.key)
+        before = self.file.read_bytes()
+        p = self.book.get(self.key)
+        result = self.inspect()
+        self.assertFalse(result['resumable_instant_only'])
+        self.assertTrue(result['resumable_scheduled'])
+        guard.require_idle(result, preserve_instant=True)
+        cog, bot = self.boot()
+        with patch.object(cog.tick, 'start'):
+            await cog.cog_load()
+        await cog.tick()
+        await cog.tick()
+        self.assertEqual(cog.book.get(self.key), p)
+        self.assertEqual([c.kwargs.get('message_id') for c in bot.add_view.call_args_list], [None, 11, 13])
+        bot.get_channel.assert_not_called()
+        self.assertEqual(self.file.read_bytes(), before)
+        for when in (p['start'] + 299, p['start'] + 21600 - guard.SCHEDULED_MARGIN):
+            with patch.object(guard.time, 'time', return_value=when):
                 self.blocked()
+        for fields in (dict(assembly={}), dict(voice=9), dict(origin='scheduled'),
+                       dict(withdrawn=[21]), dict(delivery=dict(p['delivery'], seen=[])),
+                       dict(guild=config.GUILD_ID, channel=FC, game=GAME_LABELS['fc'], mode=MODE_PRESETS['fc'][0])):
+            self.file.write_bytes(before)
+            self.change(**fields)
+            self.blocked()
+        self.file.write_bytes(before)
+        self.policy.unlink()
+        self.blocked()
+
+    def sent_assembly(self):
+        self.join()
+        self.change(guild=config.GUILD_ID, start=self.now-400)
+        self.book = PlanBook(self.file, clock=lambda: self.now)
+        self.book.expire()
+        self.book.assembly_action(self.key, 20, 'wait', 1)
+        self.book.clean(self.key)
+        self.blocked()
+        self.assertTrue(self.book.assembly_receipt(self.key, 1, 'due', None, 'sending'))
+        self.blocked()
+        self.assertTrue(self.book.assembly_receipt(self.key, 1, 'due', 'sending', 'sent', message=30))
+        return self.book.get(self.key)
+
+    async def test_due_rebinds_both_ids_without_reposting_or_rementioning(self):
+        from features.plan_assembly_delivery import _text
+        p = self.sent_assembly()
+        before = self.file.read_bytes()
+        result = self.inspect()
+        self.assertTrue(result['resumable_scheduled'])
+        guard.require_idle(result, preserve_instant=True)
+        for case in ('same', 'stale', 'wrong_source', 'wrong_assembly'):
+            with self.subTest(case=case):
+                cog, bot = self.boot()
+                bot.user.id = 9
+                channel = Mock(id=p['channel'], send=AsyncMock())
+                guild = Mock(id=p['guild'])
+                source = Mock(id=p['message'], channel=channel, guild=guild)
+                source.author.id = 10 if case == 'wrong_source' else 9
+                notice = Mock(id=30, channel=channel, guild=guild, edit=AsyncMock())
+                notice.author.id = 10 if case == 'wrong_assembly' else 9
+                notice.content = _text(p, 'waiting') + (' <@20>' if case == 'stale' else '')
+                view = squad_plans.AssemblyView(cog, p)
+                notice.components = [Mock(to_dict=Mock(return_value=d)) for d in view.to_components()]
+                channel.fetch_message = AsyncMock(side_effect={11: source, 30: notice}.__getitem__)
+                with patch.object(cog.tick, 'start'):
+                    await cog.cog_load()
+                with patch.object(cog.assembly_delivery, '_channel', AsyncMock(return_value=channel)):
+                    await cog.tick()
+                    await cog.tick()
+                self.assertEqual([c.kwargs.get('message_id') for c in bot.add_view.call_args_list], [None, 11, 30])
+                channel.send.assert_not_awaited()
+                source.edit.assert_not_called()
+                if case in ('same', 'wrong_assembly'):
+                    notice.edit.assert_not_awaited()
+                else:
+                    notice.edit.assert_awaited_once()
+                    data = notice.edit.await_args.kwargs
+                    self.assertNotIn('<@', data['content'])
+                    self.assertFalse(data['allowed_mentions'].users)
+                    if case == 'wrong_source':
+                        from features.plan_assembly_delivery import CLOSED_TEXT
+                        self.assertEqual(data['content'], CLOSED_TEXT)
+                        self.assertNotIsInstance(data['view'], squad_plans.AssemblyView)
+                self.assertEqual(cog.book.get(self.key), p)
+                self.assertEqual(before, self.file.read_bytes())
+
+    def test_due_hold_unsafe_or_duplicate_receipts_and_time_edges(self):
+        p = self.sent_assembly()
+        a = p['assembly']
+        before = self.file.read_bytes()
+        for when in (p['start'] + 300, p['start'] + 7200 - guard.SCHEDULED_MARGIN):
+            with patch.object(guard.time, 'time', return_value=when):
+                self.blocked()
+        for receipt in ({}, dict(state='unknown'), dict(state='sent', message=123),
+                        dict(state='sent', message=30, extra=True), dict(state='sent', message=11)):
+            self.file.write_bytes(before)
+            self.change(assembly=dict(a, due=receipt))
+            self.blocked()
+        self.file.write_bytes(before)
+        self.book.assembly_action(self.key, 20, 'nudge', 1)
+        self.book.clean(self.key)
+        self.blocked()
 
     def test_history_must_also_be_loadable_on_restart(self):
         old = self.create(21, 22)

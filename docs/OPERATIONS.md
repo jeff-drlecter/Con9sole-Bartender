@@ -200,7 +200,7 @@ Admin `/reload` always syncs the guild. If Discord's command list was changed ex
 
 After syncing the Welcome verification message command, grant the configured Helper role access to that single command in Discord Integrations. [Setup and acceptance](WELCOME_VERIFICATION.md)
 
-### Restart with an untouched instant recruitment or a quiet future booking
+### Restart with recoverable recruitment cards
 
 The normal readiness report still counts every active plan. A bare `--require-idle`
 still holds all of them. The reviewed deployment runs `--require-idle --record-plans`
@@ -209,15 +209,15 @@ The latter requires a byte-identical plan book at preflight, backup readback and
 Any difference, missing proof, active voice session or pending delivery holds deployment.
 Never create markers by hand. Check live Discord voice occupancy separately.
 
-Only published, unchanged instant cards for a single host with no participants, prior
-joins, edits, events, reminders, voice work or other activity qualify. Hold during
+The original fast path covers only published, unchanged instant cards for a single host with no participants, prior
+joins, edits, events, reminders, voice work or other activity. Hold during
 the first and last five minutes. Unknown plan variants never qualify.
 The bot restores persistent controls on the same messages. Do not cancel, archive,
 or replay a card for a restart. After startup check the original card and plan
 record. These checks are point-in-time observations, not a global lock.
 If reverting, restore the workflow and its scripts together.
 
-#### Future bookings (Beta, ordinary releases only)
+#### Full plan checks (Beta, ordinary releases only)
 
 The read-only workflow uses `--report-plans`. An active plan still counts as active.
 Only consider an exception if the report explicitly shows `resumable_scheduled=true`
@@ -233,20 +233,29 @@ for this exception. Old images can still restart when idle or under the original
 instant-card policy. Ship and roll back the policy file with the inspector.
 Never supply the file through a volume or create it on a running machine.
 
-Check every active card against the installed schema-2 reader. Future bookings must
-be published, clean, open and more than 30 minutes from assembly at both checks.
-This reserves the entire deployment job timeout. Confirmed RSVPs and reminder
-consent may remain. Hold for pending delivery, an Event or a reached auto-Event
-threshold, room work, uncertain card state, a new occurrence or unknown fields.
-FC Clubs uses the same checks. Its optional position hints expire on restart
-as stated in the private picker. Never save or reconstruct those choices.
-The RSVP, late status and both kinds of reminder consent must survive. Old
-private picker buttons expire. Players can choose again from the original card.
-A fresh card with no edits or signups
-may have no refresh status yet. The existing instant-card rules still apply to any
-other active card in the same book. When preserving scheduled bookings, also
-hold for invalid historical cards, outstanding refreshes or an interest or instant
-card due to expire within the same 30-minute margin.
+The `resumable_scheduled` field reports the full plan checks, including completed
+assembly delivery and instant recruitment with signups. All active cards must
+qualify together. Use the installed schema-2 reader and the following limits
+both before backup and immediately before the switch.
+
+- Open bookings need more than 30 minutes until assembly. An untouched new
+  card may not have a refresh result yet.
+- Already due bookings need a confirmed assembly message, a healthy original
+  card, over five minutes since the start and over 30 minutes left. Restore
+  both controls and the waiting list. On startup the existing routine may
+  silently refresh the same assembly message after checking its author and
+  source. Never replay an uncertain send or create a replacement.
+- Revised instant recruitment with confirmed signups needs a healthy card,
+  at least five minutes since posting and over 30 minutes until expiry.
+
+Hold for outstanding notifications, events, room work, uncertain or conflicting
+IDs, new occurrences, unconfirmed signups or unknown fields. Reserve the whole
+30-minute job window for expiry checks. The RSVP, late status, waiting list and
+both reminder choices must survive. Hold if `plan_memory_only_possible` is true,
+including on the original instant path. The FC Clubs picker promises a reset on
+restart. The stored book cannot disprove an active choice. Never persist private
+choices, infer them from a roster or treat the reset as permission to lose them.
+`plan_policy_installed` must be true for the full plan path.
 
 For this path, match the entire plan file again on the running machine after the
 nine health checks using the digest verified against the backup. The extra read
