@@ -12,13 +12,13 @@ from features.squad_reunion import qualified
 NONE = discord.AllowedMentions.none()
 TITLE = "🧭 俱樂部指南"
 GUIDE = (
-    "第一次來？先選遊戲。已經選好了？按下方「找隊友」看看今晚有哪些約局。\n\n"
+    "第一次來？先選遊戲。已經選好了？按下方「找隊友／約一局」看看今晚有哪些約局。\n\n"
     "🎮 **選擇遊戲**\n"
     "到伺服器頂部的「頻道與身分組」（Channels & Roles），勾選平台和遊戲，可複選。"
     "看不到已選的分類？到「瀏覽頻道」勾選想顯示的頻道。"
     "玩舊版可選「舊版本遊戲／歷史討論區」。想調整新聞或聊天區的顯示，也可回到這裡更改。\n\n"
     "📅 **找隊友或約一局**\n"
-    "到「聊天組隊」找對應遊戲，或按「找隊友」選擇時間、平台、模式和人數。"
+    "到「聊天組隊」找對應遊戲，或按「找隊友／約一局」選擇時間、平台、模式和人數。"
     "預覽只有你看得到，確認發佈後，所選頻道的成員就能看到招募卡。想查名單可到「我的約局」。\n"
     "時間未定？到私人 Live Board 按「先揪人，時間再夾」。\n\n"
     "🎧 **開房或加入語音**\n"
@@ -88,12 +88,25 @@ class GuideActions(SafeView):
 
 
 def guide_payload(i):
+    from cogs.member_entry import MemberEntryView
     view = GuideActions()
+    view.team.label = "找隊友／約一局"
+    # Reuse the callbacks registered by MemberEntry on restart.
+    for action, version, label, emoji in (("games", "v2", "選擇遊戲", "🎮"), ("language", "v1", "語言設定", "🌐")):
+        shortcut = discord.ui.Button(label=label, emoji=emoji, custom_id=f"entry:{action}:{version}", row=2)
+
+        async def open_shortcut(interaction, action=action):
+            await MemberEntryView.open(interaction, action)
+
+        shortcut.callback = open_shortcut
+        view.add_item(shortcut)
     intro = discord.ui.Button(label="認識助手", emoji="👋", style=discord.ButtonStyle.primary,
                               custom_id="entry:intro:v2", row=0)
     intro.callback = open_intro
     view.add_item(intro)
-    view.add_item(MainMenuButton(row=0))
+    menu = MainMenuButton(row=0)
+    menu.label = "開啟功能"
+    view.add_item(menu)
     embed = discord.Embed(title=TITLE, description=GUIDE, colour=0xEFAB57)
     artwork = banner_file(embed, "assistant", i) if i.app_permissions.embed_links else None
     return dict(content=None if i.app_permissions.embed_links else f"**{TITLE}**\n{GUIDE}",
