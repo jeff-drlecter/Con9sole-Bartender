@@ -38,7 +38,7 @@ jobs:
         run: |
           flyctl status --app con9sole-bartender
           inspection_command="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/inspect_round_readiness.py").read_text()))')"
-          flyctl ssh console --app con9sole-bartender -C "$inspection_command"
+          flyctl ssh console --app con9sole-bartender -C "$inspection_command --report-plans"
       - name: Identify the single existing machine for comparison
         id: existing
         env:

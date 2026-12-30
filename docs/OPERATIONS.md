@@ -200,7 +200,7 @@ Admin `/reload` always syncs the guild. If Discord's command list was changed ex
 
 After syncing the Welcome verification message command, grant the configured Helper role access to that single command in Discord Integrations. [Setup and acceptance](WELCOME_VERIFICATION.md)
 
-### Restart with an untouched instant recruitment
+### Restart with recoverable recruitment cards
 
 The normal readiness report still counts every active plan. A bare `--require-idle`
 still holds all of them. The reviewed deployment runs `--require-idle --record-plans`
@@ -209,13 +209,88 @@ The latter requires a byte-identical plan book at preflight, backup readback and
 Any difference, missing proof, active voice session or pending delivery holds deployment.
 Never create markers by hand. Check live Discord voice occupancy separately.
 
-Only published, unchanged instant cards for a single host with no participants, prior
-joins, edits, events, reminders, voice work or other activity qualify. Hold during
-the first and last five minutes. Scheduled and unknown plan variants never qualify.
+The original fast path covers only published, unchanged instant cards for a single host with no participants, prior
+joins, edits, events, reminders, voice work or other activity. Hold during
+the first and last five minutes. Unknown plan variants never qualify.
 The bot restores persistent controls on the same messages. Do not cancel, archive,
 or replay a card for a restart. After startup check the original card and plan
 record. These checks are point-in-time observations, not a global lock.
 If reverting, restore the workflow and its scripts together.
+
+#### Full plan checks (Beta, ordinary releases only)
+
+The read-only workflow uses `--report-plans`. An active plan still counts as active.
+Only consider an exception if the report explicitly shows `resumable_scheduled=true`
+or the existing untouched-instant flag, all other guards are clear, and both manual
+voice checks are performed at their usual times. A missing flag, an old workflow or
+a successful inspection alone grants no exception. Keep bare `--require-idle` strict.
+Do not use this exception during an emergency release.
+
+Install this change only in a window allowed by the previous main. Never use a
+candidate inspection to authorize its own installation. The report, preflight
+and final read require the running image's matching `scripts/scheduled_restart.version`
+for this exception. Old images can still restart when idle or under the original
+instant-card policy. Ship and roll back the policy file with the inspector.
+Never supply the file through a volume or create it on a running machine.
+
+The `resumable_scheduled` field reports the full plan checks, including completed
+assembly delivery and instant recruitment with signups. All active cards must
+qualify together. Use the installed schema-2 reader and the following limits
+both before backup and immediately before the switch.
+
+- Open bookings need more than 30 minutes until assembly. An untouched new
+  card may not have a refresh result yet.
+- Already due bookings need a confirmed assembly message, a healthy original
+  card, over five minutes since the start and over 30 minutes left. Restore
+  both controls and the waiting list. On startup the existing routine may
+  silently refresh the same assembly message after checking its author and
+  source. Never replay an uncertain send or create a replacement.
+- Revised instant recruitment with confirmed signups needs a healthy card,
+  at least five minutes since posting and over 30 minutes until expiry.
+
+Hold for outstanding notifications, events, room work, uncertain or conflicting
+IDs, new occurrences, unconfirmed signups or unknown fields. Reserve the whole
+30-minute job window for expiry checks. The RSVP, late status, waiting list and
+both reminder choices must survive. Hold if `plan_memory_only_possible` is true,
+including on the original instant path. An FC Clubs picker always takes the
+full plan path and requires the installed v3 reader, even for a solo host.
+Do not use the v3 rule to install v3. The old image cannot attest to, export
+or restore memory-only choices. Wait for those cards to close normally.
+
+**Private choices.** The new private panel discloses the voluntary two-hour
+retention before selection. Only an explicit choice creates a receipt. Reading
+does not renew it. Reopen the roster from the original card after restart.
+The old private controls expire. The new ones check participant, current
+permissions, source and card again. Withdrawal, departure, occurrence change
+and game launch invalidate the choice. Expired data is unusable even before
+the next cleanup tick. There is no retroactive import or notification.
+
+The only extra field in the schema-2 book is an opaque digest, `fc_choices_v1`.
+Its nonce and private rows live on the same volume in a mode-0600 temporary
+file excluded from release archives by the existing temporary-file rule.
+A single writer stages and syncs a new snapshot before atomically replacing
+the book, then retires the previous file. After a crash only the file bound
+to the committed book counts. Do not delete temporary choices during rollout.
+Disk snapshots are outside the application archive policy. A release backup
+alone cannot restore selections after volume loss. A missing, unsafe or
+inconsistent referenced file disables the picker and holds releases pending
+reconciliation. Preserve the live volume. Do not infer choices or clear a
+reference to force a release. Hold if any choice expires within the job
+window. Use a v3-compatible rollback image while choices are possible. Before
+returning to an older reader, wait for a normal idle window with no eligible
+FC picker and no active reference. An old reader can load the roster but
+cannot manage choices.
+
+For this path, match the entire plan file again on the running machine after the
+nine health checks using the digest verified against the backup. The extra read
+uses the existing SSH session and logs no roster. Recheck the original card and
+controls before closing the release. A late signup, a change of consent or even an
+unrelated plan edit after the final preflight can cause a mismatch. Stop further
+releases and reconcile the current records with the verified backup. Never restore
+a stale file over newer signups, resend a reminder or retry deployment automatically.
+The file checks do not freeze writes or guarantee uninterrupted interactions.
+Rollback the workflow and the inspector, preflight and runtime verifier together.
+No storage migration is involved.
 
 ### Emergency voice release (Beta, manual only)
 
