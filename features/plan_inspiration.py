@@ -7,7 +7,7 @@ import time
 
 import discord
 
-from core.channel_names import plain_channel_name
+import config
 from core.rss_featured import chart_rows
 from core.ui import SafeView
 from features.plan_browse_ui import words
@@ -43,9 +43,8 @@ def ranked_games(rss, user_id):
 
 def lobby(i):
     from cogs.squad_plans import allowed, can_read, squad_channel
-    from features.squad_game_chat import GAME_CHATS
     choices = [c for c in i.guild.text_channels
-               if c.id not in GAME_CHATS and plain_channel_name(c.name) == '公海吹水' and squad_channel(c)
+               if c.id == config.PUBLIC_CHAT_CHANNEL_ID and squad_channel(c)
                and can_read(i, c) and allowed(i, c)
                and all(getattr(c.permissions_for(i.guild.me), p) for p in
                        ('view_channel', 'send_messages', 'read_message_history', 'embed_links'))]
@@ -124,15 +123,15 @@ class Ideas(SafeView):
         page = Ideas(self.cog, i, self.ranks, index, self.target)
         await i.response.edit_message(embed=page.card(i), view=page, allowed_mentions=discord.AllowedMentions.none())
 
-    @discord.ui.button(label='公海約局草稿', style=discord.ButtonStyle.success)
+    @discord.ui.button(label='綜合閒聊約局草稿', style=discord.ButtonStyle.success)
     async def draft(self, i, button):
         from cogs.squad_plans import PlanForm
         channel = lobby(i)
         if not channel or channel.id != self.target:
-            await i.response.send_message(words(i, '目前無法在公海發起約局。', '暫時喺公海開唔到約局。'), ephemeral=True)
+            await i.response.send_message(words(i, '目前無法在綜合閒聊發起約局。', '暫時喺綜合閒聊開唔到約局。'), ephemeral=True)
             return
         form = PlanForm(self.cog, channel, seed={'game': GAMES[self.app][0]})
-        form.title = '公海吹水｜約局草稿'
+        form.title = '綜合閒聊｜約局草稿'
         await i.response.send_modal(modal_copy(i.user, form))
 
     @discord.ui.button(label='返回約局')

@@ -40,6 +40,8 @@ class RoundIntegrationTests(unittest.IsolatedAsyncioTestCase):
         inter.guild.id = inter.guild_id = config.GUILD_ID
         inter.user.roles = [S(id=123, name='off-topic')]
         chat = MagicMock(spec=discord.TextChannel)
+        chat.guild, chat.id, chat.type = inter.guild, config.PUBLIC_CHAT_CHANNEL_ID, discord.ChannelType.text
+        chat.name, chat.category_id, chat.nsfw = '公海吹水', 7, False
         chat.mention = '<#1013033957383741542>'
         chat.jump_url = f'https://discord.com/channels/{config.GUILD_ID}/1013033957383741542'
         inter.guild.get_channel.return_value = chat

@@ -21,6 +21,7 @@ class ChannelEmojiTests(unittest.TestCase):
                  cid=config.FC_WELCOME_PILOT_CHANNEL_ID):
             ch = MagicMock(spec=discord.TextChannel)
             ch.id, ch.guild, ch.type = cid, N(id=config.GUILD_ID), discord.ChannelType.text
+            ch.nsfw = False
             ch.name, ch.category_id, ch.category = name, parent, N(id=parent, name=category_name)
             return ch
         settings = {'routes': {'1395299532904075386': config.FC_WELCOME_PILOT_CHANNEL_ID}}

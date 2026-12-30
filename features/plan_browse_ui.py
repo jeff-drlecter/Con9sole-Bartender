@@ -88,6 +88,10 @@ def order_tonight(book, i, rows):
 async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beginner=False,replace=False):
     tonight = tonight and not mine
     if not i.response.is_done():await i.response.defer(ephemeral=True)
+    soonest = False
+    if tonight:
+        from features.resident_search import feature_mode
+        soonest = await feature_mode(i, 'tonight') == 'soonest'
     unavailable=False
     try:
         rows=await query(cog,i.guild,i.user.id,mine=mine,game=game,tonight=tonight,beginner=beginner,
@@ -102,7 +106,10 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
     end = tonight_end(now)
     if tonight:
         rows=[r for r in rows if tonight_pick(cog,r,i.user.id,now,end)]
-        order_tonight(cog.book, i, rows)
+        if soonest:
+            rows.sort(key=lambda row: (row['start'], row['id']))
+        else:
+            order_tonight(cog.book, i, rows)
     page=max(0,min(page,(max(1,len(rows))-1)//10))
     embed=discord.Embed(title=words(i,'我的約局' if mine else '看看現有約局','我嘅約局' if mine else '睇吓現有約局'))
     states=dict(open='預約中',due='待開局',gathering='集合中',live='進行中',ended='已結束',cancelled='已取消',expired='未開局',history='歷史紀錄',card_deleted='原卡已刪除',source_deleted='來源已刪除',temporary_failure='暫時無法核對',unknown_result='發送結果待核對',source_mismatch='原卡不符',posting='發送結果待核對')
@@ -114,7 +121,9 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
     if tonight:
         filters.append('今晚有空 · 截至 '+datetime.fromtimestamp(end,HK).strftime('%d/%m 04:00')+' UTC+8（不含截止時間）')
     if filters:embed.description='篩選：'+' · '.join(filters)
-    if tonight and len(rows) > 1:
+    if soonest and len(rows) > 1:
+        embed.description += '\n' + words(i, '按開局時間由早到晚排列。', '最早開局嘅排先。')
+    elif tonight and len(rows) > 1:
         embed.description += '\n' + words(i,
             '優先順序為本頻道、你常用來發起約局的頻道、新手友善約局。同類按時間排列。',
             '先列出呢個頻道、你常用嚟開局嘅頻道，再列出新手友善嘅局。同類按時間排。')
