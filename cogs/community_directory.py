@@ -395,13 +395,23 @@ class CommunityDirectory(commands.Cog):
         await self.update_card(interaction, key=key, name=name, game=game, pic=pic,
                                notes=notes, clear_notes=clear_notes, status=status)
 
+    def _write_target(self, key, expected):
+        # Slash commands take public input. Only an owner-bound card supplies a snapshot.
+        if expected is None:
+            key = self.directory.lookup_key(key)
+        card = self.directory.get(key)
+        if expected is not None and card != expected:
+            raise DirectoryError('公會資料剛有更新，請重新開啟公會卡。')
+        return card
+
     async def update_card(self, interaction, *, key, name=None, game=None, pic=None,
                           notes=None, clear_notes=False, status=None, expected=None):
         member = await self.authorize(interaction, editor=True)
         if not member:
             return
-        key = self.directory.lookup_key(key)
-        if self.directory.get(key)['archived'] and not is_server_admin(member):
+        card = self._write_target(key, expected)
+        key = card['key']
+        if card['archived'] and not is_server_admin(member):
             raise DirectoryError('此操作只限本社群管理員。')
         changes = {}
         if clear_notes and notes is not None:
@@ -426,32 +436,36 @@ class CommunityDirectory(commands.Cog):
             raise DirectoryError('此操作只限本社群管理員。')
         if expected is not None and latest != expected:
             raise DirectoryError('公會資料剛有更新，請重新開啟公會卡後再編輯。')
+        code = self.directory.public_code(key)
         self.directory.save(key, **changes)
-        await self.saved_reply(interaction, key, f'已更新公會 `{key}`。')
+        await self.saved_reply(interaction, key, f'已更新公會 `{code}`。')
 
     @app_commands.rename(key='代碼')
     @app_commands.describe(key='要封存的公會代碼')
     async def archive_card(self, interaction: discord.Interaction, key: str):
-        if not await self.authorize(interaction, admin=True):
-            return
-        key = self.directory.lookup_key(key)
-        self.directory.save(key, archived=True)
-        await self.saved_reply(interaction, key, f'已封存公會 `{key}`，管理員可用 /公會 還原 恢復顯示。')
+        await self.set_archived(interaction, key=key, archived=True)
 
     @app_commands.rename(key='代碼')
     @app_commands.describe(key='要還原的公會代碼')
     async def restore_card(self, interaction: discord.Interaction, key: str):
+        await self.set_archived(interaction, key=key, archived=False)
+
+    async def set_archived(self, interaction, *, key, archived, expected=None):
         if not await self.authorize(interaction, admin=True):
             return
-        key = self.directory.lookup_key(key)
-        card = self.directory.get(key)
-        await self.pic(interaction, discord.Object(id=card['pic_id']))
-        if not await self.authorize(interaction, admin=True):
-            return
-        if self.directory.get(key) != card:
-            raise DirectoryError('公會資料剛有更新，請重新執行還原。')
-        self.directory.save(key, archived=False)
-        await self.saved_reply(interaction, key, f'已還原公會 `{key}`，會員可再次查閱。')
+        card = self._write_target(key, expected)
+        key = card['key']
+        if not archived:
+            await self.pic(interaction, discord.Object(id=card['pic_id']))
+            if not await self.authorize(interaction, admin=True):
+                return
+            if self.directory.get(key) != card:
+                raise DirectoryError('公會資料剛有更新，請重新執行還原。')
+        code = self.directory.public_code(key)
+        self.directory.save(key, archived=archived)
+        message = (f'已封存公會 `{code}`，管理員可用 /公會 還原 恢復顯示。' if archived else
+                   f'已還原公會 `{code}`，會員可再次查閱。')
+        await self.saved_reply(interaction, key, message)
 
     list_cards = guild_cards.command(name='列表', description='私人查看公會目錄及代碼，每頁 10 個')(list_directory)
     show = guild_cards.command(name='查看', description='私人開啟一張公會卡，查看聯絡 PIC')(show_card)
