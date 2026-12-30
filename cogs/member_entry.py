@@ -47,23 +47,39 @@ GAME_GUIDE_IMAGES = {1279357383423819817: 'guide-step-1.png', 127935738933372518
 SERVICE_CATEGORY = 1569957863462543401
 
 
+def guide_channel(channel, expected):
+    return (isinstance(channel, discord.TextChannel) and channel.id == expected
+            and channel.guild.id == config.GUILD_ID and channel.category_id == SERVICE_CATEGORY
+            and not channel.is_nsfw() and channel.type == discord.ChannelType.text)
+
+
+async def checked_target(guild):
+    target = await guild.fetch_channel(BARTENDER_GUIDE_CHANNEL_ID)
+    if (guide_channel(target, BARTENDER_GUIDE_CHANNEL_ID)
+            and plain_channel_name(target.name) in BARTENDER_GUIDE_NAMES):
+        return target
+    return None
+
+
+async def checked_source(guild):
+    source = await guild.fetch_channel(config.LEGACY_GAME_GUIDE_ID)
+    target = await checked_target(guild)
+    if (target is not None and guide_channel(source, config.LEGACY_GAME_GUIDE_ID)
+            and plain_channel_name(source.name) == '如何加入不同遊戲分區'
+            and source.overwrites == target.overwrites):
+        return source
+    return None
+
+
 async def tutorial_files(guild, message):
     retained = [a for a in message.attachments if a.filename != 'con9sole-assistant.jpg']
     if retained:
         # Further edits keep the original attachments even after the old channel is hidden.
         if [a.filename for a in retained] != list(GAME_GUIDE_IMAGES.values()):
             return None
-        return retained
-    source = await guild.fetch_channel(config.LEGACY_GAME_GUIDE_ID)
-    target = await guild.fetch_channel(BARTENDER_GUIDE_CHANNEL_ID)
-    for channel, expected in ((source, config.LEGACY_GAME_GUIDE_ID), (target, BARTENDER_GUIDE_CHANNEL_ID)):
-        if (not isinstance(channel, discord.TextChannel) or channel.id != expected
-                or channel.guild.id != config.GUILD_ID or channel.category_id != SERVICE_CATEGORY
-                or channel.is_nsfw() or channel.type != discord.ChannelType.text):
-            return None
-    if (source.overwrites != target.overwrites
-            or plain_channel_name(source.name) != '如何加入不同遊戲分區'
-            or plain_channel_name(target.name) not in BARTENDER_GUIDE_NAMES):
+        return retained if await checked_target(guild) is not None else None
+    source = await checked_source(guild)
+    if source is None:
         return None
     original = await source.fetch_message(GAME_GUIDE_MESSAGE)
     if (original.id != GAME_GUIDE_MESSAGE or original.channel.id != source.id
@@ -78,7 +94,8 @@ async def tutorial_files(guild, message):
             return None
         files.append(discord.File(BytesIO(data), filename=GAME_GUIDE_IMAGES[a.id],
                                   description=f'如何加入不同遊戲分區，圖 {index}'))
-    return files
+    # Downloading the images may span a permission change. Discard both on drift.
+    return files if await checked_source(guild) is not None else None
 
 
 def game_entry_moves(guild):

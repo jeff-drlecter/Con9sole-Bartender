@@ -71,7 +71,7 @@ class WelcomeIntroTests(unittest.IsolatedAsyncioTestCase):
         src.overwrites = {}
         src.fetch_message.return_value = N(id=entry.GAME_GUIDE_MESSAGE, channel=src,
                                            attachments=[self.picture(1), self.picture(2)])
-        interaction.guild.fetch_channel = AsyncMock(side_effect=[src, channel])
+        interaction.guild.fetch_channel = AsyncMock(side_effect=[src, channel, src, channel, channel])
         interaction.source = src
         return interaction, message
 
@@ -179,6 +179,36 @@ class WelcomeIntroTests(unittest.IsolatedAsyncioTestCase):
         i.source.fetch_message.assert_awaited_once()
         i.channel.send.assert_not_awaited()
         self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+
+    async def test_access_revoked_during_second_download_stops_copy(self):
+        i, message = self.guide(NEW)
+        second = i.source.fetch_message.return_value.attachments[1]
+
+        async def read():
+            i.source.overwrites = {1: discord.PermissionOverwrite(read_message_history=False)}
+            return second.read.return_value
+
+        second.read.side_effect = read
+        await self.install(i)
+        second.read.assert_awaited_once()
+        self.assertEqual(i.guild.fetch_channel.await_count, 4)
+        message.edit.assert_not_awaited()
+        i.channel.send.assert_not_awaited()
+
+    async def test_retained_pair_rechecks_destination_without_old_channel(self):
+        for change in ('moved', 'age'):
+            with self.subTest(change=change):
+                i, message = self.guide(NEW)
+                message.attachments = [N(filename=n) for n in entry.GAME_GUIDE_IMAGES.values()]
+                i.guild.fetch_channel.side_effect = [i.channel]
+                if change == 'moved':
+                    i.channel.category_id += 1
+                else:
+                    i.channel.is_nsfw.return_value = True
+                await self.install(i)
+                i.guild.fetch_channel.assert_awaited_once_with(i.channel.id)
+                message.edit.assert_not_awaited()
+                i.channel.send.assert_not_awaited()
 
     async def test_no_partial_copy_no_permission_drift_or_unrelated_file_loss(self):
         for fault in ('partial', 'duplicate', 'size', 'spoiler', 'content', 'access', 'acl', 'nsfw',
