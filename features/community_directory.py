@@ -134,7 +134,8 @@ class Directory:
         for key, info in details.items():
             if info['alias'] == value:
                 if details.get(value, EMPTY)['alias']:
-                    raise DirectoryError('此代碼曾用於另一公會。請用 /公會 列表 按名稱重新選擇，再從公會卡操作。')
+                    raise DirectoryError('此代碼曾用於另一公會。請用 /公會 列表 按名稱重新選擇，再從公會卡操作。'
+                                         '如需還原，管理員請先選「已封存公會」。')
                 return key
         return value
 

@@ -18,6 +18,7 @@ from features.community_directory import DirectoryError
 from features.community_directory_ui import DirectoryView
 from features.community_game import canonical_game
 from features.community_management import eligible, select
+from features.community_numbers import FIRST_FC
 
 STALE = '申請、分區或審批權限有變。請重新開啟私人公會目錄。'
 RESULTS = {
@@ -112,6 +113,13 @@ def review_buttons(view, decision, review, confirm):
     return '\n請再次確認申請人及決定。助手不會操作遊戲或派發身份組。'
 
 
+def receipt_label(row):
+    # Older receipts lacked a request number. Use only the applicant's stored key,
+    # never a directory lookup or a bare code now assigned to a different club.
+    original = 'FC 001' if row.key == FIRST_FC else row.key
+    return f'公會原碼 {original} · 申請編號 {row.request_id[:8]}'
+
+
 async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
     await members(cog, interaction, owner, joined)
     identity = (config.GUILD_ID, owner, joined)
@@ -124,7 +132,7 @@ async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
     view = Panel(cog, owner)
     show = partial(mine, cog=cog, owner=owner, joined=joined)
     view.button('重新整理', show)
-    lines = ['**我的入會申請 (Beta)**', '只供本人查看 · 結果保留 7 日。請核對提交回條的申請編號。']
+    lines = ['**我的入會申請 (Beta)**', '只供本人查看 · 結果保留 7 日。請核對申請編號，舊回條請對照公會原碼。']
     if withdraw:
         lines.append('已撤回，審批人無法再查閱該份 Game ID。')
     if not rows:
@@ -132,11 +140,10 @@ async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
     page = min(page, max(0, (len(rows)-1)//10))
     options = []
     for row in pages(view, rows, page, show):
-        # A historic team key can now be another club's public number.
-        # Only use the owner's receipt here, even after loss of section access.
-        lines.append(f'申請編號 `{row.request_id[:8]}`　{RESULTS[row.status]}')
+        label = receipt_label(row)
+        lines.append(f'`{label}`　{RESULTS[row.status]}')
         if row.status == 'pending':
-            options.append(discord.SelectOption(label=f'申請編號 {row.request_id[:8]}', value=row.request_id))
+            options.append(discord.SelectOption(label=label, value=row.request_id))
     if options:
         async def confirm(click, value):
             await members(cog, click, owner, joined)
@@ -144,7 +151,7 @@ async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
             require(row)
             prompt = Panel(cog, owner)
             withdraw_button(prompt, partial(show, withdraw=value))
-            await cog.reply(click, f'確認撤回申請編號 `{row.request_id[:8]}`？已看過的資料無法收回。', view=prompt)
+            await cog.reply(click, f'確認撤回 `{receipt_label(row)}`？已看過的資料無法收回。', view=prompt)
         select(view, '選擇要撤回的申請', options, confirm)
     await cog.reply(interaction, '\n'.join(lines), view=view)
 

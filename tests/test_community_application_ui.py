@@ -132,12 +132,47 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('Private_FC', self.text)
         return await self.act(200, queue, '選擇待批編號，私人核對', queue.children[-1].options[0].value)
 
-    async def test_overlapping_fc_codes_use_the_same_receipt_through_withdrawal(self):
+    def add_fc_clubs(self):
         fourth = 'ea-sports-fc-001'
         for key in ('1', '2', '3', fourth):
             card = self.directory.save(key, create=True, game='FC27', name='Club ' + key,
                                        pic_id=100, status='open', notes='')
             self.directory.details.change(card, EMPTY, jobs={'review': {'uid': 200, 'accepted': True}})
+        return fourth
+
+    async def test_withdraw_from_legacy_rows_without_numbered_receipts(self):
+        fourth = self.add_fc_clubs()
+        # Previous receipts did not include a request ID. The stored rows are unchanged.
+        for key in ('1', fourth, 'team-b'):
+            await self.enable(key, 'wwm' if key == 'team-b' else 'ea')
+            await self.act(300, await self.preview(key), '同意分享並提交')
+        labels = {'1': '公會原碼 1', fourth: '公會原碼 FC 001', 'team-b': '公會原碼 team-b'}
+        identity = scope.GID, 300, game_ids.membership_key(self.f.guild.get_member(300))
+        tokens = {row.key: row.request_id for row in store.mine(*identity)}
+        self.assertEqual(set(tokens), set(labels))
+        entry = await self.directory_view(300)
+        with patch.object(self.directory, '_load', side_effect=AssertionError):
+            view = await self.act(300, entry, '我的申請 (Beta)')
+            results = self.text
+            for key, label in labels.items():
+                token = tokens[key]
+                self.assertIn(label, next(line for line in results.splitlines() if token[:8] in line))
+                option = next(o for o in view.children[-1].options if o.value == token)
+                self.assertIn(label, option.label)
+                self.assertIn(token[:8], option.label)
+                confirm = await self.act(300, view, '選擇要撤回的申請', token)
+                self.assertIn(label, self.text)
+                self.assertIn(token[:8], self.text)
+                self.assertNotIn(fourth, self.text)
+                if key == '1':
+                    target = confirm
+            await self.act(300, target, '確認撤回')
+        self.assertEqual({row.key: row.status for row in store.mine(*identity)},
+                         {'1': 'withdrawn', fourth: 'pending', 'team-b': 'pending'})
+        self.dm.assert_not_awaited()
+
+    async def test_overlapping_fc_codes_use_the_same_receipt_through_withdrawal(self):
+        fourth = self.add_fc_clubs()
         receipts = []
         for key, number in [('1', '001'), (fourth, '004')]:
             await self.enable(key)

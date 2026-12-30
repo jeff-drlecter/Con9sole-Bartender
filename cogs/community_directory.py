@@ -464,7 +464,7 @@ class CommunityDirectory(commands.Cog):
                 raise DirectoryError('公會資料剛有更新，請重新執行還原。')
         code = self.directory.public_code(key)
         self.directory.save(key, archived=archived)
-        message = (f'已封存公會 `{code}`，管理員可用 /公會 還原 恢復顯示。' if archived else
+        message = (f'已封存公會 `{code}`。管理員可從 /公會 列表 選「已封存公會」，按名稱開卡後選「還原公會」。' if archived else
                    f'已還原公會 `{code}`，會員可再次查閱。')
         await self.saved_reply(interaction, key, message)
 

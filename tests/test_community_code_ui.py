@@ -79,7 +79,12 @@ class CommunityCodeUITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.directory.get('trial-001')['notes'], 'Changed')
         opened = await self.click(saved, '查看公會卡')
         view = opened.followup.send.call_args.kwargs['view']
-        self.check_saved(await self.click(view, '封存公會'))
+        reply = await self.click(view, '封存公會')
+        self.check_saved(reply)
+        message = reply.followup.send.call_args.args[0]
+        self.assertIn('已封存公會', message)
+        self.assertIn('/公會 列表', message)
+        self.assertNotIn('/公會 還原', message)
         self.assertTrue(self.directory.get('trial-001')['archived'])
         archived = await self.open_card(archived=True)
         self.check_saved(await self.click(archived, '還原公會'))
