@@ -13,6 +13,7 @@ import config
 from core.private_source import SourceUnavailable
 from core.storage_paths import DATA_DIR
 from features.central_layout import GAME_CHATS
+from features.plan_browse_ui import words
 from features.share_access import DENIED, NONE, destination, viewer
 from features.share_cards import Buttons, Card, EXPIRED, Preview, Receipts, STREAMS, TITLES, Withdrawal
 from features.share_games import game_actions, open_game
@@ -21,7 +22,7 @@ from features.share_streams import open_stream
 FAILURES = (SourceUnavailable, discord.DiscordException, sqlite3.Error, OSError, RuntimeError,
             ValueError, KeyError, AttributeError, TypeError)
 GAME_ACTIONS = {key: name for game in TITLES for key, name in game_actions(game)}
-GAME_ACTIONS.update(find="搵隊友／雙人搭檔", id="登記遊戲 ID", live="即時看板")
+GAME_ACTIONS.update(find="找隊友／雙人搭檔", id="登記遊戲 ID", live="即時看板")
 CHOICES = [("tools", "遊戲工具卡"), ("streams", "直播名單"), *GAME_ACTIONS.items(),
            *(("stream_" + key, "直播 · " + label) for key, label in STREAMS)]
 
@@ -50,7 +51,7 @@ class Share(commands.Cog):
     def cog_unload(self):
         self.router.stop()
 
-    @app_commands.command(name="分享", description="私人預覽後靜音分享到目前頻道，或收起自己分享嘅卡")
+    @app_commands.command(name="分享", description="私人預覽後靜音分享到目前頻道，或收起自己分享的卡")
     @app_commands.guilds(discord.Object(id=config.GUILD_ID))
     @app_commands.rename(kind="功能", game="遊戲", withdraw="收起")
     @app_commands.describe(kind="分享一項功能或整張工具卡", game="遊戲區會自動選擇本區遊戲",
@@ -70,7 +71,7 @@ class Share(commands.Cog):
         kind = kind or "tools"
         if kind == "streams" or kind.startswith("stream_"):
             if game:
-                return await private(i, "直播名單唔需要選擇遊戲，請移除遊戲選項。")
+                return await private(i, "直播名單不需要選擇遊戲，請移除遊戲選項。")
             return await self.preview(i, None, kind.removeprefix("stream_"))
         if game is None:
             if i.channel_id in GAME_CHATS:
@@ -86,7 +87,7 @@ class Share(commands.Cog):
                    if Card(slug, kind).actions() and viewer(i, slug, publish=True)]
         if not options:
             return await private(i, DENIED)
-        select = discord.ui.Select(placeholder="揀遊戲", options=options)
+        select = discord.ui.Select(placeholder=words(i, "選擇遊戲", "揀遊戲"), options=options)
         view = discord.ui.View(timeout=180)
         owner, channel = i.user.id, i.channel_id
 
@@ -98,15 +99,17 @@ class Share(commands.Cog):
 
         select.callback = picked
         view.add_item(select)
-        await private(i, "你想分享邊隻遊戲嘅功能？", view=view)
+        await private(i, words(i, "你想分享哪款遊戲的功能？", "你想分享邊隻遊戲嘅功能？"), view=view)
 
     async def preview(self, i, game, kind):
         card = Card(game, kind)
         if not viewer(i, game, publish=True):
             return await private(i, DENIED)
         if not card.actions():
-            return await private(i, "呢隻遊戲未支援所選功能，請選擇遊戲工具卡。")
-        await private(i, f"**私人預覽** · 分享到 <#{i.channel_id}>\n只會靜音發出下方入口，唔會公開私人資料。",
+            return await private(i, "這款遊戲尚未支援所選功能，請選擇遊戲工具卡。")
+        notice = words(i, "只會靜音發出下方入口，不會公開私人資料。",
+                       "只會靜音發出下方入口，唔會公開私人資料。")
+        await private(i, f"**私人預覽** · 分享到 <#{i.channel_id}>\n{notice}",
                       embed=card.embed(), view=Preview(i, self, card))
 
     async def publish(self, i, card, nonce):
@@ -117,7 +120,7 @@ class Share(commands.Cog):
                 channel = await destination(i, card.game)
                 if i.client.get_cog("Share") is not self or not card.actions():
                     raise SourceUnavailable()
-                text = "未能確認分享結果，請先檢查頻道，唔好重發。"
+                text = "未能確認分享結果，請先檢查頻道，請勿重發。"
                 message = await channel.send(embed=card.embed(), view=Buttons(card.actions()),
                                              silent=True, allowed_mentions=NONE, nonce=nonce)
                 if not own_message(i, message):
@@ -128,8 +131,8 @@ class Share(commands.Cog):
                     text = "未能儲存分享紀錄，入口未啟用，請檢查原訊息。"
                     await message.edit(content="分享已失效。", embed=None, view=None, allowed_mentions=NONE)
                 else:
-                    text = (f"已靜音分享至 <#{channel.id}>。亦可用 /分享 嘅「收起」貼上原訊息連結。"
-                            "\n收起只會停用入口，已睇過或複製嘅內容無法收回。")
+                    text = (f"已靜音分享至 <#{channel.id}>。亦可在 /分享 的「收起」欄貼上原訊息連結。"
+                            "\n收起只會停用入口，已查看或複製的內容無法收回。")
                     view = Withdrawal(i.user.id, channel.id, message.id)
             except FAILURES:
                 pass  # Never retry sends or echo private errors.
@@ -137,7 +140,7 @@ class Share(commands.Cog):
 
     async def withdraw(self, i, mid):
         await i.response.defer(ephemeral=True, thinking=True)
-        text = "只限仍有發布權限嘅原分享者在原頻道收起有效分享。"
+        text = "只限仍有發布權限的原分享者在原頻道收起有效分享。"
         async with self.writes:
             try:
                 card = self.receipts.find(mid, i.channel_id, owner=i.user.id)

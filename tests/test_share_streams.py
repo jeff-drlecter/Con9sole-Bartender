@@ -101,7 +101,7 @@ class ShareStreamsTests(unittest.IsolatedAsyncioTestCase):
         for login in ("unknown", "disabled", "identity_problem", "inaccessible", "waiting"):
             with self.subTest(login=login):
                 text, view = await self.lookup(login)
-                self.assertEqual(text, "暫時查唔到可顯示嘅記錄")
+                self.assertEqual(text, "暫時查不到可顯示的記錄")
                 self.assertEqual([c.label for c in view.children], ["我的宣傳"])
 
     async def test_promotion_paused_or_unavailable_do_not_look_like_no_record(self):

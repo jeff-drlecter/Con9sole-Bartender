@@ -1,4 +1,6 @@
 """Existing, permission-checked next steps, shared with 03; never assigns roles."""
+import os
+
 import discord
 import config
 from features.language_preferences import language
@@ -82,20 +84,23 @@ async def show_route(i,action,*,source=None,return_to=None,replace=False):
     source=source or Source(i.user.id,i.guild_id,i.channel_id)
     if not i.response.is_done():await i.response.defer(ephemeral=True,thinking=not replace)
     try:
-        member, _, _ = await source.resolve(i)
+        member, channel, _ = await source.resolve(i)
         view = NextSteps(source, member, return_to)
         if action == 'observe':
             content = words(member,
                 '可以先看看。到 <id:customize> 自選聊天、新聞或直播內容；日後也可在這裡選擇遊戲，再到主選單找隊友。',
                 '可以先睇吓。去 <id:customize> 自選聊天、新聞或直播內容；之後想玩就喺同一度揀遊戲，再去主選單搵隊友。')
+        elif action == 'help' and private_intake():
+            from features.helper_contact import contact_panel
+            content, view = await contact_panel(i, source, member, channel, view.back)
         elif action == 'help':
             # Resolve the source first. Do not await another lookup between the
             # destination authorization and sending its private link.
             target = await support_destination(i, member)
             if target:
                 content = words(member,
-                    f'請到 {target.mention} 留言給 Helper，說明你遇到的問題。',
-                    f'請去 {target.mention} 留言畀 Helper，講低你遇到咩問題。')
+                    f'請到 {target.mention} 聯絡 Helper。頻道留言並非私訊，請勿公開敏感資料。',
+                    f'請去 {target.mention} 搵 Helper。頻道留言唔係私訊，唔好公開敏感資料。')
             else:
                 content = words(member,
                     '目前無法確認你能在求助頻道留言。請先完成入群步驟。若已完成，可在你能發言的頻道詢問 Helper。選擇遊戲請到 <id:customize>。',
@@ -111,6 +116,11 @@ async def show_route(i,action,*,source=None,return_to=None,replace=False):
         kwargs=dict(content=text(i.user,'denied'),embed=None,view=None,allowed_mentions=discord.AllowedMentions.none())
     if replace:await i.edit_original_response(**kwargs, attachments=[])
     else:await i.followup.send(**kwargs,ephemeral=True)
+
+
+def private_intake():
+    # A failed/missing official cog must never redirect private reports to chat.
+    return os.getenv('HELPER_SANDBOX') == '1'
 
 
 class NextSteps(SafeView):

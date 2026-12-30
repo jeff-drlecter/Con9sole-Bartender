@@ -82,6 +82,134 @@ def quiet_instant(key, plan, now):
     return n is None or (type(n) is int and 1 <= n <= (capacity or 198))
 
 
+# Reserve the whole deploy job timeout even after the build. Re-evaluate against the clock at cutover.
+SCHEDULED_MARGIN = 30 * 60
+
+
+def installed_scheduled_policy(app_root):
+    """Inline checks come from the candidate. Only the running image may opt in."""
+    scripts = (Path.cwd() if app_root is None else Path(app_root)) / 'scripts'
+    policy = scripts / 'scheduled_restart.version'
+    return (not scripts.is_symlink() and not policy.is_symlink() and policy.is_file()
+            and policy.read_bytes() == b'durable-plan-v3\n')
+
+
+def has_picker(plan, now):
+    # The roster cannot establish that private, memory-only choices are empty.
+    from features.plan_positions import eligible
+    return bool(eligible(plan, plan['owner'], now))
+
+
+def quiet_occurrence(p, now):
+    start = p['start']
+    if p['instant'] is True:
+        return (p['origin'] == 'instant' and p['status'] == 'due' and 'assembly' not in p
+                and p.get('availability') == 'available' and p['revision'] > 0 and bool(p['members'])
+                and abs(p['created_at'] - start) <= 5 and start + 300 <= now
+                and now + SCHEDULED_MARGIN < start + 6 * 3600)
+    if p['instant'] is not False or p['origin'] != 'scheduled' or 'assembly' not in p:
+        return False
+    a = p['assembly']
+    if (a.keys() != {'generation', 'host', 'members', 'waiting', 'due', 'nudge', 'retired'}
+            or a['generation'] != 1 or a['nudge'] or a['retired']):
+        return False
+    if p['status'] == 'open':
+        return (not a['waiting'] and not a['due']
+                and now + SCHEDULED_MARGIN < start <= now + 14 * 86400)
+    # Only a confirmed, already posted assembly. Its message ID is validated
+    # by the installed reader and checked for collisions across the book.
+    return (p['status'] == 'due' and start + 300 < now and now + SCHEDULED_MARGIN < start + 7200
+            and p['created_at'] < start and p.get('availability') == 'available'
+            and a['due'].keys() == {'state', 'message'} and a['due']['state'] == 'sent')
+
+
+def durable_card(key, p, now):
+    """Called only after validating the complete book with the installed reader."""
+    required = set('id guild channel owner game mode start party capacity members status message '
+                   'dirty instant late unconfirmed reminders withdrawn revision created_at '
+                   'analytics_test origin delivery'.split())
+    if not required <= p.keys() <= required | {'owner_label', 'play_style', 'community_key', 'availability', 'assembly'}:
+        return False
+    if not (re.fullmatch('[0-9a-f]{32}', key) and p['status'] in {'open', 'due'}
+            and p['message'] and p['dirty'] is False and p['analytics_test'] is False
+            and type(p['revision']) is int and p['revision'] >= 0
+            and type(p['created_at']) in (int, float) and 0 < p['created_at'] <= now
+            and type(p['start']) is int and quiet_occurrence(p, now)
+            and p['party'] <= 99 and p['owner'] not in p['members'] and not p['unconfirmed']
+            and (p['capacity'] is None or p['party'] + len(p['members']) <= p['capacity'] <= p['party'] + 99)
+            and isinstance(p.get('owner_label', ''), str)):
+        return False
+    # Newly published cards acquire availability only on their first refresh.
+    if p.get('availability') != 'available' and (
+            'availability' in p or p['revision'] or p['members']):
+        return False
+    if (set(p['reminders']) & set(p['withdrawn'])
+            or any(len(p[field]) != len(set(p[field])) for field in ('reminders','withdrawn','late'))):
+        return False
+    d = p['delivery']
+    settings = d['settings']
+    if (d.keys() != {'settings', 'event', 'notices', 'seen'} or d['event']
+            or settings.keys() != {'auto_event', 'minimum', 'host_notices'}
+            or type(settings['auto_event']) is not bool
+            or p['instant'] and settings['auto_event']
+            or not set(p['members']).issubset(d['seen'])
+            or settings['auto_event'] and p['party'] + len(p['members']) >= settings['minimum']):
+        return False
+    fields = set('id state boot due users created attempted recipients message delivered'.split())
+    for notice in d['notices']:
+        if not notice.keys() <= fields:
+            return False
+        if notice['state'] == 'sent':
+            if (type(notice.get('message')) is not int or notice['message'] <= 0
+                    or notice.get('recipients') != [p['owner']]
+                    or any(type(notice.get(k)) not in (int, float) or not 0 < notice[k] <= now
+                           for k in ('created', 'attempted', 'delivered'))):
+                return False
+        elif notice['state'] not in {'failed', 'skipped', 'skipped_disabled', 'skipped_restart', 'skipped_access'}:
+            return False
+    return True
+
+
+def scheduled_snapshot(book, current, now):
+    # Loading the cog also registers historical cards and expires interests.
+    check_delivery_records(book)
+    horizon = now + SCHEDULED_MARGIN
+    if any(row['status'] == 'open' and row['expires'] <= horizon
+           for row in book.get('interests', {}).values()):
+        return False
+    messages = set()
+
+    def unique(mid):
+        if mid is None:
+            return True
+        if type(mid) is not int or mid <= 0 or mid in messages:
+            return False
+        messages.add(mid)
+        return True
+
+    for key, row in book.get('interests', {}).items():
+        if row['status'] == 'converted':
+            # Conversion edits the same message. The inactive alias has no view.
+            target = book['plans'][key]
+            if (row['members'] or any(row[k] != target[k] for k in ('guild', 'channel', 'owner', 'message'))):
+                return False
+        elif not unique(row.get('message')):
+            return False
+    for key, p in book['plans'].items():
+        if ('capacity' not in p or 'message' not in p or p.get('dirty') is not False
+                or not re.fullmatch('[0-9a-f]{32}', key)):
+            return False
+        if (not unique(p['message']) or not unique(p.get('assembly', {}).get('due', {}).get('message'))
+                or any(not unique(n.get('message')) for n in p.get('delivery', {}).get('notices', []))):
+            return False
+        if ('assembly' in p and not p['assembly'].get('closed')
+                and p['start'] + 7200 <= horizon):
+            return False
+    return all(durable_card(k, p, now)
+               or (quiet_instant(k, p, now) and p['start'] + 6 * 3600 > horizon)
+               for k, p in current)
+
+
 def check_voice_records(cards):
     """Do not promote a truncated or unrecognised row to verified active voice."""
     if any(cards.get(key, {}) != {} for key in (
@@ -184,10 +312,30 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False, emergency=Fals
             raise ValueError('Unknown plan status')
         current = [(k, p) for k, p in plans.items() if p['status'] in active]
         now = time.time()
-        eligible = (book.get('schema') == 2 and bool(current)
+        picker = any(has_picker(p, now) for _, p in current)
+        installed = installed_scheduled_policy(app_root)
+        # The v3 reader lives on the running image. Older installations cannot
+        # attest to either the presence or absence of memory-only choices.
+        memory_only_possible = picker and not installed
+        if 'fc_choices_v1' in book:
+            if not installed or not picker:
+                raise ValueError('Private positions need reconciliation')
+            from features.plan_position_store import load
+            try:
+                load(path('squad_plans.json'), book, now, margin=SCHEDULED_MARGIN)
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                raise ValueError('Private positions need reconciliation') from None
+        eligible = (book.get('schema') == 2 and bool(current) and not picker
                     and all(quiet_instant(k, p, now) for k, p in current))
-        evidence.update(plan_snapshot=hashlib.sha256(payload).hexdigest(),
-                        resumable_instant_only=eligible)
+        scheduled = (not emergency and bool(current) and not eligible
+                     and not memory_only_possible and installed
+                     and scheduled_snapshot(book, current, now))
+        if scheduled:
+            check_voice_records(cards)
+        evidence.update(resumable_scheduled=scheduled, plan_snapshot=hashlib.sha256(payload).hexdigest(),
+                        resumable_instant_only=eligible,
+                        plan_memory_only_possible=memory_only_possible,
+                        plan_policy_installed=installed)
     return dict(**legacy, **evidence, inspection='completed_read_only',notification_store='integrity_checked',
         receipt_origin_column=has_origins,unclassified_active_receipts_present=unknown,
         pending_receipts_present=pending,uncertain_receipts_present=uncertain,
@@ -226,7 +374,10 @@ def require_idle(result, *, preserve_instant=False, emergency=False):
     voice = 'persisted_active_voice_sessions_present'
     verified_active = emergency and result.get(voice) is True
     resumable = (not emergency and preserve_instant and result.get('active_plans_present') is True
-                 and result.get('resumable_instant_only') is True)
+                 and result.get('plan_memory_only_possible') is False
+                 and (result.get('resumable_instant_only') is True
+                      or (result.get('plan_policy_installed') is True
+                          and result.get('resumable_scheduled') is True)))
     blocked = [key for key in flags if result.get(key) is not False
                and not (key == voice and verified_active)
                and not (key == 'active_plans_present' and resumable)]
@@ -248,11 +399,15 @@ def require_idle(result, *, preserve_instant=False, emergency=False):
 
 
 if __name__=='__main__':
+    # Direct script execution must see the same installed readers as python -c.
+    if '__file__' in globals() and Path(__file__).resolve().parent.name == 'scripts':
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     try:
         args = sys.argv[1:]
+        report = args == ['--report-plans']
         recording = args == ['--require-idle', '--record-plans']
         matching = len(args) == 3 and args[:2] == ['--require-idle', '--match-plans']
-        if args and args != ['--require-idle'] and not (recording or matching):
+        if args and args != ['--require-idle'] and not (recording or matching or report):
             raise ValueError('Unknown inspection arguments')
         # Only the protected runner builds this inline script. Neither argv nor
         # the machine environment selects an emergency exception.
@@ -261,17 +416,20 @@ if __name__=='__main__':
         if emergency and (not (recording or matching) or not re.fullmatch('[a-f0-9]{40}', previous)
                           or os.environ.get('APP_COMMIT') != previous):
             raise ValueError('Unexpected deployed base')
-        result=inspect(os.getenv('DRINK_DATA_DIR') or '/data', snapshot=recording or matching,
+        result=inspect(os.getenv('DRINK_DATA_DIR') or '/data', snapshot=recording or matching or report,
                        emergency=emergency)
         if matching and result['plan_snapshot'] != args[2]:
             raise SystemExit('Plan book changed after preflight. Deployment held.')
     except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,AttributeError,ImportError):
         raise SystemExit('Readiness inspection unavailable; deployment remains unverified') from None
+    if report:
+        result.pop('plan_snapshot')
     print(json.dumps(result,ensure_ascii=False))
     if '--require-idle' in sys.argv:
         try:
             require_idle(result, preserve_instant=recording or matching, emergency=emergency)
             if recording:
                 print('checked_plans=' + result['plan_snapshot'])
+                print('scheduled_check=' + (result['plan_snapshot'] if result['resumable_scheduled'] else 'none'))
         except ValueError as exc:
             raise SystemExit(str(exc)) from None

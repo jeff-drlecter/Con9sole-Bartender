@@ -173,7 +173,7 @@ class GameShortcuts(unittest.IsolatedAsyncioTestCase):
 
     def test_only_supported_actions_are_exposed(self):
         self.assertEqual(game_actions('fc'), (
-            ('clubs', '公會目錄'), ('find', '搵隊友'), ('voice', '開房指引'),
+            ('clubs', '公會目錄'), ('find', '找隊友'), ('voice', '開房指引'),
             ('notify', '組隊通知'), ('id', '登記 EA ID'), ('guides', '攻略情報')))
         self.assertEqual(game_actions('tft'), (
             ('find', '雙人搭檔'), ('live', '即時看板'), ('updates', '官方更新'),

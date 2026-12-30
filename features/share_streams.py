@@ -8,11 +8,12 @@ import discord
 from core.twitch_alerts import normalize_login
 from core.ui import SafeModal, SafeView
 from features import stream_center as center
+from features.plan_browse_ui import words
 
-NO_RECORD = "暫時查唔到可顯示嘅記錄"
-UNAVAILABLE = "暫時查詢唔到直播名單，請稍後再試。"
+NO_RECORD = "暫時查不到可顯示的記錄"
+UNAVAILABLE = "暫時無法查詢直播名單，請稍後再試。"
 PAUSED = "直播檢查暫停中，請稍後再試。"
-DENIED = "請用自己嘅帳號喺俱樂部重新開啟。"
+DENIED = "請用自己的帳號在俱樂部重新開啟。"
 PAGE_SIZE = 12
 DIRECTORIES = {
     "members": "成員台",
@@ -128,7 +129,7 @@ class RosterLookup(SafeModal, title="查詢直播收錄"):
         try:
             state = _state(i)
             if state["enabled"]:
-                text = NO_RECORD
+                text = words(i, NO_RECORD, "暫時查唔到可顯示嘅記錄")
                 if login in state["entries"]:
                     entry = state["entries"][login]
                     if _visible(i, state, entry):
@@ -157,7 +158,7 @@ async def _directory(i, action, page=0):
 
             view.add(label, navigate)
     start = page * PAGE_SIZE
-    lines = rows[start:start + PAGE_SIZE] or [NO_RECORD if state["enabled"] else PAUSED]
+    lines = rows[start:start + PAGE_SIZE] or [words(i, NO_RECORD, "暫時查唔到可顯示嘅記錄") if state["enabled"] else PAUSED]
     embed = discord.Embed(title=DIRECTORIES[action], description="\n".join(lines), colour=center.PURPLE)
     await center.private(i, None, embed=embed, view=view)
 

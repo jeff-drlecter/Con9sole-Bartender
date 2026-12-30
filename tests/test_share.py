@@ -127,6 +127,22 @@ class ShareTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         await asyncio.sleep(0)
 
+    async def test_private_language_does_not_change_public_card(self):
+        embeds = []
+        for language, word in (("neutral", "不會"), ("tw", "不會"), ("hk", "唔會")):
+            with patch("features.plan_browse_ui.language", return_value=language):
+                i = self.event()
+                view = await self.slash(i)
+                call = i.response.send_message.await_args
+                self.assertIn(word, call.args[0])
+                embeds.append(call.kwargs["embed"].to_dict())
+                await button(view, "取消").callback(self.event())
+        self.assertEqual(embeds[0], embeds[1])
+        self.assertEqual(embeds[0], embeds[2])
+        self.assertIn("只有你能看見", embeds[0]["description"])
+        self.assertIn("不會自動報名", embeds[0]["footer"]["text"])
+        self.send.assert_not_awaited()
+
     async def test_fc_payload_two_private_directories_restart_and_withdrawal(self):
         await self.publish()
         payload = self.send.await_args.kwargs["params"].payload
@@ -135,7 +151,7 @@ class ShareTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["allowed_mentions"], {"parse": []})
         self.assertTrue(payload["flags"] & (1 << 12))
         self.assertEqual([[b["label"] for b in row["components"]] for row in payload["components"]],
-                         [["公會目錄", "搵隊友", "開房指引"], ["組隊通知", "登記 EA ID", "攻略情報"]])
+                         [["公會目錄", "找隊友", "開房指引"], ["組隊通知", "登記 EA ID", "攻略情報"]])
         for hidden in ("Private Club", "123456", "PIC", "收起分享", "管理"):
             self.assertNotIn(hidden, str(payload))
         await self.load_share()

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from core.sqlite_storage import connect_sqlite
 from features.community_levels import REWARD_NAMES,RETIRED_REWARD_LEVELS,LEGACY_REWARD_NAMES,LEGACY_REWARD_LEVELS,legacy_level_for,level_for,threshold
-from features.level_migration import create_backup,digest,integer,strict_json
+from features.level_migration import create_backup,digest,integer,strict_json,require_voice_settled
 
 
 def role_mapping(roles, *, levels=None, include_retired=True):
@@ -149,6 +149,7 @@ def apply_plan(ledger,*,guild,actor,plan,members,roles,backup_path,now):
     sha=create_backup(ledger,Path(backup_path))
     with connect_sqlite(ledger.path) as db:
         db.execute('BEGIN IMMEDIATE')
+        require_voice_settled(db, guild)
         cfg=json.loads(db.execute('SELECT value FROM settings WHERE guild=?',(guild,)).fetchone()[0])
         if cfg['mode']!='off':raise ValueError('Scoring resumed during baseline commit')
         if db.execute("SELECT 1 FROM hybrid_plans WHERE guild=? AND state='applied'",(guild,)).fetchone():raise ValueError('Baseline commit raced')
