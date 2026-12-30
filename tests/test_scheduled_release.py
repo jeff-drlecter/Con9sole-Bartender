@@ -220,6 +220,11 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
                                delivery_options=options(1, 4, instant=True, notices=False))
         self.key = row['id']
         self.book.publish(self.key, 13)
+        self.book.act(self.key, 12, 'edit', changes=dict(game='TFT', mode='Duo', start=row['start'],
+                                                         party=2, capacity=4))
+        self.book.availability(self.key, 'available')
+        self.book.clean(self.key)
+        self.blocked()  # A host-only edit is not a signup.
         self.book.act(self.key, 21, 'late')
         self.book.act(self.key, 21, 'remind_on')
         self.book.availability(self.key, 'available')
@@ -323,6 +328,30 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
         self.file.write_bytes(before)
         self.book.assembly_action(self.key, 20, 'nudge', 1)
         self.book.clean(self.key)
+        self.blocked()
+
+    def test_converted_interest_is_one_card_not_a_permanent_collision(self):
+        from features.squad_plans import tonight_end
+        now = tonight_end(self.now) - 7200
+        self.book.clock = lambda: now
+        row, _ = self.book.begin_interest(guild=2, channel=3, owner=7, prompt=8, game='FC')
+        key = row['id']
+        self.book.publish_interest(key, 24)
+        row = self.book.respond_interest(key, 9, join=True)
+        self.book.reserve_interest_plan(key, 7, row['revision'],
+                                        dict(start=now+1800, party=1, capacity=3, mode='Duo'))
+        self.book.finish_interest_plan(key)
+        self.book.act(key, 7, 'cancel')
+        self.book.clean(key)
+        guard.require_idle(self.inspect(), preserve_instant=True)
+        real = json.loads(self.file.read_bytes())
+        for field in ('guild', 'channel', 'owner', 'message'):
+            stale = json.loads(json.dumps(real))
+            stale['interests'][key][field] = 55
+            self.file.write_text(json.dumps(stale))
+            self.blocked()
+        self.file.write_text(json.dumps(real))
+        self.change(message=24)
         self.blocked()
 
     def test_history_must_also_be_loadable_on_restart(self):

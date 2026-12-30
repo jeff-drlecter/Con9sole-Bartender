@@ -104,7 +104,7 @@ def quiet_occurrence(p, now):
     start = p['start']
     if p['instant'] is True:
         return (p['origin'] == 'instant' and p['status'] == 'due' and 'assembly' not in p
-                and p.get('availability') == 'available' and p['revision'] > 0
+                and p.get('availability') == 'available' and p['revision'] > 0 and bool(p['members'])
                 and abs(p['created_at'] - start) <= 5 and start + 300 <= now
                 and now + SCHEDULED_MARGIN < start + 6 * 3600)
     if p['instant'] is not False or p['origin'] != 'scheduled' or 'assembly' not in p:
@@ -187,8 +187,13 @@ def scheduled_snapshot(book, current, now):
         messages.add(mid)
         return True
 
-    for row in book.get('interests', {}).values():
-        if not unique(row.get('message')):
+    for key, row in book.get('interests', {}).items():
+        if row['status'] == 'converted':
+            # Conversion edits the same message. The inactive alias has no view.
+            target = book['plans'][key]
+            if (row['members'] or any(row[k] != target[k] for k in ('guild', 'channel', 'owner', 'message'))):
+                return False
+        elif not unique(row.get('message')):
             return False
     for key, p in book['plans'].items():
         if ('capacity' not in p or 'message' not in p or p.get('dirty') is not False
