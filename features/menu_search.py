@@ -107,6 +107,10 @@ class MenuSearchModal(SafeModal, title="搜尋功能"):
         super().__init__()
         self.cog = cog
 
+    async def order_matches(self, matches):
+        """Identity in the application. The offline fixture overrides only this step."""
+        return matches
+
     async def on_submit(self, interaction):
         code = language(interaction.user)
         matches = _matches(self.query.value, code)
@@ -116,6 +120,8 @@ class MenuSearchModal(SafeModal, title="搜尋功能"):
             if alias:
                 matches = _matches(alias, code)
         if matches:
+            if len(matches) > 1:
+                matches = await self.order_matches(matches)
             heading = "喺主選單可以咁搵：" if code == "hk" else "你可以在這些位置找到功能："
             message = heading + "\n" + "\n".join(f"• {match.path}" for match in matches)
         elif links := channel_links(interaction, self.query.value, code):

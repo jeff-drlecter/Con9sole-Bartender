@@ -20,6 +20,9 @@ on:
       - 'bot.py'
       - 'tests/resident_*.py'
       - 'tests/test_resident*.py'
+      - 'tests/rank_gateway_trial.py'
+      - 'tests/rank_lab/**'
+      - 'tests/test_rank_handoff_lab.py'
 permissions:
   contents: read
 
@@ -63,5 +66,6 @@ jobs:
             echo "Fresh container $trial"
             run_fixture 10001 resident_gateway_trial --limited
           done
+          run_fixture 10001 rank_gateway_trial --limited
           run_fixture 10001 resident_sender_trial
           run_fixture 10002 resident_sender_trial
