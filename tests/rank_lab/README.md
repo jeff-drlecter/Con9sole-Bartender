@@ -1,7 +1,7 @@
 # Private search ranking handoff, offline candidate
 
 The application has one identity hook in MenuSearchModal. Only the trial binds it.
-No command, production handler for upgrades, release workflow, persistent storage
+No command, production handler for upgrades, release workflow, production storage
 or deployment path is added. Tests use a throwaway data directory and local SDK
 peer. Run from the repository root with the pinned dependencies and clean environment.
 
@@ -30,10 +30,28 @@ the four original objects, access decisions and sole reply. A pending request ca
 advance to B after a late fault. A crashed or stalled worker is discarded on lookup.
 If neither worker answers, the original local order applies. No resubmission.
 
-Only an exact two-step fixture chain is trusted. The test owner pins the base,
-predecessor and digests independently of the input. A RAM-only replay set is scoped
-to one trial. Restart starts from original application behavior. This does not
-authenticate a future delivery, persist revisions or prove host fault tolerance.
+## Recovery within one isolated trial
+
+Only two programs from jeff-drlecter/Con9sole-Bartender at commit
+`d60d0158dd66693577ef829b0e6e84a7fa2806d5` are trusted by content.
+The harness pins their repository, source commit, paths, SHA-256 digests, image
+and predecessor independently of incoming data. A matching label alone is
+insufficient. This does not authenticate a sender or authorize future versions.
+
+The SDK trial uses a fresh, exclusive SQLite history per case. An attempt is
+consumed before launch. Only a successful probe and committed promotion make a
+version recoverable. A failed worker is retired before fallback. A restart
+rebuilds only the surviving generations from fixed local files, checking their
+bytes and probing them again. The original in-memory switch remains available
+for stateless unit tests. A missing, inconsistent, incompatible or locked
+history blocks recovery. No automatic reset or request replay is allowed.
+
+The unit suite abruptly exits the owner process before and after promotion
+and immediately after recording rollback. The separate SDK trial restarts the
+ranking controller while keeping the simulated Gateway connected. The database
+is temporary. No survival across volume loss, full snapshot rollback, hostile
+storage changes, host failure or a real Discord reconnect is claimed.
+
 The isolated child has an empty environment and a fixed executable and interpreter
 path. It has no OS isolation from its own account. Never supply untrusted native
 executables, scripts or a caller-selected path. No worker has a Discord connection.

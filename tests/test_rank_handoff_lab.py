@@ -134,3 +134,124 @@ class Release(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.owner.order(rows), rows)
         self.assertIsNotNone(child.returncode)
         self.assertEqual(self.owner.active, A.digest)
+
+
+class Recovery(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / 'history.db'
+
+    async def boot(self, create=False):
+        owner = await Switch.recover(BASE, self.path, create=create)
+        self.addAsyncCleanup(owner.close)
+        return owner
+
+    async def reject_replay(self, owner):
+        for receipt, raw in ((A, FIRST), (B, NEXT)):
+            with self.assertRaises(ValueError):
+                await owner.install(receipt, raw)
+
+    async def test_source_pins_before_consumption(self):
+        owner = await self.boot(True)
+        for receipt in (replace(A, commit='0'*40), replace(A, repository='other/repo'),
+                        replace(A, path=B.path), replace(A, digest=B.digest),
+                        replace(A, image='1'*40), replace(A, previous=B.digest)):
+            with self.assertRaises(ValueError):
+                await owner.install(receipt, FIRST)
+        with self.assertRaises(ValueError):
+            await owner.install(A, NEXT)
+        self.assertFalse(owner.used)
+        await owner.install(A, FIRST)
+        await owner.close()
+        fresh = await self.boot()
+        await fresh.install(B, NEXT)
+        self.assertEqual(fresh.active, B.digest)
+
+    async def test_probe_failure_survives_restart(self):
+        owner = await self.boot(True)
+        await owner.install(A, FIRST)
+        with patch('rank_lab.handoff.Generation.request', side_effect=ValueError('rejected')):
+            with self.assertRaises(ValueError):
+                await owner.install(B, NEXT)
+        await owner.close()
+        fresh = await self.boot()
+        await self.reject_replay(fresh)
+        self.assertEqual(fresh.active, A.digest)
+
+    async def test_missing_corrupt_or_mismatched_history_no_fresh_start(self):
+        import sqlite3
+        with self.assertRaises(sqlite3.OperationalError):
+            await self.boot()
+        self.assertFalse(self.path.exists())
+        owner = await self.boot(True)
+        await owner.install(A, FIRST)
+        with self.assertRaises(sqlite3.OperationalError):
+            await self.boot()
+        with self.assertRaises(FileExistsError):
+            await self.boot(True)
+        await owner.close()
+        with self.assertRaises(ValueError):
+            await Switch.recover('f'*40, self.path)
+        pristine = self.path.read_bytes()
+        for row, value in ((1, 'ok1'), (1, 'try1'), (2, 'try0'), (0, 'unrelated'), (2, None)):
+            self.path.write_bytes(pristine)
+            with sqlite3.connect(self.path) as db:
+                if value is None:
+                    db.execute('DELETE FROM history WHERE id=?', (row,))
+                else:
+                    db.execute('UPDATE history SET event=? WHERE id=?', (value, row))
+            db.close()
+            with self.assertRaises(ValueError):
+                await self.boot()
+
+    async def test_recheck_content_on_boot_and_late_retirement(self):
+        owner = await self.boot(True)
+        await owner.install(A, FIRST)
+        await owner.install(B, NEXT)
+        await owner._discard(owner.previous)
+        await owner.close()
+        with patch('rank_lab.handoff.ROOT', self.path.parent):
+            (self.path.parent / 'b.rank').write_bytes(FIRST)
+            with self.assertRaises(ValueError):
+                await self.boot()
+        fresh = await self.boot()
+        rows = sample()
+        self.assertEqual(await fresh.order(rows), rows[::-1])
+        self.assertIsNone(fresh.previous)
+        await fresh.current.close()
+        self.assertEqual(await fresh.order(rows), rows)
+        await fresh.close()
+        empty = await self.boot()
+        self.assertEqual(empty.active, BASE)
+        await self.reject_replay(empty)
+
+    async def test_process_exit_before_and_after_confirmation_and_after_rollback(self):
+        # The parent test never opens the DB until the child has exited abruptly.
+        import sys
+        for phase, active in (('before', A), ('after', B), ('rollback', A)):
+            self.path = self.path.with_name(phase + '.db')
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable, '-I', '-B', str(ROOT / 'crash_trial.py'), phase, str(self.path),
+                env={}, stdin=asyncio.subprocess.DEVNULL)
+            try:
+                self.assertEqual(await asyncio.wait_for(proc.wait(), 10), 73)
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+            owner = await self.boot()
+            self.assertEqual(owner.active, active.digest, phase)
+            await self.reject_replay(owner)
+            rows = sample()
+            self.assertEqual(await owner.order(rows), rows[::-1] if active == B else rows)
+            if active == B:
+                await owner.current.close()
+                self.assertEqual(await owner.order(rows), rows)
+            await owner.close()
+            again = await self.boot()
+            self.assertEqual(again.active, A.digest)
+            await self.reject_replay(again)
+            await again.close()

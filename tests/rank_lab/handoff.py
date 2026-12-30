@@ -1,14 +1,18 @@
 """Test-only local handoff. No network listener, external release command or Bot state."""
 import asyncio
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from hashlib import sha256
+import json
 from pathlib import Path
 import sys
 
+from .journal import Journal
 from .worker import table
 
 ROOT = Path(__file__).resolve().parent
 BASE = '1b868aabd9ab22eaeb243e024bbfb0b478197269'
+REPO = 'jeff-drlecter/Con9sole-Bartender'
+SOURCE = 'd60d0158dd66693577ef829b0e6e84a7fa2806d5'
 
 
 @dataclass(frozen=True)
@@ -16,12 +20,27 @@ class Receipt:
     image: str
     previous: str
     digest: str
+    path: str
+    repository: str = REPO
+    commit: str = SOURCE
 
 
 # The fixture's trust anchor is independent of the submitted bytes.
 # It stands in for a reviewed handoff, NOT a production approval mechanism.
-A = Receipt(BASE, BASE, 'a266d741cc71a075e43818c8308c0721d5ce53f6d147a7f1a6498277f2cbc424')
-B = Receipt(BASE, A.digest, '9eb70e856880bf2e95b2b90cc3b821857323c87a56603847ecbeb0cb0987d4f1')
+A = Receipt(BASE, BASE, 'a266d741cc71a075e43818c8308c0721d5ce53f6d147a7f1a6498277f2cbc424',
+            'tests/rank_lab/a.rank')
+B = Receipt(BASE, A.digest, '9eb70e856880bf2e95b2b90cc3b821857323c87a56603847ecbeb0cb0987d4f1',
+            'tests/rank_lab/b.rank')
+CHAIN = (A, B)
+POLICY = json.dumps([asdict(r) for r in CHAIN], sort_keys=True)
+
+
+def verified(receipt, raw):
+    if (type(receipt) is not Receipt or receipt not in CHAIN
+            or type(raw) is not bytes or len(raw) > 64
+            or sha256(raw).hexdigest() != receipt.digest):
+        raise ValueError('unapproved source or content')
+    return table(raw)
 
 
 def decode(line, serial, batch, weights):
@@ -70,6 +89,36 @@ class Switch:
         self.closed = False
         self.admin = asyncio.Lock()
         self.fallbacks = 0
+        self.journal = None
+
+    @classmethod
+    async def recover(cls, image, path, *, create=False):
+        if image != BASE:
+            raise ValueError('incompatible image')
+        owner = cls(image)
+        owner.journal = Journal(path, POLICY, create=create)
+        owner.used.update(CHAIN[i].digest for i in owner.journal.used)
+        try:
+            # Rebuild only generations still confirmed healthy. Never reinstall or
+            # accept a path from storage. Recheck every byte and probe new processes.
+            for index in owner.journal.live:
+                receipt = CHAIN[index]
+                with (ROOT / Path(receipt.path).name).open('rb') as source:
+                    raw = source.read(65)
+                child = await owner._start(receipt, raw, verified(receipt, raw))
+                owner.previous, owner.current = owner.current, child
+            return owner
+        except BaseException:
+            await owner.close()
+            raise
+
+    def _record(self, action, digest):
+        if self.journal:
+            try:
+                self.journal.record(action, (A.digest, B.digest).index(digest))
+            except BaseException:
+                self.closed = True
+                raise
 
     @property
     def active(self):
@@ -77,35 +126,45 @@ class Switch:
 
     async def install(self, receipt, raw):
         async with self.admin:
-            if (self.closed or receipt not in (A, B) or receipt.image != self.image
-                    or receipt.previous != self.active or receipt.digest in self.used
-                    or type(raw) is not bytes or len(raw) > 64
-                    or sha256(raw).hexdigest() != receipt.digest):
+            weights = verified(receipt, raw)
+            if (self.closed or receipt.image != self.image
+                    or receipt.previous != self.active or receipt.digest in self.used):
                 raise ValueError('unapproved or stale')
-            weights = table(raw)
+            self._record('try', receipt.digest)
             self.used.add(receipt.digest)
-            p = await asyncio.create_subprocess_exec(
-                sys.executable, '-I', '-S', '-B', str(ROOT / 'worker.py'),
-                env={}, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, close_fds=True, limit=64)
-            candidate = Generation(p, receipt.digest, weights)
+            candidate = await self._start(receipt, raw, weights)
             try:
-                async with asyncio.timeout(1):
-                    p.stdin.write(raw)
-                    await p.stdin.drain()
-                    if await p.stdout.readline() != b'ready\n':
-                        raise ValueError('worker rejected program')
-                    await candidate.request((1, 0, 23, 8))
-                if (self.active != receipt.previous or p.returncode is not None
+                if (self.closed or self.active != receipt.previous or candidate.proc.returncode is not None
                         or self.current and (self.current.broken or self.current.proc.returncode is not None)):
                     raise ValueError('generation changed during preparation')
+                self._record('ok', receipt.digest)
                 # No await between the check and the swap. A remains alive for in-flight requests.
                 self.previous, self.current = self.current, candidate
             finally:
                 if self.current is not candidate:
                     await candidate.close()
 
+    async def _start(self, receipt, raw, weights):
+        p = await asyncio.create_subprocess_exec(
+            sys.executable, '-I', '-S', '-B', str(ROOT / 'worker.py'),
+            env={}, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL, close_fds=True, limit=64)
+        candidate = Generation(p, receipt.digest, weights)
+        try:
+            async with asyncio.timeout(1):
+                p.stdin.write(raw)
+                await p.stdin.drain()
+                if await p.stdout.readline() != b'ready\n':
+                    raise ValueError('worker rejected program')
+                await candidate.request((1, 0, 23, 8))
+            return candidate
+        except BaseException:
+            await candidate.close()
+            raise
+
     async def _discard(self, failed):
+        if not self.closed and failed in (self.current, self.previous):
+            self._record('drop', failed.revision)
         if self.current is failed:
             self.current, self.previous = self.previous, None
         elif self.previous is failed:
@@ -146,3 +205,5 @@ class Switch:
                 if gen:
                     await gen.close()
             self.current = self.previous = None
+            if self.journal:
+                self.journal.db.close()

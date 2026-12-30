@@ -19,7 +19,7 @@ def pause_acks(acks, start, stop):
     return hits
 
 
-async def verify(calls, owner, peer, fault, sample):
+async def verify(calls, owner, peer, fault, sample, reboot):
     async def ask(word='我的', other=False):
         return await calls.submit(await calls.open(other=other), word, other=other)
 
@@ -68,6 +68,8 @@ async def verify(calls, owner, peer, fault, sample):
     during = len(peer.acks)
     check(owner.active == B.digest and not owner.fallbacks, 'not on B')
     form = await calls.open()
+    owner = await reboot()
+    check(owner.active == B.digest and await ask(other=True) == new, 'B not restored')
     broken = owner.current
     child = broken.proc
     stamps = []
@@ -93,6 +95,15 @@ async def verify(calls, owner, peer, fault, sample):
         print('ACKs_after_stop_before_discard', pause_acks(peer.acks, after_signal, stamps[0]))
     check(owner.active == A.digest and owner.fallbacks == 1, 'did not restore A')
     check(child.returncode is not None and await ask(other=True) == stock, 'rollback incomplete')
+    owner = await reboot()
+    check(owner.active == A.digest and await ask() == stock, 'rollback lost on restart')
+    for receipt, name in ((A, 'a.rank'), (B, 'b.rank')):
+        try:
+            await owner.install(receipt, (ROOT / name).read_bytes())
+        except ValueError:
+            continue
+        raise AssertionError('replayed a consumed release')
+    print(f'RECOVERY {fault} restored=B rollback=A replays_rejected=2')
     async with asyncio.timeout(1):
         n = len(peer.acks)
         while len(peer.acks) == n:
@@ -117,15 +128,21 @@ async def trial(root, sample):
             async with loopback(bot) as (peer, gateway, reader):
                 calls.peer = peer
                 for fault in ('exit', 'stall'):
-                    # A fresh, local trust scope per case. Never reset a running switch.
-                    owner = Switch(BASE)
+                    history = root / (fault + '.db')
+                    owner = await Switch.recover(BASE, history, create=True)
+
+                    async def reboot():
+                        nonlocal owner
+                        await owner.close()
+                        owner = await Switch.recover(BASE, history)
+                        return owner
 
                     async def order(_modal, matches):
                         return await owner.order(matches)
 
                     try:
                         with patch.object(MenuSearchModal, 'order_matches', order):
-                            await verify(calls, owner, peer, fault, sample)
+                            await verify(calls, owner, peer, fault, sample, reboot)
                     finally:
                         await owner.close()
                 await peer.check(gateway, reader, len(calls.starts))
