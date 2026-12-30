@@ -226,12 +226,19 @@ voice checks are performed at their usual times. A missing flag, an old workflow
 a successful inspection alone grants no exception. Keep bare `--require-idle` strict.
 Do not use this exception during an emergency release.
 
+Install this change only in a window allowed by the previous main. Never use a
+candidate inspection to authorize its own installation.
+
 Check every active card against the installed schema-2 reader. Future bookings must
 be published, clean, open and more than 30 minutes from assembly at both checks.
 This reserves the entire deployment job timeout. Confirmed RSVPs and reminder
 consent may remain. Hold for pending delivery, an Event or a reached auto-Event
-threshold, room work, uncertain card state, a new occurrence, unknown fields or
-FC position selection stored only in memory. A fresh card with no edits or signups
+threshold, room work, uncertain card state, a new occurrence or unknown fields.
+FC Clubs uses the same checks. Its optional position hints expire on restart
+as stated in the private picker. Never save or reconstruct those choices.
+The RSVP, late status and both kinds of reminder consent must survive. Old
+private picker buttons expire. Players can choose again from the original card.
+A fresh card with no edits or signups
 may have no refresh status yet. The existing instant-card rules still apply to any
 other active card in the same book. When preserving scheduled bookings, also
 hold for invalid historical cards, outstanding refreshes or an interest or instant

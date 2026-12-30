@@ -88,8 +88,6 @@ SCHEDULED_MARGIN = 30 * 60
 
 def quiet_scheduled(key, p, now):
     """Called only after validating the complete book with the installed reader."""
-    from features.plan_positions import eligible as can_pick_position
-
     required = set('id guild channel owner game mode start party capacity members status message '
                    'dirty instant late unconfirmed reminders withdrawn revision created_at '
                    'analytics_test origin delivery assembly'.split())
@@ -109,8 +107,8 @@ def quiet_scheduled(key, p, now):
     if p.get('availability') != 'available' and (
             'availability' in p or p['revision'] or p['members']):
         return False
-    if can_pick_position(p, p['owner'], now):  # Private choices live only in process memory.
-        return False
+    # Voluntary position hints expire on restart by design. They are not
+    # RSVPs. Reject any future persisted field via the allowlist above.
     a = p['assembly']
     if (a.keys() != {'generation', 'host', 'members', 'waiting', 'due', 'nudge', 'retired'}
             or a['generation'] != 1 or a['waiting'] or a['due'] or a['nudge'] or a['retired']):

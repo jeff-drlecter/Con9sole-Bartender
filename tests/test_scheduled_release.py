@@ -1,4 +1,5 @@
 """Exercise the real schedule, backup, cutover and restart entry points offline."""
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -32,7 +33,7 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
         self.book = PlanBook(self.file, clock=lambda: self.now - 600)
         self.key = self.create(10, 11)
         (self.root / 'squad_cards.json').write_text('{"sessions":{}}')
-        with sqlite3.connect(self.root / 'community_stats.sqlite3') as db:
+        with closing(sqlite3.connect(self.root / 'community_stats.sqlite3')) as db:
             db.executescript("CREATE TABLE squad_interest_delivery(session_id TEXT,users TEXT,state TEXT);"
                              "CREATE TABLE squad_ended_sessions(session_id TEXT); CREATE TABLE squad_card_posts(state TEXT);")
 
@@ -105,9 +106,62 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
                 dict(delivery=dict(d, notices=[dict(d['notices'][0], message=None)])),
                 dict(delivery=dict(d, notices=[dict(d['notices'][0], future_field=True)])),
                 dict(delivery=dict(d, notices=[dict(d['notices'][0], recipients=[53])])),
-                dict(guild=config.GUILD_ID, channel=FC, game=GAME_LABELS['fc'], mode=MODE_PRESETS['fc'][0]),
+                dict(positions={}),
                 *(dict(delivery=dict(d, notices=[dict(d['notices'][0], state=s)]))
                   for s in ('sending','unknown','future'))):
+            with self.subTest(fields=list(changes)):
+                self.file.write_bytes(before)
+                self.change(**changes)
+                self.blocked()
+
+    async def test_fc_restart_preserves_roster_not_private_position(self):
+        self.change(guild=config.GUILD_ID, channel=FC, game=GAME_LABELS['fc'], mode=MODE_PRESETS['fc'][0])
+        self.book = PlanBook(self.file, clock=lambda: self.now - 600)
+        self.join()
+        self.book.act(self.key, 20, 'remind_on')
+        self.book.act(self.key, 21, 'late')
+        p = self.book.act(self.key, 21, 'remind_off')
+        self.book.clean(self.key, p['revision'])
+        p = self.book.get(self.key)
+        before = self.file.read_bytes()
+        page, _ = self.book.positions.apply(self.book, p, 20)
+        ticket, summary = self.book.positions.apply(self.book, p, 20, page=page, value='GK')
+        self.assertIn('GK × 1', summary)
+        self.assertEqual(before, self.file.read_bytes())
+        self.blocked()  # a new signup still has an outstanding notice
+        d = p['delivery']
+        d['notices'][-1].update(state='sent', message=124, attempted=self.now, delivered=self.now,
+                                recipients=[p['owner']])
+        self.change(delivery=d)
+        result = self.inspect()
+        self.assertTrue(result['resumable_scheduled'])
+        guard.require_idle(result, preserve_instant=True)
+        with self.assertRaises(ValueError):
+            guard.require_idle(result)
+        p = PlanBook(self.file).get(self.key)
+        before = self.file.read_bytes()
+        bot = Mock()
+        with patch.object(squad_plans, 'DATA_DIR', self.root):
+            cog = squad_plans.SquadPlans(bot)
+        with patch.object(cog.tick, 'start'):
+            await cog.cog_load()
+        await cog.tick()
+        await cog.tick()
+        self.assertEqual([c.kwargs.get('message_id') for c in bot.add_view.call_args_list], [None, 11])
+        self.assertEqual(cog.book.get(self.key), p)
+        self.assertEqual(p['members'], [20, 21])
+        self.assertEqual(p['late'], [21])
+        self.assertEqual(p['assembly']['members'], [20])
+        self.assertEqual(p['reminders'], [20])
+        self.assertEqual(p['withdrawn'], [21])
+        self.assertFalse(cog.book.positions.entries)
+        self.assertIsNone(cog.book.positions.apply(cog.book, p, 20, page=ticket, value='CM'))
+        _, fresh = cog.book.positions.apply(cog.book, p, 20)
+        self.assertNotIn('GK ×', fresh)
+        bot.get_channel.assert_not_called()
+        self.assertEqual(before, self.file.read_bytes())
+        for changes in (dict(positions={}), dict(voice=9), dict(session='old'),
+                        dict(status='gathering'), dict(start=self.now+guard.SCHEDULED_MARGIN)):
             with self.subTest(fields=list(changes)):
                 self.file.write_bytes(before)
                 self.change(**changes)
