@@ -273,6 +273,53 @@ class ShareTests(unittest.IsolatedAsyncioTestCase):
         self.send.assert_awaited_once()
         self.assertEqual(self.cog.receipts.find(800, ALERT_CHANNEL), Card("fc", "clubs"))
 
+    def stale_role(self, uid, cid, permission):
+        # Gateway and click still have the grant, REST membership has already lost it.
+        fresh = self.guild.get_member(uid)
+        self.member(uid, [*fresh._roles, 77])
+        bit = str(discord.Permissions(**{permission: True}).value)
+        previous = self.guild.get_channel(cid)
+        self.channel(cid, previous.name, previous.category_id, [
+            {"type": 0, "id": str(GID), "deny": bit, "allow": "0"},
+            {"type": 0, "id": "77", "deny": "0", "allow": bit}])
+        self.fetch.side_effect = lambda requested: fresh if requested == uid else self.guild.get_member(requested)
+        self.assertTrue(viewer(self.event(uid, SHARED), "fc"))
+        self.assertFalse(getattr(self.guild.get_channel(cid).permissions_for(fresh), permission))
+
+    async def test_no_share_if_helper_lost_access_to_target_between_preview_and_send(self):
+        view = await self.slash(self.event(cid=SHARED), game="fc")
+        self.stale_role(1, FC, "view_channel")
+        await button(view, "確認靜音分享").callback(self.event(cid=SHARED))
+        self.send.assert_not_awaited()
+
+    async def test_latest_destination_overwrite_overrides_cached_allow(self):
+        view = await self.slash(self.event(cid=SHARED), game="fc")
+        old = self.guild.get_channel(FC)
+        deny = str(discord.Permissions(read_message_history=True).value)
+        self.channel(FC, old.name, old.category_id, [
+            {"type": 1, "id": "1", "deny": deny, "allow": "0"}])
+        updated = self.guild.get_channel(FC)
+        self.guild._add_channel(old)
+        with patch.object(discord.Guild, "fetch_channel", AsyncMock(
+                side_effect=lambda cid: updated if cid == FC else self.guild.get_channel(cid))):
+            await button(view, "確認靜音分享").callback(self.event(cid=SHARED))
+        self.send.assert_not_awaited()
+
+    async def test_no_club_data_after_losing_history_in_either_channel(self):
+        self.message.channel = self.guild.get_channel(SHARED)
+        view = await self.slash(self.event(cid=SHARED), kind="clubs")
+        await button(view, "確認靜音分享").callback(self.event(cid=SHARED))
+        self.send.assert_awaited_once()
+        for uid, cid in [(2, FC), (3, SHARED)]:
+            self.stale_role(uid, cid, "read_message_history")
+            event = self.event(uid, SHARED, public=True)
+            await self.click(event, "clubs")
+            self.assertTrue(event.followup.send.await_args.kwargs["ephemeral"])
+            self.assertNotIn("embed", event.followup.send.await_args.kwargs)
+            self.cogs["CommunityDirectory"].directory.cards.assert_not_called()
+            if cid == FC:
+                self.channel(FC, "fc-聊天組隊", GAME_CHATS[FC][0])
+
     async def test_unknown_send_never_replayed(self):
         view = await self.slash(self.event(), kind="clubs")
         confirm = button(view, "確認靜音分享")

@@ -26,7 +26,7 @@ FC = CHAT['fc']
 
 class GameShortcuts(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.access = N(viewer=Mock(return_value=True), add_share=Mock())
+        self.access = N(viewer=Mock(return_value=True), add_share=Mock(), require_read=AsyncMock())
         self.enterContext(patch.dict(sys.modules, {'features.share_access': self.access}))
         self.enterContext(patch.object(config, 'VERIFIED_ROLE_ID', 77))
         self.enterContext(patch.object(config, 'COMMUNITY_DIRECTORY_SHARED_CHANNEL_IDS', {SHARED}))

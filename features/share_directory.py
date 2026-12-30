@@ -5,6 +5,7 @@ import discord
 import config
 from core.audit_monitor import ALERT_CHANNEL
 from core.permissions import is_server_admin
+from core.private_source import SourceUnavailable
 from features import community_scope
 from features.community_directory import DirectoryError
 
@@ -28,11 +29,15 @@ def _visible(cog, i, member):
             and community_scope.member_pair_visible(cog, i.guild, member, FC))
 
 
-def require_fc(cog, interaction, member):
+async def require_fc(cog, interaction, member):
     """Recheck the real source and destination after every authorization."""
+    from features.share_access import require_read
+
     try:
+        await require_read(interaction, member, 'fc')
         if _visible(cog, interaction, member):
             return
-    except (AttributeError, LookupError, TypeError, ValueError, RuntimeError, discord.DiscordException):
+    except (SourceUnavailable, OSError, AttributeError, LookupError, TypeError, ValueError,
+            RuntimeError, discord.DiscordException):
         pass
     raise DirectoryError('請確認你可查看 FC 聊天組隊，再從分享卡開啟公會目錄。')

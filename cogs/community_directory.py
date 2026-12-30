@@ -158,7 +158,7 @@ class CommunityDirectory(commands.Cog):
         if not member:
             return
         if shared_fc:
-            share_directory.require_fc(self, interaction, member)
+            await share_directory.require_fc(self, interaction, member)
             games = (share_directory.FC,)
             archived = False
         else:
@@ -216,7 +216,7 @@ class CommunityDirectory(commands.Cog):
             key = self.directory.lookup_key(key)
         card = self.directory.get(key)
         if shared_fc:
-            share_directory.require_fc(self, interaction, viewer)
+            await share_directory.require_fc(self, interaction, viewer)
             if card['archived'] or canonical_game(card['game']) != share_directory.FC:
                 raise DirectoryError('請重新開啟 FC 公會目錄。')
         elif (from_directory and canonical_game(card['game']) not in
@@ -242,7 +242,7 @@ class CommunityDirectory(commands.Cog):
         if not viewer:
             return
         if shared_fc:
-            share_directory.require_fc(self, interaction, viewer)
+            await share_directory.require_fc(self, interaction, viewer)
         elif (from_directory and canonical_game(card['game']) not in
               community_scope.directory_games(self, interaction, viewer)):
             raise DirectoryError('請返回所屬遊戲專區重新開啟目錄。')

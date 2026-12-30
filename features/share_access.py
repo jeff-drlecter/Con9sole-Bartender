@@ -1,6 +1,8 @@
 """One guild, current text channel only. Recheck both sides of each share."""
 from __future__ import annotations
 
+from copy import copy
+
 import discord
 
 import config
@@ -83,15 +85,32 @@ def viewer(i, game, *, publish=False):
         return False
 
 
+async def require_read(i, member, game, *, source=None):
+    """Check REST membership and overwrites together, including cross-channel launches."""
+    if (not _eligible(member) or member.id != i.user.id or member.guild.id != config.GUILD_ID
+            or member.guild.owner_id != i.guild.owner_id
+            or any(not member.guild.get_role(rid) for rid in (i.guild_id, *member._roles))):
+        raise SourceUnavailable()
+    # A fetched Guild may have no channel cache. Resolve routing before binding
+    # a local copy to its fresh roles for permissions_for; never mutate the cache.
+    for cid in dict.fromkeys((i.channel_id, CHATS[game] if game else i.channel_id)):
+        current = source if cid == i.channel_id and source is not None else await i.guild.fetch_channel(cid)
+        if (current.id != cid or not _source(i.client.get_cog("Share"), current, game)
+                or current.category_id != i.guild.get_channel(cid).category_id):
+            raise SourceUnavailable()
+        bound = copy(current)
+        bound.guild = member.guild
+        if not _read(bound, member):
+            raise SourceUnavailable()
+
+
 async def destination(i, game):
     """Refresh role grants and channel overwrites before a public write."""
     if not viewer(i, game, publish=True):
         raise SourceUnavailable()
     member, channel = await fresh_access(i.guild, i.user.id, i.channel_id)
-    if (not _eligible(member) or member.id != i.user.id or channel.id != i.channel_id
-            or channel.category_id != i.channel.category_id
-            or not _source(i.client.get_cog("Share"), channel, game)
-            or not _post(channel, member, channel.guild.me)):
+    await require_read(i, member, game, source=channel)
+    if not _post(channel, member, channel.guild.me):
         raise SourceUnavailable()
     if channel.id == ALERT_CHANNEL:
         if not is_server_admin(member):
