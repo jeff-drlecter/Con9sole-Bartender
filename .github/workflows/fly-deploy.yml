@@ -233,8 +233,9 @@ jobs:
             CHECKED_IMAGE_SHA="${CHECKED_IMAGE_SHA%%@*}"
           fi
           # Use the checked-out verifier even if Fly is still running the previous image.
+          scheduled="$(python scripts/preflight_release.py --postcheck "$RUNNER_TEMP/plan-preflight.log" "$RUNNER_TEMP/plan-backup.log")"
           checks="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/verify_release.py").read_text()))')"
-          flyctl ssh console --app con9sole-bartender -C "$checks ${CHECKED_IMAGE_SHA:-$GITHUB_SHA}"
+          flyctl ssh console --app con9sole-bartender -C "$checks ${CHECKED_IMAGE_SHA:-$GITHUB_SHA} $scheduled"
 
       - name: Confirm live feature revision separately from installed image
         if: steps.route.outputs.route == 'feature'
