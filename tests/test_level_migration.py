@@ -12,6 +12,14 @@ from features.level_migration import (strict_json,validate_snapshot,apply_snapsh
 
 
 class MigrationTests(unittest.TestCase):
+    def test_pending_voice_prevents_migration(self):
+        self.ledger.configure(1, mode='off')
+        with connect_sqlite(self.ledger.path) as db:
+            db.execute("INSERT INTO voice_pending VALUES(1,10,'v:30:10:800',100,800,25)")
+        with self.assertRaisesRegex(ValueError, 'pending voice'):
+            apply_snapshot(self.ledger, self.snapshot, **self.args)
+        self.assertEqual(self.ledger.profile(1, 10)['total'], 0)
+
     def test_existing_activation_or_bonus_blocks_raw_snapshot(self):
         for key in ('historical_bonus','activation','activation_intent'):
             self.ledger.configure(1,**{key:{'state':'applied'}})
