@@ -82,12 +82,15 @@ async def show_route(i,action,*,source=None,return_to=None,replace=False):
     source=source or Source(i.user.id,i.guild_id,i.channel_id)
     if not i.response.is_done():await i.response.defer(ephemeral=True,thinking=not replace)
     try:
-        member, _, _ = await source.resolve(i)
+        member, channel, _ = await source.resolve(i)
         view = NextSteps(source, member, return_to)
         if action == 'observe':
             content = words(member,
                 '可以先看看。到 <id:customize> 自選聊天、新聞或直播內容；日後也可在這裡選擇遊戲，再到主選單找隊友。',
                 '可以先睇吓。去 <id:customize> 自選聊天、新聞或直播內容；之後想玩就喺同一度揀遊戲，再去主選單搵隊友。')
+        elif action == 'help' and private_intake(i):
+            from features.helper_contact import contact_panel
+            content, view = await contact_panel(i, source, member, channel, view.back)
         elif action == 'help':
             # Resolve the source first. Do not await another lookup between the
             # destination authorization and sending its private link.
@@ -111,6 +114,16 @@ async def show_route(i,action,*,source=None,return_to=None,replace=False):
         kwargs=dict(content=text(i.user,'denied'),embed=None,view=None,allowed_mentions=discord.AllowedMentions.none())
     if replace:await i.edit_original_response(**kwargs, attachments=[])
     else:await i.followup.send(**kwargs,ephemeral=True)
+
+
+def private_intake(i):
+    # Never send production users to a public fallback if the cog fails to load.
+    import os
+    if os.getenv('HELPER_SANDBOX') == '1':
+        return True
+    client = getattr(i, 'client', None)
+    cog = client.get_cog('HelperSandbox') if client else None
+    return getattr(cog, 'enabled', False) is True
 
 
 class NextSteps(SafeView):
