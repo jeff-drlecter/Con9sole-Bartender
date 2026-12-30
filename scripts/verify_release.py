@@ -1,5 +1,6 @@
 """Run the post-deploy checks in one Fly session, one Python process per check."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -29,8 +30,17 @@ def check_scheduled(expected):
     root = Path(os.getenv("DRINK_DATA_DIR") or "/data").resolve(strict=True)
     path = (root / "squad_plans.json").resolve(strict=True)
     path.relative_to(root)
-    if hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != expected:
         raise SystemExit("Plan book changed after cutover. Reconcile before further release; do not overwrite.")
+    book = json.loads(payload)
+    if 'fc_choices_v1' in book:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from features.plan_position_store import load
+        try:
+            load(path, book, time.time(), margin=0)
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            raise SystemExit('Private position reconciliation required') from None
     print("Scheduled plan book matches verified backup", flush=True)
 
 

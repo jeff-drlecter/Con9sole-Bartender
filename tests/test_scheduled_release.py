@@ -149,7 +149,7 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
                 self.change(**changes)
                 self.blocked()
 
-    async def test_fc_restart_preserves_roster_not_private_position(self):
+    async def test_fc_restart_preserves_compatible_choices_and_roster(self):
         self.change(guild=config.GUILD_ID, channel=FC, game=GAME_LABELS['fc'], mode=MODE_PRESETS['fc'][0])
         self.book = PlanBook(self.file, clock=lambda: self.now - 600)
         self.join()
@@ -162,15 +162,24 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
         page, _ = self.book.positions.apply(self.book, p, 20)
         ticket, summary = self.book.positions.apply(self.book, p, 20, page=page, value='GK')
         self.assertIn('GK × 1', summary)
-        self.assertEqual(before, self.file.read_bytes())
+        self.assertNotEqual(before, self.file.read_bytes())
+        self.assertNotIn(b'GK', self.file.read_bytes())
         self.blocked()  # a new signup still has an outstanding notice
         d = p['delivery']
         d['notices'][-1].update(state='sent', message=124, attempted=self.now, delivered=self.now,
                                 recipients=[p['owner']])
         self.change(delivery=d)
-        self.assertTrue(self.inspect()['plan_memory_only_possible'])
-        # Simulating a restart proves this choice would be lost. A real release must hold.
-        self.blocked()
+        self.assertFalse(self.inspect()['plan_memory_only_possible'])
+        guard.require_idle(self.inspect(), preserve_instant=True)
+        first = self.run_inline('-c', SOURCE, '--require-idle', '--record-plans')
+        backup = self.run_inline('-c', (ROOT/'scripts/backup_runtime.py').read_text(), 'a'*40)
+        digest = compare(first.stdout, backup.stdout)
+        self.assertEqual(scheduled_check(first.stdout, digest), digest)
+        self.assertFalse(list((self.root/'release_backups').rglob('*.tmp')))
+        self.assertEqual(self.run_inline('-c', SOURCE, '--require-idle', '--match-plans', digest).returncode, 0)
+        from scripts.verify_release import check_scheduled
+        with patch.dict(os.environ, DRINK_DATA_DIR=str(self.root)):
+            check_scheduled(digest)
         p = PlanBook(self.file).get(self.key)
         before = self.file.read_bytes()
         bot = Mock()
@@ -187,14 +196,56 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(p['assembly']['members'], [20])
         self.assertEqual(p['reminders'], [20])
         self.assertEqual(p['withdrawn'], [21])
-        self.assertFalse(cog.book.positions.entries)
+        self.assertEqual(len(cog.book.positions.entries), 1)
         self.assertIsNone(cog.book.positions.apply(cog.book, p, 20, page=ticket, value='CM'))
-        _, fresh = cog.book.positions.apply(cog.book, p, 20)
-        self.assertNotIn('GK ×', fresh)
+        current, fresh = cog.book.positions.apply(cog.book, p, 20)
+        self.assertIn('你：GK', fresh)
         bot.get_channel.assert_not_called()
         self.assertEqual(before, self.file.read_bytes())
 
+        cog.book.positions.apply(cog.book, p, 20, page=current, value='CM')
+        self.assertNotEqual(self.run_inline('-c', SOURCE, '--require-idle', '--match-plans', digest).returncode, 0)
+        self.assertEqual(PlanBook(self.file).positions.entries[self.key, 20].choice, 'CM')
+
+    def test_picker_requires_current_compatible_readable_and_unexpired_file(self):
+        self.change(guild=config.GUILD_ID, channel=FC, game=GAME_LABELS['fc'], mode=MODE_PRESETS['fc'][0])
+        book = PlanBook(self.file)
+        p = book.get(self.key)
+        page, _ = book.positions.apply(book, p, 10)
+        book.positions.apply(book, p, 10, page=page, value='GK')
+        snap = self.inspect()
+        self.assertTrue(snap['resumable_scheduled'])
+        saved = self.file.read_bytes()
+        private, = self.root.glob('*.fc-*.tmp')
+        self.assertEqual(private.stat().st_mode & 0o777, 0o600)
+        original = private.read_bytes()
+        self.policy.write_bytes(b'durable-plan-v2\n')
+        self.blocked()
+        self.policy.write_bytes((ROOT/'scripts/scheduled_restart.version').read_bytes())
+        with patch.object(guard.time, 'time', return_value=self.now+5500):
+            self.blocked()
+        for change in (dict(message=70), dict(owner=90), dict(revision=12), dict(start=p['start']+300)):
+            self.change(**change)
+            self.blocked()
+            self.file.write_bytes(saved)
+        private.write_bytes(b'{}')
+        self.blocked()
+        from scripts.verify_release import check_scheduled
+        with patch.dict(os.environ, DRINK_DATA_DIR=str(self.root)), self.assertRaises(SystemExit):
+            check_scheduled(snap['plan_snapshot'])
+        private.write_bytes(original)
+        private.chmod(0o644)
+        self.blocked()
+        private.unlink()
+        self.blocked()
+        failed = PlanBook(self.file)
+        self.assertTrue(failed.positions.unavailable)
+        self.assertEqual(failed.get(self.key), p)
+        self.assertEqual(self.file.read_bytes(), saved)
+
     def test_picker_also_protects_host_only_instant_and_mixed_book(self):
+        policy = self.policy.read_bytes()
+        self.policy.write_bytes(b'durable-plan-v2\n')
         row = self.book.create(guild=config.GUILD_ID, channel=FC, owner=12, game=GAME_LABELS['fc'],
                                mode=MODE_PRESETS['fc'][0], party=1, capacity=4, start=self.now-600,
                                instant=True, delivery_options=options(1, 4, instant=True))
@@ -205,6 +256,9 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.inspect()['plan_memory_only_possible'])
         self.assertFalse(self.inspect()['resumable_instant_only'])
         self.blocked()
+        self.policy.write_bytes(policy)
+        self.assertTrue(self.inspect()['resumable_scheduled'])
+        self.assertFalse(self.inspect()['resumable_instant_only'])
 
     def boot(self):
         bot = Mock()
@@ -248,8 +302,7 @@ class ScheduledRelease(unittest.IsolatedAsyncioTestCase):
             with patch.object(guard.time, 'time', return_value=when):
                 self.blocked()
         for fields in (dict(assembly={}), dict(voice=9), dict(origin='scheduled'),
-                       dict(withdrawn=[21]), dict(delivery=dict(p['delivery'], seen=[])),
-                       dict(guild=config.GUILD_ID, channel=FC, game=GAME_LABELS['fc'], mode=MODE_PRESETS['fc'][0])):
+                       dict(withdrawn=[21]), dict(delivery=dict(p['delivery'], seen=[]))):
             self.file.write_bytes(before)
             self.change(**fields)
             self.blocked()

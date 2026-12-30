@@ -1,5 +1,6 @@
 """Use the original Discord buttons with synthetic members, no real transport."""
 import asyncio
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as N
@@ -425,7 +426,9 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('GK × 1、CM × 1、ST × 1、未選 × 1', changed)
         self.assertIn('可補位 × 1', await self.choose(b, 'flex'))
         self.assertIn('你：未選', await self.choose(b, 'withdraw'))
-        self.assertEqual(self.book.path.read_bytes(), before)
+        saved = json.loads(self.book.path.read_bytes())
+        self.assertRegex(saved.pop('fc_choices_v1'), '^[0-9a-f]{64}$')
+        self.assertEqual(saved, json.loads(before))
         self.assertEqual(card(self.book.get(self.key)).to_dict(), original)
         self.book.act(self.key, 5, 'join')
         self.assertIn('稍後到　無', await self.choose(a))
@@ -585,7 +588,7 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.book.positions.entries)
         (await self.act(view, 'GK')).edit_original_response.assert_not_awaited()
 
-    async def test_bounded_ttl_does_not_extend_on_read_or_revive_on_restart(self):
+    async def test_bounded_ttl_and_ticket_rotation_across_restart(self):
         view, _ = await self.panel(2)
         await self.choose(view, 'GK')
         with patch('features.plan_positions.LIMIT', 1):
@@ -600,7 +603,85 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         await self.choose(renewed, 'LB')
         self.cog.book = self.book = PlanBook(self.book.path, clock=lambda: self.now)
         (await self.act(renewed, 'GK')).edit_original_response.assert_not_awaited()
-        self.assertNotIn('LB ×', (await self.panel(2))[1])
+        self.assertIn('你：LB', (await self.panel(2))[1])
+        self.now += TTL
+        self.book.expire()
+        self.assertFalse(list(self.book.path.parent.glob('*.fc-*.tmp')))
+        self.assertNotIn('fc_choices_v1', self.book.state)
+        self.assertFalse(PlanBook(self.book.path, clock=lambda: self.now).positions.entries)
+
+    def reboot(self):
+        self.cog.book = self.book = PlanBook(self.book.path, clock=lambda: self.now)
+
+    async def test_restart_reauthorizes_and_does_not_replay_consent(self):
+        a, intro = await self.panel(2)
+        self.assertIn('選位即同意', intro)
+        self.assertNotIn('fc_choices_v1', self.book.state)
+        await self.choose(a, 'ST')
+        self.now += 300
+        b, _ = await self.panel(3)
+        await self.choose(b, 'GK')
+        self.reboot()
+        with patch.object(self.original, 'webhook_id', 42):
+            denied = await self.manage(2)
+            self.assertNotIn('ST', denied.edit_original_response.await_args.kwargs['content'])
+        fresh, text = await self.panel(2)
+        self.assertIn('你：ST', text)
+        self.assertIn('GK × 1', text)
+        (await self.act(a, 'CM')).edit_original_response.assert_not_awaited()
+        (await self.act(fresh, 'CM', uid=3)).edit_original_response.assert_not_awaited()
+        self.now += TTL - 300
+        self.reboot()
+        self.assertIn('你：未選', (await self.panel(2))[1])
+        self.book.expire()
+        self.reboot()
+        current, text = await self.panel(3)
+        self.assertIn('你：GK', text)
+        self.assertNotIn('ST ×', text)
+        await self.choose(current, 'withdraw')
+        self.reboot()
+        self.assertFalse(self.book.positions.entries)
+        self.assertFalse(list(self.book.path.parent.glob('*.fc-*.tmp')))
+
+    async def test_no_resurrection_on_rejoin_or_failed_commit(self):
+        a, _ = await self.panel(2)
+        await self.choose(a, 'ST')
+        before = self.book.path.read_bytes()
+        for target in ('features.squad_plans.atomic_write_json',
+                       'features.plan_position_store.atomic_write_json'):
+            with patch(target, side_effect=OSError):
+                denied = await self.act(a, 'CM')
+                denied.edit_original_response.assert_not_awaited()
+                self.assertEqual(self.book.path.read_bytes(), before)
+                self.assertEqual(self.book.positions.entries[self.key, 2].choice, 'ST')
+        self.reboot()
+        self.assertIn('你：ST', (await self.panel(2))[1])
+        self.book.act(self.key, 2, 'leave')
+        self.book.act(self.key, 2, 'join')
+        self.reboot()
+        self.assertIn('你：未選', (await self.panel(2))[1])
+        self.assertNotIn('fc_choices_v1', self.book.state)
+
+    async def test_crash_before_pointer_commit_and_after_replacement(self):
+        view, _ = await self.panel(2)
+        await self.choose(view, 'RB')
+        before = self.book.path.read_bytes()
+        with patch('features.squad_plans.atomic_write_json', side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.book.positions.apply(self.book, self.book.get(self.key), 2,
+                    page=self.book.positions.entries[self.key, 2].ticket, value='CM')
+        self.assertEqual(self.book.path.read_bytes(), before)
+        self.assertEqual(len(list(self.book.path.parent.glob('*.fc-*.tmp'))), 2)
+        self.reboot()
+        current, text = await self.panel(2)
+        self.assertIn('你：RB', text)
+        with patch('features.plan_position_store.retire', side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.book.positions.apply(self.book, self.book.get(self.key), 2,
+                    page=self.book.positions.entries[self.key, 2].ticket, value='CB')
+        self.reboot()
+        self.assertIn('你：CB', (await self.panel(2))[1])
+        self.assertEqual(len(list(self.book.path.parent.glob('*.fc-*.tmp'))), 1)
 
     async def test_simultaneous_plans_are_isolated(self):
         first, _ = await self.panel(1)

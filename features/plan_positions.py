@@ -1,4 +1,4 @@
-"""Voluntary FC Clubs choices. No roster fields, disk writes or public rendering."""
+"""Voluntary FC Clubs choices. Private choices only. Never persist panel tickets or expose choices on cards."""
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -48,25 +48,34 @@ class Positions:
     def __init__(self):
         self.entries = {}
 
-    def prune(self, plans, now):
+        self.unavailable = False
+
+    def retained(self, plans, now, entries=None):
         # Called under PlanBook.lock on every committed transition, including
         # leave then rejoin between clicks. Never try to infer that from a final list.
         participants = {}
-        for key, entry in list(self.entries.items()):
+        kept = {}
+        for key, entry in (self.entries if entries is None else entries).items():
             plan = plans.get(key[0])
             if key[0] not in participants:
                 participants[key[0]] = ({plan['owner'], *confirmed(plan)}
                                         if plan and eligible(plan, plan['owner'], now) else set())
             if (now >= entry.expires or key[1] not in participants[key[0]]
                     or occurrence(plan) != entry.occurrence):
-                del self.entries[key]
+                continue
+            kept[key] = entry
+        return kept
 
     def apply(self, book, checked, uid, *, page=None, value=None):
         """Finish a fresh source check atomically. None on stale page or plan."""
         with book.lock:
             now = book.clock()
             plans = book.state['plans']
-            self.prune(plans, now)
+            if self.unavailable:
+                if page is None:
+                    raise PositionsFull
+                return None
+            self.entries = self.retained(plans, now)
             plan = plans.get(checked['id'])
             if (not eligible(plan, uid, now) or occurrence(plan) != occurrence(checked)
                     or plan.get('revision') != checked.get('revision')):
@@ -88,7 +97,17 @@ class Positions:
                 choice = None if value == WITHDRAW else value
                 expires = now + TTL
             current = Selection(occurrence(plan), choice, expires)
-            self.entries[key] = current
+            if value is not None and (choice is not None or prior.choice is not None):
+                # Commit the receipt before acknowledging, never rotate the live
+                # ticket or change the visible distribution on a failed write.
+                try:
+                    book._write(book.state, selections={**self.entries, key: current})
+                except OSError:
+                    return None
+                if self.entries.get(key) is not current:
+                    return None
+            else:
+                self.entries[key] = current
             return current.ticket, self.summary(plan, choice)
 
     def summary(self, plan, choice):
@@ -111,5 +130,5 @@ class Positions:
         if plan['party'] > 1:
             lines.append(f"原班另 {plan['party'] - 1} 人位置未知。")
         lines.extend(['只向發起人及已確認隊友顯示總數。小隊仍可能推斷個人選擇。',
-                      '自願、不鎖位，可改選或撤回。最多保留兩小時，開局或重啟即清除。'])
+                      '自願、不鎖位。選位即同意暫存最多兩小時，重啟後保留。可改選或撤回，離隊或開局即清除。'])
         return '\n'.join(lines)

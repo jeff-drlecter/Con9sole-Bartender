@@ -91,10 +91,10 @@ def installed_scheduled_policy(app_root):
     scripts = (Path.cwd() if app_root is None else Path(app_root)) / 'scripts'
     policy = scripts / 'scheduled_restart.version'
     return (not scripts.is_symlink() and not policy.is_symlink() and policy.is_file()
-            and policy.read_bytes() == b'durable-plan-v2\n')
+            and policy.read_bytes() == b'durable-plan-v3\n')
 
 
-def volatile_picker(plan, now):
+def has_picker(plan, now):
     # The roster cannot establish that private, memory-only choices are empty.
     from features.plan_positions import eligible
     return bool(eligible(plan, plan['owner'], now))
@@ -312,10 +312,21 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False, emergency=Fals
             raise ValueError('Unknown plan status')
         current = [(k, p) for k, p in plans.items() if p['status'] in active]
         now = time.time()
-        memory_only_possible = any(volatile_picker(p, now) for _, p in current)
-        eligible = (book.get('schema') == 2 and bool(current) and not memory_only_possible
-                    and all(quiet_instant(k, p, now) for k, p in current))
+        picker = any(has_picker(p, now) for _, p in current)
         installed = installed_scheduled_policy(app_root)
+        # The v3 reader lives on the running image. Older installations cannot
+        # attest to either the presence or absence of memory-only choices.
+        memory_only_possible = picker and not installed
+        if 'fc_choices_v1' in book:
+            if not installed or not picker:
+                raise ValueError('Private positions need reconciliation')
+            from features.plan_position_store import load
+            try:
+                load(path('squad_plans.json'), book, now, margin=SCHEDULED_MARGIN)
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                raise ValueError('Private positions need reconciliation') from None
+        eligible = (book.get('schema') == 2 and bool(current) and not picker
+                    and all(quiet_instant(k, p, now) for k, p in current))
         scheduled = (not emergency and bool(current) and not eligible
                      and not memory_only_possible and installed
                      and scheduled_snapshot(book, current, now))

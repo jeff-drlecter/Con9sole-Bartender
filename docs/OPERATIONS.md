@@ -252,10 +252,34 @@ Hold for outstanding notifications, events, room work, uncertain or conflicting
 IDs, new occurrences, unconfirmed signups or unknown fields. Reserve the whole
 30-minute job window for expiry checks. The RSVP, late status, waiting list and
 both reminder choices must survive. Hold if `plan_memory_only_possible` is true,
-including on the original instant path. The FC Clubs picker promises a reset on
-restart. The stored book cannot disprove an active choice. Never persist private
-choices, infer them from a roster or treat the reset as permission to lose them.
-`plan_policy_installed` must be true for the full plan path.
+including on the original instant path. An FC Clubs picker always takes the
+full plan path and requires the installed v3 reader, even for a solo host.
+Do not use the v3 rule to install v3. The old image cannot attest to, export
+or restore memory-only choices. Wait for those cards to close normally.
+
+**Private choices.** The new private panel discloses the voluntary two-hour
+retention before selection. Only an explicit choice creates a receipt. Reading
+does not renew it. Reopen the roster from the original card after restart.
+The old private controls expire. The new ones check participant, current
+permissions, source and card again. Withdrawal, departure, occurrence change
+and game launch invalidate the choice. Expired data is unusable even before
+the next cleanup tick. There is no retroactive import or notification.
+
+The only extra field in the schema-2 book is an opaque digest, `fc_choices_v1`.
+Its nonce and private rows live on the same volume in a mode-0600 temporary
+file excluded from release archives by the existing temporary-file rule.
+A single writer stages and syncs a new snapshot before atomically replacing
+the book, then retires the previous file. After a crash only the file bound
+to the committed book counts. Do not delete temporary choices during rollout.
+Disk snapshots are outside the application archive policy. A release backup
+alone cannot restore selections after volume loss. A missing, unsafe or
+inconsistent referenced file disables the picker and holds releases pending
+reconciliation. Preserve the live volume. Do not infer choices or clear a
+reference to force a release. Hold if any choice expires within the job
+window. Use a v3-compatible rollback image while choices are possible. Before
+returning to an older reader, wait for a normal idle window with no eligible
+FC picker and no active reference. An old reader can load the roster but
+cannot manage choices.
 
 For this path, match the entire plan file again on the running machine after the
 nine health checks using the digest verified against the backup. The extra read
