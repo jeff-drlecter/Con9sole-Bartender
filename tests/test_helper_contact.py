@@ -270,6 +270,42 @@ class ContactFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.read_private(i))['content'], contact.DENIED)
         self.board.send.assert_awaited_once()
 
+    async def test_revoke_while_sqlite_read_waits(self):
+        from core.sqlite_storage import connect_sqlite
+        await (await self.form()).on_submit(self.i)
+        i = self.staff()
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        read = self.cog.inbox.store.read
+
+        def waiting(key):
+            loop.call_soon_threadsafe(started.set)
+            return read(key)
+
+        with patch.object(self.cog.inbox.store, 'read', waiting):
+            with connect_sqlite(Path(self.tmp)/FILENAME) as db:
+                db.execute('BEGIN IMMEDIATE')
+                task = asyncio.create_task(self.read_private(i))
+                await asyncio.wait_for(started.wait(), timeout=2)
+                i.user.roles = []
+            self.assertEqual(await task, {'content': contact.DENIED})
+        self.assertFalse(self.cog.inbox.readers)
+
+    async def test_deadline_crossed_during_final_authorization(self):
+        with patch('core.contact_inbox.time.time', return_value=1000000) as now:
+            await (await self.form()).on_submit(self.i)
+            i = self.staff()
+            initial = self.authorize.await_count
+
+            async def authorized(*args):
+                if self.authorize.await_count - initial == 2:
+                    now.return_value += MAX_AGE
+                return i.user, self.board
+
+            self.authorize.side_effect = authorized
+            self.assertEqual(await self.read_private(i), {'content': contact.GONE})
+            self.assertFalse(self.cog.inbox.readers)
+
     async def test_foreign_notice_denied(self):
         await (await self.form()).on_submit(self.i)
         for target, attr, value in [('message','webhook_id',9), ('self','channel_id',12),

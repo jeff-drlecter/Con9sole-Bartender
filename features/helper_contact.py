@@ -268,8 +268,16 @@ class Notice(StaffView):
             card.add_field(name='提交者', value=f'<@{uid}>', inline=False)
             card.set_footer(text='只限你查看 · 閱後請關閉此卡，完成跟進後請結案')
             view = CaseActions(inbox, key, i)
+            # SQLite may have waited on another transaction. Authorize again
+            # after the read, immediately before disclosing the private data.
+            try:
+                await authorize_staff(i, inbox)
+            except (SourceUnavailable, discord.HTTPException, OSError):
+                return await i.edit_original_response(content=DENIED)
+            if not inbox.current(key):
+                return await i.edit_original_response(content=GONE)
             await i.edit_original_response(embed=card, allowed_mentions=NONE, view=view)
-            if not await inbox.read(key):
+            if not inbox.current(key):
                 await view.erase()
             else:
                 inbox.readers.setdefault(key, set()).add(view)

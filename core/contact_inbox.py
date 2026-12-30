@@ -78,6 +78,7 @@ class Inbox:
         self.lock = asyncio.Lock()
         self.readers = {}
         self.timers = {}
+        self.deadlines = {}
         self.senders = {}
 
     async def start(self):
@@ -94,8 +95,12 @@ class Inbox:
         return True
 
     def _schedule(self, key, submitted):
-        delay = max(0, submitted + MAX_AGE - time.time())
+        self.deadlines[key] = submitted + MAX_AGE
+        delay = max(0, self.deadlines[key] - time.time())
         self.timers[key] = asyncio.get_running_loop().call_later(delay, self._due, key)
+
+    def current(self, key):
+        return not self.closed and time.time() < self.deadlines.get(key, 0)
 
     def _due(self, key):
         asyncio.create_task(self.expire(key))
@@ -134,6 +139,7 @@ class Inbox:
 
     async def clear(self, key):
         deleted = await asyncio.to_thread(self.store.clear, key)
+        self.deadlines.pop(key, None)
         handle = self.timers.pop(key, None)
         if handle:
             handle.cancel()
@@ -146,4 +152,5 @@ class Inbox:
         for key in list(self.readers):
             self._dismiss(key)
         self.timers.clear()
+        self.deadlines.clear()
         self.senders.clear()
