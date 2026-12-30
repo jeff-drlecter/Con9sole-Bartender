@@ -6,6 +6,7 @@ from typing import NamedTuple
 import discord
 
 from core.card_navigation import MainMenuButton
+from core.newcomer_routes import private_intake
 from core.ui import SafeModal
 from data.menu_registry import MenuItem, QUICK_MENU_ITEMS, SECTION_MENU_ITEMS
 from features.channel_locator import channel_links
@@ -31,7 +32,7 @@ ALIASES = {
     "language": ("廣東話", "粵語", "台灣", "臺灣", "香港", "繁中"),
     "squad_subscriptions": ("組隊提醒", "通知設定"),
     "invite": ("邀請連結", "邀請碼", "invite"),
-    "support": ("求助", "幫手", "協助", "舉報", "建議", "站務意見箱", "意見箱"),
+    "support": ("求助", "幫手", "協助"),
 }
 
 
@@ -66,8 +67,10 @@ def _matches(text, code):
             if item.admin_only or item.id in ("quick_bar", "home_menu", "menu_search"):
                 continue
             path = (*parent, menu_text(item.label, code))
-            score = _strength(query, (item.label, path[-1], menu_text(item.label, "tw"),
-                                      *ALIASES.get(item.id, ())))
+            aliases = ALIASES.get(item.id, ())
+            if item.id == "support" and private_intake():
+                aliases += ("舉報", "建議", "站務意見箱", "意見箱")
+            score = _strength(query, (item.label, path[-1], menu_text(item.label, "tw"), *aliases))
             # Preserve boundaries for IG inside longer queries: 搵IG and IG link, not Teamfight.
             if item.id == "instagram" and score == 1:
                 normalized = unicodedata.normalize("NFKC", text).casefold()

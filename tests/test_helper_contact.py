@@ -21,6 +21,7 @@ from quick_bar_fakes import interaction
 
 class ContactFlow(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.enterContext(patch.dict("os.environ", HELPER_SANDBOX="1"))
         self.tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.db = Path(self.tmp) / 'demo.sqlite3'
         self.enterContext(patch.object(contact, 'receipt_path', return_value=self.db))
@@ -89,6 +90,15 @@ class ContactFlow(unittest.IsolatedAsyncioTestCase):
             form.stop()
         self.board.send.assert_not_awaited()
         i.channel.send.assert_not_called()
+
+    async def test_help_and_search_match_configured_mode(self):
+        from features.menu_embeds import build_help_embed
+        for code in ('hk', 'neutral', 'tw'):
+            with patch('features.language_preferences.language', return_value=code):
+                self.assertIn('私下填寫', build_help_embed(self.i.user).description)
+                with patch.dict('os.environ', HELPER_SANDBOX='0'):
+                    self.assertNotIn('私下填寫', build_help_embed(self.i.user).description)
+                    self.assertNotIn('Helper', str(find_paths('舉報', code)))
 
     async def test_guide_and_legacy_button_discovery(self):
         i = self.i
