@@ -3,6 +3,7 @@ from contextvars import ContextVar
 import asyncio
 import errno
 import math
+import re
 
 import aiohttp
 import discord
@@ -99,11 +100,19 @@ async def _redirect(session, context, params):
 def global_delay(headers, data):
     """Only a complete Discord global rejection can positively authorize a retry."""
     try:
-        if (not headers.get('Via') or headers.get('X-RateLimit-Global') != 'true'
-                or headers.get('X-RateLimit-Scope') != 'global'
+        # aiohttp exposes every occurrence via items(). A first-value lookup
+        # can silently ignore a longer delay or a contradictory global scope.
+        def single(name):
+            value, = (v for k, v in headers.items() if k.lower() == name)
+            return value
+
+        retry = single('retry-after')
+        if (not headers.get('Via') or single('x-ratelimit-global') != 'true'
+                or single('x-ratelimit-scope') != 'global'
+                or not re.fullmatch(r'[0-9]+(?:[.][0-9]+)?', retry)
                 or data.get('global') is not True or type(data['retry_after']) not in (int, float)):
             return None
-        delays = (float(headers['Retry-After']), float(data['retry_after']))
+        delays = (float(retry), float(data['retry_after']))
         if all(math.isfinite(value) and 0 < value <= 86400 for value in delays):
             return max(delays)
     except (KeyError, ValueError, TypeError, AttributeError, OverflowError):

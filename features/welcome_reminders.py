@@ -168,7 +168,7 @@ class WelcomeReminders:
                     await defer(5, False)
                 state = 'needs_review'
             else:
-                state = 'sent' if not attempt.started or attempt.confirmed else 'needs_review'
+                state = 'sent' if attempt.confirmed else 'needs_review'
             finally:
                 await attempt.finish()
             # A validated 429 can have atomically moved the row while the SDK

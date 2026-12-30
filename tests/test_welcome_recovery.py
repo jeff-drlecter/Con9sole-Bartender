@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import aiohttp
 from aiohttp import web
+from multidict import CIMultiDict, CIMultiDictProxy
 import discord
 
 from bot import Bot
@@ -80,6 +81,10 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             return reply({'global': True, 'retry_after': self.pause},
                                      headers=HEADERS if self.result == 'limit' else {'Via': 'fixture'},
                                      status=429)
+        if self.result == 'conflict':
+            headers = CIMultiDict(HEADERS)
+            headers.add('Retry-After', '301')
+            return reply({'global': True, 'retry_after': self.pause}, headers=headers, status=429)
         if self.result == 'redirect':
             raise web.HTTPTemporaryRedirect(location=request.path)
         if self.result == 'error':
@@ -324,6 +329,22 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
 
     async def test_incomplete_limit(self):
         await self.hold('partial')
+
+    async def test_contradictory_global_delay_never_rearms(self):
+        await self.hold('conflict')
+        self.assertTrue(self.http._global_over.is_set())
+
+    def test_reject_duplicate_or_ambiguous_global_headers(self):
+        body = {'global': True, 'retry_after': 1}
+        for key, value in [('retry-after', '301'), ('Retry-After', '1'),
+                           ('X-RateLimit-Global', 'false'), ('x-ratelimit-scope', 'user')]:
+            with self.subTest(key=key, value=value):
+                headers = CIMultiDict(HEADERS)
+                headers.add(key, value)
+                self.assertIsNone(transport.global_delay(CIMultiDictProxy(headers), body))
+        for value in ('1, 301', '1_0', '+1', '1e1', '1.', 'NaN', '0'):
+            self.assertIsNone(transport.global_delay({**HEADERS, 'Retry-After': value}, body))
+        self.assertEqual(transport.global_delay({**HEADERS, 'Retry-After': '1.75'}, body), 1.75)
 
     def test_invalid_delay(self):
         for delay in (-1, 0, True, '10', float('nan'), float('inf')):
