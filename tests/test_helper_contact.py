@@ -230,6 +230,31 @@ class ContactFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.read_private(self.staff()))['content'], contact.GONE)
         self.board.send.assert_awaited_once()
 
+    async def finish_with_disconnected_reader(self, *, timeout_first):
+        await (await self.form()).on_submit(self.i)
+        first = self.staff()
+        stale = (await self.read_private(first))['view']
+        first.edit_original_response.side_effect = TimeoutError('offline')
+        if timeout_first:
+            await stale.on_timeout()
+        second = self.staff(888)
+        current = (await self.read_private(second))['view']
+        second.message.flags = discord.MessageFlags(ephemeral=True)
+        await current.finish.callback(second)
+        self.assertFalse(self.cog.inbox.cases or self.cog.inbox.readers)
+        self.assertTrue(stale.is_finished())
+        self.assertIsNone(stale.reader)
+        response = second.edit_original_response.await_args.kwargs['content']
+        self.assertIn('Bot 已清除暫存', response)
+        self.assertIn('請關閉仍顯示的私人卡', response)
+        self.assertEqual((await self.read_private(self.staff()))['content'], contact.GONE)
+
+    async def test_reader_disconnected_at_resolution(self):
+        await self.finish_with_disconnected_reader(timeout_first=False)
+
+    async def test_reader_disconnected_at_view_timeout(self):
+        await self.finish_with_disconnected_reader(timeout_first=True)
+
     async def test_staff_revocation_on_both_buttons(self):
         await (await self.form()).on_submit(self.i)
         i = self.staff()

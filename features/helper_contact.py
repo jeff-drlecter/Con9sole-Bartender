@@ -121,7 +121,8 @@ class ContactModal(SafeModal):
 
 
 DISCLOSURE = ('提交後只會通知 Helper。有權限的 Helper 或管理員按「查看」才可私下看到你的帳戶和內容。'
-              '處理完或 Bot 重啟即清除，最多保留七天。請勿提供密碼或驗證碼。')
+              'Bot 最多暫存七天，結案或重啟即清空。更新後未處理的問題可能需要重新提交。'
+              '已開啟的私人畫面可能仍然可見。請勿提供密碼或驗證碼。')
 
 
 async def checked_mailbox(i):
@@ -203,7 +204,7 @@ async def notify(board, role, inbox, key, uid, kind, body):
     if inbox.closed or sent.id in inbox.cases:
         return UNKNOWN
     inbox.put(sent.id, uid, kind, body)
-    return '已通知 Helper。處理完或 Bot 重啟時會清除內容，最多保留七天。'
+    return '已通知 Helper。Bot 最多暫存七天，結案或重啟即清空。'
 
 
 GONE = '個案已處理、到期，或已因 Bot 重啟而清除。'
@@ -261,7 +262,7 @@ class Notice(StaffView):
             fence = chr(96) * 3
             card = discord.Embed(title=kind, description=f'{fence}\n{plain}\n{fence}')
             card.add_field(name='提交者', value=f'<@{uid}>', inline=False)
-            card.set_footer(text='只限你查看 · 完成跟進後請結案')
+            card.set_footer(text='只限你查看 · 閱後請關閉此卡，完成跟進後請結案')
             view = CaseActions(inbox, key, i)
             await i.edit_original_response(embed=card, allowed_mentions=NONE, view=view)
             if not inbox.read(key):
@@ -277,12 +278,13 @@ class CaseActions(StaffView):
 
     async def erase(self):
         self.stop()
+        reader, self.reader = self.reader, None
+        if reader is None:
+            return
         try:
-            await self.reader.edit_original_response(content=GONE, embed=None, view=None)
+            await reader.edit_original_response(content=GONE, embed=None, view=None)
         except (discord.HTTPException, OSError):
             pass
-        finally:
-            self.reader = None
 
     async def on_timeout(self):
         group = self.inbox.readers.get(self.key, set())
@@ -309,4 +311,4 @@ class CaseActions(StaffView):
             deleted = inbox.clear(self.key)
             views = inbox.readers.pop(self.key, set())
         await asyncio.gather(*(view.erase() for view in views))
-        await i.edit_original_response(content='已結案，內容已清除。' if deleted else GONE)
+        await i.edit_original_response(content='已結案，Bot 已清除暫存。請關閉仍顯示的私人卡。' if deleted else GONE)
