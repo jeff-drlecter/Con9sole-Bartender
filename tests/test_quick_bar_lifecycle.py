@@ -99,6 +99,15 @@ async def run():
         await bot.on_interaction(refresh)
         assert refresh.response.send_message.await_count == 2
         directory = bot.tree.get_command("公會", guild=guild)
+        share = bot.get_cog("Share")
+        assert share.router in bot.persistent_views
+        assert bot.tree.get_command("分享") is None
+        assert bot.tree.get_command("分享", guild=guild).binding is share
+        await bot.reload_extension("cogs.share")
+        assert share.router.is_finished()
+        assert bot.tree.get_command("分享", guild=guild).binding is bot.get_cog("Share")
+        assert sum(any(item.custom_id == "share:v1:clubs" for item in view.children)
+                   for view in bot.persistent_views) == 1
         directory_before = directory
         await bot.reload_extension("cogs.community_directory")
         directory = bot.tree.get_command("公會", guild=guild)
@@ -183,7 +192,7 @@ asyncio.run(run())
             community_outcomes confession daily_bar daily_checkin drink duplicate game_tag gta_translation
             helper_sandbox invites language_preferences maintenance member_entry menu news_permissions
             permission_audit ping reload repeated_message_monitor role role_channel_factory rss_delivery
-            rss_trial service_access squad_cards squad_plans stream_alerts teams tempvc title_roles
+            rss_trial service_access share squad_cards squad_plans stream_alerts teams tempvc title_roles
             twitch_relay update_publisher welcome_log work_likes
         """.split()
         self.assertCountEqual(report["extensions"], [f"cogs.{name}" for name in expected], result.stderr)
@@ -191,7 +200,7 @@ asyncio.run(run())
         self.assertTrue(report["plans_loaded"])
         self.assertTrue(report["sweeper_restarted"])
         self.assertTrue(report["maintenance_restarted"])
-        self.assertEqual(report["command_count"], 60)
+        self.assertEqual(report["command_count"], 61)
         self.assertTrue(report["daily_checkin_loaded"])
         self.assertTrue(report["daily_checkin_reloaded"])
         self.assertTrue(report["daily_checkin_registered"])
