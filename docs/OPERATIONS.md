@@ -113,6 +113,55 @@ restores the passive reader with no persistent data changes.
    No automatic clearance is enabled. To roll back, restore the previous
    approved image and matching inspection workflow under normal safeguards.
 
+### Private final observation (Beta) — mandatory for ordinary cutovers
+
+Install only in two separately authorised releases. The receiver alone
+does **not** gate an older runner. Keep the existing release lock, private
+Admin checks, backup, automatic pair and all occupancy rules. Do not
+start the first install without a supervised window for the last manual
+check. Verify the running receiver and health before enabling the waiting
+runner on the new base. Do not combine both changes on an old image or
+use emergency mode for bootstrap. Hold unrelated releases in between.
+
+The receiver accepts one local manual wait tied to the live pair. Only
+while waiting, a fresh page-one private Admin `/levels voice_check` in
+the existing admin channel can offer an acknowledgement. Match the
+candidate prefix and exact run.attempt against the locked release.
+Only the same administrator may click. This confirms an observation,
+not ownership of the external release lock or permission to deploy.
+Do not click for another operator. The 45-second wait is separate from
+the original 300-second pair deadline and neither five-second sample
+is extended. Confirm promptly. At ten seconds from command entry even
+the start of a final sample is too late. Reserve the full five seconds
+for the final transport and validation so the observation is still
+under 15 seconds old at dispatch. Missing, busy, unclear,
+changed or late evidence means stop, never infer consent or retry.
+Routine queries remain private and do not acknowledge a release.
+
+**Operator checklist for the waiting runner**
+
+1. Keep the pre-merge and pre-release checks, including fresh checks on an
+   authorised retry. Have the authorised Admin ready in the private channel.
+2. After backup and fingerprint comparison watch for `Waiting for private
+   Admin voice confirmation` in the cutover step. Wait for the receiver to
+   arm, then run a new page-one private check. An earlier report, a routine
+   check without a button, or a check received after the attempt cannot pass.
+   Confirm only a matching empty report with healthy Gateway, timer and Ready.
+3. One bounded local request on the existing machine waits for confirmation.
+   No polling, new resource or external endpoint. The wait does not count as
+   an automatic voice sample. On confirmation the original persisted-state
+   comparison and final independent five-second probe still run, then at
+   most one image update or feature apply. Missing evidence stops both.
+4. On failure, check the terminal run and both live revisions. Do not retry,
+   fall back to an image or accept late evidence. Older runners cannot
+   satisfy the enforced receiver. Keep compatible runner and receiver
+   during rollback. Stop for a separately reviewed recovery if either is
+   unavailable. Do not roll back just the runner or use emergency as fallback.
+
+The separate protected emergency path is unchanged. This does not eliminate
+the existing race after the final sample or implement lock-holder identity
+inside Discord. No claims of a successful switch follow from a button click.
+
 ### Ordinary deploy voice veto (Beta)
 
 Keep both private manual checks above. A successful comparison can report

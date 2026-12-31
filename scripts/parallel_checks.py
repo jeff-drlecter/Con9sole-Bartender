@@ -16,6 +16,15 @@ def split(suite):
         index = sizes.index(min(sizes))
         groups[index].addTest(module)
         sizes[index] += module.countTestCases()
+    # Equal case counts can put both subprocess-heavy release suites on
+    # one worker. Separate just those modules without reordering the rest.
+    for index, group in enumerate(groups):
+        names = {next(ids(mod), '').partition('.')[0]: mod for mod in group}
+        if 'test_voice_cutover' in names and 'test_resident_release' in names:
+            cutover = names['test_voice_cutover']
+            groups[index] = unittest.TestSuite(mod for mod in group if mod is not cutover)
+            groups[1 - index].addTest(cutover)
+            break
     return groups
 
 

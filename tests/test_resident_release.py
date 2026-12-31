@@ -501,7 +501,8 @@ class GitPlan(unittest.TestCase):
                   patch.object(subprocess, 'run', return_value=result) as send,
                   patch.object(os, 'execvp') as image):
                 release.release(self.env, 'apply', snapshot)
-                self.assertEqual(checks.call_args.args[0], 'after-backup')
+                self.assertEqual([call.args[0] for call in checks.call_args_list],
+                                 ['preflight', 'manual', 'after-backup'])
                 self.assertEqual(checks.call_args.args[-1], snapshot)
                 with self.assertRaises(FileExistsError):
                     release.release(self.env, 'apply', snapshot)
@@ -510,12 +511,26 @@ class GitPlan(unittest.TestCase):
                 release.release(self.env, 'verify')
                 image.assert_not_called()
 
+    def test_unconfirmed_feature_cannot_apply_or_fall_back(self):
+        wire = release.plan(self.env)
+        with (patch.object(release, 'plan', return_value=wire),
+              patch.object(subprocess, 'run') as send, patch.object(os, 'execvp') as image,
+              patch.object(gate, 'check', side_effect=[monotonic(), gate.Hold('probe_unavailable')]) as checks):
+            gate.run(self.env, ['preflight'])
+            with self.assertRaises(gate.Hold):
+                release.release(self.env, 'apply', 'e'*64)
+            self.assertEqual(checks.call_args.args[0], 'manual')
+            with self.assertRaises(FileExistsError):
+                release.release(self.env, 'apply', 'e'*64)
+            send.assert_not_called()
+            image.assert_not_called()
+
     def test_busy_or_expired_final_check_never_delivers(self):
         wire = release.plan(self.env)
         with patch.object(release, 'plan', return_value=wire), patch.object(subprocess, 'run') as send:
             for attempt, stop in enumerate([gate.Hold('occupied'), monotonic()-10], 1):
                 env = dict(self.env, GITHUB_RUN_ATTEMPT=str(attempt))
-                with patch.object(gate, 'check', side_effect=[monotonic(), stop]):
+                with patch.object(gate, 'check', side_effect=[monotonic(), monotonic(), stop]):
                     gate.run(env, ['preflight'])
                     with self.assertRaises(gate.Hold):
                         release.release(env, 'apply', 'e'*64)
