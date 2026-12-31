@@ -38,9 +38,23 @@ _SHARED = {
 }
 
 
-# Pin (hub, role) -> managed bot ID only after a per-hub effective-permission
-# comparison. Empty until audited. Never infer an application from a role name.
-REVIEWED_MEDIA_REMOVALS: dict[tuple[int, int], int] = {}
+# Only these ten original hubs were audited. Adding a new profile must not
+# opt it into the exception. Keep the full templates for rollout and rollback.
+_AUDITED_HUBS = (
+    1460576823178956834, 1401291349382398072, 1415844400759705752,
+    1464858671178842309, 1433362452292042824, 1409812220778385408,
+    1205610629055123566, 1464936613309186255, 1259031226015154226,
+    1442541264951050301,
+)
+_MEDIA_BOTS = {
+    1400830567653576717: 491614535812120596,   # Restream
+    1363086816827281569: 268478587651358721,   # MonitoRSS
+    1279370342871339011: 1104973139257081909,  # Viggle
+    1299646320860200965: 1041679706988228639,  # Twitch Alerts
+}
+REVIEWED_MEDIA_REMOVALS = {
+    (hub, role): bot for hub in _AUDITED_HUBS for role, bot in _MEDIA_BOTS.items()
+}
 
 
 def matches_hub_rows(channel, expected):
