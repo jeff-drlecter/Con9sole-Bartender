@@ -26,6 +26,9 @@ PAIR_WINDOW = 300  # seconds across backup, not the freshness bound for either s
 _MAX_ATTEMPTS = 4096
 MANUAL_WAIT = 45  # human time only, never added to a live sample's five seconds
 MANUAL_FRESH = 15
+# Leave the full final runner budget for transport, validation and dispatch.
+# The two monotonic clocks need not share an epoch.
+MANUAL_CONFIRM = MANUAL_FRESH - int(_TIMEOUT)
 _MANUAL_PREFIX = f'v2 {_GUILD} manual '.encode()
 
 
@@ -120,7 +123,7 @@ class _Probe:
 
     def confirm_manual(self, item, observed):
         if (item is None or item is not self.pending_manual()
-                or not item.opened <= observed <= monotonic() < observed + MANUAL_FRESH):
+                or not item.opened <= observed <= monotonic() < observed + MANUAL_CONFIRM):
             return False
         item.answer.set_result(observed)
         return True
@@ -167,7 +170,7 @@ class _Probe:
                     async with asyncio.timeout(MANUAL_WAIT):
                         observed = await item.answer
                     if (self.closing or not item.valid(self.revision())
-                            or not 0 <= monotonic() - observed < MANUAL_FRESH):
+                            or not 0 <= monotonic() - observed < MANUAL_CONFIRM):
                         return None
                     self.pair = key, (*previous[1], challenge), previous[2]
                     self.confirmed = observed
@@ -175,7 +178,7 @@ class _Probe:
                 finally:
                     self.manual = None
             if phase == 'after-backup':
-                if confirmed is None or not 0 <= started - confirmed < MANUAL_FRESH:
+                if confirmed is None or not 0 <= started - confirmed < MANUAL_CONFIRM:
                     return None
             count = await self.read_count()
             current = self.revision()

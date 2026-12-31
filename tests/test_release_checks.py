@@ -26,6 +26,20 @@ class Checks(unittest.TestCase):
         with self.assertRaises(ValueError):
             parallel_checks.validate(([], []), ([], []))
 
+    def test_separate_expensive_release_modules_without_losing_any_tests(self):
+        def module(name):
+            case = unittest.FunctionTestCase(lambda: None)
+            case.id = lambda: name + '.case'
+            return unittest.TestSuite([case])
+        suite = unittest.TestSuite([module('test_voice_cutover'), module('test_other'),
+                                    module('test_resident_release')])
+        left, right = parallel_checks.split(suite)
+        expected = list(parallel_checks.ids(suite))
+        first, second = list(parallel_checks.ids(left)), list(parallel_checks.ids(right))
+        self.assertEqual(parallel_checks.validate((expected, first), (expected, second)), 3)
+        self.assertIn('test_voice_cutover.case', second)
+        self.assertIn('test_resident_release.case', first)
+
     def test_development_map_falls_back_on_shared_or_unmapped_changes(self):
         index = verify.module_index()
         known = ["cogs/bot_health.py", "tests/test_resource_health.py"]

@@ -225,6 +225,24 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('after-backup', self.trace())
         self.assertNotIn('deploy', self.trace())
 
+    async def test_delayed_transport_cannot_use_up_the_report_deadline(self):
+        # Model delay after a real click but before the final probe starts.
+        # No clock comparison across hosts. Reserve the full 5 seconds even
+        # if the reply could reach the local guard in less time.
+        real = self.probe.sample
+        async def delayed(request):
+            if b' after-backup ' in request:
+                self.assertIsNotNone(self.probe.confirmed)
+                with patch.object(ipc, 'monotonic', return_value=self.probe.confirmed + 10):
+                    return await real(request)
+            return await real(request)
+        self.probe.sample = delayed
+        await self.begin()
+        result = await self.shell()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('after-backup', self.trace())
+        self.assertNotIn('deploy', self.trace())
+
     async def test_bar_feature_waits_for_real_button_without_image_fallback(self):
         # Only stub Git package selection. Use the workflow exec line, release
         # function, manual socket, command callback, guard and fake transport.
@@ -239,15 +257,22 @@ r.main(sys.argv[1:])' "$@"
 fi
 '''.replace('PYEXE', shlex.quote(sys.executable))
         wrapper.write_text(script.replace('#!/bin/sh\n', '#!/bin/sh\n' + inject))
-        for attempt, click in [('3', False), ('4', True)]:
+        original = self.probe.sample
+        async def delayed(request):
+            if b' after-backup ' in request:
+                with patch.object(ipc, 'monotonic', return_value=self.probe.confirmed + 12):
+                    return await original(request)
+            return await original(request)
+        for attempt, click in [('3', False), ('4', True), ('5', True)]:
+            self.probe.sample = delayed if attempt == '4' else original
             options = dict(RESIDENT_ROUTE='feature', GITHUB_RUN_ATTEMPT=attempt)
             await self.begin(**options)
             with patch.object(ipc, 'MANUAL_WAIT', 4 if click else .15):
                 result = await self.shell(NO_CLICK='' if click else '1', **options)
-            self.assertEqual(result.returncode == 0, click, result.stderr)
+            self.assertEqual(result.returncode == 0, attempt == '5', result.stderr)
             self.assertNotIn('deploy', self.trace())
-            self.assertEqual(self.trace().count('feature'), int(click))
-            self.assertEqual(self.trace().count('after-backup'), int(click))
+            self.assertEqual(self.trace().count('feature'), int(attempt == '5'))
+            self.assertEqual(self.trace().count('after-backup'), int(attempt) - 3)
         self.assertEqual(self.trace()[-4:], ['manual', 'persisted', 'after-backup', 'feature'])
 
     async def test_stable_only_once_across_processes(self):

@@ -3,7 +3,7 @@ from time import monotonic
 
 import discord
 
-from core.voice_probe_ipc import MANUAL_FRESH, _GUILD, _Probe
+from core.voice_probe_ipc import MANUAL_CONFIRM, _GUILD, _Probe
 
 _ADMIN_CHANNEL = 1425054477597016084
 
@@ -34,7 +34,7 @@ def offer(cog, inter, requested):
 
 class _Confirmation(discord.ui.View):
     def __init__(self, cog, owner, probe, item, requested):
-        super().__init__(timeout=MANUAL_FRESH)
+        super().__init__(timeout=MANUAL_CONFIRM)
         self.cog, self.owner, self.probe, self.item = cog, owner, probe, item
         self.observed = requested
 
@@ -42,12 +42,12 @@ class _Confirmation(discord.ui.View):
         return (inter.user.id == self.owner and _eligible(self.cog, inter)
                 and self.cog.bot._voice_probe is self.probe
                 and self.probe.pending_manual() is self.item
-                and 0 <= monotonic() - self.observed < MANUAL_FRESH)
+                and 0 <= monotonic() - self.observed < MANUAL_CONFIRM)
 
     @property
     def prompt(self):
         return (f'發布核對 (Beta) · {self.item.candidate[:12]} · {self.item.attempt}\n'
-                f'只限本輪發布人核對版本、執行編號及空房結果後，於 {MANUAL_FRESH} 秒內確認。'
+                f'只限本輪發布人核對版本、執行編號及空房結果後，於 {MANUAL_CONFIRM} 秒內確認。'
                 '確認後仍須通過自動檢查。')
 
     @discord.ui.button(label='已核對本輪空房', style=discord.ButtonStyle.secondary)

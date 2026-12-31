@@ -176,3 +176,14 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('123.2', self.inter.followup.send.call_args.args[0])
             perms.administrator = True
             self.cog.bot._voice_probe = self.probe
+
+    async def test_reserve_entire_final_transport_before_accepting_evidence(self):
+        await self.arm()
+        view = await report(self.cog, self.inter)
+        with patch.object(ipc, 'monotonic', return_value=view.observed + 12):
+            self.assertFalse(self.probe.confirm_manual(view.item, view.observed))
+        await view.children[0].callback(self.inter)
+        self.assertEqual(await self.wait, 0)
+        with patch.object(ipc, 'monotonic', return_value=view.observed + 10):
+            self.assertIsNone(await self.probe.sample(frame('after-backup', 'f')))
+        self.assertEqual(self.probe.read_count.await_count, 1)
