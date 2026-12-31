@@ -31,6 +31,7 @@ class LessonTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_lesson_replaces_table_art_on_hit_stand_and_restart(self):
         view = TableLesson(self.player.id)
+        render = self.enterContext(patch.object(club_table, "_table_png", wraps=club_table._table_png))
         pictures = []
         for action in ("show", "hit", "stand", "again"):
             click = interaction(self.player)
@@ -49,6 +50,16 @@ class LessonTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual("7♣" in payload["content"], action == "stand")
             self.assertEqual("牌局已結算" in picture.description, action == "stand")
             raw = check_png(self, picture.fp.getvalue(), 880, 400)
+            # A score change alone can alter the dealer half. Check the card art
+            # actually sent to the PNG worker, including the second card's position.
+            render.assert_called_once()
+            svg, = render.call_args.args
+            render.reset_mock()
+            second = '<g transform="translate(533 36)">'
+            self.assertEqual(svg.count('fill="url(#back)"'), int(action != "stand"))
+            expected = club_table._face("7♣" if action == "stand" else None)
+            self.assertIn(second + expected + "</g>", svg)
+            self.assertEqual(club_table._face("7♣") in svg, action == "stand")
             # The two hands occupy separate halves of the table.
             split = len(raw) // 2
             pictures.append((sha256(raw[:split]).digest(), sha256(raw[split:]).digest()))
