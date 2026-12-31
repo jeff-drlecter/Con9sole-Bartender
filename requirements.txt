@@ -171,7 +171,7 @@ aiosignal==1.4.0 \
 attrs==26.1.0 \
     --hash=sha256:c647aa4a12dfbad9333ca4e71fe62ddc36f4e63b2d260a37a8b83d2f043ac309 \
     --hash=sha256:d03ceb89cb322a8fd706d4fb91940737b6642aa36998fe130a9bc96c985eff32
-audioop-lts==0.2.2 \
+audioop-lts==0.2.2; python_version >= "3.13" \
     --hash=sha256:0337d658f9b81f4cd0fdb1f47635070cc084871a3d4646d9de74fdf4e7c3d24a \
     --hash=sha256:03f061a1915538fd96272bac9551841859dbb2e3bf73ebe4a23ef043766f5449 \
     --hash=sha256:068aa17a38b4e0e7de771c62c60bbca2455924b67a8814f3b0dee92b5820c0b3 \
@@ -649,6 +649,7 @@ propcache==0.5.4 \
     --hash=sha256:f85915e00dcb1cd9f2f890ead064ed40a27df06f0db65be427b29482ae357572 \
     --hash=sha256:fc2461ecc45f17893f8207e73b46ea8ba93e33630e51cf4af3fbc21d47462b1a \
     --hash=sha256:ff6b113f50bc066a698db5d944d2c6dc7507168dd3341e255a8892fd0715a558
+# resvg-py uses pre-built wheels only (no local Rust build).
 resvg-py==0.6.0 \
     --hash=sha256:0005230e96b3111a4f3abf9c213c0d4e4ff0e690eace1534b8bfd23a9f6b39f3 \
     --hash=sha256:0924358ccc22a63c59e51fd06115b1f8a5cdd9d9b7c3f610bb5315a8e38f3f94 \
@@ -671,7 +672,6 @@ resvg-py==0.6.0 \
     --hash=sha256:2ebfb345dc9649744a9a5610dc14e7036cbd61ef08ff7ec6d8fa49b41cdaed41 \
     --hash=sha256:30733b2dda970f3c50027bed483e8a86a3d1d6caed8bf7e82d7b11573f86c5d1 \
     --hash=sha256:354253be791a89196b101cfd03f1f4c755281aba69366e89172344e5b39af4da \
-    --hash=sha256:35fbfe8c187117d537794851b6bcfb27dc8c2e831afde21ec1016e4b5793623c \
     --hash=sha256:3ca5c0615d52c41fd8186f86031f074c3f0c9d382f2ff0f8f31ba4da06cc7b73 \
     --hash=sha256:4080319d1562c9ee4626191e6562e8ce848d6edbbac01e8c374cb03a1f621835 \
     --hash=sha256:4c9f063fda193a3866c4a66d278bc085003bbcac819bb57e74149817a6f89579 \
@@ -724,6 +724,9 @@ resvg-py==0.6.0 \
 twitchio==3.3.3 \
     --hash=sha256:5f0b5f6ffba3f7d6894c7439ef7fde2aeb8280d47a4b62f3c8e2d9ba929be6db \
     --hash=sha256:9c32aacb27c72879d2dc842cc07e23b0edf87db899bedbf9dfa38ff704fa9a5c
+typing-extensions==4.16.0 \
+    --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8 \
+    --hash=sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5
 yarl==1.25.1 \
     --hash=sha256:0136d640dfa9b0523853e411430a99f8a91eca85774c6420285a33b755bc6de3 \
     --hash=sha256:03dd38de09bc213e9a8b29761eec33ee1d5318dac0e49d8af36e4d27830e23a7 \

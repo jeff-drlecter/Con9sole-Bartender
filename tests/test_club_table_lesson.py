@@ -1,4 +1,5 @@
 import asyncio
+from hashlib import sha256
 from threading import BoundedSemaphore, Event
 from types import SimpleNamespace
 import unittest
@@ -8,6 +9,7 @@ from core.card_navigation import MAIN_MENU_ID
 from features import club_table
 from features.club_table_lesson import TableLesson
 from quick_bar_fakes import interaction
+from tests.image_checks import check_png
 
 
 class LessonTests(unittest.IsolatedAsyncioTestCase):
@@ -26,6 +28,37 @@ class LessonTests(unittest.IsolatedAsyncioTestCase):
         click.channel.send.assert_not_called()
         click.client.get_cog.assert_not_called()
         return payload["view"], payload["content"]
+
+    async def test_lesson_replaces_table_art_on_hit_stand_and_restart(self):
+        view = TableLesson(self.player.id)
+        pictures = []
+        for action in ("show", "hit", "stand", "again"):
+            click = interaction(self.player)
+            click.app_permissions = SimpleNamespace(attach_files=True)
+            if action == "show":
+                await view.show(click)
+            else:
+                await getattr(view, action).callback(click)
+            click.edit_original_response.assert_awaited_once()
+            click.channel.send.assert_not_called()
+            payload = click.edit_original_response.await_args.kwargs
+            view = payload["view"]
+            picture, = payload["attachments"]
+            self.addCleanup(picture.close)
+            self.assertEqual(picture.filename, "con9sole-21.png")
+            self.assertEqual("7♣" in payload["content"], action == "stand")
+            self.assertEqual("牌局已結算" in picture.description, action == "stand")
+            raw = check_png(self, picture.fp.getvalue(), 880, 400)
+            # The two hands occupy separate halves of the table.
+            split = len(raw) // 2
+            pictures.append((sha256(raw[:split]).digest(), sha256(raw[split:]).digest()))
+
+        initial, hit, stand, restarted = pictures
+        self.assertEqual(initial[0], hit[0])
+        self.assertNotEqual(initial[1], hit[1])
+        self.assertNotEqual(hit[0], stand[0])
+        self.assertEqual(hit[1], stand[1])
+        self.assertEqual(restarted, initial)
 
     async def test_practice_ace_changes_value_and_reveals_only_on_settlement(self):
         lesson = TableLesson(777)
