@@ -18,7 +18,7 @@ from core.action_guard import claim_action, shared_async_lock
 from core.permissions import is_admin_or_helper, is_server_admin, is_moderator
 from core.safe_send import send_or_followup
 from core.ui import SafeModal, SafeView
-from features import central_voice, lounge_voice, tempvc_storage
+from features import central_voice, lounge_voice, tempvc_storage, music_overlay, room_music
 from features.central_layout import Game, layout_for
 from features.menu_stats import record_usage
 from features.tempvc_settings import (
@@ -63,7 +63,7 @@ TEMP_VC_LIMIT_CHOICES: tuple[int, ...] = (2, 5, 8, 11, 12, 16, 24, 32)
 MAX_ADMIN_SELECT_OPTIONS = 25
 MODE_NAME_DEBOUNCE_SECONDS = 1
 ROOM_MENU_DELAY_SECONDS = 5
-JOCKIE_MUSIC_ID = 411916947773587456
+JOCKIE_MUSIC_ID = music_overlay.JOCKIE
 
 
 async def mention_or_id(
@@ -246,7 +246,7 @@ def _creation_options(guild, category, game: Game | None, name=None):
     chat_id = game.chat_id if game else None
     base = get_temp_channel_base_name()
     if game:
-        category, kwargs["overwrites"] = central_voice.creation_target(guild, game)
+        category, kwargs["overwrites"] = room_music.game_creation_target(guild, game)
         base = f"{game.label} •"
     elif (lounge := lounge_voice.binding(guild)) and getattr(category, 'id', None) == lounge.category:
         category, kwargs["overwrites"], chat_id = lounge.destination(guild)
@@ -563,12 +563,69 @@ class RoomMenuEntry(SafeView):
         await self.cog.open_control_panel_from_menu(interaction)
 
 
+class MusicButton(discord.ui.Button):
+    def __init__(self, service, cid, owner, operation):
+        super().__init__(label='停止授權' if operation else '允許 Jockie', row=1,
+                         style=discord.ButtonStyle.danger if operation else discord.ButtonStyle.secondary)
+        self.service = service
+        self.cid, self.owner, self.operation = cid, owner, operation
+        self.used = False
+
+    async def callback(self, interaction):
+        if (interaction.user.id != self.owner or interaction.guild_id != config.GUILD_ID
+                or self.used or not interaction.message or not interaction.guild or not interaction.guild.me
+                or interaction.message.author.id != interaction.guild.me.id
+                or not interaction.message.flags.ephemeral):
+            await interaction.response.send_message('請由開房人重新開啟私人房控。', ephemeral=True)
+            return
+        self.used = True
+        if not self.operation:
+            await interaction.response.send_message(
+                '只開放本房，房內隊友也可召用。Jockie 可接收房內新訊息及回覆，不能讀取歷史。'
+                '30 秒內未加入或最長 30 分鐘後撤權。撤權不會中斷現有連線，請先用 leave。', ephemeral=True,
+                view=MusicConfirm(self.service, self.cid, self.owner))
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await self.service.change(interaction, self.cid, self.owner, self.operation)
+        await interaction.edit_original_response(content=result)
+
+
+class MusicConfirm(SafeView):
+    def __init__(self, service, cid, owner):
+        super().__init__(timeout=30)
+        self.service, self.cid, self.owner = service, cid, owner
+        self.used = False
+
+    @discord.ui.button(label='確認開放本房', style=discord.ButtonStyle.primary)
+    async def confirm(self, interaction, button):
+        if (interaction.user.id != self.owner or interaction.guild_id != config.GUILD_ID
+                or self.used or self.is_finished() or not interaction.message or not interaction.guild or not interaction.guild.me
+                or interaction.message.author.id != interaction.guild.me.id
+                or not interaction.message.flags.ephemeral):
+            await interaction.response.send_message('請由開房人重新開啟私人房控。', ephemeral=True)
+            return
+        self.used = True
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await self.service.change(interaction, self.cid, self.owner, 0)
+        view = None
+        if result == room_music.GUIDE:
+            view = SafeView(timeout=room_music.MAX_SECONDS)
+            view.add_item(MusicButton(self.service, self.cid, self.owner, interaction.id))
+        await interaction.edit_original_response(content=result, view=view,
+                                                 allowed_mentions=discord.AllowedMentions.none())
+
+
 class TempVCControlView(SafeView):
     def __init__(self, cog: "TempVC", *, channel_id: int, guild_id: int | None = None, user_id: int | None = None):
         super().__init__(timeout=600)
         self.cog = cog
         self.channel_id = channel_id
         room = cog.bot.get_channel(channel_id)
+        service = getattr(cog, '_access', None)
+        if isinstance(service, room_music.MusicAccess):
+            action = service.action(room, user_id)
+            if action is not None:
+                self.add_item(MusicButton(service, channel_id, user_id, action))
         from features import voice_invite_trial
         if (lounge_voice.for_channel(room)
                 or not voice_invite_trial.visible(getattr(cog.bot, 'get_cog', lambda _: None)('SquadCards'), room, user_id)):
@@ -810,6 +867,7 @@ class TempVC(commands.Cog):
         self._gateway_offline = False
         self._voice_gap = asyncio.Event()
         self._room_entry: RoomMenuEntry | None = None
+        self._access = room_music.MusicAccess(self)
 
     async def set_community_name(self, channel, name, *, owner_id, source, mode='') -> bool:
         """True means the durable rename intent was accepted, not that REST finished.
@@ -946,6 +1004,9 @@ class TempVC(commands.Cog):
 
     async def cog_unload(self) -> None:
         self._unloading = True
+        self._access.interrupted = True
+        if self._access.live or self._access.granting or self._access.cleanup:
+            await self._access.recover(self.bot.get_guild(config.GUILD_ID))
         self._hub_visits.clear()
         self._music_rooms.clear()
         self._music_idle_since.clear()
@@ -953,6 +1014,8 @@ class TempVC(commands.Cog):
         if self._room_entry:
             self._room_entry.stop()
         tasks = [task for task in (getattr(self, "_startup_task", None), self._sweeper_task) if task is not None]
+        if self._access.cleanup:
+            tasks.append(self._access.cleanup)
         tasks.extend(self._mode_tasks.values())
         tasks.extend(task for _, task, _ in self._room_menu_tasks.values())
         self._room_menu_tasks.clear()
@@ -1105,6 +1168,7 @@ class TempVC(commands.Cog):
     @commands.Cog.listener()
     async def on_disconnect(self) -> None:
         self._music_idle_since.clear()
+        self._access.interrupted = True
         self._gateway_offline = True
         self._voice_gap.set()
         # A Gateway gap cannot establish five continuous seconds in the room.
@@ -1114,6 +1178,7 @@ class TempVC(commands.Cog):
     @commands.Cog.listener()
     async def on_guild_unavailable(self, guild: discord.Guild) -> None:
         if layout_for(guild):
+            self._access.interrupted = True
             self._music_idle_since.clear()
             self._voice_gap.set()
 
@@ -1121,6 +1186,7 @@ class TempVC(commands.Cog):
     async def on_guild_available(self, guild: discord.Guild) -> None:
         if layout_for(guild) and not self._gateway_offline and not guild.unavailable:
             await self._resume_music_cleanup(guild)
+            await self._access.recover(guild)
 
     @commands.Cog.listener()
     async def on_resumed(self) -> None:
@@ -1128,6 +1194,7 @@ class TempVC(commands.Cog):
         guild = self.bot.get_guild(config.GUILD_ID)
         if guild and not guild.unavailable:
             await self._resume_music_cleanup(guild)
+            await self._access.recover(guild)
 
     async def _resume_music_cleanup(self, guild: discord.Guild) -> None:
         if self._unloading or not self._voice_gap.is_set():
@@ -1183,6 +1250,7 @@ class TempVC(commands.Cog):
         if self._unloading or not isinstance(after, discord.VoiceChannel):
             return
         guild = after.guild
+        self._access.observe_update(before, after)
         if is_temp_vc_id(after.id) and layout_for(guild):
             if _music_exception(after):
                 self._music_rooms.add(after.id)
@@ -1710,6 +1778,23 @@ class TempVC(commands.Cog):
     ) -> None:
         if after.channel and getattr(before.channel, "id", None) != after.channel.id:
             self._music_idle_since.pop(after.channel.id, None)
+        lease = self._access.live or self._access.granting
+        if (lease and member.guild.id == config.GUILD_ID
+                and member.id in (lease.owner, JOCKIE_MUSIC_ID)):
+            # discord.py reuses "after" across queued moves. The independent
+            # "before" snapshot reveals a round trip even if both end here.
+            origin = getattr(before.channel, 'id', None)
+            here = getattr(after.channel, 'id', None) == lease.room_id
+            # The watchdog may see the first join in cache before dispatch.
+            deadline = room_music.MAX_SECONDS if lease.joined else room_music.JOIN_SECONDS
+            if (member.id == JOCKIE_MUSIC_ID and not lease.join_event_seen and origin is None
+                    and here and time.monotonic() - lease.started < deadline):
+                lease.join_event_seen = True
+                lease.joined = True
+            elif origin != lease.room_id or not here:
+                self._access.interrupted = True
+                if self._access.live is lease:
+                    await self._access.check(member.guild, lease)
         if member.bot:
             if (not self._unloading and member.id == JOCKIE_MUSIC_ID and layout_for(member.guild)
                     and getattr(before.channel, "id", None) != getattr(after.channel, "id", None)):

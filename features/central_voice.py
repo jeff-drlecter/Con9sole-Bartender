@@ -4,7 +4,8 @@ from __future__ import annotations
 import discord
 
 from features.central_layout import Game, layout_for
-from features.hub_profiles import PROFILES
+from features.hub_profiles import PROFILES, matches_hub_rows
+from features import music_overlay
 import utils
 from utils import is_temp_vc_id
 
@@ -82,10 +83,7 @@ def _matches_profile(channel, game: Game) -> bool:
     if (game.chat_id, game.role_id) != (chat_id, role_id):
         return False
     guild = channel.guild
-    rows = channel._overwrites
-    if (len(rows) != len(expected)
-            or not all(row.is_role() and isinstance(guild.get_role(row.id), discord.Role) for row in rows)
-            or {row.id: (row.allow, row.deny) for row in rows} != expected):
+    if not matches_hub_rows(channel, expected):
         return False
     role = guild.get_role(role_id)
     # GTA explicitly shares new-room voice across its series like FC and NBA.
@@ -123,6 +121,8 @@ def _voice_game(channel, *, hub: bool) -> Game | None:
         if any(game.chat_id == chat or game.role_id == role for chat, role, _ in PROFILES.values()):
             return None
 
+    if active:
+        channel = music_overlay.original(channel)
     # The bot is the only permitted individual grant. A second connect grant,
     # even for a role outside the layout or an uncached target, is ambiguous.
     grants = channel.overwrites
