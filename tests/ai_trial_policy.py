@@ -21,13 +21,34 @@ def _counts(values: dict[str, int], minimum: int) -> None:
 
 
 @dataclass(frozen=True)
+class GuildBoosts:
+    """One synthetic server-wide observation. Freshness must be explicit for each use."""
+    count: int | None = None
+    fresh: bool = False
+
+    @property
+    def known(self):
+        return self.fresh is True and type(self.count) is int and self.count >= 0
+
+    @property
+    def capacity(self):
+        return min(28, 8 + self.count) if self.known else 8
+
+
+UNKNOWN = GuildBoosts()
+
+
+def current_total(observation):
+    return observation if type(observation) is GuildBoosts and observation.known else UNKNOWN
+
+
+@dataclass(frozen=True)
 class Policy:
     shares: tuple[int, ...] = (60, 10, 5, 20, 5)
     top_limit: int = 5
     second_limit: int = 3
     bonus_max: int = 10
     days_per_bonus: int = 3
-    savings_cap: int = 8
 
     def __post_init__(self) -> None:
         if not isinstance(self.shares, tuple) or len(self.shares) != len(POOLS):
@@ -40,7 +61,6 @@ class Policy:
         _count(self.second_limit)
         _count(self.bonus_max)
         _count(self.days_per_bonus, 1)
-        _count(self.savings_cap, 1)
 
     def split(self, total: int) -> dict[str, int]:
         _count(total)
@@ -67,13 +87,13 @@ class Policy:
             for member, weight in weights.items()
         }
 
-    def tier(self, level: int) -> tuple[str, int]:
+    def tier(self, level: int, observation=UNKNOWN) -> tuple[str, int]:
         _count(level)
         if level >= 400:
             return "sol", self.top_limit
         if level >= 350:
             return "terra", self.second_limit
-        return "saved", self.savings_cap
+        return "saved", current_total(observation).capacity
 
 
 def increment(k: int, peak: int, current: int, remaining: int, days: int) -> int:

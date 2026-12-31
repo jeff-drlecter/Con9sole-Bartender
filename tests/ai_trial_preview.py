@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ai_trial import BOOST_POOLS, COINS, Funding, HK, Refused, Trial, _balance, held_savings
+from ai_trial_policy import UNKNOWN, GuildBoosts, current_total
 
 SOURCE = "https://www.wherewindsmeetgame.com/news/official/BlossomsinBloomPatchNotes.html"
 PROMPT = "《燕雲十六聲》12 月 25 日的修正公告是哪個版本？"
@@ -24,8 +25,9 @@ def waiting_order(trial, queue):
     return sorted(queue, key=priority)
 
 
-def stamp(trial, member, when, *, region_confirmed=False):
-    result = trial.checkin(member, when, region_confirmed=region_confirmed)
+def stamp(trial, member, when, *, region_confirmed=False, observation=UNKNOWN):
+    capacity = current_total(observation).capacity
+    result = trial.checkin(member, when, region_confirmed=region_confirmed, observation=observation)
     if not result:
         return "今日已簽到，沒有重複派發。"
     label = {"saved": "＋1 AI 點", "full": "儲點已滿，未加 AI 點",
@@ -45,12 +47,16 @@ def stamp(trial, member, when, *, region_confirmed=False):
             short = f"（差 {cost - balance} 點）" if balance < cost else ""
             options.append(f"{model.title()} {cost} 點{short}")
         action = "〔等待對帳〕" if pending else "〔選模型〕"
-        message += (f"｜可用 {balance}/{s['policy']['savings_cap']} 點｜" + " · ".join(options)
+        if balance + pending > capacity:
+            message += f"｜舊點保留，可用 {balance} 點，現有 {capacity} 格，低於上限後可再儲"
+        else:
+            message += f"｜可用 {balance}/{capacity} 點"
+        message += ("｜" + " · ".join(options)
                     + f"｜有效至 {expiry} 香港時間當日結束{action}")
     return message
 
 
-async def ask(trial, key, request, when, question, *, choice=None, region_confirmed=False):
+async def ask(trial, key, request, when, question, *, choice=None, region_confirmed=False, observation=UNKNOWN):
     # Deliberately local and deterministic. No attachments, retrieved chats, tools or URLs.
     if (type(question) is not str or not question.strip() or "://" in question
             or len(question.encode()) > 512 or "@" in question):
@@ -58,7 +64,8 @@ async def ask(trial, key, request, when, question, *, choice=None, region_confir
     # The bounded template includes all local framing and evidence. No live tokenizer.
     if len((question + EVIDENCE + SOURCE).encode()) + 512 > 2000:
         raise Refused("input too long")
-    ticket = trial.reserve(key, request, when, choice=choice, region_confirmed=region_confirmed)
+    ticket = trial.reserve(key, request, when, choice=choice, region_confirmed=region_confirmed,
+                           observation=observation)
     # Simulate dispatch. Any interruption leaves the persisted reservation intact.
     await asyncio.sleep(0)
     if asyncio.current_task().cancelling():
@@ -89,15 +96,18 @@ async def demo():
     with TemporaryDirectory() as tmp:
         trial = Trial(Path(tmp) / "sample.db", enabled=True)
         when = datetime(2027, 1, 10, 10, tzinfo=HK)
-        budget = Funding(100_000_000, 80_000_000, True, True, True, True)
+        budget = Funding(50_000_000, 40_000_000, True, True, True, True)
         trial.open(date(2027, 1, 10), 30, budget,
-                   {"sim-A": (400, 1), "sim-B": (350, 1), "sim-C": (5, 0),
-                    "sim-D": (0, 2), "sim-E": (0, 3), "sim-F": (0, 3)})
+                   {"sim-A": (400, 0), "sim-C": (5, 0)}, opening=GuildBoosts(0, True))
         for offset in (0, 2, 4, 6):
             stamp(trial, "sim-C", when + timedelta(days=offset), region_confirmed=True)
         when += timedelta(days=8)
         print(stamp(trial, "sim-C", when, region_confirmed=True))
-        when += timedelta(days=1)
+        when += timedelta(days=7)
+        # Two independent fixture inputs. A server total cannot verify an individual.
+        first = GuildBoosts(1, True)
+        print(stamp(trial, "sim-C", when, region_confirmed=True, observation=first))
+        trial.change("sim-A", when, 400, 1)
         print(await ask(trial, "sim-A", 1, when, PROMPT, choice="sol", region_confirmed=True))
         print(await ask(trial, "sim-C", 2, when, "這是最新版本嗎？", choice="sol", region_confirmed=True))
 

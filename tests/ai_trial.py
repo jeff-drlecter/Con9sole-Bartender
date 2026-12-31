@@ -1,18 +1,21 @@
 """Synthetic-only entitlement and spending exercise. No bot, wallet or provider adapter."""
 from contextlib import closing, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 import json
 import re
 import sqlite3
 from zoneinfo import ZoneInfo
 
-from ai_trial_policy import COST, POOLS, Policy, increment
+from ai_trial_policy import COST, POOLS, UNKNOWN, Policy, current_total, increment
 
 HK = ZoneInfo("Asia/Hong_Kong")
 BOOST_POOLS = ("base", "bonus", "extra")
 COINS = {"astra": 8, "sol": 2, "terra": 1}
 UNIT = 7500
+# Synthetic zero-start scenario only. The retained 20% is not an extra spending pool.
+START_LIMIT = 40_000_000
+START_SHARES = (0, 60, 5, 30, 5)
 CREDIT_POOLS = BOOST_POOLS + ("daily",)
 # Quarter microdollars per token, including a conservative short cache write.
 RATES = {"astra": (40, 160), "sol": (10, 40), "terra": (5, 20)}
@@ -102,6 +105,16 @@ def exposure(state):
     return pools
 
 
+def warnings(state):
+    """Local indicators only. Earmarked but unissued funds aren't usage."""
+    used = exposure(state)
+    alerts = {p for p, ceiling in state["pools"].items()
+              if ceiling > 0 and used[p] * 5 >= ceiling * 4}
+    if sum(used.values()) * 5 >= state["total"] * 4:
+        alerts.add("overall")
+    return alerts
+
+
 def _room(state, pool, amount, elapsed):
     used = exposure(state)
     ceiling = state["pools"][pool]
@@ -134,13 +147,13 @@ class Trial:
             db.execute("CREATE TABLE IF NOT EXISTS cycles(start INTEGER PRIMARY KEY, body TEXT NOT NULL)")
             row = db.execute("SELECT body FROM cycles ORDER BY start DESC LIMIT 1").fetchone()
             state = json.loads(row[0]) if row else {}
-            if state and state.get("format") != "saved-coins-v1":
+            if state and state.get("format") != "saved-coins-v2":
                 raise Refused("incompatible fixture ledger")
             yield state
             db.execute("INSERT OR REPLACE INTO cycles VALUES (?,?)",
                        (state["start"], json.dumps(state, sort_keys=True)))
 
-    def open(self, start: date, days, funding, roster, policy=Policy()):
+    def open(self, start: date, days, funding, roster, policy=Policy(), *, opening=UNKNOWN):
         """Roster contains only synthetic (level, current verified weight) pairs."""
         if type(start) is not date or type(days) is not int or not 1 <= days <= 366:
             raise Refused("invalid cycle")
@@ -155,6 +168,14 @@ class Trial:
             synthetic(key)
             members[key] = _member(*pair)
         weights = {k: v["boosts"] for k, v in members.items() if v["boosts"]}
+        # A missing observation is not proof of an empty server. No invented members.
+        zero_start = current_total(opening).count == 0
+        if zero_start:
+            if weights:
+                raise Refused("inconsistent starting weights")
+            total = min(total, START_LIMIT)
+            policy = replace(policy, shares=START_SHARES)
+        pools = policy.split(total)
         with self._write() as s:
             if s and (first < s["start"] + s["days"]
                       or any(r["state"] == "held" for r in _requests(s))):
@@ -168,8 +189,12 @@ class Trial:
                 members[key]["grants"].update(base=base * COINS["astra"], bonus=bonus * COINS["astra"])
             seen = s.get("seen", []) + list(s.get("requests", {}))
             s.clear()
-            s.update(format="saved-coins-v1", start=first, days=days, total=total, pools=policy.split(total),
-                     policy=asdict(policy), k=k, members=members, checkins={}, requests={},
+            # One reference share is at most 1/20 of the reserved pool. Units here
+            # are whole groups of eight points, not already-issued entitlements.
+            reference = pools["extra"] // (20 * COST["astra"]) if zero_start else k
+            s.update(format="saved-coins-v2", start=first, days=days, total=total, pools=pools,
+                     policy=asdict(policy), k=k, reference=reference, members=members,
+                     checkins={}, requests={},
                      last=first, seen=seen)
 
     @staticmethod
@@ -181,20 +206,23 @@ class Trial:
         return today
 
     def credit(self, member, when, *, guild, recipient, posted_at, origin, coins, success,
-               region_confirmed=False):
+               region_confirmed=False, observation=UNKNOWN):
         """Validate a synthetic event rather than infer a check-in from a wallet delta."""
         if (guild != "sim-home" or member != recipient or success is not True
                 or day(posted_at) != day(when) or origin != "checkin"
                 or type(coins) is not int or coins != 10):
             return False
-        return self._record_checkin(member, when, region_confirmed=region_confirmed)
+        return self._record_checkin(member, when, region_confirmed=region_confirmed,
+                                    capacity=current_total(observation).capacity)
 
-    def checkin(self, member, when, *, origin="checkin", coins=10, region_confirmed=False):
+    def checkin(self, member, when, *, origin="checkin", coins=10, region_confirmed=False,
+                observation=UNKNOWN):
         """Convenience fixture for a matching successful same-day event."""
         return self.credit(member, when, guild="sim-home", recipient=member, posted_at=when,
-                           origin=origin, coins=coins, success=True, region_confirmed=region_confirmed)
+                           origin=origin, coins=coins, success=True, region_confirmed=region_confirmed,
+                           observation=observation)
 
-    def _record_checkin(self, member, when, *, region_confirmed):
+    def _record_checkin(self, member, when, *, region_confirmed, capacity):
         """Observe a synthetic credit only. Never modify a wallet or reissue a missed award."""
         synthetic(member)
         with self._write() as s:
@@ -215,7 +243,7 @@ class Trial:
                 else:
                     # Held points still occupy space because a later refund may restore them.
                     pending = held_savings(s, member)
-                    if _balance(s, member, "daily") + pending >= _policy(s).savings_cap:
+                    if _balance(s, member, "daily") + pending >= capacity:
                         reason = "full"
                     else:
                         try:
@@ -238,7 +266,7 @@ class Trial:
             if boosts <= m["peak"]:
                 return "unchanged"
             days = s["days"]
-            add = increment(s["k"], m["peak"], boosts, s["start"] + days - today, days)
+            add = increment(s["reference"], m["peak"], boosts, s["start"] + days - today, days)
             if not add:
                 return "next cycle"
             try:
@@ -249,7 +277,7 @@ class Trial:
             m["peak"] = boosts
             return "allocated"
 
-    def reserve(self, key, request, when, *, choice=None, region_confirmed=False):
+    def reserve(self, key, request, when, *, choice=None, region_confirmed=False, observation=UNKNOWN):
         # Synthetic decision only. No location, ID, language or network data collected.
         if region_confirmed is not True:
             raise Refused("region not confirmed")
@@ -267,7 +295,7 @@ class Trial:
                 raise Refused("unknown participant")
             debits = {}
             spend = 1
-            tier, limit = _policy(s).tier(m["level"])
+            tier, limit = _policy(s).tier(m["level"], observation)
             if m["boosts"]:
                 model = "astra" if choice is None else choice
                 spend = COINS[model]
@@ -311,9 +339,8 @@ class Trial:
             _room(s, pool, additional, today - s["start"] + 1)
             s["requests"][str(request)] = dict(member=key, model=model, pool=pool, day=today,
                                                state="held", amount=COST[model], debits=debits)
-            after = exposure(s)
-            shared = (sum(after.values()) * 5 >= s["total"] * 4
-                      or any(after[p] * 5 >= s["pools"][p] * 4 for p in (debits or [pool])))
+            alerts = warnings(s)
+            shared = "overall" in alerts or any(p in alerts for p in (debits or [pool]))
             personal = (limit - remaining + spend) * 5 >= limit * 4
             if "daily" in debits:
                 # A storage cap is not a daily spending quota.
