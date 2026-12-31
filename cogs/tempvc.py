@@ -1151,6 +1151,13 @@ class TempVC(commands.Cog):
         else:
             await schedule_delete_if_empty(room, force=force)
 
+    async def _recover_cleanup(self, room: discord.VoiceChannel) -> None:
+        # Recovered rooms have no reliable pre-restart music history. Include
+        # every persisted binding in disconnect invalidation and resume.
+        if room.id in utils.TEMP_VC_CHATS:
+            self._music_rooms.add(room.id)
+        await self._schedule_cleanup(room, force=True)
+
     async def _after_music_change(self, guild: discord.Guild, cid: int) -> None:
         # Revocation and disconnection can arrive in either order. Count the
         # last human's absence only while voice state has been uninterrupted.
@@ -1654,7 +1661,7 @@ class TempVC(commands.Cog):
                         if intent and ch.id not in self._mode_tasks:
                             self._mode_names[ch.id] = intent['community_name'] if intent['community_name'] is not None else intent['original_name']
                             self._mode_tasks[ch.id] = asyncio.create_task(self._apply_mode_name(ch))
-                        await self._schedule_cleanup(ch, force=True)
+                        await self._recover_cleanup(ch)
             except Exception:
                 log.exception("Temp VC bootstrap failed: guild=%s", guild.id)
 
@@ -1686,7 +1693,7 @@ class TempVC(commands.Cog):
                                     continue
 
                             if isinstance(ch, discord.VoiceChannel) and is_temp_vc_id(ch.id) and len(ch.members) == 0:
-                                await self._schedule_cleanup(ch, force=True)
+                                await self._recover_cleanup(ch)
                     except Exception:
                         log.exception("Temp VC sweep failed: guild=%s", guild.id)
             except asyncio.CancelledError:

@@ -157,6 +157,30 @@ class LoungeTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(utils._PENDING_DELETE_TASKS[room.id])
         self.delete.assert_not_called()
 
+    async def test_cold_lounge_timer_cannot_delete_across_gateway_gap(self):
+        room = await self.music_lounge()
+        await self.transition(room.id, self.music)
+        await self.transition(None, 8)
+        await self.transition(None, self.music)
+        await self.cog.cog_unload()
+        self.cog.bot.guilds = [self.guild]
+        self.cog.bot.get_guild.return_value = self.guild
+        restarted = tempvc.TempVC(self.cog.bot)
+        async def lose_gateway(_):
+            await restarted.on_disconnect()
+        with (patch.object(tempvc, 'get_sweep_interval_seconds', return_value=0),
+              patch('asyncio.sleep', side_effect=lose_gateway)):
+            await restarted.on_ready()
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[room.id])
+        self.delete.assert_not_called()
+        await restarted._recover_cleanup(room)
+        self.assertFalse(utils.has_delete_task(room.id))
+        with patch('asyncio.sleep', new_callable=AsyncMock) as wait:
+            await restarted.on_resumed()
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[room.id])
+            wait.assert_awaited_once_with(120)
+        self.delete.assert_awaited_once_with(room.id, reason='Temp VC idle timeout')
+
     async def test_cold_lounge_timer_cannot_switch_to_game(self):
         room = await self.music_lounge()
         self.guild._update_voice_state(dict(user_id="8"), None)
