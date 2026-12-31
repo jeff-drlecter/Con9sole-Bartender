@@ -308,6 +308,30 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(store.music_result(501, 42), -1)
         self.assertEqual(acl.individual(self.room), (acl.ROW,))
 
+    async def test_deferred_gateway_echo_is_not_an_override(self):
+        before = copy(self.room)
+        self.assertEqual(await self.change(), music.GUIDE)
+        await self.cog.on_guild_channel_update(before, self.room)
+        await self.service.check(self.guild, self.service.live)
+        self.assertIsNotNone(self.service.live)
+        self.assertEqual(await self.change(42), music.STOPPED)
+        self.assertEqual(acl.rows(self.room), self.original)
+        self.assertIsNone(self.service.tracked)
+
+    async def test_takeover_while_cleanup_read_is_pending(self):
+        self.assertEqual(await self.change(), music.GUIDE)
+        self.fetch.side_effect = TimeoutError()
+        self.assertEqual(await self.change(42), music.PENDING)
+        for mask in (discord.PermissionOverwrite(connect=False), acl.overwrite()):
+            before = copy(self.room)
+            self.apply(self.bot, overwrite=mask, reason='manual')
+            await self.cog.on_guild_channel_update(before, self.room)
+        self.fetch.side_effect = lambda cid: copy(self.room)
+        await self.service.recover(self.guild)
+        self.assertEqual(store.music_result(501, 42), -1)
+        self.write.assert_awaited_once()
+        self.assertEqual(acl.individual(self.room), (acl.ROW,))
+
     async def test_other_room_already_uses_the_instance(self):
         self.guild._update_voice_state(dict(user_id=str(acl.JOCKIE)), sdk.B.hub_id)
         self.assertEqual(await self.change(), music.BLOCKED)

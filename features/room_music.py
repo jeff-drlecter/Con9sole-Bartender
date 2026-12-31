@@ -122,6 +122,8 @@ class MusicAccess:
         self.granting: Lease | None = None
         self.task = None
         self.cleanup = None
+        self.tracked = None
+        self.expect_echo = False
         self.observe_only = None
         self.interrupted = False
 
@@ -145,14 +147,26 @@ class MusicAccess:
 
     def observe_update(self, before, after):
         """A later identical mask cannot restore ownership after a foreign edit."""
-        lease = self.live or self.granting
-        if not lease or after.guild.id != config.GUILD_ID or after.id != lease.room_id:
+        key = self.tracked
+        if after.guild.id != config.GUILD_ID:
+            return
+        if key is None:
+            # During the initial GET no write is authorized yet.
+            if (self.granting and after.id == self.granting.room_id
+                    and acl.individual(before) != acl.individual(after)):
+                self.interrupted = True
+            return
+        if after.id != key[0] or self.observe_only == key:
             return
         old, new = acl.individual(before), acl.individual(after)
-        if old == new or (not old and new == (acl.ROW,) and self.granting):
+        if old == new:
+            return
+        # The gateway may populate the SDK cache before dispatching this
+        # listener. Match the first echo even after we returned the guide.
+        if self.expect_echo and not old and new == (acl.ROW,):
+            self.expect_echo = False
             return
         self.interrupted = True
-        key = (lease.room_id, lease.operation)
         self.observe_only = key
         try:
             if store.pending_music() == key:
@@ -204,6 +218,8 @@ class MusicAccess:
                 raise
         self._disown(key)
         store.finish_music(cid, op)
+        self.tracked = None
+        self.expect_echo = False
         self.observe_only = None
         return True
 
@@ -253,6 +269,9 @@ class MusicAccess:
             except sqlite3.Error:
                 self._schedule_cleanup()
                 return False
+            if key and self.tracked is None:
+                self.tracked = key
+                self.expect_echo = False
             if key and (not self.live or self.interrupted):
                 return await self.revoke(guild, key) == STOPPED
             return True
@@ -290,6 +309,8 @@ class MusicAccess:
                 return BLOCKED
             self.granting = lease
             key = (cid, lease.operation)
+            self.tracked = key
+            self.expect_echo = True
             try:
                 try:
                     await fresh.set_permissions(_instance(guild), overwrite=acl.overwrite(),
