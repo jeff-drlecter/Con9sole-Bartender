@@ -158,7 +158,7 @@ def confirm_music(room: int, operation: int, *, rejected=False) -> None:
 
 
 def music_result(room: int, operation: int) -> int:
-    """-1: definitively rejected, 0: unresolved, 1: observed write."""
+    """-1: observe only, 0: unresolved, 1: observed write."""
     with connect_sqlite(STATS_DB) as conn:
         row = conn.execute('SELECT applied FROM temp_voice_music WHERE channel_id=? AND operation=?',
                             (room, operation)).fetchone()

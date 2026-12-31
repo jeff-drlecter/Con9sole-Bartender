@@ -1250,6 +1250,7 @@ class TempVC(commands.Cog):
         if self._unloading or not isinstance(after, discord.VoiceChannel):
             return
         guild = after.guild
+        self._access.observe_update(before, after)
         if is_temp_vc_id(after.id) and layout_for(guild):
             if _music_exception(after):
                 self._music_rooms.add(after.id)

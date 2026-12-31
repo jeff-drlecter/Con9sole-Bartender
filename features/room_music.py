@@ -122,6 +122,7 @@ class MusicAccess:
         self.granting: Lease | None = None
         self.task = None
         self.cleanup = None
+        self.observe_only = None
         self.interrupted = False
 
     def ready(self):
@@ -142,11 +143,36 @@ class MusicAccess:
                 return None
         return None
 
+    def observe_update(self, before, after):
+        """A later identical mask cannot restore ownership after a foreign edit."""
+        lease = self.live or self.granting
+        if not lease or after.guild.id != config.GUILD_ID or after.id != lease.room_id:
+            return
+        old, new = acl.individual(before), acl.individual(after)
+        if old == new or (not old and new == (acl.ROW,) and self.granting):
+            return
+        self.interrupted = True
+        key = (lease.room_id, lease.operation)
+        self.observe_only = key
+        try:
+            if store.pending_music() == key:
+                self._disown(key)
+        except sqlite3.Error:
+            log.warning('Music access ownership changed; awaiting verification')
+
+    def _disown(self, key):
+        # Record this before touching SQLite: a busy DB must not make an
+        # administrator's subsequent edit look like our own delayed grant.
+        self.observe_only = key
+        store.confirm_music(*key, rejected=True)
+
     async def _remove(self, guild, key):
         """Never remove a foreign edit or touch any other overwrite."""
         cid, op = key
         if guild.id != config.GUILD_ID or store.pending_music() != key:
             return False
+        if self.observe_only == key:
+            self._disown(key)
         try:
             fresh = await guild.fetch_channel(cid)
             if not isinstance(fresh, discord.VoiceChannel) or fresh.id != cid or fresh.guild is not guild:
@@ -157,13 +183,17 @@ class MusicAccess:
                 # A timeout followed by an empty read cannot exclude a late PUT.
                 return False
             if target:
-                if result == -1 or target != (acl.ROW,):
+                if result == -1 or self.observe_only == key:
+                    return False
+                if target != (acl.ROW,):
+                    self._disown(key)
                     return False
                 bot = guild.get_member(acl.JOCKIE)
                 if not bot or not bot.bot or not fresh.permissions_for(guild.me).manage_roles:
                     return False
-                # Record positive evidence even if the original PUT timed out.
-                store.confirm_music(cid, op)
+                # No blind second DELETE after an uncertain response. Once we
+                # attempt removal only a verified absence may clear the slot.
+                self._disown(key)
                 await fresh.set_permissions(bot, overwrite=None, reason='Close temporary music access')
                 verified = await guild.fetch_channel(cid)
                 if (not isinstance(verified, discord.VoiceChannel) or verified.id != cid
@@ -172,7 +202,9 @@ class MusicAccess:
         except discord.NotFound as exc:
             if exc.code != 10003:
                 raise
+        self._disown(key)
         store.finish_music(cid, op)
+        self.observe_only = None
         return True
 
     def _schedule_cleanup(self):
@@ -240,18 +272,22 @@ class MusicAccess:
             if error or not member or member.id != owner or not eligible(room, owner):
                 return BLOCKED
             baseline = acl.Projection(guild, cid, room.category_id, acl.rows(room))
+            self.interrupted = False
+            lease = Lease(cid, owner, interaction.id, time.monotonic())
+            self.granting = lease
             try:
                 fresh = await guild.fetch_channel(cid)
             except (discord.DiscordException, OSError):
                 return BLOCKED
-            if (not isinstance(fresh, discord.VoiceChannel) or fresh.guild is not guild or fresh.id != cid
+            finally:
+                self.granting = None
+            if (self.interrupted or time.monotonic() - lease.started >= JOIN_SECONDS
+                    or not isinstance(fresh, discord.VoiceChannel) or fresh.guild is not guild or fresh.id != cid
                     or fresh.user_limit != room.user_limit or self.cog._get_control_channel(interaction, cid)[2]
                     or fresh.category_id != baseline.parent_id or fresh.nsfw or acl.rows(fresh) != baseline.baseline
                     or not self.ready() or not eligible(room, owner) or acl.rows(room) != baseline.baseline
                     or not store.reserve_music(guild.id, cid, owner, utils.TEMP_VC_CHATS[cid], interaction.id)):
                 return BLOCKED
-            self.interrupted = False
-            lease = Lease(cid, owner, interaction.id, time.monotonic())
             self.granting = lease
             key = (cid, lease.operation)
             try:
@@ -259,15 +295,19 @@ class MusicAccess:
                     await fresh.set_permissions(_instance(guild), overwrite=acl.overwrite(),
                                                 reason='Temporary music access requested by room owner')
                 except discord.HTTPException as exc:
-                    if exc.status == 400 and exc.code == 50035:
+                    if exc.status in (400, 401, 403, 404, 405, 413, 429):
                         # The request was rejected, so even a matching new
                         # row belongs to somebody else. Only check for absence.
-                        store.confirm_music(cid, lease.operation, rejected=True)
+                        self._disown(key)
                         result = await self.revoke(guild, key)
                         return BLOCKED if result == STOPPED else result
                     raise
+                if self.observe_only == key:
+                    return await self.revoke(guild, key)
                 store.confirm_music(cid, lease.operation)
                 updated = await guild.fetch_channel(cid)
+                if isinstance(updated, discord.VoiceChannel) and acl.individual(updated) != (acl.ROW,):
+                    self._disown(key)
                 if not isinstance(updated, discord.VoiceChannel) or not baseline.matches(updated):
                     return await self.revoke(guild, key)
                 # Wait briefly for the matching Gateway update, without rewriting it.

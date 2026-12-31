@@ -248,6 +248,66 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(acl.rows(self.room), self.original)
             self.assertFalse(store.pending_music())
 
+    async def test_missing_access_or_permission_clears_only_absent_row(self):
+        for code in (50001, 50013):
+            self.i.id += 1
+            self.write.side_effect = discord.Forbidden(NS(status=403, reason='refused'), dict(code=code))
+            self.assertEqual(await self.change(), music.BLOCKED)
+            self.assertFalse(store.pending_music())
+        self.assertEqual(self.write.await_count, 2)
+
+    async def test_denial_despite_storage_outage_does_not_delete_foreign_grant(self):
+        def reject(target, **kw):
+            self.apply(target, **kw)
+            raise discord.Forbidden(NS(status=403, reason='refused'), dict(code=50013))
+        self.write.side_effect = reject
+        with patch.object(store, 'confirm_music', side_effect=sqlite3.OperationalError()):
+            self.assertEqual(await self.change(), music.PENDING)
+        await self.service.recover(self.guild)
+        self.assertEqual(store.music_result(501, 42), -1)
+        self.write.assert_awaited_once()
+        self.assertEqual(acl.individual(self.room), (acl.ROW,))
+
+    async def test_foreign_edit_then_same_mask_is_not_ours(self):
+        self.assertEqual(await self.change(), music.GUIDE)
+        self.apply(self.bot, overwrite=discord.PermissionOverwrite(connect=False), reason='manual')
+        self.assertEqual(await self.change(42), music.PENDING)
+        self.apply(self.bot, overwrite=acl.overwrite(), reason='manual')
+        await self.service.recover(self.guild)
+        self.write.assert_awaited_once()
+        self.apply(self.bot, overwrite=None, reason='manual')
+        await self.service.recover(self.guild)
+        self.assertFalse(store.pending_music())
+
+    async def test_leave_during_initial_get(self):
+        async def interrupt(cid):
+            await self.transition(None, self.user.id)
+            await self.transition(cid, self.user.id)
+            return copy(self.room)
+        self.fetch.side_effect = interrupt
+        self.assertEqual(await self.change(), music.BLOCKED)
+        self.write.assert_not_awaited()
+        self.assertFalse(store.pending_music())
+
+    async def test_no_duplicate_delete_after_uncertain_response(self):
+        self.assertEqual(await self.change(), music.GUIDE)
+        self.write.side_effect = TimeoutError()
+        self.assertEqual(await self.change(42), music.PENDING)
+        await self.service.recover(self.guild)
+        self.assertEqual(self.write.await_count, 2)
+        self.assertEqual(store.music_result(501, 42), -1)
+
+    async def test_foreign_edit_restored_between_checks(self):
+        self.assertEqual(await self.change(), music.GUIDE)
+        old = copy(self.room)
+        self.apply(self.bot, overwrite=discord.PermissionOverwrite(connect=False), reason='manual')
+        await self.cog.on_guild_channel_update(old, self.room)
+        self.apply(self.bot, overwrite=acl.overwrite(), reason='manual')
+        await self.service.check(self.guild, self.service.live)
+        self.write.assert_awaited_once()
+        self.assertEqual(store.music_result(501, 42), -1)
+        self.assertEqual(acl.individual(self.room), (acl.ROW,))
+
     async def test_other_room_already_uses_the_instance(self):
         self.guild._update_voice_state(dict(user_id=str(acl.JOCKIE)), sdk.B.hub_id)
         self.assertEqual(await self.change(), music.BLOCKED)
