@@ -62,6 +62,7 @@ TEMP_VC_LIMIT_CHOICES: tuple[int, ...] = (2, 5, 8, 11, 12, 16, 24, 32)
 MAX_ADMIN_SELECT_OPTIONS = 25
 MODE_NAME_DEBOUNCE_SECONDS = 1
 ROOM_MENU_DELAY_SECONDS = 5
+JOCKIE_MUSIC_ID = 411916947773587456
 
 
 async def mention_or_id(
@@ -329,14 +330,30 @@ async def _try_order_temp_channels(guild: discord.Guild, category_id: int | None
         log.exception("Could not sort temp VCs: guild=%s category=%s", guild.id, category_id)
 
 
-async def schedule_delete_if_empty(channel: discord.VoiceChannel, *, force: bool = False) -> None:
+def _music_exception(channel: discord.VoiceChannel) -> bool:
+    # A missing member in the cache must not hide a pending room override.
+    layout = layout_for(channel.guild)
+    return bool(layout and channel.category_id == layout.active_category_id and
+                any(row.id == JOCKIE_MUSIC_ID and row.is_member() and row.allow
+                    for row in channel._overwrites))
+
+
+def _empty_for_cleanup(channel: discord.VoiceChannel) -> bool:
+    return (not channel.guild.unavailable and not channel.voice_states and not channel.members
+            and not _music_exception(channel))
+
+
+async def schedule_delete_if_empty(
+    channel: discord.VoiceChannel, *, force: bool = False, expected_game: Game | None = None,
+    empty_since: float | None = None, interrupted: asyncio.Event | None = None,
+) -> None:
     timeout = get_timeout_seconds()
     ch_id = channel.id
 
     if not is_temp_vc_id(ch_id):
         return
 
-    if len(channel.members) > 0:
+    if not _empty_for_cleanup(channel):
         cancel_delete_task(ch_id)
         return
     if has_delete_task(ch_id):
@@ -345,7 +362,8 @@ async def schedule_delete_if_empty(channel: discord.VoiceChannel, *, force: bool
     async def _task() -> None:
         try:
             log.debug("Temp VC deletion countdown started: channel=%s timeout=%s", ch_id, timeout)
-            await asyncio.sleep(timeout)
+            remaining = timeout if empty_since is None else max(0, empty_since + timeout - time.monotonic())
+            await asyncio.sleep(remaining)
 
             guild = channel.guild
             fresh = guild.get_channel(ch_id)
@@ -360,7 +378,10 @@ async def schedule_delete_if_empty(channel: discord.VoiceChannel, *, force: bool
                     log.exception("Failed to fetch temp VC during deletion: channel=%s", ch_id)
                     return
 
-            if isinstance(fresh, discord.VoiceChannel) and len(fresh.members) == 0 and is_temp_vc_id(ch_id):
+            if (not (interrupted and interrupted.is_set())
+                    and isinstance(fresh, discord.VoiceChannel) and _empty_for_cleanup(fresh)
+                    and is_temp_vc_id(ch_id)
+                    and (expected_game is None or central_voice.room_game(fresh) == expected_game)):
                 log.info("Deleting empty temp VC: channel=%s name=%s", ch_id, fresh.name)
                 try:
                     await fresh.delete(reason="Temp VC idle timeout")
@@ -740,6 +761,8 @@ class TempVC(commands.Cog):
         self._community_names: dict[int, dict] = {}
         self._room_menu_tasks: dict[int, tuple[int, asyncio.Task, discord.VoiceState | None]] = {}
         self._pending_room_menus: dict[int, tuple[int, Game]] = {}
+        self._music_idle_since: dict[int, float] = {}
+        self._voice_gap = asyncio.Event()
         self._room_entry: RoomMenuEntry | None = None
 
     async def set_community_name(self, channel, name, *, owner_id, source, mode='') -> bool:
@@ -878,6 +901,7 @@ class TempVC(commands.Cog):
     async def cog_unload(self) -> None:
         self._unloading = True
         self._hub_visits.clear()
+        self._music_idle_since.clear()
         self._pending_room_menus.clear()
         if self._room_entry:
             self._room_entry.stop()
@@ -1033,16 +1057,41 @@ class TempVC(commands.Cog):
 
     @commands.Cog.listener()
     async def on_disconnect(self) -> None:
+        self._music_idle_since.clear()
+        self._voice_gap.set()
+        self._voice_gap = asyncio.Event()
         # A Gateway gap cannot establish five continuous seconds in the room.
         for cid in list(self._room_menu_tasks):
             self._cancel_room_menu(cid)
 
+    async def _after_music_change(self, guild: discord.Guild, cid: int) -> None:
+        # Revocation and disconnection can arrive in either order. Count the
+        # last human's absence only while voice state has been uninterrupted.
+        room = guild.get_channel(cid)
+        if not isinstance(room, discord.VoiceChannel) or guild.unavailable:
+            self._music_idle_since.pop(cid, None)
+            return
+        if set(room.voice_states) - {JOCKIE_MUSIC_ID}:
+            self._music_idle_since.pop(cid, None)
+        if not _empty_for_cleanup(room):
+            return
+        since = self._music_idle_since.pop(cid, None)
+        game = central_voice.room_game(room)
+        if game:
+            await schedule_delete_if_empty(room, expected_game=game, empty_since=since, interrupted=self._voice_gap)
+
     @commands.Cog.listener()
     async def on_guild_channel_update(self, before, after):
-        """Check a moved doorway only, never poll or reorder on ordinary room updates."""
+        """Handle a room override change without polling or reordering ordinary rooms."""
         if self._unloading or not isinstance(after, discord.VoiceChannel):
             return
         guild = after.guild
+        if is_temp_vc_id(after.id) and layout_for(guild):
+            if _music_exception(after):
+                cancel_delete_task(after.id)
+            elif _music_exception(before):
+                await self._after_music_change(guild, after.id)
+            return
         lounge = lounge_voice.binding(guild)
         if (not lounge or after.category_id != layout_for(guild).hub_category_id
                 or (before.category_id, before.position) == (after.category_id, after.position)):
@@ -1053,6 +1102,7 @@ class TempVC(commands.Cog):
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        self._music_idle_since.pop(channel.id, None)
         self._cancel_room_menu(channel.id)
         self._pending_room_menus.pop(channel.id, None)
 
@@ -1558,7 +1608,15 @@ class TempVC(commands.Cog):
         before: discord.VoiceState,
         after: discord.VoiceState,
     ) -> None:
+        if after.channel and getattr(before.channel, "id", None) != after.channel.id:
+            self._music_idle_since.pop(after.channel.id, None)
         if member.bot:
+            if (not self._unloading and member.id == JOCKIE_MUSIC_ID and layout_for(member.guild)
+                    and getattr(before.channel, "id", None) != getattr(after.channel, "id", None)):
+                if after.channel and is_temp_vc_id(after.channel.id):
+                    cancel_delete_task(after.channel.id)
+                if before.channel and is_temp_vc_id(before.channel.id):
+                    await self._after_music_change(member.guild, before.channel.id)
             return
 
         channel = after.channel
@@ -1573,6 +1631,12 @@ class TempVC(commands.Cog):
         if before.channel and is_temp_vc_id(before.channel.id):
             if changed:
                 self._cancel_room_menu(before.channel.id, member.id)
+                room = member.guild.get_channel(before.channel.id)
+                layout = layout_for(member.guild)
+                if (layout and not member.guild.unavailable and isinstance(room, discord.VoiceChannel)
+                        and room.category_id == layout.active_category_id
+                        and set(room.voice_states) == {JOCKIE_MUSIC_ID}):
+                    self._music_idle_since[room.id] = time.monotonic()
             await schedule_delete_if_empty(before.channel, force=True)
 
         if channel and is_temp_vc_id(channel.id):
