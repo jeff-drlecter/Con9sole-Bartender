@@ -131,7 +131,10 @@ Only the same administrator may click. This confirms an observation,
 not ownership of the external release lock or permission to deploy.
 Do not click for another operator. The 45-second wait is separate from
 the original 300-second pair deadline and neither five-second sample
-is extended. The report expires after 15 seconds. Missing, busy, unclear,
+is extended. Confirm promptly. At ten seconds from command entry even
+the start of a final sample is too late. Reserve the full five seconds
+for the final transport and validation so the observation is still
+under 15 seconds old at dispatch. Missing, busy, unclear,
 changed or late evidence means stop, never infer consent or retry.
 Routine queries remain private and do not acknowledge a release.
 
