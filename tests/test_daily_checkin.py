@@ -144,6 +144,7 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kwargs["allowed_mentions"].to_dict()["parse"], [])
         self.assertEqual(kwargs["nonce"], 1000)
         self.assertEqual(self.cog.store.receipt(1, 10, NOW), (10, 55))
+        self.channel.name, self.channel.category_id = "每日簽到・娛樂", 579
         duplicate = await self.run_command(self.interaction(id=1001))
         self.assertIn("不會重複", duplicate.edit_original_response.call_args.kwargs["content"])
         self.assertNotIn("俱樂部幣餘額：", duplicate.edit_original_response.call_args.kwargs["content"])

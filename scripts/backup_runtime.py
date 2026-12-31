@@ -185,6 +185,27 @@ def backup(root, target, *, environ=None, prune_if_needed=False, maintain_reserv
         os.close(directory)
 
 
+# This file is executed standalone against the previous image. Never import its
+# application modules or copy private pages into a partial or finished backup.
+INBOX = 'private_helper_inbox.sqlite3'
+INBOX_SCHEMA = ('CREATE TABLE private_helper_case_v1 (notice INTEGER PRIMARY KEY, '
+                'submitted REAL NOT NULL, sender INTEGER NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL)')
+
+
+def copy_store(source, copied, relative):
+    source.execute('PRAGMA trusted_schema=OFF')
+    source.execute('BEGIN')
+    if relative == Path(INBOX):
+        if (source.execute('SELECT sql FROM sqlite_master').fetchall() != [(INBOX_SCHEMA,)]
+                or source.execute('PRAGMA quick_check').fetchall() != [('ok',)]):
+            raise ValueError('Unexpected private inbox structure or integrity.')
+        copied.execute(INBOX_SCHEMA)
+    else:
+        if source.execute("SELECT 1 FROM sqlite_master WHERE name='private_helper_case_v1'").fetchone():
+            raise ValueError('Private inbox found outside its expected location.')
+        source.backup(copied)
+
+
 def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve):
     env = os.environ if environ is None else environ
     if not re.fullmatch(r'[0-9a-f]{40}', target):
@@ -211,6 +232,11 @@ def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve):
                 raise ValueError('Symlink in runtime directory; backup needs review.')
             if not path.is_file():
                 raise ValueError('Unsupported runtime entry; backup needs review.')
+            if path.lstat().st_nlink != 1:
+                raise ValueError('Hard link in runtime directory; backup needs review.')
+            if name.startswith(INBOX) and not (parent == root and
+                    name in (INBOX, INBOX+'-journal', INBOX+'-wal', INBOX+'-shm')):
+                raise ValueError('Unexpected private inbox copy.')
             if name.startswith('.env') or name.endswith(('-wal', '-shm', '-journal', '.tmp')):
                 continue
             files.append(path)
@@ -234,13 +260,18 @@ def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve):
                 raise ValueError('Database header invalid; refusing an unchecked copy.')
             if sqlite:
                 with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=10)) as source, closing(sqlite3.connect(output)) as copied:
-                    source.backup(copied)
+                    copy_store(source, copied, relative)
                     copied.execute('PRAGMA journal_mode=DELETE')
                     if copied.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
                         raise ValueError('SQLite backup integrity check failed.')
                 # Reopen into an isolated in-memory restore, never the live store.
                 with closing(sqlite3.connect(output.as_uri() + '?mode=ro', uri=True)) as copied, closing(sqlite3.connect(':memory:')) as restored:
                     copied.backup(restored)
+                    if relative == Path(INBOX):
+                        if (restored.execute('SELECT sql FROM sqlite_master').fetchall() != [(INBOX_SCHEMA,)]
+                                or restored.execute('SELECT count(*) FROM private_helper_case_v1').fetchone() != (0,)):
+                            raise ValueError('Private backup must contain empty schema only.')
+                        manifest['schema_only'] = [INBOX]
                     if restored.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
                         raise ValueError('SQLite restore check failed.')
             else:

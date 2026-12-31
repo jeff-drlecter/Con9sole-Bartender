@@ -1,5 +1,6 @@
 """Use the original Discord buttons with synthetic members, no real transport."""
 import asyncio
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as N
@@ -106,6 +107,296 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result['view'], view)
         return result['content']
 
+    def scheduled(self, **options):
+        self.guild._add_member(self.member(5))
+        self.book.act(self.key, 1, 'cancel')
+        self.key = self.create(assembly_host=False, **options)
+        self.book.act(self.key, 5, 'late', generation=1)
+        self.cog.refresh = AsyncMock(return_value=True)
+
+    async def punctual(self):
+        i = await self.manage(5)
+        reply = i.edit_original_response.await_args.kwargs
+        view = reply['view']
+        button = next(b for b in view.children if getattr(b, 'label', None) == '改為準時')
+        return view, button, i.edit_original_response.return_value.id
+
+    async def press_time(self, view, button, message, actor=5, private=True):
+        click = self.click(actor, message, private)
+        click.data = {'custom_id': button.custom_id}
+        if await view.interaction_check(click):
+            await button.callback(click)
+        return click
+
+    async def test_on_time_full_clubs_keeps_goalkeeper_and_both_reminders(self):
+        for due in (False, True):
+            for start in (False, True):
+                with self.subTest(due=due, start=start):
+                    self.scheduled(capacity=3, delivery_options=dict(
+                        minimum=3, auto_event=False, host_notices=True))
+                    self.book.act(self.key, 5, 'remind_on' if start else 'remind_off')
+                    panel = await self.punctual()
+                    view, button, message = panel
+                    self.assertIn('稍後到　GK × 1', await self.choose(view, 'GK'))
+                    # Due consent may change while this panel is open, without a new revision.
+                    self.book.act(self.key, 5, 'join_due' if due else 'join_only', generation=1)
+                    before = self.book.get(self.key)
+                    with patch('features.plan_delivery.record_join') as notify:
+                        click = await self.press_time(*panel)
+                        notify.assert_not_called()
+                    after = self.book.get(self.key)
+                    self.assertEqual(after, dict(before, late=[], dirty=True, revision=before['revision'] + 1))
+                    self.assertEqual(5 in after['assembly']['members'], due)
+                    self.assertEqual(5 in after['reminders'], start)
+                    self.cog.refresh.assert_awaited_once_with(after)
+                    reply = click.edit_original_response.await_args.kwargs
+                    self.assertIn('已改為準時', reply['content'])
+                    self.assertIn('準時意向　GK × 1', reply['content'])
+                    self.assertIn('稍後到　無', reply['content'])
+                    self.assertIn('已確認', reply['embeds'][1].author.name)
+                    self.assertNotIn(button, view.children)
+                    self.assertEqual(reply['allowed_mentions'].to_dict(), {'parse': []})
+                    self.assertIn('GK × 1', await self.choose(view))
+                    self.assertNotIn('改為準時', [b.label for b in PlanView(self.cog, after).children])
+                    with self.assertRaises(ValueError):
+                        self.book.act(self.key, 6, 'join_only', generation=1)
+                    self.assertEqual(PlanBook(self.book.path, clock=lambda: self.now).get(self.key), after)
+
+    async def test_on_time_rechecks_private_binding_source_and_permissions(self):
+        self.scheduled()
+        view, button, message = await self.punctual()
+        before = self.book.path.read_bytes()
+        for args in ((message, 2), (message, 999), (message, 5, False), (message + 1, 5)):
+            await self.press_time(view, button, *args)
+        for field, value in [('id', 111), ('webhook_id', 11), ('author', N(id=11)),
+                             ('channel', N(id=22))]:
+            with patch.object(self.original, field, value):
+                await self.press_time(view, button, message)
+        self.fresh.side_effect = lambda uid: self.member(uid, verified=False)
+        await self.press_time(view, button, message)
+        self.fresh.side_effect = self.member
+        with patch.object(discord.TextChannel, 'permissions_for', return_value=discord.Permissions(
+                view_channel=True, read_message_history=True, send_messages=False)):
+            await self.press_time(view, button, message)
+        self.cog.refresh.assert_not_awaited()
+        self.assertEqual(self.book.path.read_bytes(), before)
+
+    async def test_on_time_rejects_stale_or_racing_clicks(self):
+        self.scheduled()
+        old = await self.punctual()
+        self.book.act(self.key, 5, 'leave')
+        await self.press_time(*old)
+        self.assertEqual(self.book.get(self.key)['members'], [])
+        self.book.act(self.key, 5, 'late')
+        await self.press_time(*old)
+        self.cog.refresh.assert_not_awaited()
+        first, second = await self.punctual(), await self.punctual()
+        await asyncio.gather(self.press_time(*first), self.press_time(*second))
+        await self.press_time(*first)
+        self.cog.refresh.assert_awaited_once()
+        self.assertEqual(self.book.get(self.key)['late'], [])
+
+    async def test_on_time_cutoff_during_source_lookup(self):
+        self.scheduled()
+        panel = await self.punctual()
+        def cross_start(mid):
+            self.now = self.book.get(self.key)['start']
+            return self.original
+        self.fetch.side_effect = cross_start
+        await self.press_time(*panel)
+        self.assertEqual(self.book.get(self.key)['late'], [5])
+        self.cog.refresh.assert_not_awaited()
+
+    async def test_on_time_early_click_during_pagination_is_acknowledged_privately(self):
+        self.scheduled()
+        for uid in range(6, 12):
+            self.book.act(self.key, uid, 'join')
+        opening = self.click(5)
+        pages = N(flags=discord.MessageFlags(ephemeral=True), edit=AsyncMock())
+        before = self.book.path.read_bytes()
+
+        async def send(*args, **kwargs):
+            if 'embeds' in kwargs:
+                view = opening.edit_original_response.await_args.kwargs['view']
+                msg = opening.edit_original_response.return_value.id
+                early = await self.press_time(view, view.on_time, msg)
+                early.response.send_message.assert_awaited_once()
+                reply = early.response.send_message.await_args
+                self.assertTrue(reply.kwargs['ephemeral'])
+                self.assertIn('名單', reply.args[0])
+                self.assertEqual(self.book.path.read_bytes(), before)
+                self.cog.refresh.assert_not_awaited()
+                return pages
+
+        opening.followup.send.side_effect = send
+        await PlanView(self.cog, self.book.get(self.key)).handle(opening, 'manage')
+        view = opening.edit_original_response.await_args.kwargs['view']
+        await self.press_time(view, view.on_time, opening.edit_original_response.return_value.id)
+        self.assertEqual(self.book.get(self.key)['late'], [])
+        pages.edit.assert_awaited_once()
+
+    async def test_on_time_paginated_non_clubs_refreshes_original_without_posting(self):
+        from cogs.squad_plans import SquadPlans
+        self.scheduled(mode='友誼賽')
+        self.book.act(self.key, 5, 'leave')
+        for uid in (6, 7, 8, 9, 10, 11):
+            self.book.act(self.key, uid, 'join_only', generation=1)
+        self.book.act(self.key, 5, 'late')
+        self.cog.bot.get_channel = lambda cid: self.channel
+        self.cog.refresh = SquadPlans.refresh.__get__(self.cog)
+        self.original.edit = AsyncMock()
+        i = self.click(5)
+        pages = N(flags=discord.MessageFlags(ephemeral=True), edit=AsyncMock())
+        i.followup.send.side_effect = [None, pages]
+        await PlanView(self.cog, self.book.get(self.key)).handle(i, 'manage')
+        view = i.edit_original_response.await_args.kwargs['view']
+        self.assertIsNone(view.positions)
+        self.assertTrue(all(c.kwargs['ephemeral'] for c in i.followup.send.await_args_list))
+        reply = await self.press_time(view, view.on_time, i.edit_original_response.return_value.id)
+        self.assertNotIn('意向', reply.edit_original_response.await_args.kwargs['content'])
+        self.original.edit.assert_awaited_once()
+        edited = self.original.edit.await_args.kwargs
+        self.assertEqual(edited['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertIn('稍後到 0 人', str(edited['embed'].to_dict()))
+        self.assertNotIn('改為準時', str(edited['view'].to_components()))
+        pages.edit.assert_awaited_once()
+        page = pages.edit.await_args.kwargs
+        self.assertIn('2/2', page['content'])
+        self.assertIn('已確認', page['embeds'][-1].author.name)
+        self.assertEqual(page['allowed_mentions'].to_dict(), {'parse': []})
+        self.assertFalse(self.book.get(self.key)['dirty'])
+
+    async def test_on_time_hidden_or_stale_without_changing_consent(self):
+        async def absent(uid):
+            i = await self.manage(uid)
+            reply = i.edit_original_response.await_args or i.response.send_message.await_args
+            self.assertNotIn('改為準時', str(reply.kwargs['view'].to_components()))
+        await absent(5)  # legacy plan
+        self.scheduled()
+        self.book.act(self.key, 2, 'join')
+        for uid in (1, 2, 9, 999):
+            await absent(uid)
+        panel = await self.punctual()
+        self.change(start=self.now + 7200)
+        await absent(5)
+        await self.press_time(*panel)
+        self.cog.refresh.assert_not_awaited()
+        self.assertIn(5, self.book.get(self.key)['unconfirmed'])
+        self.book.act(self.key, 5, 'late')
+        panel = await self.punctual()
+        self.book.begin_voice_attempt(self.key, 1)
+        await self.press_time(*panel)
+        await absent(5)
+        self.book.link_voice(self.key, 1, 707)
+        await self.press_time(*panel)
+        await absent(5)
+        self.book.sync_session(self.key, 707, 'session')
+        await self.press_time(*panel)
+        await absent(5)
+        self.cog.refresh.assert_not_awaited()
+        self.assertEqual(self.book.get(self.key)['late'], [5])
+
+    async def test_on_time_expiry_or_leave_during_fetch(self):
+        self.scheduled()
+        panel = await self.punctual()
+        def expire(mid):
+            panel[1].expires = 0
+            return self.original
+        self.fetch.side_effect = expire
+        await self.press_time(*panel)
+        self.assertEqual(self.book.get(self.key)['late'], [5])
+        self.fetch.side_effect = None
+        panel = await self.punctual()
+        def rejoin(mid):
+            self.book.act(self.key, 5, 'leave')
+            self.book.act(self.key, 5, 'late')
+            return self.original
+        self.fetch.side_effect = rejoin
+        await self.press_time(*panel)
+        self.assertEqual(self.book.get(self.key)['late'], [5])
+        self.cog.refresh.assert_not_awaited()
+
+    async def test_on_time_failed_public_refresh_keeps_commit_and_private_feedback(self):
+        self.scheduled()
+        self.cog.refresh.return_value = False
+        panel = await self.punctual()
+        reply = await self.press_time(*panel)
+        self.assertIn('未能確認更新', reply.edit_original_response.await_args.kwargs['content'])
+        self.assertEqual(self.book.get(self.key)['late'], [])
+        self.assertTrue(self.book.get(self.key)['dirty'])
+        await self.press_time(*panel)
+        self.cog.refresh.assert_awaited_once()
+
+    async def test_on_time_rejects_other_generation_replaced_card_and_failed_write(self):
+        self.scheduled()
+        before = self.book.get(self.key)
+        for changes in (dict(message=101), dict(revision=0),
+                        dict(assembly=dict(before['assembly'], generation=2))):
+            with self.assertRaises(ValueError):
+                self.book.mark_on_time(dict(before, **changes), 5)
+        with patch('features.squad_plans.atomic_write_json', side_effect=OSError):
+            i = await self.press_time(*await self.punctual())
+            self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+        self.assertEqual(self.book.get(self.key), before)
+        self.assertEqual(PlanBook(self.book.path, clock=lambda: self.now).get(self.key), before)
+        panel = await self.punctual()
+        self.book.act(self.key, 1, 'cancel')
+        await self.press_time(*panel)
+        self.cog.refresh.assert_not_awaited()
+        self.assertEqual(self.book.get(self.key)['status'], 'cancelled')
+
+    async def test_on_time_revocation_during_role_fetch_blocks_commit(self):
+        self.scheduled()
+        panel = await self.punctual()
+        before = self.book.path.read_bytes()
+
+        def revoke():
+            self.guild.get_member(5)._update({'roles': []})
+            return self.guild.roles
+
+        self.roles.side_effect = revoke
+        reply = await self.press_time(*panel)
+        self.assertEqual(self.book.path.read_bytes(), before)
+        self.cog.refresh.assert_not_awaited()
+        reply.edit_original_response.assert_not_awaited()
+        self.assertTrue(reply.followup.send.await_args.kwargs['ephemeral'])
+
+    async def test_on_time_does_not_reveal_next_page_after_access_or_version_change(self):
+        for stage in ('refresh', 'private', 'version'):
+            with self.subTest(stage=stage):
+                self.scheduled()
+                for uid in range(6, 12):
+                    self.book.act(self.key, uid, 'join')
+                self.book.act(self.key, 5, 'leave')
+                self.book.act(self.key, 5, 'late')
+                opening = self.click(5)
+                pages = N(flags=discord.MessageFlags(ephemeral=True), edit=AsyncMock())
+                opening.followup.send.side_effect = [None, pages]
+                await PlanView(self.cog, self.book.get(self.key)).handle(opening, 'manage')
+                view = opening.edit_original_response.await_args.kwargs['view']
+                button = view.on_time
+                click = self.click(5, button.message_id, True)
+                click.data = {'custom_id': button.custom_id}
+
+                def change(*args, **kwargs):
+                    if stage == 'version':
+                        self.book.act(self.key, 6, 'leave')
+                    else:
+                        self.guild.get_member(5)._update({'roles': []})
+                    return True
+
+                if stage == 'refresh':
+                    self.cog.refresh.side_effect = change
+                else:
+                    click.edit_original_response.side_effect = change
+                await button.callback(click)
+                self.assertEqual(self.book.get(self.key)['late'], [])
+                pages.edit.assert_not_awaited()
+                if stage == 'refresh':
+                    click.edit_original_response.assert_not_awaited()
+                    self.assertNotIn('意向', str(click.followup.send.await_args))
+                    self.assertTrue(click.followup.send.await_args.kwargs['ephemeral'])
+
     async def test_two_players_same_position_change_refresh_and_withdraw(self):
         before = self.book.path.read_bytes()
         original = card(self.book.get(self.key)).to_dict()
@@ -135,7 +426,9 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('GK × 1、CM × 1、ST × 1、未選 × 1', changed)
         self.assertIn('可補位 × 1', await self.choose(b, 'flex'))
         self.assertIn('你：未選', await self.choose(b, 'withdraw'))
-        self.assertEqual(self.book.path.read_bytes(), before)
+        saved = json.loads(self.book.path.read_bytes())
+        self.assertRegex(saved.pop('fc_choices_v1'), '^[0-9a-f]{64}$')
+        self.assertEqual(saved, json.loads(before))
         self.assertEqual(card(self.book.get(self.key)).to_dict(), original)
         self.book.act(self.key, 5, 'join')
         self.assertIn('稍後到　無', await self.choose(a))
@@ -295,7 +588,7 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.book.positions.entries)
         (await self.act(view, 'GK')).edit_original_response.assert_not_awaited()
 
-    async def test_bounded_ttl_does_not_extend_on_read_or_revive_on_restart(self):
+    async def test_bounded_ttl_and_ticket_rotation_across_restart(self):
         view, _ = await self.panel(2)
         await self.choose(view, 'GK')
         with patch('features.plan_positions.LIMIT', 1):
@@ -310,7 +603,95 @@ class PositionsTest(unittest.IsolatedAsyncioTestCase):
         await self.choose(renewed, 'LB')
         self.cog.book = self.book = PlanBook(self.book.path, clock=lambda: self.now)
         (await self.act(renewed, 'GK')).edit_original_response.assert_not_awaited()
-        self.assertNotIn('LB ×', (await self.panel(2))[1])
+        self.assertIn('你：LB', (await self.panel(2))[1])
+        self.now += TTL
+        self.book.expire()
+        self.assertFalse(list(self.book.path.parent.glob('*.fc-*.tmp')))
+        self.assertNotIn('fc_choices_v1', self.book.state)
+        self.assertFalse(PlanBook(self.book.path, clock=lambda: self.now).positions.entries)
+
+    def reboot(self):
+        self.cog.book = self.book = PlanBook(self.book.path, clock=lambda: self.now)
+
+    async def test_restart_reauthorizes_and_does_not_replay_consent(self):
+        a, intro = await self.panel(2)
+        self.assertIn('選位即同意', intro)
+        self.assertNotIn('fc_choices_v1', self.book.state)
+        await self.choose(a, 'ST')
+        self.now += 300
+        b, _ = await self.panel(3)
+        await self.choose(b, 'GK')
+        self.reboot()
+        with patch.object(self.original, 'webhook_id', 42):
+            denied = await self.manage(2)
+            self.assertNotIn('ST', denied.edit_original_response.await_args.kwargs['content'])
+        fresh, text = await self.panel(2)
+        self.assertIn('你：ST', text)
+        self.assertIn('GK × 1', text)
+        (await self.act(a, 'CM')).edit_original_response.assert_not_awaited()
+        (await self.act(fresh, 'CM', uid=3)).edit_original_response.assert_not_awaited()
+        self.now += TTL - 300
+        self.reboot()
+        self.assertIn('你：未選', (await self.panel(2))[1])
+        self.book.expire()
+        self.reboot()
+        current, text = await self.panel(3)
+        self.assertIn('你：GK', text)
+        self.assertNotIn('ST ×', text)
+        await self.choose(current, 'withdraw')
+        self.reboot()
+        self.assertFalse(self.book.positions.entries)
+        self.assertFalse(list(self.book.path.parent.glob('*.fc-*.tmp')))
+
+    async def test_no_resurrection_on_rejoin_or_failed_commit(self):
+        a, _ = await self.panel(2)
+        await self.choose(a, 'ST')
+        before = self.book.path.read_bytes()
+        for target in ('features.squad_plans.atomic_write_json',
+                       'features.plan_position_store.atomic_write_json'):
+            with patch(target, side_effect=OSError):
+                denied = await self.act(a, 'CM')
+                denied.edit_original_response.assert_not_awaited()
+                self.assertEqual(self.book.path.read_bytes(), before)
+                self.assertEqual(self.book.positions.entries[self.key, 2].choice, 'ST')
+        self.reboot()
+        self.assertIn('你：ST', (await self.panel(2))[1])
+        self.book.act(self.key, 2, 'leave')
+        self.book.act(self.key, 2, 'join')
+        self.reboot()
+        self.assertIn('你：未選', (await self.panel(2))[1])
+        self.assertNotIn('fc_choices_v1', self.book.state)
+
+    async def test_legacy_card_without_revision_can_open_roster_but_not_select(self):
+        raw = json.loads(self.book.path.read_bytes())
+        raw['plans'][self.key].pop('revision')
+        self.book.path.write_text(json.dumps(raw))
+        self.reboot()
+        view, intro = await self.panel(2)
+        self.assertIsNone(view.positions)
+        self.assertNotIn('今場踢咩位', intro)
+        self.assertNotIn('fc_choices_v1', self.book.state)
+
+    async def test_crash_before_pointer_commit_and_after_replacement(self):
+        view, _ = await self.panel(2)
+        await self.choose(view, 'RB')
+        before = self.book.path.read_bytes()
+        with patch('features.squad_plans.atomic_write_json', side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.book.positions.apply(self.book, self.book.get(self.key), 2,
+                    page=self.book.positions.entries[self.key, 2].ticket, value='CM')
+        self.assertEqual(self.book.path.read_bytes(), before)
+        self.assertEqual(len(list(self.book.path.parent.glob('*.fc-*.tmp'))), 2)
+        self.reboot()
+        current, text = await self.panel(2)
+        self.assertIn('你：RB', text)
+        with patch('features.plan_position_store.retire', side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.book.positions.apply(self.book, self.book.get(self.key), 2,
+                    page=self.book.positions.entries[self.key, 2].ticket, value='CB')
+        self.reboot()
+        self.assertIn('你：CB', (await self.panel(2))[1])
+        self.assertEqual(len(list(self.book.path.parent.glob('*.fc-*.tmp'))), 1)
 
     async def test_simultaneous_plans_are_isolated(self):
         first, _ = await self.panel(1)

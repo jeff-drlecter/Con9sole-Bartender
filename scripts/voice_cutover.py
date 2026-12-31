@@ -175,6 +175,19 @@ def run(env, args):
               '--ha=false', '--update-only', '--only-machines', machine, '--strategy', 'rolling']
     if len(args) < 2 or args[0] != 'after-backup' or args[2:] != deploy:
         raise Hold('invalid_deploy')
+    consume(env, context, args[1])
+    try:
+        os.execvp(deploy[0], deploy)
+    except OSError:
+        raise Hold('deploy_launch_failed') from None
+
+
+def consume(env, context, snapshot):
+    """Last step before either fixed mutation. No arbitrary command arguments."""
+    if env['REQUEST'] != 'ordinary' or env.get('CANDIDATE') or identity(env) != context:
+        raise Hold('invalid_mode')
+    directory = Path(env['RUNNER_TEMP']) / f'voice-{context[3]}'
+    receipt = directory / 'first'
     # Atomic across local processes. A failed or uncertain final request also burns
     # the attempt. The Bot independently consumes its in-memory pair before sampling.
     (directory / 'consumed').touch(exist_ok=False)
@@ -184,7 +197,7 @@ def run(env, args):
         raise Hold('receipt_mismatch')
     if not 0 <= monotonic() - first < PAIR_WINDOW:
         raise Hold('pair_expired')
-    started = check('after-backup', context, ticket, args[1])
+    started = check('after-backup', context, ticket, snapshot)
     # Wake the log observer only. This marker is never read as release evidence.
     (directory / 'observe').touch(exist_ok=False)
     now = monotonic()
@@ -192,10 +205,6 @@ def run(env, args):
         raise Hold('pair_expired')
     if not 0 <= now - started < REPLY_WINDOW:
         raise Hold('reply_expired')
-    try:
-        os.execvp(deploy[0], deploy)
-    except OSError:
-        raise Hold('deploy_launch_failed') from None
 
 
 if __name__ == '__main__':

@@ -37,8 +37,8 @@ def discussion_channel(i):
         return None
     current = guild.get_member(member.id)
     channel = guild.get_channel(config.PUBLIC_CHAT_CHANNEL_ID)
-    if (not isinstance(channel, discord.TextChannel) or channel.guild is not guild
-            or channel.id != config.PUBLIC_CHAT_CHANNEL_ID or channel.type != discord.ChannelType.text):
+    from features.lounge_voice import public_chat
+    if not public_chat(channel) or channel.guild is not guild:
         return None
     # The interaction predates the asynchronous member hint. Require both snapshots.
     for participant in (member, current):
@@ -62,7 +62,7 @@ def add_bar_topic(i, embed, view):
     if channel is None:
         return
     hk = language(i.user) == 'hk'
-    view.add_item(discord.ui.Button(label='去公海傾吓' if hk else '去公海聊聊',
+    view.add_item(discord.ui.Button(label='去綜合閒聊傾吓' if hk else '前往綜合閒聊',
                                     emoji='🌊', url=channel.jump_url, row=4))
     embed.add_field(name='💬 吧枱吹兩句 (Beta)' if hk else '💬 吧台聊兩句 (Beta)',
                     value=daily_topic(hk), inline=False)

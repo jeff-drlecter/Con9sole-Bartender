@@ -1,0 +1,69 @@
+name: C9-32 isolated voice-exp recovery
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/c932-voice-exp-recovery.yml
+      - cogs/community_levels.py
+      - features/community_levels.py
+      - features/level_baseline.py
+      - features/level_migration.py
+      - tests/test_voice_exp_recovery.py
+      - tests/test_level*.py
+      - tests/test_community_levels.py
+      - tests/test_daily_community_tasks.py
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/c932-voice-exp-recovery' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Exercise the candidate with synthetic voice ticks and interrupted SQLite writes
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          echo "Candidate $HEAD_SHA"
+          docker build --tag c932-voice-exp .
+          name="voice-exp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          timeout -k 5s 90s docker run --rm --name "$name" --pull never \
+            --network none --cpus 1 --memory 256m --memory-swap 256m \
+            --cgroupns private --pids-limit 48 --user 10001:10001 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=12m,mode=1777 \
+            --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
+            -e PYTHONPATH=/app/tests -e DRINK_DATA_DIR=/tmp --entrypoint python c932-voice-exp -B -c '
+          from pathlib import Path
+          import os, unittest
+          def check():
+              cg = Path("/sys/fs/cgroup")
+              def value(key):
+                  return int((cg / key).read_text())
+              assert os.getuid() == 10001 and os.listdir("/sys/class/net") == ["lo"]
+              assert value("memory.max") == 256 * 1024**2
+              assert value("memory.swap.max") == value("memory.swap.current") == 0
+              quota, period = map(int, (cg / "cpu.max").read_text().split())
+              assert quota == period > 0
+              events = dict(line.split() for line in (cg / "memory.events").read_text().splitlines())
+              assert all(events[k] == "0" for k in ("high", "max", "oom", "oom_kill"))
+              peak = value("memory.peak") / 1024**2
+              print("VOICE_EXP cpu 1 memory_MiB 256 swap 0 peak_MiB", round(peak, 2), flush=True)
+              assert peak <= 216
+          check()
+          suite = unittest.defaultTestLoader.loadTestsFromNames([
+              "tests.test_voice_exp_recovery", "tests.test_level_voice_races",
+              "tests.test_level_membership", "tests.test_level_migration",
+              "tests.test_level_baseline", "tests.test_community_levels",
+              "tests.test_daily_community_tasks"])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          check()
+          assert result.wasSuccessful() and not result.skipped and result.testsRun >= 165'

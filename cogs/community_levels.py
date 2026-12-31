@@ -315,10 +315,13 @@ class CommunityLevels(commands.Cog):
                 task_eligible = len(cohort) >= 2 and paired is not None and paired <= start
                 if not task_eligible:
                     event = 'vsolo:' + event.removeprefix('v:')
-            result=await asyncio.to_thread(self.ledger.award,config.GUILD_ID,member.id,source,event,
-                                          stamp,multiplier=multiplier)
-            normal_result=result
-            if source == 'voice' and result and self.cfg['mode'] == 'active':
+            if source == 'voice' and self.cfg['mode'] == 'active' and joined is not None:
+                normal_result, result = await self.commit_voice(member, channel, (event, stamp))
+            else:
+                result=await asyncio.to_thread(self.ledger.award,config.GUILD_ID,member.id,source,event,
+                                              stamp,multiplier=multiplier)
+                normal_result=result
+            if source == 'voice' and normal_result and self.cfg['mode'] == 'active':
                 # A teammate may join halfway through a solo voice interval.
                 # Complete the task on the pair's own boundary, without another voice award.
                 if task_eligible:
@@ -667,6 +670,24 @@ class CommunityLevels(commands.Cog):
             if key not in self.share_windows:
                 self.share_windows[key] = ShareWindow(now, uuid.uuid4().hex, member)
 
+    async def commit_voice(self, member, channel, ordinary=None):
+        """Under the credit lock, include only this validated member's frozen segments.
+
+        A task/reward await after ordinary XP must not lose an already earned
+        share. Other members and channels still need their own live checks.
+        """
+        due = {key: item for key, item in self.share_due.items()
+               if key[:2] == (channel.id, member.id) and item[0] is member and item[1] is channel}
+        shares = [(cid, session, segment, item[2])
+                  for (cid, _, session, segment), item in due.items()]
+        result = await asyncio.to_thread(self.ledger.settle_voice, config.GUILD_ID,
+                                         member.id, self.member_joined(member),
+                                         ordinary=ordinary, shares=shares)
+        for key, item in due.items():
+            if self.share_due.get(key) is item:
+                self.share_due.pop(key)
+        return result
+
     async def settle_shares(self):
         # Only completed windows are queued. A new stream cannot inherit a partial one.
         for receipt in list(self.share_due):
@@ -684,9 +705,12 @@ class CommunityLevels(commands.Cog):
                         not eligible(member, channel, self.cfg)):
                     self.share_due.pop(receipt, None)
                     continue
-                result = await asyncio.to_thread(self.ledger.share_bonus, config.GUILD_ID,
-                                                 uid, cid, session, segment, completed)
-                self.share_due.pop(receipt, None)
+                if self.cfg['mode'] == 'active' and self.member_joined(member) is not None:
+                    _, result = await self.commit_voice(member, channel)
+                else:
+                    result = await asyncio.to_thread(self.ledger.share_bonus, config.GUILD_ID,
+                                                     uid, cid, session, segment, completed)
+                    self.share_due.pop(receipt, None)
             if result and self.cfg['mode'] == 'active':
                 await self.apply_rewards(member, result)
 

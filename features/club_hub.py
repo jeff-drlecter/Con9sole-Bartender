@@ -33,6 +33,8 @@ async def open_hub(i, *, bar=None):
     source = Source(i.user.id, i.guild_id, i.channel_id)
     if bar is None:
         await i.response.defer(ephemeral=True, thinking=True)
+    from features.resident_search import feature_mode
+    mode = await feature_mode(i, 'club')
     try:
         member, channel = await member_context(i, source)
     except (SourceUnavailable, TimeoutError):
@@ -58,7 +60,7 @@ async def open_hub(i, *, bar=None):
     if bar is not None:
         from features.bar_navigation import HINT
         lines.append(HINT)
-    view = Hub(source, game, newcomer=newcomer, bar=bar)
+    view = Hub(source, game, newcomer=newcomer, bar=bar, mine_first=mode == 'mine_first')
     clear = {'embed': None, 'attachments': []} if bar is not None else {}
     await i.edit_original_response(content='\n'.join(lines), view=view, allowed_mentions=NONE, **clear)
 
@@ -77,7 +79,7 @@ async def first_game(i):
 
 
 class Hub(SafeView):
-    def __init__(self, source, game, *, newcomer=False, bar=None):
+    def __init__(self, source, game, *, newcomer=False, bar=None, mine_first=False):
         super().__init__(timeout=300)
         self.source, self.game = source, game
         if newcomer:
@@ -85,6 +87,14 @@ class Hub(SafeView):
             self.starter.style = discord.ButtonStyle.primary
         if not game:
             self.remove_item(self.guided)
+        if mine_first:
+            # Re-add the same buttons so discord.py recalculates row widths and order.
+            buttons = [button for button in self.children if button is not self.mine]
+            self.clear_items()
+            self.mine.row = 0
+            self.add_item(self.mine)
+            for button in buttons:
+                self.add_item(button)
         self.bar_back_id = None
         if bar is None:
             self.add_item(MainMenuButton(row=3))

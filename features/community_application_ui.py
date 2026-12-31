@@ -18,6 +18,7 @@ from features.community_directory import DirectoryError
 from features.community_directory_ui import DirectoryView
 from features.community_game import canonical_game
 from features.community_management import eligible, select
+from features.community_numbers import FIRST_FC
 
 STALE = '申請、分區或審批權限有變。請重新開啟私人公會目錄。'
 RESULTS = {
@@ -112,6 +113,13 @@ def review_buttons(view, decision, review, confirm):
     return '\n請再次確認申請人及決定。助手不會操作遊戲或派發身份組。'
 
 
+def receipt_label(row):
+    # Older receipts lacked a request number. Use only the applicant's stored key,
+    # never a directory lookup or a bare code now assigned to a different club.
+    original = 'FC 001' if row.key == FIRST_FC else row.key
+    return f'公會原碼 {original} · 申請編號 {row.request_id[:8]}'
+
+
 async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
     await members(cog, interaction, owner, joined)
     identity = (config.GUILD_ID, owner, joined)
@@ -124,7 +132,7 @@ async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
     view = Panel(cog, owner)
     show = partial(mine, cog=cog, owner=owner, joined=joined)
     view.button('重新整理', show)
-    lines = ['**我的入會申請 (Beta)**', '只供本人查看 · 結果保留 7 日。']
+    lines = ['**我的入會申請 (Beta)**', '只供本人查看 · 結果保留 7 日。請核對申請編號，舊回條請對照公會原碼。']
     if withdraw:
         lines.append('已撤回，審批人無法再查閱該份 Game ID。')
     if not rows:
@@ -132,11 +140,10 @@ async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
     page = min(page, max(0, (len(rows)-1)//10))
     options = []
     for row in pages(view, rows, page, show):
-        # Only the stable team code from the user's own receipt. Do not
-        # rediscover team names or other users after loss of section access.
-        lines.append(f'`{row.key}` · {row.request_id[:8]}　{RESULTS[row.status]}')
+        label = receipt_label(row)
+        lines.append(f'`{label}`　{RESULTS[row.status]}')
         if row.status == 'pending':
-            options.append(discord.SelectOption(label=f'{row.key} · {row.request_id[:8]}', value=row.request_id))
+            options.append(discord.SelectOption(label=label, value=row.request_id))
     if options:
         async def confirm(click, value):
             await members(cog, click, owner, joined)
@@ -144,7 +151,7 @@ async def mine(interaction, *, cog, owner, joined, page=0, withdraw=None):
             require(row)
             prompt = Panel(cog, owner)
             withdraw_button(prompt, partial(show, withdraw=value))
-            await cog.reply(click, f'撤回 `{row.key}` 的申請？已看過的資料無法收回。', view=prompt)
+            await cog.reply(click, f'確認撤回 `{receipt_label(row)}`？已看過的資料無法收回。', view=prompt)
         select(view, '選擇要撤回的申請', options, confirm)
     await cog.reply(interaction, '\n'.join(lines), view=view)
 
@@ -177,8 +184,10 @@ class Admission:
 
     @property
     def title(self):
-        code = self.info['alias'] or self.card['key']
-        return f"**{safe(self.card['name'])}** · {safe(game_label(self.card, self.info))} · `{code}`"
+        key = self.card['key']
+        display = self.cog.directory.display_details().get(key, self.info)
+        code = display['alias'] or key
+        return f"**{safe(self.card['name'])}** · {safe(game_label(self.card, display))} · `{code}`"
 
     @property
     def providers(self):
@@ -314,9 +323,11 @@ class Admission:
             view.stop()
             current, _ = await self.check(click)
             require(current == grant and self.cog.application_drafts.get(self.owner) is view)
+            code = self.cog.directory.public_code(self.card['key'])
             store.submit(*self.team, grant, self.owner, self.joined, handle, request_id,
                          previous=previous, primary_revision=primary_revision, result_dm=True)
-            await self.cog.reply(click, '已送交指定 PIC 私人核對。請到公會列表 → 我的申請查看結果或撤回。')
+            await self.cog.reply(click, f'公會 `{code}` · 申請編號 `{request_id[:8]}`\n'
+                                 '已送交指定 PIC 私人核對。請到公會列表 → 我的申請查看結果或撤回。')
 
         async def cancel(click):
             require(click.user.id == self.owner and not view.is_finished())

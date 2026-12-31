@@ -127,7 +127,7 @@ class PublicDiscussionView(discord.ui.View):
         super().__init__(timeout=180)
         self.add_item(
             discord.ui.Button(
-                label="前往公海吹水",
+                label="前往綜合閒聊",
                 emoji="🌊",
                 style=discord.ButtonStyle.link,
                 url=channel.jump_url,
@@ -138,7 +138,7 @@ class PublicDiscussionView(discord.ui.View):
 class PublicExploreButton(discord.ui.Button):
     def __init__(self) -> None:
         super().__init__(
-            label="探索公海",
+            label="探索綜合閒聊",
             emoji="🌊",
             style=discord.ButtonStyle.secondary,
             custom_id="bartender:home:public_explore",
@@ -160,7 +160,7 @@ class PublicExploreButton(discord.ui.Button):
         if not _has_public_discussion_role(interaction.user):
             await send_or_followup(
                 interaction,
-                content=("🌊 **公海吹水**\n\n"
+                content=("🌊 **綜合閒聊**\n\n"
                     + ("請到 <id:customize> 揀選綜合閒聊區，再返回呢個入口。"
                        if hk else "請到 <id:customize> 選擇綜合閒聊區，再返回這個入口。")),
                 ephemeral=True,
@@ -168,12 +168,13 @@ class PublicExploreButton(discord.ui.Button):
             return
 
         channel = interaction.guild.get_channel(config.PUBLIC_CHAT_CHANNEL_ID)
-        if (not isinstance(channel, discord.TextChannel)
+        from features.lounge_voice import public_chat
+        if (not public_chat(channel)
                 or not channel.permissions_for(interaction.user).view_channel):
             await send_or_followup(
                 interaction,
-                content=("🌊 暫時搵唔到你可以睇嘅公海吹水，請向 Helper 查詢。" if hk
-                    else "🌊 暫時找不到你可查看的公海吹水，請向 Helper 查詢。"),
+                content=("🌊 暫時搵唔到你可以睇嘅綜合閒聊，請向 Helper 查詢。" if hk
+                    else "🌊 暫時找不到你可查看的綜合閒聊，請向 Helper 查詢。"),
                 ephemeral=True,
             )
             return
@@ -181,7 +182,7 @@ class PublicExploreButton(discord.ui.Button):
         await send_or_followup(
             interaction,
             content=(
-                "🌊 **公海吹水**\n\n"
+                "🌊 **綜合閒聊**\n\n"
                 + ("除咗遊戲，亦可以傾寵物、飲食、音樂同電影。\n\n" if hk
                    else "除了遊戲，也可以聊寵物、飲食、音樂與電影。\n\n")
                 + f"前往 {channel.mention}。"
@@ -256,11 +257,16 @@ class BaseMenuView(SafeView):
 
 
 class RegistryMenuView(BaseMenuView):
-    def __init__(self, cog: object, layer: str) -> None:
+    def __init__(self, cog: object, layer: str, *, tonight_first: bool = False,
+                 room_first: bool = False) -> None:
         super().__init__(cog, timeout=None)
         self.layer = layer
 
-        for item in get_menu_items(layer):
+        items = get_menu_items(layer)
+        if layer == "quick" and tonight_first != room_first:
+            first = "tonight" if tonight_first else "tempvc"
+            items = sorted(items, key=lambda item: item.id != first)
+        for item in items:
             self.add_item(RegistryButton(item))
 
     async def handle_item(self, interaction: discord.Interaction, item: MenuItem) -> None:
@@ -328,13 +334,19 @@ class RegistryMenuView(BaseMenuView):
 
 
 class QuickBarView(RegistryMenuView):
-    def __init__(self, cog: object, *, include_admin: bool = False, private_home: bool = False) -> None:
-        super().__init__(cog, "quick")
+    def __init__(self, cog: object, *, include_admin: bool = False, private_home: bool = False,
+                 tonight_first: bool = False, room_first: bool = False, highlight: str = "standard") -> None:
+        super().__init__(cog, "quick", tonight_first=private_home and tonight_first,
+                         room_first=private_home and room_first)
+        choices = ("tonight", "tempvc", "squad_plans")
         for button in list(self.children):
             if not include_admin and button.item.admin_only:
                 self.remove_item(button)
             elif private_home and button.item.id == "menu_search":
                 button.label = "功能／頻道"
+            elif private_home and highlight in choices and button.row == 0 and button.item.id in choices:
+                button.style = (discord.ButtonStyle.primary if button.item.id == highlight
+                                else discord.ButtonStyle.secondary)
 
 
 class HomeMenuView(RegistryMenuView):

@@ -101,10 +101,15 @@ class Management(DirectoryView):
         member = await self.check(interaction, editor=True)
         if not member:
             return
-        lines = [f"公會 `{self.card['key']}`", '只設定卡面資料。對方要自行開卡同意列名，不會收到通知或取得管理權限。']
+        key = self.card['key']
+        display = self.cog.directory.display_details().get(key, self.info)
+        lines = [f"公會 `{display['alias'] or key}`", '只設定卡面資料。對方要自行開卡同意列名，不會收到通知或取得管理權限。']
         if not self.card['archived']:
             if self.game in EDITIONS:
-                select(self, '選擇遊戲版本', edition_options(self.game, self.info['edition']), self.edition)
+                options = edition_options(self.game, self.info['edition'])
+                if display['alias'] and not self.info['alias']:
+                    options[-1].label = '跟隨預設版本（FC 27）'
+                select(self, '選擇遊戲版本', options, self.edition)
             options = []
             for job, label in JOBS.items():
                 options.append(discord.SelectOption(label='指定' + label, value=job))
@@ -174,7 +179,7 @@ class Management(DirectoryView):
                 options.append(discord.SelectOption(label=('取消列名' if seat['accepted'] else '婉拒') + ' · ' + JOBS[job],
                                                     value='remove-' + job))
         select(self, '選擇同意、婉拒或取消列名', options, self.respond)
-        await self.cog.reply(interaction, f"公會 `{self.card['key']}`\n同意後，能查看此卡的會員會見到你的名稱及分工。"
+        await self.cog.reply(interaction, f"公會 `{self.cog.directory.public_code(self.card['key'])}`\n同意後，能查看此卡的會員會見到你的名稱及分工。"
                              '可隨時取消，不會派發角色或發送通知。', view=self)
 
     async def respond(self, interaction, value):

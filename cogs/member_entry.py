@@ -1,5 +1,6 @@
 """Persistent member entry and message Apps. Social sends require explicit confirmation."""
 import asyncio
+from io import BytesIO
 from datetime import datetime, timezone
 import discord
 from discord import app_commands
@@ -29,13 +30,72 @@ LEGACY_BUTTONS = (
     ('language', '🌐 語言設定'), ('help', '求助／建議'), ('observe', '先觀望'),
 )
 BARTENDER_GUIDE_NAMES = {'bartender使用指南', '俱樂部指南'}
-BARTENDER_GUIDE_CHANNEL_ID = 1570030381133205534
+BARTENDER_GUIDE_CHANNEL_ID = config.GUIDE_CHANNEL_ID
 BARTENDER_GUIDE_MESSAGE_ID = 1570705017378447401
 BARTENDER_GUIDE_CONTROLS = (
     {'entry:plan:v1', 'entry:language:v1', 'entry:menu:v1', 'entry:games:v1'},
     {'entry:menu:v2', 'entry:intro:v2', 'assistant:team:v1', 'assistant:card:v1'},
+    {'entry:menu:v2', 'entry:intro:v2', 'assistant:team:v1', 'assistant:card:v1',
+     'entry:games:v2', 'entry:language:v1'},
 )
 GUIDE_NAMES = BARTENDER_GUIDE_NAMES | {'組隊與語音指南', '如何加入不同遊戲分區'}
+
+
+# Only these two original Discord attachments, in the published reading order.
+GAME_GUIDE_MESSAGE = 1279357389455364138
+GAME_GUIDE_IMAGES = {1279357383423819817: 'guide-step-1.png', 1279357389333725185: 'guide-step-2.png'}
+SERVICE_CATEGORY = 1569957863462543401
+
+
+def guide_channel(channel, expected):
+    return (isinstance(channel, discord.TextChannel) and channel.id == expected
+            and channel.guild.id == config.GUILD_ID and channel.category_id == SERVICE_CATEGORY
+            and not channel.is_nsfw() and channel.type == discord.ChannelType.text)
+
+
+async def checked_target(guild):
+    target = await guild.fetch_channel(BARTENDER_GUIDE_CHANNEL_ID)
+    if (guide_channel(target, BARTENDER_GUIDE_CHANNEL_ID)
+            and plain_channel_name(target.name) in BARTENDER_GUIDE_NAMES):
+        return target
+    return None
+
+
+async def checked_source(guild):
+    source = await guild.fetch_channel(config.LEGACY_GAME_GUIDE_ID)
+    target = await checked_target(guild)
+    if (target is not None and guide_channel(source, config.LEGACY_GAME_GUIDE_ID)
+            and plain_channel_name(source.name) == '如何加入不同遊戲分區'
+            and source.overwrites == target.overwrites):
+        return source
+    return None
+
+
+async def tutorial_files(guild, message):
+    retained = [a for a in message.attachments if a.filename != 'con9sole-assistant.jpg']
+    if retained:
+        # Further edits keep the original attachments even after the old channel is hidden.
+        if [a.filename for a in retained] != list(GAME_GUIDE_IMAGES.values()):
+            return None
+        return retained if await checked_target(guild) is not None else None
+    source = await checked_source(guild)
+    if source is None:
+        return None
+    original = await source.fetch_message(GAME_GUIDE_MESSAGE)
+    if (original.id != GAME_GUIDE_MESSAGE or original.channel.id != source.id
+            or [a.id for a in original.attachments] != list(GAME_GUIDE_IMAGES)):
+        return None
+    files = []
+    for index, a in enumerate(original.attachments, 1):
+        if a.is_spoiler() or a.content_type != 'image/png' or not 0 < a.size <= 4 * 1024 * 1024:
+            return None
+        data = await a.read()
+        if len(data) != a.size or not data.startswith(b'\x89PNG\r\n\x1a\n'):
+            return None
+        files.append(discord.File(BytesIO(data), filename=GAME_GUIDE_IMAGES[a.id],
+                                  description=f'如何加入不同遊戲分區，圖 {index}'))
+    # Downloading the images may span a permission change. Discard both on drift.
+    return files if await checked_source(guild) is not None else None
 
 
 def game_entry_moves(guild):
@@ -110,7 +170,8 @@ class MemberEntryView(SafeView):
             return
         await cog.verification.respond(interaction)
 
-    async def open(self, interaction, action):
+    @staticmethod
+    async def open(interaction, action):
         if action == 'menu':
             await open_card_menu(interaction)
             return
@@ -136,6 +197,7 @@ class MemberEntryView(SafeView):
 class MemberEntry(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self._guide_lock = asyncio.Lock()
         self.verification = WelcomeVerification()
         self.message_menu = app_commands.ContextMenu(name='開主選單', callback=self.menu_from_message)
         self.message_apps = (
@@ -245,10 +307,21 @@ class MemberEntry(commands.Cog):
         ids = [getattr(item, 'custom_id', None) for row in message.components for item in row.children]
         if len(ids) != len(set(ids)) or set(ids) not in BARTENDER_GUIDE_CONTROLS:
             return None
+        if not interaction.app_permissions.attach_files:
+            return None
+        try:
+            tutorials = await tutorial_files(interaction.guild, message)
+            admin = await interaction.guild.fetch_member(interaction.user.id)
+        except (discord.HTTPException, OSError):
+            return None
+        if not tutorials or not is_server_admin(admin):
+            return None
         from features.assistant_intro import guide_payload
-        return await message.edit(**guide_payload(interaction))
+        payload = guide_payload(interaction)
+        payload['attachments'] = [*tutorials, *payload['attachments']]
+        return await message.edit(**payload)
 
-    @app_commands.command(name='社群入口', description='管理員：在教學頻道建立或更新固定功能按鈕')
+    @app_commands.command(name='社群入口', description='管理員：原位更新俱樂部指南的固定功能按鈕')
     @app_commands.guilds(discord.Object(id=config.GUILD_ID))
     @app_commands.default_permissions(manage_guild=True)
     async def install(self, interaction: discord.Interaction):
@@ -258,25 +331,18 @@ class MemberEntry(commands.Cog):
             await interaction.response.send_message('只限本社群管理員。', ephemeral=True)
             return
         if not isinstance(channel, discord.TextChannel) or plain_channel_name(channel.name) not in GUIDE_NAMES:
-            await interaction.response.send_message('請在俱樂部指南或原有教學頻道設定入口。', ephemeral=True)
+            await interaction.response.send_message('請到「俱樂部指南」更新原卡。', ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        if channel.id == BARTENDER_GUIDE_CHANNEL_ID or plain_channel_name(channel.name) in BARTENDER_GUIDE_NAMES:
-            message = await self._update_bartender_guide(interaction)
-            if message is None:
-                await interaction.followup.send('無法確認原有的助手指南，未更新或新增訊息。', ephemeral=True)
-            else:
-                await interaction.followup.send(f'固定功能入口已就緒：{message.jump_url}', ephemeral=True)
+        if self._guide_lock.locked():
+            await interaction.followup.send('指南正在更新，請先核對原卡。', ephemeral=True)
             return
-        # Update only our functional entry; never alter another author's guide.
-        async for message in channel.history(limit=50):
-            ids = {getattr(item, 'custom_id', None) for row in message.components for item in row.children}
-            if message.author.id == self.bot.user.id and ids.intersection({'entry:menu:v1', 'entry:menu:v2'}):
-                await message.edit(content=ENTRY_COPY, view=MemberEntryView(), allowed_mentions=discord.AllowedMentions.none())
-                break
+        async with self._guide_lock:
+            message = await self._update_bartender_guide(interaction)
+        if message is None:
+            await interaction.followup.send('無法確認原卡或兩張教學圖，未更新或新增訊息。', ephemeral=True)
         else:
-            message = await channel.send(ENTRY_COPY, view=MemberEntryView(), allowed_mentions=discord.AllowedMentions.none())
-        await interaction.followup.send(f'固定功能入口已就緒：{message.jump_url}', ephemeral=True)
+            await interaction.followup.send(f'固定功能入口已就緒：{message.jump_url}', ephemeral=True)
 
 
 async def setup(bot):

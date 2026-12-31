@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from core.sqlite_storage import connect_sqlite
-from features.community_levels import DEFAULTS, Ledger, calendar, legacy_level_for, legacy_threshold
+from features.community_levels import DEFAULTS, Ledger, VOICE_PENDING_SCHEMA, calendar, legacy_level_for, legacy_threshold
 
 MAX_INT = 2**63-1
 TABLES = ('xp','periods','cooldowns','receipts','bindings','notice_state','imports','xp_events','role_jobs','repair_attempts','weekly_notices')
@@ -106,7 +106,13 @@ def create_backup(ledger: Ledger, destination: Path):
         raise
 
 
+def require_voice_settled(db, guild):
+    if db.execute('SELECT 1 FROM voice_pending WHERE guild=? LIMIT 1', (guild,)).fetchone():
+        raise ValueError('Reconcile pending voice awards before migration')
+
+
 def _require_unmigrated(db,guild):
+    require_voice_settled(db, guild)
     row=db.execute('SELECT value FROM settings WHERE guild=?',(guild,)).fetchone()
     cfg=json.loads(row[0]) if row else {}
     if any(cfg.get(key) for key in ('historical_bonus','activation','activation_intent')) or db.execute(
@@ -207,6 +213,13 @@ def restore_backup(ledger, backup_path, *, expected_sha, guild, checkpoint_path)
             with connect_sqlite(ledger.path) as current:
                 expected={r[0]:r[1] for r in current.execute("SELECT name,sql FROM sqlite_master WHERE type='table'")}
             actual={r[0]:r[1] for r in db.execute("SELECT name,sql FROM sqlite_master WHERE type='table'")}
+            # Upgrade only the verified standalone staging copy of the prior
+            # schema. Keep strict equality for every existing table definition.
+            if ('voice_pending' in expected and 'voice_pending' not in actual
+                    and actual == {k: v for k, v in expected.items() if k != 'voice_pending'}):
+                db.execute(VOICE_PENDING_SCHEMA)
+                actual['voice_pending'] = db.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='voice_pending'").fetchone()[0]
             if expected!=actual:raise ValueError('Incompatible backup table schema')
             if db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1").fetchone():
                 raise ValueError('Unexpected executable schema in backup')

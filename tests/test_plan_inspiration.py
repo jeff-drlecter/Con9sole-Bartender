@@ -14,8 +14,10 @@ from features.plan_inspiration import Ideas, GAMES, ranked_games
 
 class Inspiration(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.enterContext(patch.object(config, 'PUBLIC_CHAT_CHANNEL_ID', 30))
         self.channel = MagicMock(spec=discord.TextChannel)
         self.channel.id, self.channel.name, self.channel.category_id = 30, '公海吹水💬', 2
+        self.channel.type, self.channel.nsfw = discord.ChannelType.text, False
         self.channel.permissions_for.return_value = discord.Permissions.all()
         self.guild = N(id=config.GUILD_ID, text_channels=[self.channel], me=N(id=9))
         self.channel.guild = self.guild

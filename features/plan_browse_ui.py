@@ -9,6 +9,7 @@ from features.squad_game_chat import carry_chat, chat_identity
 from features.plan_services import query, fresh_source, AccessError
 from features.plan_community import add_draft_picker, draft_line
 from features.language_preferences import language
+from features.resident_package import TONIGHT_PRESETS
 from features.team_context import add_context, preview_line
 
 
@@ -85,9 +86,20 @@ def order_tonight(book, i, rows):
     rows.sort(key=lambda row: (priority(row), row['start'], row['id']))
 
 
-async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beginner=False,replace=False):
+async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beginner=False,replace=False,
+                 previous_paging=None):
     tonight = tonight and not mine
     if not i.response.is_done():await i.response.defer(ephemeral=True)
+    order, layout, size = TONIGHT_PRESETS['standard']
+    if tonight:
+        from features.resident_search import feature_mode
+        preset = await feature_mode(i, 'tonight')
+        order, layout, size = TONIGHT_PRESETS.get(preset, TONIGHT_PRESETS['standard'])
+    # A page number from a different sort or size could silently skip results.
+    reset = tonight and previous_paging is not None and previous_paging != (order, size)
+    if reset:
+        page = 0
+    soonest = order == 'soonest'
     unavailable=False
     try:
         rows=await query(cog,i.guild,i.user.id,mine=mine,game=game,tonight=tonight,beginner=beginner,
@@ -102,8 +114,12 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
     end = tonight_end(now)
     if tonight:
         rows=[r for r in rows if tonight_pick(cog,r,i.user.id,now,end)]
-        order_tonight(cog.book, i, rows)
-    page=max(0,min(page,(max(1,len(rows))-1)//10))
+        if soonest:
+            rows.sort(key=lambda row: (row['start'], row['id']))
+        else:
+            order_tonight(cog.book, i, rows)
+    pages = max(1, (len(rows) + size - 1) // size)
+    page = max(0, min(page, pages - 1))
     embed=discord.Embed(title=words(i,'我的約局' if mine else '看看現有約局','我嘅約局' if mine else '睇吓現有約局'))
     states=dict(open='預約中',due='待開局',gathering='集合中',live='進行中',ended='已結束',cancelled='已取消',expired='未開局',history='歷史紀錄',card_deleted='原卡已刪除',source_deleted='來源已刪除',temporary_failure='暫時無法核對',unknown_result='發送結果待核對',source_mismatch='原卡不符',posting='發送結果待核對')
     labels={0:'進行中',1:'即將開始',2:'歷史／來源狀態'}
@@ -114,14 +130,16 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
     if tonight:
         filters.append('今晚有空 · 截至 '+datetime.fromtimestamp(end,HK).strftime('%d/%m 04:00')+' UTC+8（不含截止時間）')
     if filters:embed.description='篩選：'+' · '.join(filters)
-    if tonight and len(rows) > 1:
+    if soonest and len(rows) > 1:
+        embed.description += '\n' + words(i, '按開局時間由早到晚排列。', '最早開局嘅排先。')
+    elif tonight and len(rows) > 1:
         embed.description += '\n' + words(i,
             '優先順序為本頻道、你常用來發起約局的頻道、新手友善約局。同類按時間排列。',
             '先列出呢個頻道、你常用嚟開局嘅頻道，再列出新手友善嘅局。同類按時間排。')
     if tonight and not game:
         embed.description+='\n'+words(i, '按「篩選遊戲」輸入遊戲名稱（例如 FC），或選「新手友善」。',
                                        '撳「揀遊戲篩選」輸入遊戲名（例如 FC），或者揀「新手友善」。')
-    for r in rows[page*10:page*10+10]:
+    for r in rows[page*size:(page+1)*size]:
         detail=''
         if r['start']:detail+=f"<t:{int(r['start'])}:f>"
         minimum = r.get('one_away_minimum') if tonight else None
@@ -131,6 +149,7 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
             detail += f"\n**{lead}** 預計 {r['total']} 人 · {minimum} 人成局{limit}"
         elif 'total' in r:detail+=f" · 預計 {r['total']} 人"
         detail+='\n'
+        time_end = len(detail)
         if r['status']=='live':detail+='房間空位未核對\n'
         elif accepting(cog,r):
             if 'capacity' in r and r['capacity'] is None:detail+='招募人數不限\n'
@@ -152,19 +171,24 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
             if len(style) > budget:
                 style = style[:budget-1] + '…' if budget > 0 else ''
         badges = ' · '.join(filter(None, (style, mic)))
-        if badges:
-            suffix += badges + '\n'
-        suffix += platform + link
-        # Reserve the complete link and badges before clipping the mode on a ten-row page.
-        mode_limit = min(160, 440 - len(detail) - len(suffix))
+        tags = (badges + '\n' if badges else '') + platform
+        # Clip once, independent of layout. Keep the full original-card link last.
+        mode_limit = min(160, 440 - len(detail) - len(suffix) - len(tags) - len(link))
         mode = clipped(r['mode'], mode_limit) if mode_limit > 0 else ''
-        embed.add_field(name=clipped(f"{r['game']} · {labels[r['group']]}",120),value=detail+mode+suffix,inline=False)
+        blocks = {'time': detail[:time_end], 'places': detail[time_end:],
+                  'mode': mode + suffix, 'tags': tags}
+        value = ''.join(blocks[key] for key in layout) + link
+        embed.add_field(name=clipped(f"{r['game']} · {labels[r['group']]}",120),value=value,inline=False)
     if not rows:
         empty=words(i,'目前沒有符合篩選的約局，可清除篩選或發起約局。','暫時冇符合篩選嘅約局，可以清除篩選或發起約局。') if filters else words(i,'目前沒有可顯示的約局，可以發起約局，找隊友一起玩。','暫時冇可顯示嘅約局，可以發起約局，搵隊友一齊玩。')
         embed.description=((embed.description+'\n\n') if embed.description else '')+empty
     if unavailable:embed.description=words(i,'暫時無法核對約局；這不代表沒有約局。請重新整理。','暫時核對唔到約局；唔代表冇約局。請重新整理。')
-    embed.set_footer(text=f'{page+1}/{max(1,(len(rows)+9)//10)} · 名額以原卡最新狀態為準 · 報名不等於到場')
-    view=BrowsePages(cog,i.user.id,i.guild_id,mine,page,game,len(rows),space=space,tonight=tonight,beginner=beginner,empty=not rows and not unavailable,random_pick=sum(can_pick(cog,r,i.user.id) for r in rows)>=2)
+    if reset and rows:
+        embed.description += '\n' + words(i, '顯示設定已更新，已返回第一頁。', '顯示設定改咗，已返到第一頁。')
+    embed.set_footer(text=f'{page+1}/{pages} · 名額以原卡最新狀態為準 · 報名不等於到場')
+    view=BrowsePages(cog,i.user.id,i.guild_id,mine,page,game,len(rows),space=space,tonight=tonight,
+                     paging=(order, size),beginner=beginner,empty=not rows and not unavailable,
+                     random_pick=sum(can_pick(cog,r,i.user.id) for r in rows)>=2)
     if language(i.user)=='hk':
         view.children[3].label='揀遊戲篩選'
     if view.ideas_button is not None:
@@ -173,7 +197,8 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
 
 
 class BrowsePages(SafeView):
-    def __init__(self,cog,owner,guild,mine,page,game,total,*,space=False,tonight=False,beginner=False,empty=False,random_pick=False):
+    def __init__(self,cog,owner,guild,mine,page,game,total,*,space=False,tonight=False,beginner=False,
+                 empty=False,random_pick=False,paging=('standard', 10)):
         super().__init__(timeout=180)
         self.cog,self.owner,self.guild,self.mine,self.page,self.game=cog,owner,guild,mine,page,game
         self.beginner=beginner
@@ -181,10 +206,11 @@ class BrowsePages(SafeView):
         self.tonight=tonight and not mine
         self.ideas_button=None
         for label,offset in [('上一頁',-1),('刷新',0),('下一頁',1)]:
-            b=discord.ui.Button(label=label,disabled=(offset<0 and page==0) or (offset>0 and (page+1)*10>=total),row=0)
+            b=discord.ui.Button(label=label,disabled=(offset<0 and page==0) or (offset>0 and (page+1)*paging[1]>=total),row=0)
             async def callback(i,offset=offset):
                 if not await self.interaction_check(i):return
-                await browse(cog,i,mine=mine,page=page+offset,game=game,space=space,tonight=self.tonight,beginner=self.beginner,replace=True)
+                await browse(cog,i,mine=mine,page=page+offset,game=game,space=space,tonight=self.tonight,
+                             beginner=self.beginner,replace=True,previous_paging=paging)
             b.callback=callback;self.add_item(b)
         b=discord.ui.Button(label='篩選遊戲',row=1);b.callback=self.filter;self.add_item(b)
         b=discord.ui.Button(label='尚有空位',style=discord.ButtonStyle.primary if space else discord.ButtonStyle.secondary,row=1);b.callback=self.available;self.add_item(b)

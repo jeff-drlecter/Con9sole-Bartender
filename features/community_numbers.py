@@ -10,6 +10,27 @@ PREFIXES = {
 }
 
 
+FC = 'EA SPORTS FC'
+FIRST_FC = 'ea-sports-fc-001'
+# Original references (including the fourth club's original code) stay immutable.
+FC_SEQUENCE = {key: f'ea-sports-fc-{n:03}'
+               for n, key in enumerate(('1', '2', '3', FIRST_FC), 1)}
+
+
+def fc_sequence(cards, details):
+    """All or nothing. Never derive a number from names or the current list order."""
+    if not all(k in cards and canonical_game(cards[k]['game']) == FC for k in FC_SEQUENCE):
+        return {}
+    aliases = {k: info['alias'] for k, info in details.items() if info['alias']}
+    # Do not reassign an unrelated (even archived) key or an existing alias.
+    if (set(cards).difference(FC_SEQUENCE).intersection(FC_SEQUENCE.values())
+            or aliases.keys() & FC_SEQUENCE.keys()
+            or set(aliases.values()).intersection(FC_SEQUENCE.values())):
+        from features.community_directory import DirectoryError
+        raise DirectoryError('FC 公會代碼有衝突，請管理員核對原有代碼。')
+    return FC_SEQUENCE.copy()
+
+
 def next_number(game, reserved):
     prefix = PREFIXES.get(canonical_game(game))
     if not prefix:
@@ -20,9 +41,12 @@ def next_number(game, reserved):
 
 def preview_numbers(cards):
     """Admin/offline planning only. None requires manual game reconciliation."""
-    reserved = set(cards)
-    result = {}
+    sequence = fc_sequence(cards, {})
+    reserved = set(cards) | set(sequence.values())
+    result = dict(sequence)
     for key, card in sorted(cards.items()):
+        if key in sequence:
+            continue
         prefix = PREFIXES.get(canonical_game(card['game']))
         if not prefix:
             result[key] = None

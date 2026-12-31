@@ -38,6 +38,44 @@ _SHARED = {
 }
 
 
+# Only these ten original hubs were audited. Adding a new profile must not
+# opt it into the exception. Keep the full templates for rollout and rollback.
+_AUDITED_HUBS = (
+    1460576823178956834, 1401291349382398072, 1415844400759705752,
+    1464858671178842309, 1433362452292042824, 1409812220778385408,
+    1205610629055123566, 1464936613309186255, 1259031226015154226,
+    1442541264951050301,
+)
+_MEDIA_BOTS = {
+    1400830567653576717: 491614535812120596,   # Restream
+    1363086816827281569: 268478587651358721,   # MonitoRSS
+    1279370342871339011: 1104973139257081909,  # Viggle
+    1299646320860200965: 1041679706988228639,  # Twitch Alerts
+}
+REVIEWED_MEDIA_REMOVALS = {
+    (hub, role): bot for hub in _AUDITED_HUBS for role, bot in _MEDIA_BOTS.items()
+}
+
+
+def matches_hub_rows(channel, expected):
+    rows = channel._overwrites
+    actual = {row.id: (row.allow, row.deny) for row in rows}
+    if (len(rows) != len(actual)
+            or not all(row.is_role() and isinstance(channel.guild.get_role(row.id), discord.Role)
+                       for row in rows)
+            or any(expected.get(rid) != pair for rid, pair in actual.items())):
+        return False
+    for rid in expected.keys() - actual.keys():
+        bot_id = REVIEWED_MEDIA_REMOVALS.get((channel.id, rid))
+        role = channel.guild.get_role(rid)
+        allow, deny = expected[rid]
+        if (not bot_id or not role or not role.is_bot_managed() or role.tags.bot_id != bot_id
+                or not role.managed or role.permissions.administrator
+                or rid not in _SHARED or deny or not allow or allow & ~_MEDIA):
+            return False
+    return True
+
+
 def _profile(chat, role, allow, *, deny=0, public_deny=0, moderate=True, extra=None):
     bartender = (_VIEW | _CONNECT | _MEDIA | _CHAT | _HISTORY
                  | _bits("manage_channels", "manage_roles", "move_members"))

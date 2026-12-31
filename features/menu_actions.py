@@ -59,8 +59,15 @@ async def open_quick_bar_menu(
     await record_usage("menu", interaction.user.id, interaction.guild_id)
     if ephemeral and bar is not None and bar.expired():
         return await bar.error(interaction, '選單已過期。', expired=True)
-    view = QuickBarView(cog, include_admin=ephemeral and can_use_admin(interaction.user), private_home=ephemeral)
-    embed, view = localize_menu(interaction.user, build_quick_bar_embed(interaction.user), view)
+    from features.resident_search import feature_mode
+    from features.resident_package import BAR_PRESETS
+    preset = await feature_mode(interaction, 'bar') if ephemeral else 'standard'
+    order, copy, highlight = BAR_PRESETS.get(preset, BAR_PRESETS['standard'])
+    view = QuickBarView(cog, include_admin=ephemeral and can_use_admin(interaction.user),
+                        private_home=ephemeral, tonight_first=order == 'tonight_first',
+                        room_first=order == 'room_first', highlight=highlight)
+    embed = build_quick_bar_embed(interaction.user, copy_preset=copy)
+    embed, view = localize_menu(interaction.user, embed, view)
     if ephemeral:
         from features.bar_navigation import BarNavigation, HINT
         from features.bar_topic import add_bar_topic

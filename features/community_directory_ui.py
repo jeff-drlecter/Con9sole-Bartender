@@ -12,7 +12,8 @@ from features.community_directory import DirectoryError, STATUSES
 
 
 class DirectoryView(discord.ui.View):
-    def __init__(self, cog, owner_id, *, bar=None):
+    def __init__(self, cog, owner_id, *, bar=None, fc_source=None):
+        self.fc_source = fc_source
         self.bar = bar
         super().__init__(timeout=600)
         self.cog = cog
@@ -39,6 +40,10 @@ class DirectoryView(discord.ui.View):
                    and getattr(getattr(message, 'flags', None), 'ephemeral', None) is True
                    and (source_user is None or getattr(source_user, 'id', None) == self.owner_id)
                    and not interaction.response.is_done())
+        if self.fc_source is not None:
+            if not replace or interaction.channel_id != self.fc_source:
+                raise DirectoryError('請從分享卡重新開啟自己的 FC 公會目錄。')
+            params['shared_fc'] = True
         await render(interaction, replace=replace, **params)
 
     async def back_to_menu(self, interaction):
@@ -77,9 +82,9 @@ class DirectoryView(discord.ui.View):
             for label, target in [('上一頁', page - 1), ('下一頁', page + 1)]:
                 callback = partial(self.navigate, render=self.cog.render_directory, page=target, archived=archived)
                 self.button(label, callback, navigation=True, disabled=not 1 <= target <= pages)
-        if allow_create and is_admin_or_helper(member):
+        if self.fc_source is None and allow_create and is_admin_or_helper(member):
             self.button('建立公會卡', self.cog.open_form, style=discord.ButtonStyle.primary)
-        if is_server_admin(member):
+        if self.fc_source is None and is_server_admin(member):
             self.button('有效公會' if archived else '已封存公會',
                         partial(self.navigate, render=self.cog.render_directory, archived=not archived), navigation=True)
         if self.bar:
@@ -94,14 +99,14 @@ class DirectoryView(discord.ui.View):
         else:
             self.add_item(MainMenuButton())
         self.button('返回目錄', partial(self.navigate, render=self.cog.render_directory, archived=card['archived'], page=page), navigation=True)
+        if self.fc_source is not None:
+            return
         if is_admin_or_helper(member):
             self.button('編輯公會／交接 PIC', partial(self.cog.open_form, card=card),
                         style=discord.ButtonStyle.primary)
         if is_server_admin(member):
-            if card['archived']:
-                self.button('還原公會', partial(self.cog.restore_card, key=key))
-            else:
-                self.button('封存公會', partial(self.cog.archive_card, key=key))
+            self.button('還原公會' if card['archived'] else '封存公會',
+                        partial(self.cog.set_archived, key=key, archived=not card['archived'], expected=card))
 
 
 class DirectoryForm(discord.ui.Modal):

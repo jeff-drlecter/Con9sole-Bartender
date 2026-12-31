@@ -23,7 +23,8 @@ class QuietRecruitment(unittest.TestCase):
     def setUp(self):
         self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.path / "cogs").mkdir()
-        self.env = {"DRINK_DATA_DIR": str(self.path), "PATH": os.environ["PATH"]}
+        self.env = {"DRINK_DATA_DIR": str(self.path), "PATH": os.environ["PATH"],
+                    "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"}
         self.file = self.path / "squad_plans.json"
         self.now = int(time.time())
         self.book = PlanBook(self.file, clock=lambda: self.now - 600)
