@@ -173,11 +173,40 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
     async def test_public_wallet_only_offers_private_button(self):
         self.bind()
         called = []
+        read = AsyncMock()
         def button(wallet, owner, **kw):
             called.append((wallet, owner))
-            return discord.ui.Button(**kw)
+            return NS(callback=read)
         with patch.dict(sys.modules, {'features.member_wallet': NS(WalletButton=button)}):
             await self.cog.ai_actions.wallet.callback(self.i)
+            self.assertFalse(called)
+            view = self.i.edit_original_response.await_args.kwargs['view']
+            second = interaction(user=self.i.user, guild=self.guild, channel=self.channel)
+            second.type = discord.InteractionType.component
+            second.channel_id = self.channel.id
+            second.client = self.bot
+            second.message.flags = discord.MessageFlags(ephemeral=True)
+            for obj, key, value in (
+                (self.checkin, 'permissions_for', MagicMock(return_value=discord.Permissions.none())),
+                (second, 'user', NS(id=987)),
+                (second.message, 'flags', discord.MessageFlags()),
+                (self.resolve, 'side_effect', ai.SourceUnavailable()),
+                (self.ready, 'return_value', object()),
+                (self.card, 'webhook_id', 1),
+            ):
+                with self.subTest(key=key):
+                    previous = getattr(obj, key)
+                    setattr(obj, key, value)
+                    second.response.send_message.reset_mock()
+                    try:
+                        await view.balance.callback(second)
+                        self.assertFalse(called)
+                        second.response.send_message.assert_awaited_once()
+                        self.assertTrue(second.response.send_message.await_args.kwargs['ephemeral'])
+                    finally:
+                        setattr(obj, key, previous)
+            await view.balance.callback(second)
+            read.assert_awaited_once_with(second)
         self.assertEqual(called, [(self.wallet, self.i.user.id)])
         self.i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         self.assertEqual(self.i.edit_original_response.await_args.kwargs['view'].children[0].label, '查看餘額')
@@ -189,6 +218,7 @@ class EntryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ai.guide_hint(self.i, 'hk'), '')
         self.bind()
         self.assertIn('<#100>', ai.guide_hint(self.i, 'hk'))
+        self.assertIn('會員中心', ai.guide_hint(self.i, 'tw'))
         await self.cog.ai_actions.boost.callback(self.i)
         self.i.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         self.assertIn('Booster 福利', self.i.edit_original_response.await_args.kwargs['content'])

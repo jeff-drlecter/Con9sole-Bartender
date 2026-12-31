@@ -114,19 +114,25 @@ def guide_hint(i, code):
     access = channel.permissions_for(i.user)
     if not access.view_channel or not access.read_message_history:
         return ""
-    return (f"\n\n喺 <#{channel.id}> 撳「我的錢包」可以私下睇餘額。AI 問答暫未開放。"
-            if code == "hk" else f"\n\n在 <#{channel.id}> 按「我的錢包」可以私下查看餘額。AI 問答暫未開放。")
+    return (f"\n\n喺 <#{channel.id}> 撳「我的錢包」私下睇餘額。搵唔到卡可以改用「會員中心」。AI 問答暫未開放。"
+            if code == "hk" else f"\n\n在 <#{channel.id}> 按「我的錢包」私下查看餘額。找不到卡片可改用「會員中心」。AI 問答暫未開放。")
 
 
-async def authorized(i):
+async def authorized(i, *, private_source=None):
     pair = binding()
     if (not pair or i.guild_id != config.GUILD_ID or i.channel_id != pair[0]
-            or i.type != discord.InteractionType.component or i.client.user is None
-            or not valid_card(i.message, i.client.user, *pair)):
+            or i.type != discord.InteractionType.component or i.client.user is None):
+        return None
+    source = Source(i.user.id, i.guild_id, *pair)
+    if private_source is None:
+        if not valid_card(i.message, i.client.user, *pair):
+            return None
+    elif source != private_source or not i.message or not i.message.flags.ephemeral:
         return None
     try:
-        async with asyncio.timeout(7):
-            member, channel, message = await Source(i.user.id, i.guild_id, *pair).resolve(i)
+        # WalletButton owns the private interaction acknowledgement. Leave time for it.
+        async with asyncio.timeout(2 if private_source else 7):
+            member, channel, message = await source.resolve(i)
             if (member.id != i.user.id or member.pending or not is_verified_member(member)
                     or not destination(channel, pair[0]) or not read_only(channel, i.client.user.id)
                     or not valid_card(message, i.client.user, *pair)):
@@ -138,6 +144,21 @@ async def authorized(i):
             return member
     except (SourceUnavailable, discord.HTTPException, OSError):
         return None
+
+
+class PrivateWallet(SafeView):
+    def __init__(self, i, wallet):
+        super().__init__(timeout=120)
+        self.source = Source(i.user.id, i.guild_id, i.channel_id, i.message.id)
+        self.wallet = wallet
+
+    @discord.ui.button(label="查看餘額")
+    async def balance(self, i, button):
+        member = await authorized(i, private_source=self.source)
+        if self.is_finished() or member is None or ready_wallet(i.client) is not self.wallet:
+            return await i.response.send_message(UNAVAILABLE, ephemeral=True, allowed_mentions=NONE)
+        from features.member_wallet import WalletButton
+        await WalletButton(self.wallet, member.id, label=button.label, row=0).callback(i)
 
 
 class Entry(SafeView):
@@ -159,9 +180,7 @@ class Entry(SafeView):
         wallet = ready_wallet(i.client) if member else None
         if wallet is None:
             return await i.edit_original_response(content=UNAVAILABLE, allowed_mentions=NONE)
-        from features.member_wallet import WalletButton
-        private = SafeView(timeout=120)
-        private.add_item(WalletButton(wallet, member.id, label="查看餘額", row=0))
+        private = PrivateWallet(i, wallet)
         text = ("撳「查看餘額」睇你嘅俱樂部幣同 AI 點。唔會簽到或扣點。" if language(member) == 'hk'
                 else "按「查看餘額」查看你的俱樂部幣和 AI 點。不會簽到或扣點。")
         await i.edit_original_response(content=text, view=private, allowed_mentions=NONE)
