@@ -21,7 +21,7 @@ Never place Discord, Twitch, GitHub, or Fly.io tokens in repository files or log
 
 ## Resident feature packages (Beta, disabled by default)
 
-Only public search aliases, private Tonight ordering, the club shortcut and
+Only public search aliases, private Tonight ordering or row layout, the club shortcut and
 the private bar layout qualify, one per release. See [scope, installation order,
 rollback and acceptance](RESIDENT_RELEASE.md). The image SHA and the in-memory feature
 revision can differ. Retain all manual, backup and idle checks. Never retry an

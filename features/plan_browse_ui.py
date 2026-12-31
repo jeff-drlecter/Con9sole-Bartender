@@ -9,6 +9,7 @@ from features.squad_game_chat import carry_chat, chat_identity
 from features.plan_services import query, fresh_source, AccessError
 from features.plan_community import add_draft_picker, draft_line
 from features.language_preferences import language
+from features.resident_package import TONIGHT_BLOCKS, TONIGHT_LAYOUTS
 from features.team_context import add_context, preview_line
 
 
@@ -88,10 +89,12 @@ def order_tonight(book, i, rows):
 async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beginner=False,replace=False):
     tonight = tonight and not mine
     if not i.response.is_done():await i.response.defer(ephemeral=True)
-    soonest = False
+    order, layout = 'standard', TONIGHT_BLOCKS
     if tonight:
         from features.resident_search import feature_mode
-        soonest = await feature_mode(i, 'tonight') == 'soonest'
+        preset = await feature_mode(i, 'tonight')
+        order, layout = TONIGHT_LAYOUTS.get(preset, TONIGHT_LAYOUTS['standard'])
+    soonest = order == 'soonest'
     unavailable=False
     try:
         rows=await query(cog,i.guild,i.user.id,mine=mine,game=game,tonight=tonight,beginner=beginner,
@@ -140,6 +143,7 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
             detail += f"\n**{lead}** 預計 {r['total']} 人 · {minimum} 人成局{limit}"
         elif 'total' in r:detail+=f" · 預計 {r['total']} 人"
         detail+='\n'
+        time_end = len(detail)
         if r['status']=='live':detail+='房間空位未核對\n'
         elif accepting(cog,r):
             if 'capacity' in r and r['capacity'] is None:detail+='招募人數不限\n'
@@ -161,13 +165,14 @@ async def browse(cog,i,*,mine=False,page=0,game='',space=False,tonight=False,beg
             if len(style) > budget:
                 style = style[:budget-1] + '…' if budget > 0 else ''
         badges = ' · '.join(filter(None, (style, mic)))
-        if badges:
-            suffix += badges + '\n'
-        suffix += platform + link
-        # Reserve the complete link and badges before clipping the mode on a ten-row page.
-        mode_limit = min(160, 440 - len(detail) - len(suffix))
+        tags = (badges + '\n' if badges else '') + platform
+        # Clip once, independent of layout. Keep the full original-card link last.
+        mode_limit = min(160, 440 - len(detail) - len(suffix) - len(tags) - len(link))
         mode = clipped(r['mode'], mode_limit) if mode_limit > 0 else ''
-        embed.add_field(name=clipped(f"{r['game']} · {labels[r['group']]}",120),value=detail+mode+suffix,inline=False)
+        blocks = {'time': detail[:time_end], 'places': detail[time_end:],
+                  'mode': mode + suffix, 'tags': tags}
+        value = ''.join(blocks[key] for key in layout) + link
+        embed.add_field(name=clipped(f"{r['game']} · {labels[r['group']]}",120),value=value,inline=False)
     if not rows:
         empty=words(i,'目前沒有符合篩選的約局，可清除篩選或發起約局。','暫時冇符合篩選嘅約局，可以清除篩選或發起約局。') if filters else words(i,'目前沒有可顯示的約局，可以發起約局，找隊友一起玩。','暫時冇可顯示嘅約局，可以發起約局，搵隊友一齊玩。')
         embed.description=((embed.description+'\n\n') if embed.description else '')+empty

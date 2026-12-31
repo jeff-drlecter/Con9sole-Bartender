@@ -52,6 +52,33 @@ card stays unchanged. Existing buttons retain their handlers. A refreshed
 page can reflect a different ordering. Source and eligibility checks for
 Tonight and the club panel stay in the Bot after the policy lookup.
 
+### Private Tonight row layout
+
+Install the supporting image once with unchanged release files. On that
+image, a later single-file change to `releases/tonight.json` may specify
+a layout independently of the existing row sort. To show free places first
+while keeping the regular sort, use the following reviewed file content.
+
+```json
+{"schema":1,"mode":"standard","layout":["places","time","mode","tags"]}
+```
+
+Each block occurs exactly once. The default is time and headcount, places,
+game mode and status, then tags and platform. The original-card link always
+comes last. The Bot still checks the viewer and the source on each request
+and renders the existing values. The layout accepts no copy, IDs or links.
+No public card is edited. The next private request or refresh uses the new
+layout. To revert, restore the previous file with a new reviewed commit.
+Omitting layout and stating the default explicitly are equivalent.
+
+Wire values 0 and 1 keep the previous layouts. Slot 1 alone accepts 0–47
+for the two sorts and 24 permutations. Older images reject nondefault
+layouts. Restore the previous compatible file before reverting the image.
+The active setting remains in memory only and a cold start returns to the
+baked file. Keep the image and active version receipts separate.
+
+### Snapshot validation
+
 The planner packages all four committed settings in one schema 2 envelope.
 Install the matching image before enabling delivery. Each release has one
 predecessor and one target SHA for the whole snapshot. The receiver checks
