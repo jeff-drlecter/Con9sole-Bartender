@@ -24,6 +24,9 @@ _READ_TIMEOUT = 4.0
 _LIMIT = 384
 PAIR_WINDOW = 300  # seconds across backup, not the freshness bound for either sample
 _MAX_ATTEMPTS = 4096
+MANUAL_WAIT = 45  # human time only, never added to a live sample's five seconds
+MANUAL_FRESH = 15
+_MANUAL_PREFIX = f'v2 {_GUILD} manual '.encode()
 
 
 def _sha(value):
@@ -58,11 +61,13 @@ def _request(phase, candidate, running, machine, attempt, nonce):
 
 def pair_request(phase, candidate, running, machine, attempt, ticket, challenge):
     """Strict wire identity, shared with the runner. No v1 count-only fallback."""
-    if (phase not in ('preflight', 'after-backup') or not _sha(running)
+    if (phase not in ('preflight', 'after-backup', 'manual') or not _sha(running)
             or not re.fullmatch('[0-9a-f]{1,32}', machine)
             or not re.fullmatch('[0-9a-f]{32}', ticket) or ticket == challenge):
         raise ValueError('Invalid observation pair')
-    frame = _request(phase, candidate, running, machine, attempt, challenge)
+    frame = _request('preflight' if phase == 'manual' else phase, candidate, running, machine, attempt, challenge)
+    if phase == 'manual':  # never a v1 observation
+        frame = frame.replace(b' preflight ', b' manual ', 1)
     return b'v2' + frame[2:] + b' ' + ticket.encode('ascii')
 
 
@@ -74,11 +79,29 @@ async def _frame(reader):
     return line[:-1]
 
 
+class _Manual:
+    """Process-local, single-use challenge. Never holds an account or room list."""
+
+    def __init__(self, key, first):
+        self.candidate, self.attempt, _, self.revision = key
+        self.first = first
+        self.opened = monotonic()
+        self.answer = asyncio.get_running_loop().create_future()
+
+    def valid(self, current):
+        now = monotonic()
+        return (type(current) is int and current == self.revision
+                and 0 <= now - self.first < PAIR_WINDOW
+                and 0 <= now - self.opened < MANUAL_WAIT)
+
+
 class _Probe:
     def __init__(self, read_count, running, machine, revision=None):
         self.read_count = read_count
         self.revision = revision
         self.pair = None
+        self.manual = None
+        self.confirmed = None
         self.attempts = set()
         self.sampling = False
         self.running = running
@@ -87,6 +110,20 @@ class _Probe:
         self.closing = False
         self.bound = None
         self.lock = None
+
+    def pending_manual(self):
+        item = self.manual
+        if (not self.closing and item is not None and not item.answer.done()
+                and item.valid(self.revision())):
+            return item
+        return None
+
+    def confirm_manual(self, item, observed):
+        if (item is None or item is not self.pending_manual()
+                or not item.opened <= observed <= monotonic() < observed + MANUAL_FRESH):
+            return False
+        item.answer.set_result(observed)
+        return True
 
     async def sample(self, request):
         fields = request.decode('ascii').split(' ')
@@ -110,17 +147,36 @@ class _Probe:
         # Single event loop. Consume the previous observation before any await.
         # Reconnects advance the revision, process replacement loses the pair.
         previous, self.pair = self.pair, None
+        confirmed, self.confirmed = self.confirmed, None
         revision = self.revision()
         if type(revision) is not int or revision < 0:
             return None
         key = (candidate, attempt, ticket, revision)
         started = monotonic()
-        if phase == 'after-backup':
+        if phase in ('manual', 'after-backup'):
             if (previous is None or previous[0] != key or previous[1] == challenge
                     or not 0 <= started - previous[2] < PAIR_WINDOW):
                 return None
         self.sampling = True
         try:
+            if phase == 'manual':
+                if confirmed is not None:
+                    return None
+                self.manual = item = _Manual(key, previous[2])
+                try:
+                    async with asyncio.timeout(MANUAL_WAIT):
+                        observed = await item.answer
+                    if (self.closing or not item.valid(self.revision())
+                            or not 0 <= monotonic() - observed < MANUAL_FRESH):
+                        return None
+                    self.pair = key, challenge, previous[2]
+                    self.confirmed = observed
+                    return 0
+                finally:
+                    self.manual = None
+            if phase == 'after-backup' and confirmed is not None:
+                if not 0 <= started - confirmed < MANUAL_FRESH:
+                    return None
             count = await self.read_count()
             current = self.revision()
             if (type(current) is not int or current != revision or type(count) is not int
@@ -130,6 +186,8 @@ class _Probe:
                 self.pair = key, challenge, started
             elif phase == 'after-backup' and not 0 <= monotonic() - previous[2] < PAIR_WINDOW:
                 return None
+            if phase == 'after-backup' and confirmed is not None and not 0 <= monotonic() - confirmed < MANUAL_FRESH:
+                return None
             return count
         finally:
             self.sampling = False
@@ -138,14 +196,18 @@ class _Probe:
         task = asyncio.current_task()
         self.clients.add(task)
         try:
-            async with asyncio.timeout(_TIMEOUT):
+            async with asyncio.timeout(_TIMEOUT) as limit:
                 if self.closing or _peer_uid(writer) not in (0, _UID):
                     return
                 request = await _frame(reader)
                 started = monotonic()
-                async with asyncio.timeout(_READ_TIMEOUT):
+                window = _READ_TIMEOUT
+                if request.startswith(_MANUAL_PREFIX):
+                    window = MANUAL_WAIT
+                    limit.reschedule(asyncio.get_running_loop().time() + window + 1)
+                async with asyncio.timeout(window):
                     count = await self.sample(request)
-                if self.closing or monotonic() - started >= _READ_TIMEOUT:
+                if self.closing or monotonic() - started >= window:
                     return
                 if type(count) is int and count >= 0:
                     writer.write(request + b' ' + str(count).encode('ascii') + b'\n')
@@ -234,7 +296,8 @@ async def _exchange(request):
     started = monotonic()
     _private(_PATH.parent.lstat(), stat.S_ISDIR)
     _private(_PATH.lstat(), stat.S_ISSOCK)
-    async with asyncio.timeout(_TIMEOUT):
+    timeout = MANUAL_WAIT + 2 if request.startswith(_MANUAL_PREFIX) else _TIMEOUT
+    async with asyncio.timeout(timeout):
         reader, writer = await asyncio.open_unix_connection(str(_PATH), limit=_LIMIT)
         try:
             if _peer_uid(writer) != _UID:
@@ -244,7 +307,7 @@ async def _exchange(request):
             await writer.drain()
             echoed, count = (await _frame(reader)).rsplit(b' ', 1)
             if (echoed == request and re.fullmatch(rb'0|[1-9][0-9]{0,18}', count)
-                    and monotonic() - started < _TIMEOUT):
+                    and monotonic() - started < timeout):
                 return int(count)
         finally:
             writer.close()

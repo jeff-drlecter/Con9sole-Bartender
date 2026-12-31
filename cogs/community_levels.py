@@ -1018,6 +1018,7 @@ class CommunityLevels(commands.Cog):
     @app_commands.default_permissions(manage_guild=True)
     async def voice_check(self, inter: discord.Interaction,
                           page: app_commands.Range[int, 1, 10000] = 1):
+        requested = time.monotonic()
         if not await self.guard(inter):
             return
         guild = inter.guild
@@ -1036,6 +1037,13 @@ class CommunityLevels(commands.Cog):
         viewer, rooms = snapshot()
         if rooms is None:
             return await inter.followup.send(unavailable, **private)
+
+        # Bind the challenge *before* any ledger await. A report started
+        # before this attempt's wait cannot become a confirmation afterwards.
+        confirmation = None
+        if not rooms and page == 1:
+            from features.voice_confirmation import offer
+            confirmation = offer(self, inter, requested)
 
         # Capture room membership and timer displays before any database await.
         ready = self.bot.is_ready()
@@ -1093,6 +1101,9 @@ class CommunityLevels(commands.Cog):
         lines.append(f'第 {page}/{pages} 頁 · 只供查閱，不會重設計時。')
         if pages > 1:
             lines.append('使用 /levels voice_check 的 page 選擇其他頁。')
+        if confirmation is not None:
+            lines.append(confirmation.prompt)
+            private['view'] = confirmation
         await inter.followup.send('\n'.join(lines), **private)
 
     @levels.command(name='rank',description='查看等級、升級進度及 XP 來源')

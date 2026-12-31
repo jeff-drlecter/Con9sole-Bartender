@@ -1,0 +1,57 @@
+"""A private acknowledgement of an empty report. No release controls here."""
+import discord
+
+from core.voice_probe_ipc import MANUAL_FRESH, _GUILD, _Probe
+
+_ADMIN_CHANNEL = 1425054477597016084
+
+
+def _eligible(cog, inter):
+    if (inter.guild_id != _GUILD or inter.channel_id != _ADMIN_CHANNEL
+            or not inter.guild or cog.bot.get_guild(_GUILD) is not inter.guild
+            or inter.guild.unavailable or not cog.bot.is_ready()
+            or not cog.gateway_confirmed or cog.cfg.get('mode') != 'active'
+            or not cog.voice_tick.is_running() or cog.voice_tick.failed()):
+        return False
+    viewer = inter.guild.get_member(inter.user.id)
+    return bool(viewer and not viewer.bot and viewer.guild_permissions.administrator
+                and inter.user.guild_permissions.administrator
+                and all(room.permissions_for(viewer).view_channel
+                        for room in inter.guild.voice_channels + inter.guild.stage_channels))
+
+
+def offer(cog, inter, requested):
+    probe = getattr(cog.bot, '_voice_probe', None)
+    if not isinstance(probe, _Probe) or not _eligible(cog, inter):
+        return None
+    item = probe.pending_manual()
+    if item is not None and item.opened <= requested:
+        return _Confirmation(cog, inter.user.id, probe, item, requested)
+    return None
+
+
+class _Confirmation(discord.ui.View):
+    def __init__(self, cog, owner, probe, item, requested):
+        super().__init__(timeout=MANUAL_FRESH)
+        self.cog, self.owner, self.probe, self.item = cog, owner, probe, item
+        self.observed = requested
+
+    @property
+    def prompt(self):
+        return (f'發布核對 (Beta) · {self.item.candidate[:12]} · {self.item.attempt}\n'
+                f'只限本輪發布人核對版本、執行編號及空房結果後，於 {MANUAL_FRESH} 秒內確認。'
+                '確認後仍須通過自動檢查。')
+
+    @discord.ui.button(label='已核對本輪空房', style=discord.ButtonStyle.secondary)
+    async def confirm(self, inter, button):
+        # Acknowledge the component before satisfying the waiter. Revalidate
+        # after this await so a delayed response cannot revive an old attempt.
+        await inter.response.defer(ephemeral=True, thinking=True)
+        accepted = (inter.user.id == self.owner and _eligible(self.cog, inter)
+                    and self.cog.bot._voice_probe is self.probe
+                    and self.probe.confirm_manual(self.item, self.observed))
+        if accepted:
+            self.stop()
+        await inter.followup.send('已記錄本輪核對，請以發布結果為準。' if accepted else
+                                  '核對已失效或身份不符，未作確認。',
+                                  ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
