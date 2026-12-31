@@ -13,7 +13,9 @@ class Panels:
         self.guild = bot.get_guild(1)
         self.member = self.guild.get_member(100)
         self.book = PlanBook(root / 'resident-plans.json', clock=lambda: 10000)
-        for channel, game, start in [(30, 'Here', 12000), (31, 'Sooner', 11000)]:
+        seeds = [(30, 'Here', 12000), (31, 'Sooner', 11000)]
+        seeds.extend((n, f'Later{n}', 13000+n) for n in range(32, 36))
+        for channel, game, start in seeds:
             plan = self.book.create(guild=self.guild.id, channel=channel, owner=channel, game=game,
                                     mode='PC', start=start, party=1, capacity=3)
             self.book.publish(plan['id'], 900 + channel)
@@ -46,7 +48,7 @@ class Panels:
         require(iid in self.replies, 'missing panel reply')
         return self.replies[iid]
 
-    async def verify(self, *, soonest, mine_first, places_first=False):
+    async def verify(self, *, soonest, mine_first, places_first=False, short=False):
         async def source(cog, guild, actor, plan):
             require(guild is self.guild and actor == self.member.id, 'wrong plan reader')
 
@@ -59,7 +61,11 @@ class Panels:
             result = await self.entry(plans.tonight_entry)
         games = [f.name.split(' · ')[0] for f in result['embed'].fields]
         expected = ['Sooner', 'Here'] if soonest else ['Here', 'Sooner']
+        expected.extend(f'Later{n}' for n in range(32, 35 if short else 36))
         require(result['view'].tonight and games == expected, 'wrong tonight order')
+        require(result['embed'].footer.text.startswith('1/2' if short else '1/1'), 'wrong page count')
+        require(next(b for b in result['view'].children if b.label == '下一頁').disabled != short,
+                'wrong page control')
         for field in result['embed'].fields:
             require(field.value.startswith('尚有 2 個名額' if places_first else '<t:'), 'wrong tonight layout')
             require(field.value.endswith(')') and field.value.count('前往原卡報名') == 1, 'lost card link')

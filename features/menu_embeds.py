@@ -21,10 +21,15 @@ def _public_discussion_tip() -> str:
     return random.choice(PUBLIC_DISCUSSION_TIPS)
 
 
-def build_quick_bar_embed(user: discord.abc.User) -> discord.Embed:
+def build_quick_bar_embed(user: discord.abc.User, *, copy_preset: str = "standard") -> discord.Embed:
+    description = "「今晚有空」可私下查看還有名額的約局，不會自動報名或通知隊友。組隊通知與語言可在「偏好與設定」調整。"
+    if copy_preset == "compact":
+        description = "「今晚有空」可私下查看約局，不會自動報名或通知隊友。"
+    elif copy_preset == "guide":
+        description = "「今晚有空」可私下查看還有名額的約局，不會自動報名或通知隊友。想參加，請到約局原卡報名。"
     return discord.Embed(
         title="🍸 Con9sole 吧枱",
-        description="「今晚有空」可私下查看還有名額的約局，不會自動報名或通知隊友。組隊通知與語言可在「偏好與設定」調整。",
+        description=description,
         color=MENU_COLOR,
     )
 

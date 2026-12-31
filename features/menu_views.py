@@ -257,13 +257,15 @@ class BaseMenuView(SafeView):
 
 
 class RegistryMenuView(BaseMenuView):
-    def __init__(self, cog: object, layer: str, *, tonight_first: bool = False) -> None:
+    def __init__(self, cog: object, layer: str, *, tonight_first: bool = False,
+                 room_first: bool = False) -> None:
         super().__init__(cog, timeout=None)
         self.layer = layer
 
         items = get_menu_items(layer)
-        if layer == "quick" and tonight_first:
-            items = sorted(items, key=lambda item: item.id != "tonight")
+        if layer == "quick" and tonight_first != room_first:
+            first = "tonight" if tonight_first else "tempvc"
+            items = sorted(items, key=lambda item: item.id != first)
         for item in items:
             self.add_item(RegistryButton(item))
 
@@ -333,13 +335,18 @@ class RegistryMenuView(BaseMenuView):
 
 class QuickBarView(RegistryMenuView):
     def __init__(self, cog: object, *, include_admin: bool = False, private_home: bool = False,
-                 tonight_first: bool = False) -> None:
-        super().__init__(cog, "quick", tonight_first=private_home and tonight_first)
+                 tonight_first: bool = False, room_first: bool = False, highlight: str = "standard") -> None:
+        super().__init__(cog, "quick", tonight_first=private_home and tonight_first,
+                         room_first=private_home and room_first)
+        choices = ("tonight", "tempvc", "squad_plans")
         for button in list(self.children):
             if not include_admin and button.item.admin_only:
                 self.remove_item(button)
             elif private_home and button.item.id == "menu_search":
                 button.label = "功能／頻道"
+            elif private_home and highlight in choices and button.row == 0 and button.item.id in choices:
+                button.style = (discord.ButtonStyle.primary if button.item.id == highlight
+                                else discord.ButtonStyle.secondary)
 
 
 class HomeMenuView(RegistryMenuView):

@@ -111,6 +111,58 @@ class ResidentTonight(IsolatedAsyncioTestCase):
         self.assertNotIn('/33/', str(embed.to_dict()))
         self.assertEqual(self.book.path.read_bytes(), before)
 
+    async def test_page_size_refresh_and_rollback_reset_old_controls_after_rechecking(self):
+        for n in range(11):
+            self.plan(f'Game{n}', 30 + n, 10100 + n)
+        before = self.book.path.read_bytes()
+
+        async def action(view=None, label='下一頁'):
+            i = self.interaction()
+            if view is None:
+                await browse(self.cog, i, tonight=True)
+            else:
+                await next(b for b in view.children if b.label == label).callback(i)
+            i.edit_original_response.assert_awaited_once()
+            i.response.send_message.assert_not_awaited()
+            result = i.edit_original_response.await_args.kwargs
+            self.assertEqual(result['allowed_mentions'].to_dict(), {'parse': []})
+            return result['view'], result['embed']
+
+        old, first = await action()
+        self.assertEqual(len(first.fields), 10)
+        self.mode.return_value = 'soonest:5'
+        view, short = await action(old)
+        self.assertIn('第一頁', short.description)
+        self.assertTrue(short.footer.text.startswith('1/3'))
+        wrong = self.interaction()
+        wrong.user.id += 1
+        await view.children[2].callback(wrong)
+        wrong.edit_original_response.assert_not_awaited()
+        self.assertTrue(wrong.response.send_message.await_args.kwargs['ephemeral'])
+        second, middle = await action(view)
+        last, tail = await action(second)
+        self.assertEqual(self.games(short) + self.games(middle) + self.games(tail),
+                         [f'Game{n}' for n in range(11)])
+        self.assertTrue(last.children[2].disabled)
+        self.assertTrue(tail.footer.text.startswith('3/3'))
+        self.mode.return_value = 'soonest:places,time,mode,tags:5'
+        _, layout = await action(second, '刷新')
+        self.assertEqual(self.games(layout), self.games(middle))
+        self.assertTrue(all(f.value.startswith('尚有') for f in layout.fields))
+
+        async def revoke(cog, guild, actor, plan):
+            if plan['channel'] == 30:
+                raise AccessError('denied')
+
+        self.source.side_effect = revoke
+        self.mode.return_value = 'soonest'
+        restored, page = await action(last, '上一頁')
+        self.assertEqual(self.games(page), [f'Game{n}' for n in range(1, 11)])
+        self.assertNotIn('/30/', str(page.to_dict()))
+        self.assertTrue(restored.children[2].disabled)
+        self.assertTrue(page.footer.text.startswith('1/1'))
+        self.assertEqual(self.book.path.read_bytes(), before)
+
     async def test_other_lists_random_and_denied_entry_do_not_request_order(self):
         self.plan('First', 31, 10100)
         self.plan('Next', 30, 10200)
