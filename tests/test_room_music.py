@@ -31,6 +31,10 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
             sdk.grant(self.guild.id,connect=False), sdk.grant(301,connect=True),
             dict(sdk.grant(8,connect=True),type=1),
             dict(sdk.grant(99,connect=True,manage_roles=True),type=1)])
+        # music_lounge installs a synthetic monotonic clock in the listener.
+        # Use the same epoch for lease creation and the watchdog, including
+        # when the CI runner has been up for less than 100 seconds.
+        self.enterContext(patch.object(music, 'time', self.clock))
         self.bot = self.guild.get_member(acl.JOCKIE)
         role = discord.Role(guild=self.guild,state=self.state,data=dict(
             id=555,name='Music',managed=True,tags=dict(bot_id=str(acl.JOCKIE)),
@@ -192,7 +196,10 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_expire_before_join(self):
         self.assertEqual(await self.change(),music.GUIDE)
-        self.service.live.started-=30
+        self.clock.monotonic.return_value += 29
+        await self.service.check(self.guild,self.service.live)
+        self.assertIsNotNone(self.service.live)
+        self.clock.monotonic.return_value += 1
         await self.service.check(self.guild,self.service.live)
         self.assertEqual(acl.rows(self.room),self.original)
 
@@ -200,7 +207,10 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.change(),music.GUIDE)
         await self.transition(501,acl.JOCKIE)
         await self.service.check(self.guild,self.service.live)
-        self.service.live.started-=1800
+        self.clock.monotonic.return_value += 1799
+        await self.service.check(self.guild,self.service.live)
+        self.assertIsNotNone(self.service.live)
+        self.clock.monotonic.return_value += 1
         await self.service.check(self.guild,self.service.live)
         self.assertEqual(acl.rows(self.room),self.original)
         self.assertIn(acl.JOCKIE,self.room.voice_states)
