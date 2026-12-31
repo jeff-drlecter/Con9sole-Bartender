@@ -46,7 +46,9 @@ async def ask(trial, key, request, when, question):
     # Fixed mock bill only. No discount for lower usage when counting personal questions.
     trial.settle(ticket.cycle, request, ticket.model, 1000, 200)
     period = "本期" if ticket.model == "astra" else "今日"
-    warning = "\n個人或共用額度已達八成。" if ticket.warning else ""
+    warning = "\n個人題數已用達八成。" if ticket.personal_warning else ""
+    if ticket.pool_warning:
+        warning += "\n共用預算連已預留份額達八成，已分配的個人題數不受影響。"
     return (f"私人預覽（模擬） · {NAMES[ticket.model]} · {period}個人餘額 {ticket.remaining} 題"
             f"{warning}\n{answer}")
 

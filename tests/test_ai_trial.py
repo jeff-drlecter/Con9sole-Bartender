@@ -100,7 +100,7 @@ class LedgerTests(unittest.TestCase):
         for n in range(1, 7):
             ticket = self.use(A, n, inputs=1, outputs=0)
             self.assertEqual((ticket.model, ticket.remaining), ("astra", 6 - n))
-        self.assertTrue(ticket.warning)
+        self.assertTrue(ticket.personal_warning)
         with self.assertRaisesRegex(Refused, "personal"):
             self.t.reserve(A, 7, NOW + timedelta(days=1))
         self.assertEqual(self.use(B, 8, NOW).remaining, 5)
@@ -252,6 +252,13 @@ class LedgerTests(unittest.TestCase):
                 asyncio.run(ask(self.t, A, 3, NOW, text))
         self.assertNotIn(PROMPT.encode(), self.path.read_bytes())
         self.assertEqual(len(self.t.snapshot()["requests"]), 2)
+
+    def test_shared_commitments_are_not_personal_use(self):
+        self.open(FIVE)
+        answer = asyncio.run(ask(self.t, A, 1, NOW, PROMPT))
+        self.assertIn("共用預算", answer)
+        self.assertIn("79 題", answer)
+        self.assertNotIn("個人題數已用", answer)
 
     def test_cancel_after_reservation_never_auto_retries(self):
         self.open(FIVE)

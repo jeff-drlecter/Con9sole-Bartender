@@ -54,7 +54,8 @@ class Ticket:
     model: str
     pool: str
     remaining: int
-    warning: bool
+    personal_warning: bool
+    pool_warning: bool
 
 
 def _policy(state):
@@ -231,10 +232,10 @@ class Trial:
             s["requests"][str(request)] = dict(member=key, model=model, pool=pool, day=today,
                                                state="held", amount=COST[model])
             after = exposure(s)
-            warning = (sum(after.values()) * 5 >= s["total"] * 4
-                       or after[pool] * 5 >= s["pools"][pool] * 4
-                       or (limit - remaining + 1) * 5 >= limit * 4)
-            return Ticket(date.fromordinal(s["start"]), model, pool, remaining - 1, warning)
+            shared = (sum(after.values()) * 5 >= s["total"] * 4
+                      or after[pool] * 5 >= s["pools"][pool] * 4)
+            personal = (limit - remaining + 1) * 5 >= limit * 4
+            return Ticket(date.fromordinal(s["start"]), model, pool, remaining - 1, personal, shared)
 
     def settle(self, start, request, model, inputs, outputs, *, confirmed_free=False):
         """Only a matching, complete synthetic bill or explicit zero-charge proof releases a hold."""
