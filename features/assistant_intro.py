@@ -228,10 +228,12 @@ async def open_intro(i):
         )
     footer = "只有你看到這個選單，查看不會報名或通知其他人。"
     if original_guide(i):
+        from features.ai_entry import guide_hint
         title = TITLE
         body += ("\n\n平台同遊戲可以揀多過一款。搵唔到已揀嘅分類？去「頻道與身分組」→「瀏覽頻道」剔返想睇嘅頻道。"
                  if code == "hk" else
                  "\n\n平台和遊戲都可複選。找不到已選的分類？到「頻道與身分組」→「瀏覽頻道」勾選想看的頻道。")
+        body += guide_hint(i, code)
         view = GuideIntro(i, code)
     else:
         view = Intro(i, code)

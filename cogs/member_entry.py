@@ -16,6 +16,7 @@ from core.json_storage import atomic_write_json
 from core.storage_paths import DATA_DIR
 from features.welcome_verification import APPROVED_ROLE_ID, VERIFY_BUTTON, WelcomeVerification, remember
 from features import message_apps
+from features import ai_entry
 from features.onboarding_wording import DEVELOPMENT_ENTRY_COPY
 
 ENTRY_COPY = (
@@ -207,6 +208,7 @@ class MemberEntry(commands.Cog):
             app_commands.ContextMenu(name='請喝一杯或加油', callback=message_apps.social),
         )
         self.card_actions = message_apps.CardActions()
+        self.ai_actions = ai_entry.Entry()
 
     async def menu_from_message(self, interaction: discord.Interaction, message: discord.Message):
         if (self.bot.user is not None and message.author.id != self.bot.user.id
@@ -223,12 +225,14 @@ class MemberEntry(commands.Cog):
         for command in self.message_apps:
             self.bot.tree.add_command(command, guild=discord.Object(id=config.GUILD_ID))
         self.bot.add_view(self.card_actions)
+        self.bot.add_view(self.ai_actions)
         self.bot.add_view(MemberEntryView(previous=True))
         self.bot.add_view(MemberEntryView(welcome=True))
         self.bot.add_view(MemberEntryView(legacy=True))
 
     async def cog_unload(self):
         self.card_actions.stop()
+        self.ai_actions.stop()
         for command in self.message_apps:
             self.bot.tree.remove_command(command.name, guild=discord.Object(id=config.GUILD_ID), type=command.type)
 
@@ -321,11 +325,18 @@ class MemberEntry(commands.Cog):
         payload['attachments'] = [*tutorials, *payload['attachments']]
         return await message.edit(**payload)
 
-    @app_commands.command(name='社群入口', description='管理員：原位更新俱樂部指南的固定功能按鈕')
+    @app_commands.command(name='社群入口', description='管理員：更新俱樂部指南，或在新 AI 助手頻道安裝常駐卡')
+    @app_commands.describe(ai_channel='只限首次安裝 AI 助手卡，請輸入所在頻道 ID。更新指南請留空。')
     @app_commands.guilds(discord.Object(id=config.GUILD_ID))
     @app_commands.default_permissions(manage_guild=True)
-    async def install(self, interaction: discord.Interaction):
+    async def install(self, interaction: discord.Interaction, ai_channel: str | None = None):
         guild, channel = interaction.guild, interaction.channel
+        if ai_channel is not None:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            async with self._guide_lock:
+                result = await ai_entry.install(interaction, ai_channel)
+            await interaction.edit_original_response(content=result, allowed_mentions=discord.AllowedMentions.none())
+            return
         if (interaction.guild_id != config.GUILD_ID or not guild
                 or not is_server_admin(await guild.fetch_member(interaction.user.id))):
             await interaction.response.send_message('只限本社群管理員。', ephemeral=True)
