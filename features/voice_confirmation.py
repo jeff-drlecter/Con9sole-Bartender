@@ -1,4 +1,6 @@
 """A private acknowledgement of an empty report. No release controls here."""
+from time import monotonic
+
 import discord
 
 from core.voice_probe_ipc import MANUAL_FRESH, _GUILD, _Probe
@@ -36,6 +38,12 @@ class _Confirmation(discord.ui.View):
         self.cog, self.owner, self.probe, self.item = cog, owner, probe, item
         self.observed = requested
 
+    def current(self, inter):
+        return (inter.user.id == self.owner and _eligible(self.cog, inter)
+                and self.cog.bot._voice_probe is self.probe
+                and self.probe.pending_manual() is self.item
+                and 0 <= monotonic() - self.observed < MANUAL_FRESH)
+
     @property
     def prompt(self):
         return (f'發布核對 (Beta) · {self.item.candidate[:12]} · {self.item.attempt}\n'
@@ -47,8 +55,7 @@ class _Confirmation(discord.ui.View):
         # Acknowledge the component before satisfying the waiter. Revalidate
         # after this await so a delayed response cannot revive an old attempt.
         await inter.response.defer(ephemeral=True, thinking=True)
-        accepted = (inter.user.id == self.owner and _eligible(self.cog, inter)
-                    and self.cog.bot._voice_probe is self.probe
+        accepted = (self.current(inter)
                     and self.probe.confirm_manual(self.item, self.observed))
         if accepted:
             self.stop()

@@ -1101,7 +1101,7 @@ class CommunityLevels(commands.Cog):
         lines.append(f'第 {page}/{pages} 頁 · 只供查閱，不會重設計時。')
         if pages > 1:
             lines.append('使用 /levels voice_check 的 page 選擇其他頁。')
-        if confirmation is not None:
+        if confirmation is not None and confirmation.current(inter):
             lines.append(confirmation.prompt)
             private['view'] = confirmation
         await inter.followup.send('\n'.join(lines), **private)

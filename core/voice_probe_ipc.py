@@ -154,7 +154,7 @@ class _Probe:
         key = (candidate, attempt, ticket, revision)
         started = monotonic()
         if phase in ('manual', 'after-backup'):
-            if (previous is None or previous[0] != key or previous[1] == challenge
+            if (previous is None or previous[0] != key or challenge in previous[1]
                     or not 0 <= started - previous[2] < PAIR_WINDOW):
                 return None
         self.sampling = True
@@ -169,7 +169,7 @@ class _Probe:
                     if (self.closing or not item.valid(self.revision())
                             or not 0 <= monotonic() - observed < MANUAL_FRESH):
                         return None
-                    self.pair = key, challenge, previous[2]
+                    self.pair = key, (*previous[1], challenge), previous[2]
                     self.confirmed = observed
                     return 0
                 finally:
@@ -183,7 +183,7 @@ class _Probe:
                     or not 0 <= monotonic() - started < _READ_TIMEOUT):
                 return None
             if phase == 'preflight' and count == 0:
-                self.pair = key, challenge, started
+                self.pair = key, (challenge,), started
             elif phase == 'after-backup' and not 0 <= monotonic() - previous[2] < PAIR_WINDOW:
                 return None
             if phase == 'after-backup' and confirmed is not None and not 0 <= monotonic() - confirmed < MANUAL_FRESH:

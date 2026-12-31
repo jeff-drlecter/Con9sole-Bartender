@@ -142,3 +142,36 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         await old.children[0].callback(self.inter)
         self.assertIsNotNone(self.probe.pending_manual())
         self.assertFalse(second.done())
+
+    async def test_both_prior_challenges_are_spent(self):
+        for nonce in ('d', 'e'):
+            probe = ipc._Probe(AsyncMock(return_value=0), 'a'*40, 'abc', lambda: 1)
+            await probe.sample(frame('preflight', 'd'))
+            wait = asyncio.create_task(probe.sample(frame('manual', 'e')))
+            await asyncio.sleep(0)
+            item = probe.pending_manual()
+            self.assertTrue(probe.confirm_manual(item, item.opened))
+            self.assertEqual(await wait, 0)
+            self.assertIsNone(await probe.sample(frame('after-backup', nonce)))
+            self.assertIsNone(await probe.sample(frame('after-backup', 'f')))
+
+    async def test_dont_show_release_details_after_ledger_await(self):
+        await self.arm()
+        perms = self.inter.user.guild_permissions
+        for case in ('revoked', 'probe', 'expired', 'revision'):
+            def mutate(*args):
+                if case == 'revoked':
+                    perms.administrator = False
+                elif case == 'probe':
+                    self.cog.bot._voice_probe = None
+                elif case == 'expired':
+                    clock.return_value = self.probe.manual.opened + 20
+                else:
+                    self.rev += 1
+                return {}
+            self.cog.ledger.voice_totals = mutate
+            with patch('features.voice_confirmation.monotonic', return_value=ipc.monotonic()) as clock:
+                self.assertIsNone(await report(self.cog, self.inter))
+            self.assertNotIn('123.2', self.inter.followup.send.call_args.args[0])
+            perms.administrator = True
+            self.cog.bot._voice_probe = self.probe
