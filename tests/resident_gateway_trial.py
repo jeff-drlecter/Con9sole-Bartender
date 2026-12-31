@@ -231,6 +231,18 @@ async def exercise(bot, owner, path, calls, sample, panels):
     await panels.verify(soonest=True, mine_first=True)
     check(owner.active == '3' * 40 and await query(ALIAS) == plan, 'bar rollback lost previous revision')
     print('PANEL_ROLLBACK tonight_exit 1 club_exit 1 bar_stall 1 previous_preserved 3', flush=True)
+    # Layout-only handoff and automatic rollback, without losing the earlier
+    # Tonight order, club policy, search alias or the open Gateway connection.
+    count = await deliver(path, '6' * 40, query, guild, before=owner.active,
+                          tonight='soonest:places,time,mode,tags', club='mine_first')
+    check(owner.active == '6' * 40, 'layout not active')
+    await panels.verify(soonest=True, mine_first=True, places_first=True)
+    worker = owner.worker
+    worker.kill()
+    await asyncio.wait_for(worker.wait(), 1)
+    await panels.verify(soonest=True, mine_first=True)
+    check(owner.active == '3' * 40 and await query(ALIAS) == plan, 'layout rollback lost prior state')
+    print('LAYOUT_ROLLBACK exit 1 previous_preserved 1 overlapping_searches', count, flush=True)
     panels.report()
 
 
@@ -265,7 +277,7 @@ async def run(root, sample):
                 await peer.check(gateway, reader, len(calls.starts))
         finally:
             async_context.reset(ctx)
-    check(len(checks) == 20, 'missing capacity checks')
+    check(len(checks) == 22, 'missing capacity checks')
     check(not calls.duplicates and calls.starts.keys() == calls.sent.keys(), 'lost or duplicate reply')
     check(len(calls.submits) * 2 == len(calls.sent), 'incomplete modal')
     check(max(calls.durations) < 1500, 'slow response')

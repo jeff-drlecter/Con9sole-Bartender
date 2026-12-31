@@ -121,6 +121,30 @@ class Package(unittest.TestCase):
             with self.assertRaises(ValueError):
                 unpack(raw)
 
+    def test_tonight_layout_is_a_permutation_not_text_or_a_destination(self):
+        from features.resident_package import TONIGHT_BLOCKS, TONIGHT_LAYOUTS, mode_index, package
+
+        def read(feature, layout, order='standard'):
+            def load(path):
+                if path == FILES[feature]:
+                    return encode(dict(schema=1, mode=order, layout=layout))
+                return (ROOT / path).read_bytes()
+            return package(load)
+
+        self.assertEqual(len(TONIGHT_LAYOUTS), 48)
+        for index, (key, (order, blocks)) in enumerate(TONIGHT_LAYOUTS.items()):
+            self.assertEqual(mode_index('tonight', key), index)
+            self.assertEqual(read('tonight', blocks, order)['tonight'], key)
+            self.assertEqual(unpack(encode(dict(packet(), tonight=key)), envelope=True)['tonight'], key)
+        for layout in (None, 'mode', [], [True]*4, [{}]*4, ['time']*4,
+                       [*TONIGHT_BLOCKS, 'link'], [*TONIGHT_BLOCKS[:-1], '@everyone']):
+            with self.subTest(layout=layout), self.assertRaises(ValueError):
+                read('tonight', layout)
+        with self.assertRaises(ValueError):
+            read('bar', TONIGHT_BLOCKS)
+        with self.assertRaises(ValueError):
+            unpack(encode(dict(packet(), tonight='standard:places,time,mode,link')), envelope=True)
+
     def test_no_replacement_of_existing_routes(self):
         for word in ('公會', '聯盟戰棋', '今晚有空', '每日任務'):
             with self.assertRaises(ValueError):
@@ -164,10 +188,16 @@ class Swap(unittest.IsolatedAsyncioTestCase):
     async def test_all_twenty_numeric_slots_round_trip(self):
         from features.resident_package import TARGETS
         aliases = {'相約開波' + chr(0x4e00 + i): TARGETS[i % len(TARGETS)] for i in range(16)}
+        from features.resident_package import TONIGHT_MODES
+        with self.assertRaisesRegex(ValueError, 'one changed feature'):
+            await self.owner.install(dict(packet(), aliases=aliases, tonight=TONIGHT_MODES[-1]))
         await self.owner.install(dict(packet(), aliases=aliases))
+        self.assertEqual(self.owner.active, B)
+        await self.owner.install(dict(packet(C, B), aliases=aliases, tonight=TONIGHT_MODES[-1]))
+        self.assertEqual(await self.owner.resolve('', feature='tonight'), TONIGHT_MODES[-1])
         for word, value in reversed(list(aliases.items())):
             self.assertEqual(await self.owner.resolve(word), value)
-        self.assertEqual(self.owner.active, B)
+        self.assertEqual(self.owner.active, C)
 
     async def test_only_one_of_two_contenders_can_advance(self):
         outcomes = await asyncio.gather(self.owner.install(packet()), self.owner.install(packet(C)),
@@ -341,6 +371,20 @@ class GitPlan(unittest.TestCase):
         corrected = self.commit()
         self.assertIsNone(release.plan(dict(image, GITHUB_EVENT_NAME='workflow_dispatch',
                                             GITHUB_SHA=corrected)))
+
+    def test_tonight_layout_only_from_committed_file_then_restore(self):
+        path = self.root / FILES['tonight']
+        path.write_bytes(encode(dict(schema=1, mode='standard', layout=['places', 'time', 'tags', 'mode'])))
+        target = self.commit()
+        path.write_bytes(encode(dict(schema=1, mode='standard')))
+        raw = release.plan(dict(self.env, RESIDENT_BEFORE=self.target, GITHUB_SHA=target))
+        self.assertEqual(unpack(raw, envelope=True)['tonight'], 'standard:places,time,tags,mode')
+        restore = self.commit()
+        raw = release.plan(dict(self.env, RESIDENT_BEFORE=target, GITHUB_SHA=restore))
+        self.assertEqual(unpack(raw, envelope=True)['tonight'], 'standard')
+        path.write_bytes(encode(dict(schema=1, mode='standard', layout=['time','places','mode','tags'])))
+        with self.assertRaises(ValueError):
+            release.plan(dict(self.env, RESIDENT_BEFORE=restore, GITHUB_SHA=self.commit()))
 
     def test_format_only_change_stops_before_cutover(self):
         self.file.write_bytes(self.file.read_bytes() + b' ')

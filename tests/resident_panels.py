@@ -46,7 +46,7 @@ class Panels:
         require(iid in self.replies, 'missing panel reply')
         return self.replies[iid]
 
-    async def verify(self, *, soonest, mine_first):
+    async def verify(self, *, soonest, mine_first, places_first=False):
         async def source(cog, guild, actor, plan):
             require(guild is self.guild and actor == self.member.id, 'wrong plan reader')
 
@@ -60,6 +60,9 @@ class Panels:
         games = [f.name.split(' · ')[0] for f in result['embed'].fields]
         expected = ['Sooner', 'Here'] if soonest else ['Here', 'Sooner']
         require(result['view'].tonight and games == expected, 'wrong tonight order')
+        for field in result['embed'].fields:
+            require(field.value.startswith('尚有 2 個名額' if places_first else '<t:'), 'wrong tonight layout')
+            require(field.value.endswith(')') and field.value.count('前往原卡報名') == 1, 'lost card link')
         require(self.book.path.read_bytes() == self.original, 'listing changed stored plans')
 
         with patch('features.club_hub.member_context', context):

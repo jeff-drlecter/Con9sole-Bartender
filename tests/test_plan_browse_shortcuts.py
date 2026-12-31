@@ -197,6 +197,39 @@ class BrowseShortcuts(unittest.IsolatedAsyncioTestCase):
         self.assertIn('可不開麥', fields[0].value)
         self.assertTrue(fields[0].value.endswith('/30/902)'))
 
+    async def test_tonight_layout_preserves_checked_content_and_rechecks_on_refresh(self):
+        from features.resident_package import TONIGHT_LAYOUTS
+        self.plan(mode='@here **' * 300, play_style='beginner', team_context={'tags': ['mic']})
+        before = self.book.path.read_bytes()
+        original = await self.show(tonight=True)
+        lines = original['embed'].fields[0].value.splitlines(keepends=True)
+        self.assertEqual(len(lines), 5)
+        parts = dict(zip(('time', 'places', 'mode', 'tags'), lines[:4]))
+        self.assertIn('可不開麥', parts['tags'])
+        self.assertIn('尚有 2 個名額', parts['places'])
+        self.assertTrue(lines[-1].endswith('/30/901)'))
+        with patch('features.resident_search.feature_mode', new_callable=AsyncMock) as select:
+            for name, (_, layout) in TONIGHT_LAYOUTS.items():
+                with self.subTest(name=name):
+                    select.return_value = name
+                    i = self.interaction()
+                    await self.button(original, '刷新').callback(i)
+                    i.edit_original_response.assert_awaited_once()
+                    result = i.edit_original_response.await_args.kwargs
+                    field = result['embed'].fields[0]
+                    self.assertEqual(field.value, ''.join(parts[k] for k in layout) + lines[-1])
+                    self.assertLessEqual(len(field.value), 440)
+                    self.assertEqual(result['allowed_mentions'].to_dict(), {'parse': []})
+                    i.response.send_message.assert_not_awaited()
+
+            self.source.side_effect = AccessError('denied')
+            i = self.interaction()
+            await self.button(original, '刷新').callback(i)
+            denied = i.edit_original_response.await_args.kwargs['embed']
+            self.assertFalse(denied.fields)
+            self.assertNotIn('/30/901', str(denied.to_dict()))
+        self.assertEqual(before, self.book.path.read_bytes())
+
     async def test_tonight_ten_long_modes_leave_room_for_badges_status_and_complete_links(self):
         for n in range(10):
             self.plan(game='FC' * 100, mode='@here **' * 300, start=10100+n, status='gathering',
