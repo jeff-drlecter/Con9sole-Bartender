@@ -37,7 +37,7 @@ def _instance(guild):
         return None
     role = guild.get_role(bot._roles[0])
     known = discord.Permissions.all().value
-    if (not role or not role.is_bot_managed() or role.tags.bot_id != bot.id
+    if (not role or not role.managed or not role.is_bot_managed() or role.tags.bot_id != bot.id
             or role.permissions.value & ~known
             or guild.default_role.permissions.value & ~(known | _LEGACY_DEFAULT)):
         return None

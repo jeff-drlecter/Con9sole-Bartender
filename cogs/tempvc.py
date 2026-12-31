@@ -1779,16 +1779,19 @@ class TempVC(commands.Cog):
         if after.channel and getattr(before.channel, "id", None) != after.channel.id:
             self._music_idle_since.pop(after.channel.id, None)
         lease = self._access.live or self._access.granting
-        if (lease and member.id == JOCKIE_MUSIC_ID and after.channel
-                and after.channel.id == lease.room_id and getattr(before.channel, 'id', None) != lease.room_id
-                and time.monotonic() - lease.started < room_music.JOIN_SECONDS):
-            lease.joined = True
-        if (lease and before.channel and before.channel.id == lease.room_id
-                and getattr(after.channel, 'id', None) != lease.room_id
+        if (lease and member.guild.id == config.GUILD_ID
                 and member.id in (lease.owner, JOCKIE_MUSIC_ID)):
-            self._access.interrupted = True
-            if self._access.live is lease:
-                await self._access.check(member.guild, lease)
+            # discord.py reuses "after" across queued moves. The independent
+            # "before" snapshot reveals a round trip even if both end here.
+            origin = getattr(before.channel, 'id', None)
+            here = getattr(after.channel, 'id', None) == lease.room_id
+            if (member.id == JOCKIE_MUSIC_ID and not lease.joined and origin is None
+                    and here and time.monotonic() - lease.started < room_music.JOIN_SECONDS):
+                lease.joined = True
+            elif origin != lease.room_id or not here:
+                self._access.interrupted = True
+                if self._access.live is lease:
+                    await self._access.check(member.guild, lease)
         if member.bot:
             if (not self._unloading and member.id == JOCKIE_MUSIC_ID and layout_for(member.guild)
                     and getattr(before.channel, "id", None) != getattr(after.channel, "id", None)):

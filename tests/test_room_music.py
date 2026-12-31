@@ -212,6 +212,32 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(acl.rows(self.room),self.original)
         self.assertFalse(store.pending_music())
 
+    async def _rapid_return(self, uid):
+        self.add(656, 2, sdk.LAYOUT.active_category_id)
+        self.assertEqual(await self.change(), music.GUIDE)
+        await self.transition(501, acl.JOCKIE)
+        self.assertTrue(self.service.live.joined)
+        events = [self.guild._update_voice_state(dict(user_id=str(uid)), cid)
+                  for cid in (656, 501)]
+        self.assertIs(events[0][2], events[1][2])
+        for event in events:
+            await self.cog.on_voice_state_update(*event)
+        self.assertEqual(acl.rows(self.room), self.original)
+        self.assertIsNone(store.pending_music())
+        self.assertIsNone(self.service.live)
+
+    async def test_owner_rapid_return(self):
+        await self._rapid_return(self.user.id)
+
+    async def test_music_rapid_return(self):
+        await self._rapid_return(acl.JOCKIE)
+
+    async def test_contradictory_bot_role_never_authorizes(self):
+        self.guild.get_role(555).managed = False
+        self.assertIsNone(self.service.action(self.room, self.user.id))
+        self.assertEqual(await self.change(), music.BLOCKED)
+        self.write.assert_not_awaited()
+
     async def test_restart_does_not_reopen(self):
         self.assertEqual(await self.change(),music.GUIDE)
         self.stop_watch()
