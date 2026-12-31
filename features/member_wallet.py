@@ -93,8 +93,8 @@ def _description(coins, points, hk, *, unavailable=False):
         lines.extend([f"**AI 點**　可用 {points.available}　待結算 {points.held}{limit}",
                       f"有效至 {points.expires} 香港時間當日結束"])
         if points.held:
-            lines.append("待結算點數仍佔儲位，請等候對帳。" if points.capacity is not None
-                         else "待結算點數暫不可用，請等候對帳。")
+            lines.append("待結算點數暫時用唔到，只有普通儲點預留嘅部分會佔儲位。" if hk else
+                         "待結算點數暫不可用，只有普通儲點預留的部分會佔儲位。")
         if not points.active:
             lines.append("AI 暫停使用，已記錄的點數保留至到期。")
     lines.append("每題預留　Terra 1 點 · Sol 2 點 · Astra 8 點")

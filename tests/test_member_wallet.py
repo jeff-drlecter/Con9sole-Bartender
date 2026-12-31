@@ -337,3 +337,20 @@ class PrivateWalletTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(Refused, "stale source"):
             self.points.trial.reserve("sim-A", 93, self.now, choice="terra", region_confirmed=True,
                                       expected_remaining=1, expected_source="booster")
+
+    async def test_unsettled_booster_hold_does_not_occupy_ordinary_slots(self):
+        await self.checkin()
+        self.now += timedelta(days=15)
+        self.points.trial.change("sim-A", self.now, 10, 1)
+        self.points.uncertain = True
+        offer = self.points.read(1, 10, self.now)
+        self.points.confirm(1, 10, self.now, 65, "Astra", offer)
+        self.points.trial.change("sim-A", self.now, 10, 0)
+        self.points.observation = GuildBoosts(0, True)
+        self.now += timedelta(days=1)
+        second = await self.checkin(2)
+        panel = await self.tap(button(second["view"], "我的錢包"))
+        description = panel["embed"].description
+        for text in ("可用 2", "待結算 8", "儲位 8 格", "只有普通儲點預留的部分會佔儲位"):
+            self.assertIn(text, description)
+        self.assertIsNone(panel["view"])
