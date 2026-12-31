@@ -10,7 +10,7 @@ import unittest
 
 from ai_trial import Funding, HK, Refused, Trial, exposure
 from ai_trial_policy import COST, Policy
-from ai_trial_preview import PROMPT, SOURCE, ask, waiting_order
+from ai_trial_preview import PROMPT, SOURCE, ask, stamp, waiting_order
 
 NOW = datetime(2027, 1, 10, 12, tzinfo=HK)
 START = NOW.date()
@@ -60,11 +60,11 @@ class LedgerTests(unittest.TestCase):
         self.open(FIVE)
         for i in range(9):
             when = NOW + timedelta(days=i)
-            self.assertFalse(self.t.checkin(C, when, origin="gift"))
-            self.assertFalse(self.t.checkin(C, when, coins=90))
-            self.assertTrue(self.t.checkin(C, when))
-            self.assertFalse(self.t.checkin(C, when))
-            self.assertFalse(self.t.checkin(A, when, origin="wallet"))
+            self.assertFalse(self.t.checkin(C, when, origin="gift", region_confirmed=True))
+            self.assertFalse(self.t.checkin(C, when, coins=90, region_confirmed=True))
+            self.assertTrue(self.t.checkin(C, when, region_confirmed=True))
+            self.assertFalse(self.t.checkin(C, when, region_confirmed=True))
+            self.assertFalse(self.t.checkin(A, when, origin="wallet", region_confirmed=True))
         self.t.open(LATER.date(), 30, BUDGET, FIVE)
         state = self.t.snapshot()
         self.assertEqual(state["k"], 80)
@@ -96,7 +96,7 @@ class LedgerTests(unittest.TestCase):
 
     def test_one_person_can_use_all_their_questions_today(self):
         self.open({A: (400, 1), B: (350, 1)}, funds=replace(BUDGET, cap=1_200_000))
-        self.t.checkin(A, NOW)
+        self.t.checkin(A, NOW, region_confirmed=True)
         for n in range(1, 7):
             ticket = self.use(A, n, inputs=1, outputs=0)
             self.assertEqual((ticket.model, ticket.remaining), ("astra", 8 * (6 - n)))
@@ -110,25 +110,25 @@ class LedgerTests(unittest.TestCase):
         self.open({A: (100, 0)})
         utc = datetime(2027, 1, 10, 15, 59, tzinfo=timezone.utc)
         for source in ("transfer", "match", "gift", "adjustment"):
-            self.assertFalse(self.t.checkin(A, utc, origin=source))
+            self.assertFalse(self.t.checkin(A, utc, origin=source, region_confirmed=True))
         with self.assertRaises(Refused):
             self.t.reserve(A, 1, utc, region_confirmed=True)
-        self.assertTrue(self.t.checkin(A, utc))
-        self.assertFalse(self.t.checkin(A, utc.astimezone(HK)))
+        self.assertTrue(self.t.checkin(A, utc, region_confirmed=True))
+        self.assertFalse(self.t.checkin(A, utc.astimezone(HK), region_confirmed=True))
         self.assertEqual(self.use(A, 2, utc).pool, "daily")
         tomorrow = utc + timedelta(minutes=1)
         with self.assertRaises(Refused):
             self.t.reserve(A, 3, tomorrow, region_confirmed=True)
-        self.assertTrue(self.t.checkin(A, tomorrow))
+        self.assertTrue(self.t.checkin(A, tomorrow, region_confirmed=True))
         self.assertEqual(self.use(A, 4, tomorrow).pool, "daily")
         with self.assertRaises(Refused):
-            self.t.checkin(A, utc)
+            self.t.checkin(A, utc, region_confirmed=True)
 
     def test_priority_non_stacking_and_level_changes(self):
         self.open({A: (350, 0), B: (400, 0), C: (400, 1), D: (0, 1)})
         self.assertEqual(waiting_order(self.t, [B, D, C, A]), [D, C, B, A])
         for key in (A, B, C):
-            self.t.checkin(key, NOW)
+            self.t.checkin(key, NOW, region_confirmed=True)
         self.assertEqual([self.use(A, n).pool for n in (1, 2, 3)], ["daily", "rank", "rank"])
         with self.assertRaisesRegex(Refused, "daily limit"):
             self.t.reserve(A, 4, NOW, region_confirmed=True)
@@ -164,7 +164,7 @@ class LedgerTests(unittest.TestCase):
         self.open(FIVE)
         for i in range(30):
             for member in FIVE:
-                self.t.checkin(member, NOW + timedelta(days=i))
+                self.t.checkin(member, NOW + timedelta(days=i), region_confirmed=True)
         self.t.open(LATER.date(), 30, BUDGET, FIVE)
         self.assertEqual(exposure(self.t.snapshot())["bonus"], 3_000_000)
         before = sum(exposure(self.t.snapshot()).values())
@@ -320,7 +320,7 @@ class LedgerTests(unittest.TestCase):
     def test_bonus_spans_two_pools_and_unknown_holds_all_choices(self):
         self.open({A: (400, 1)})
         for i in range(3):
-            self.t.checkin(A, NOW + timedelta(days=i))
+            self.t.checkin(A, NOW + timedelta(days=i), region_confirmed=True)
         small = Policy(shares=(50, 0, 50, 0, 0))
         self.t.open(LATER.date(), 30, replace(BUDGET, cap=120_000), {A: (400, 1)}, small)
         ticket = self.t.reserve(A, 1, LATER, choice="terra", region_confirmed=True)
@@ -371,3 +371,124 @@ class LedgerTests(unittest.TestCase):
                          ({"base": 1}, 7500, "held"))
         with self.assertRaisesRegex(Refused, "reconciliation"):
             reopened.reserve(A, 2, NOW, choice="sol", region_confirmed=True)
+
+    def save(self, key, i):
+        return self.t.checkin(key, NOW + timedelta(days=i), region_confirmed=True)
+
+    def spend_saved(self, key, when, models):
+        for n, model in enumerate(models, 1):
+            ticket = self.t.reserve(key, n, when, choice=model, region_confirmed=True)
+            self.assertEqual(ticket.model, model)
+            self.t.settle(ticket.cycle, n, model, 2000, 1000)
+        return ticket
+
+    def test_nonconsecutive_savings_and_next_day_mixed_use(self):
+        self.open({A: (0, 0)})
+        for offset in (0, 2, 4, 5):
+            self.assertEqual(self.save(A, offset), "saved")
+        text = stamp(self.t, A, NOW + timedelta(days=8), region_confirmed=True)
+        for fragment in ("＋10 Club Coin", "5/8", "Astra 8 點（差 3 點）", "2027-02-08"):
+            self.assertIn(fragment, text)
+        later = NOW + timedelta(days=9)
+        self.t = Trial(self.path, enabled=True)
+        self.assertEqual(exposure(self.t.snapshot())["daily"], 37_500)
+        self.assertEqual(self.spend_saved(A, later, ["sol", "sol", "terra"]).remaining, 0)
+        self.assertEqual(exposure(self.t.snapshot())["daily"], 37_500)
+        with self.assertRaises(Refused):
+            self.t.reserve(A, 4, later, region_confirmed=True)
+
+    def test_alternative_uses_of_eight_points_and_no_refill_on_replay(self):
+        for i, models in enumerate([["astra"], ["sol"] * 4, ["terra"] * 8, ["sol"] * 3 + ["terra"] * 2]):
+            self.t = Trial(self.path.with_name(f"options-{i}.db"), enabled=True)
+            self.open({A: (10, 0)})
+            for offset in range(8):
+                self.assertEqual(self.save(A, offset), "saved")
+            later = NOW + timedelta(days=8)
+            message = stamp(self.t, A, later, region_confirmed=True)
+            self.assertIn("＋10 Club Coin", message)
+            self.assertIn("儲點已滿", message)
+            self.assertEqual(self.spend_saved(A, later, models).remaining, 0)
+            self.assertEqual(exposure(self.t.snapshot())["daily"], 60_000)
+            self.assertFalse(self.save(A, 8))
+            with self.assertRaises(Refused):
+                self.t.reserve(A, 20, later, region_confirmed=True)
+
+    def test_only_matching_receipts_and_duel_results_leave_points_unchanged(self):
+        self.open({A: (1, 0), B: (1, 0)})
+        for i in range(8):
+            self.save(B, i)
+            if i < 7:
+                self.save(A, i)
+        later = NOW + timedelta(days=7)
+        before = self.t.snapshot()
+        event = dict(guild="sim-home", recipient=A, origin="checkin", coins=10,
+                     posted_at=later, success=True, region_confirmed=True)
+        for changes in (dict(guild="elsewhere"), dict(recipient=B), dict(success=False),
+                        dict(posted_at=NOW), dict(origin="duel")):
+            self.assertFalse(self.t.credit(A, later, **(event | changes)))
+        wallet = {A: 70, B: 80}
+        for key, delta in ((A, 10), (B, -10)):
+            wallet[key] += delta
+            self.assertFalse(self.t.checkin(key, later, origin="duel", coins=delta, region_confirmed=True))
+        self.assertEqual(wallet, {A: 80, B: 70})
+        with self.assertRaisesRegex(Refused, "short by 1"):
+            self.t.reserve(A, 1, later, choice="astra", region_confirmed=True)
+        self.assertEqual(self.t.snapshot(), before)
+        self.assertEqual([before["members"][k]["grants"]["daily"] for k in (A, B)], [7, 8])
+        self.assertEqual(self.t.credit(A, later, **event), "saved")
+        self.assertEqual(self.spend_saved(A, later, ["astra"]).remaining, 0)
+        self.assertEqual(self.t.snapshot()["members"][B]["grants"]["daily"], 8)
+
+    def test_no_double_award_on_status_change_or_renewal(self):
+        self.open({A: (10, 0), B: (400, 1)})
+        for i in range(3):
+            self.save(A, i)
+        later = NOW + timedelta(days=2)
+        self.t.change(A, later, 400, 1)
+        self.assertFalse(self.save(A, 2))
+        self.assertEqual(self.save(A, 3), "booster")
+        self.t.change(A, NOW + timedelta(days=3), 0, 0)
+        self.assertFalse(self.save(A, 3))
+        self.t.open(LATER.date(), 30, BUDGET, {A: (10, 1)})
+        grants = self.t.snapshot()["members"][A]["grants"]
+        self.assertEqual((grants["daily"], grants["bonus"]), (0, 0))
+
+    def test_held_points_occupy_cap_and_refund_only_once(self):
+        self.open({A: (20, 0)})
+        for i in range(8):
+            self.save(A, i)
+        later = NOW + timedelta(days=8)
+        self.t.reserve(A, 1, later, choice="astra", region_confirmed=True)
+        self.t = Trial(self.path, enabled=True)
+        self.assertEqual(self.save(A, 8), "full")
+        self.assertEqual(exposure(self.t.snapshot())["daily"], 60_000)
+        self.t.settle(START, 1, "astra", 0, 0, confirmed_free=True)
+        with self.assertRaises(Refused):
+            self.t.settle(START, 1, "astra", 0, 0, confirmed_free=True)
+        self.assertFalse(self.save(A, 8))
+        self.assertEqual(self.t.reserve(A, 2, later, choice="astra", region_confirmed=True).remaining, 0)
+
+    def test_two_signins_race_for_last_point_and_spend_without_second_reservation(self):
+        self.open({A: (0, 0), B: (0, 0)}, funds=replace(BUDGET, cap=37_500), days=1)
+        gate = Barrier(2)
+
+        def sign(key):
+            gate.wait(timeout=3)
+            return Trial(self.path, enabled=True).checkin(key, NOW, region_confirmed=True)
+
+        with ThreadPoolExecutor(2) as pool:
+            awards = dict(zip((A, B), pool.map(sign, (A, B))))
+        self.assertCountEqual(awards.values(), ["saved", "empty"])
+        winner = next(k for k, v in awards.items() if v == "saved")
+        self.assertEqual(self.use(winner, 1).remaining, 0)
+        for key in awards:
+            self.assertFalse(self.save(key, 0))
+        self.assertEqual(exposure(self.t.snapshot())["daily"], 7500)
+
+    def test_pool_short_does_not_block_club_credit_or_replay(self):
+        self.open({A: (0, 0)}, funds=replace(BUDGET, cap=37_499), days=1)
+        text = stamp(self.t, A, NOW, region_confirmed=True)
+        self.assertIn("＋10 Club Coin", text)
+        self.assertIn("簽到池額度不足", text)
+        self.assertFalse(self.save(A, 0))
+        self.assertEqual(exposure(self.t.snapshot())["daily"], 0)

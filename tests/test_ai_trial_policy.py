@@ -63,7 +63,7 @@ class PolicyTests(unittest.TestCase):
                 policy.grants(10_000_000, invalid, {})
 
     def test_tier_boundaries(self):
-        for level, expected in ((0, ("terra", 1)), (349, ("terra", 1)), (350, ("terra", 3)),
+        for level, expected in ((0, ("saved", 8)), (349, ("saved", 8)), (350, ("terra", 3)),
                                 (399, ("terra", 3)), (400, ("sol", 5)), (401, ("sol", 5))):
             with self.subTest(level=level):
                 self.assertEqual(Policy().tier(level), expected)

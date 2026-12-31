@@ -27,6 +27,7 @@ class Policy:
     second_limit: int = 3
     bonus_max: int = 10
     days_per_bonus: int = 3
+    savings_cap: int = 8
 
     def __post_init__(self) -> None:
         if not isinstance(self.shares, tuple) or len(self.shares) != len(POOLS):
@@ -39,6 +40,7 @@ class Policy:
         _count(self.second_limit)
         _count(self.bonus_max)
         _count(self.days_per_bonus, 1)
+        _count(self.savings_cap, 1)
 
     def split(self, total: int) -> dict[str, int]:
         _count(total)
@@ -71,7 +73,7 @@ class Policy:
             return "sol", self.top_limit
         if level >= 350:
             return "terra", self.second_limit
-        return "terra", 1
+        return "saved", self.savings_cap
 
 
 def increment(k: int, peak: int, current: int, remaining: int, days: int) -> int:

@@ -1,10 +1,10 @@
 """Local private-answer mock. Only fixed public evidence, no question history."""
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ai_trial import Funding, HK, Refused, Trial, _balance, BOOST_POOLS
+from ai_trial import BOOST_POOLS, COINS, Funding, HK, Refused, Trial, _balance
 
 SOURCE = "https://www.wherewindsmeetgame.com/news/official/BlossomsinBloomPatchNotes.html"
 PROMPT = "《燕雲十六聲》12 月 25 日的修正公告是哪個版本？"
@@ -22,6 +22,28 @@ def waiting_order(trial, queue):
                      any(_balance(state, item, p) for p in BOOST_POOLS)) else 1
 
     return sorted(queue, key=priority)
+
+
+def stamp(trial, member, when, *, region_confirmed=False):
+    result = trial.checkin(member, when, region_confirmed=region_confirmed)
+    if not result:
+        return "今日已簽到，沒有重複派發。"
+    label = {"saved": "＋1 AI 點", "full": "儲點已滿，未加 AI 點",
+             "empty": "簽到池額度不足，未加 AI 點", "unconfirmed": "資格未確認，未加 AI 點",
+             "booster": "計入下期加碼進度", "rank": "維持今日等級上限"}[result]
+    message = f"模擬簽到 ＋10 Club Coin · {label}"
+    if result in {"saved", "full", "empty"}:
+        s = trial.snapshot()
+        balance = _balance(s, member, "daily")
+        expiry = date.fromordinal(s["start"] + s["days"] - 1)
+        options = []
+        for model in ("terra", "sol", "astra"):
+            cost = COINS[model]
+            short = f"（差 {cost - balance} 點）" if balance < cost else ""
+            options.append(f"{model.title()} {cost} 點{short}")
+        message += (f"｜可用 {balance}/{s['policy']['savings_cap']} 點｜" + " · ".join(options)
+                    + f"｜有效至 {expiry} 香港時間當日結束〔選模型〕")
+    return message
 
 
 async def ask(trial, key, request, when, question, *, choice=None, region_confirmed=False):
@@ -47,7 +69,12 @@ async def ask(trial, key, request, when, question, *, choice=None, region_confir
     trial.settle(ticket.cycle, request, ticket.model, 1000, 200)
     balance = (f"本題 {ticket.coins} 點 · 本期剩餘 {ticket.remaining} AI Coin"
                if ticket.coins else f"今日個人餘額 {ticket.remaining} 題")
-    warning = "\n個人額度已用達八成。" if ticket.personal_warning else ""
+    warning = ""
+    if ticket.personal_warning:
+        if ticket.pool == "daily" and ticket.coins:
+            warning = "\n儲點餘額偏低。" if ticket.remaining else "\n已用完儲點。"
+        else:
+            warning = "\n個人額度已用達八成。"
     if ticket.pool_warning:
         warning += "\n共用預算連已預留份額達八成，已分配的 AI Coin 不受影響。"
     return (f"私人預覽（模擬） · {NAMES[ticket.model]} · {balance}"
@@ -62,9 +89,13 @@ async def demo():
         trial.open(date(2027, 1, 10), 30, budget,
                    {"sim-A": (400, 1), "sim-B": (350, 1), "sim-C": (5, 0),
                     "sim-D": (0, 2), "sim-E": (0, 3), "sim-F": (0, 3)})
-        trial.checkin("sim-C", when)
+        for offset in (0, 2, 4, 6):
+            stamp(trial, "sim-C", when + timedelta(days=offset), region_confirmed=True)
+        when += timedelta(days=8)
+        print(stamp(trial, "sim-C", when, region_confirmed=True))
+        when += timedelta(days=1)
         print(await ask(trial, "sim-A", 1, when, PROMPT, choice="sol", region_confirmed=True))
-        print(await ask(trial, "sim-C", 2, when, "這是最新版本嗎？", region_confirmed=True))
+        print(await ask(trial, "sim-C", 2, when, "這是最新版本嗎？", choice="sol", region_confirmed=True))
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ HK = ZoneInfo("Asia/Hong_Kong")
 BOOST_POOLS = ("base", "bonus", "extra")
 COINS = {"astra": 8, "sol": 2, "terra": 1}
 UNIT = 7500
+CREDIT_POOLS = BOOST_POOLS + ("daily",)
 # Quarter microdollars per token, including a conservative short cache write.
 RATES = {"astra": (40, 160), "sol": (10, 40), "terra": (5, 20)}
 
@@ -87,7 +88,7 @@ def exposure(state):
         # Charge across committed slices in the same order as the debit. One question
         # may straddle the basic/check-in boundary. Savings never buy more coins.
         left = r["amount"]
-        for pool in BOOST_POOLS:
+        for pool in CREDIT_POOLS:
             reserved = r["debits"].get(pool, 0) * UNIT
             applied = min(reserved, left)
             pools[pool] -= reserved - applied
@@ -109,7 +110,7 @@ def _room(state, pool, amount, elapsed):
 def _member(level, boosts):
     if type(level) is not int or level < 0 or type(boosts) is not int or boosts < 0:
         raise Refused("unverified mock eligibility")
-    return dict(level=level, boosts=boosts, peak=boosts, grants=dict.fromkeys(BOOST_POOLS, 0))
+    return dict(level=level, boosts=boosts, peak=boosts, grants=dict.fromkeys(CREDIT_POOLS, 0))
 
 
 class Trial:
@@ -127,7 +128,7 @@ class Trial:
             db.execute("CREATE TABLE IF NOT EXISTS cycles(start INTEGER PRIMARY KEY, body TEXT NOT NULL)")
             row = db.execute("SELECT body FROM cycles ORDER BY start DESC LIMIT 1").fetchone()
             state = json.loads(row[0]) if row else {}
-            if state and state.get("unit") != UNIT:
+            if state and state.get("format") != "saved-coins-v1":
                 raise Refused("incompatible fixture ledger")
             yield state
             db.execute("INSERT OR REPLACE INTO cycles VALUES (?,?)",
@@ -154,13 +155,14 @@ class Trial:
                 raise Refused("overlap or unsettled cycle")
             previous = {}
             if s and first == s["start"] + s["days"]:
-                previous = {k: len(v) for k, v in s["checkins"].items() if k in weights}
+                previous = {k: list(v.values()).count("booster")
+                            for k, v in s["checkins"].items() if k in weights}
             k, grants = policy.grants(total, weights, previous)
             for key, (base, bonus) in grants.items():
                 members[key]["grants"].update(base=base * COINS["astra"], bonus=bonus * COINS["astra"])
             seen = s.get("seen", []) + list(s.get("requests", {}))
             s.clear()
-            s.update(unit=UNIT, start=first, days=days, total=total, pools=policy.split(total),
+            s.update(format="saved-coins-v1", start=first, days=days, total=total, pools=policy.split(total),
                      policy=asdict(policy), k=k, members=members, checkins={}, requests={},
                      last=first, seen=seen)
 
@@ -172,19 +174,54 @@ class Trial:
         s["last"] = today
         return today
 
-    def checkin(self, member, when, *, origin="checkin", coins=10):
-        synthetic(member)
-        if origin != "checkin" or type(coins) is not int or coins != 10:
+    def credit(self, member, when, *, guild, recipient, posted_at, origin, coins, success,
+               region_confirmed=False):
+        """Validate a synthetic event rather than infer a check-in from a wallet delta."""
+        if (guild != "sim-home" or member != recipient or success is not True
+                or day(posted_at) != day(when) or origin != "checkin"
+                or type(coins) is not int or coins != 10):
             return False
+        return self._record_checkin(member, when, region_confirmed=region_confirmed)
+
+    def checkin(self, member, when, *, origin="checkin", coins=10, region_confirmed=False):
+        """Convenience fixture for a matching successful same-day event."""
+        return self.credit(member, when, guild="sim-home", recipient=member, posted_at=when,
+                           origin=origin, coins=coins, success=True, region_confirmed=region_confirmed)
+
+    def _record_checkin(self, member, when, *, region_confirmed):
+        """Observe a synthetic credit only. Never modify a wallet or reissue a missed award."""
+        synthetic(member)
         with self._write() as s:
             today = self._today(s, when)
             if member not in s["members"]:
                 raise Refused("unknown participant")
-            dates = s["checkins"].setdefault(member, [])
-            if today in dates:
+            dates = s["checkins"].setdefault(member, {})
+            stamp = str(today)
+            if stamp in dates:
                 return False
-            dates.append(today)
-            return True
+            m = s["members"][member]
+            reason = "unconfirmed"
+            if region_confirmed is True:
+                if m["boosts"]:
+                    reason = "booster"
+                elif m["level"] >= 350:
+                    reason = "rank"
+                else:
+                    # Held points still occupy space because a later refund may restore them.
+                    pending = sum(r["debits"].get("daily", 0) for r in _requests(s)
+                                  if r["member"] == member and r["state"] == "held")
+                    if _balance(s, member, "daily") + pending >= _policy(s).savings_cap:
+                        reason = "full"
+                    else:
+                        try:
+                            _room(s, "daily", UNIT, today - s["start"] + 1)
+                        except Refused:
+                            reason = "empty"
+                        else:
+                            m["grants"]["daily"] += 1
+                            reason = "saved"
+            dates[stamp] = reason
+            return reason
 
     def change(self, key, when, level, boosts):
         synthetic(key)
@@ -225,6 +262,7 @@ class Trial:
                 raise Refused("unknown participant")
             debits = {}
             spend = 1
+            tier, limit = _policy(s).tier(m["level"])
             if m["boosts"]:
                 model = "astra" if choice is None else choice
                 spend = COINS[model]
@@ -239,19 +277,27 @@ class Trial:
                         debits[pool] = take
                         left -= take
                 pool = next(iter(debits))
-                limit = sum(m["grants"].values())
+                limit = sum(m["grants"][p] for p in BOOST_POOLS)
+                additional = 0
+            elif tier == "saved":
+                model, pool = choice or "terra", "daily"
+                spend = COINS[model]
+                remaining = _balance(s, key, pool)
+                if not remaining:
+                    raise Refused("check in to save a point first")
+                if remaining < spend:
+                    raise Refused(f"short by {spend - remaining} AI points")
+                debits[pool] = spend
                 additional = 0
             else:
-                model, limit = _policy(s).tier(m["level"])
+                model = tier
                 if choice is not None and choice != model:
                     raise Refused("model not available")
                 used = sum(r["member"] == key and r["day"] == today for r in _requests(s))
                 remaining = limit - used
                 if remaining <= 0:
                     raise Refused("daily limit")
-                checked = today in s["checkins"].get(key, [])
-                if m["level"] < 350 and not checked:
-                    raise Refused("check in first")
+                checked = s["checkins"].get(key, {}).get(str(today)) == "rank"
                 pool = "daily" if checked and used == 0 else "rank"
                 additional = COST[model]
             if any(r["state"] == "held" and (r["model"] == model or r["member"] == key)
@@ -264,6 +310,9 @@ class Trial:
             shared = (sum(after.values()) * 5 >= s["total"] * 4
                       or any(after[p] * 5 >= s["pools"][p] * 4 for p in (debits or [pool])))
             personal = (limit - remaining + spend) * 5 >= limit * 4
+            if "daily" in debits:
+                # A storage cap is not a daily spending quota.
+                personal = (remaining - spend) * 5 <= limit
             return Ticket(date.fromordinal(s["start"]), model, pool, remaining - spend,
                           spend if debits else 0, personal, shared)
 
