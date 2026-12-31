@@ -177,8 +177,8 @@ class _Probe:
                     return 0
                 finally:
                     self.manual = None
-            if phase == 'after-backup' and confirmed is not None:
-                if not 0 <= started - confirmed < MANUAL_CONFIRM:
+            if phase == 'after-backup':
+                if confirmed is None or not 0 <= started - confirmed < MANUAL_CONFIRM:
                     return None
             count = await self.read_count()
             current = self.revision()

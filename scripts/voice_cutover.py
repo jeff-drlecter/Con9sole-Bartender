@@ -12,7 +12,7 @@ import sys
 from time import monotonic
 import zlib
 
-from core.voice_probe_ipc import PAIR_WINDOW, pair_request
+from core.voice_probe_ipc import MANUAL_WAIT, PAIR_WINDOW, pair_request
 from scripts.voice_compare import identity
 
 REPLY_WINDOW = 5
@@ -55,7 +55,7 @@ if phase == 'after-backup':
             code = 'persisted-busy'
         print(code, flush=True)
         sys.exit(1)
-elif phase != 'preflight':
+elif phase not in ('preflight', 'manual'):
     sys.exit(1)
 probe = time.monotonic()
 print('probe', int((probe-start)*1000), flush=True)
@@ -101,7 +101,7 @@ def _unpack(result):
     return output[:-len(suffix)].encode('ascii')
 
 
-def _command(machine, payload, source, *args):
+def _command(machine, payload, source, *args, timeout=REPLY_WINDOW):
     # The complete inspector exceeds Machine Exec's request size in plain
     # text. Keep the candidate's exact bytes, even on an older running image.
     packed = base64.b64encode(zlib.compress(source.encode(), 9)).decode('ascii')
@@ -109,12 +109,12 @@ def _command(machine, payload, source, *args):
                          hashlib.sha256('\0'.join([payload, source, *args]).encode()).hexdigest(),
                          packed, *args])
     return ['flyctl', 'machine', 'exec', '--app', 'con9sole-bartender',
-            '--json', '--timeout', str(REPLY_WINDOW), machine, remote]
+            '--json', '--timeout', str(timeout), machine, remote]
 
 
-def _reply(raw, expected):
-    frame = re.fullmatch(rb'ready\r?\nprobe ([0-9]{1,4})\r?\n([^\r\n]+)\r?\nend ([0-9]{1,4})\r?\n', raw)
-    if not frame:
+def _reply(raw, expected, *, manual=False):
+    frame = re.fullmatch(rb'ready\r?\nprobe ([0-9]{1,4})\r?\n([^\r\n]+)\r?\nend ([0-9]{1,5})\r?\n', raw)
+    if not frame or (not manual and len(frame[3]) > 4):
         raise Hold('malformed_reply')
     if frame[2] != expected + b' 0':
         if re.fullmatch(re.escape(expected) + rb' [1-9][0-9]{0,18}', frame[2]):
@@ -133,18 +133,20 @@ def check(phase, context, ticket, snapshot='-'):
         source = Path(__file__).with_name('inspect_round_readiness.py').read_text()
         if not source.strip():
             raise Hold('missing_inspector')
-    command = _command(context[2], _REMOTE, source, snapshot, *fields)
+    # Separate, bounded human wait. Never extend either automated read.
+    limit = MANUAL_WAIT + REPLY_WINDOW if phase == 'manual' else REPLY_WINDOW
+    command = _command(context[2], _REMOTE, source, snapshot, *fields, timeout=limit)
     started = monotonic()
     try:
         try:
-            result = subprocess.run(command, capture_output=True, timeout=REPLY_WINDOW)
+            result = subprocess.run(command, capture_output=True, timeout=limit)
         except subprocess.TimeoutExpired:
             raise Hold('exec_timeout') from None
         except OSError:
             raise Hold('exec_launch_failed') from None
-        persisted, probe = _reply(_unpack(result), expected)
+        persisted, probe = _reply(_unpack(result), expected, manual=phase == 'manual')
         elapsed = monotonic() - started
-        if not 0 <= elapsed < REPLY_WINDOW:
+        if not 0 <= elapsed < limit:
             raise Hold('reply_expired')
         print(f'Voice {phase} total_ms={int(elapsed*1000)} persisted_ms={persisted} probe_ms={probe}',
               flush=True)
@@ -195,6 +197,13 @@ def consume(env, context, snapshot):
     first = float(stamp)
     if tuple(saved) != context:
         raise Hold('receipt_mismatch')
+    if not 0 <= monotonic() - first < PAIR_WINDOW:
+        raise Hold('pair_expired')
+    if not re.fullmatch('[0-9a-f]{64}', snapshot):
+        raise Hold('invalid_snapshot')
+    print(f'Waiting for private Admin voice confirmation: {context[0][:12]} {context[3]} '
+          f'({MANUAL_WAIT}s). Missing result stops the release.', flush=True)
+    check('manual', context, ticket)
     if not 0 <= monotonic() - first < PAIR_WINDOW:
         raise Hold('pair_expired')
     started = check('after-backup', context, ticket, snapshot)
