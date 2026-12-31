@@ -70,8 +70,31 @@ The unit suite abruptly exits the owner process before and after promotion
 and immediately after recording rollback. The separate SDK trial restarts the
 ranking controller while keeping the simulated Gateway connected. The database
 is temporary. These are separate restore scopes on one test host. Restoring
-both files together, losing the volume, hostile storage changes, host failure
-and real Discord reconnects are outside this proof.
+both files together requires the additional trial below.
+
+## Independent job checkpoint and signed deliveries
+
+The issuer job signs the two exact, pinned test manifests separately using a
+disposable OpenSSL P-256 key. The test binds repository, source commit, path,
+image, predecessor, program digest, lab domain, actor, PR head, run and attempt.
+The private key is deleted before launching any ranking process. Six invalid
+deliveries must leave the journal unchanged. Signed histories use a distinct
+policy, so the original unsigned controller cannot open them.
+
+The issuer captures both SQLite files at A, B and the rollback to A. After
+rollback the workflow passes the final step and digest, public key and run
+context to a fresh job through a separate GitHub job output. The backup
+contains only synthetic files and signatures. The receiver independently
+checks its context and the latest checkpoint before starting any worker.
+Each of the two older pairs must pass local consistency checks but fail the
+external check. The latest pair must restore A with B still retired.
+
+This is a single-run exercise using the CI control plane as the trusted
+checkpoint source. It does not persist a production record across workflow
+runs, authenticate a future production publisher, or tolerate rollback of
+the control plane itself. A PR can change its own tests. Never reuse a PR
+job output as production authorization. No real host backup, live remote
+storage, Discord reconnect or production signing operation is involved.
 
 The isolated child has an empty environment and a fixed executable and interpreter
 path. It has no OS isolation from its own account. Never supply untrusted native

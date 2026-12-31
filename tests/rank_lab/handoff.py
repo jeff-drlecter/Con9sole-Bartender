@@ -91,26 +91,33 @@ class Switch:
         self.fallbacks = 0
         self.journal = None
 
+    policy = POLICY
+    validate = staticmethod(verified)
+
     @classmethod
-    async def recover(cls, image, path, *, witness, create=False):
+    async def recover(cls, image, path, *, witness, create=False, **options):
         if image != BASE:
             raise ValueError('incompatible image')
-        owner = cls(image)
-        owner.journal = Journal(path, POLICY, witness=witness, create=create)
+        owner = cls(image, **options)
+        owner.journal = Journal(path, owner.policy, witness=witness, create=create)
         owner.used.update(CHAIN[i].digest for i in owner.journal.used)
         try:
+            owner.check_history(create)
             # Rebuild only generations still confirmed healthy. Never reinstall or
             # accept a path from storage. Recheck every byte and probe new processes.
             for index in owner.journal.live:
                 receipt = CHAIN[index]
                 with (ROOT / Path(receipt.path).name).open('rb') as source:
                     raw = source.read(65)
-                child = await owner._start(receipt, raw, verified(receipt, raw))
+                child = await owner._start(receipt, raw, owner.validate(receipt, raw))
                 owner.previous, owner.current = owner.current, child
             return owner
         except BaseException:
             await owner.close()
             raise
+
+    def check_history(self, create):
+        """Stateless trials require only the local journal checks."""
 
     def _record(self, action, digest):
         if self.journal:
@@ -126,7 +133,7 @@ class Switch:
 
     async def install(self, receipt, raw):
         async with self.admin:
-            weights = verified(receipt, raw)
+            weights = self.validate(receipt, raw)
             if (self.closed or receipt.image != self.image
                     or receipt.previous != self.active or receipt.digest in self.used):
                 raise ValueError('unapproved or stale')

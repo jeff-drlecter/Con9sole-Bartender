@@ -346,3 +346,71 @@ class Publication(unittest.TestCase):
             audit(RECORDS.get, SOURCE)
         with self.assertRaises(ValueError):
             audit({**RECORDS, STATUS_PATH: []}.get, BASE)
+
+
+class ExternalRecord(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from rank_lab.delivery import context
+        import tempfile
+        from pathlib import Path
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.fields = ('a'*40, '101', '1', '232558228', 'jeff-drlecter', '1057886080')
+        self.scope = context(*self.fields)
+
+    def test_mismatched_publisher_or_repository(self):
+        from rank_lab.delivery import context
+        for index, bad in enumerate(('bad', '0', '0', '42', 'different', '123')):
+            fields = list(self.fields)
+            fields[index] = bad
+            with self.assertRaises(ValueError):
+                context(*fields)
+
+    async def test_per_version_signature_before_consumption(self):
+        from rank_lab.delivery import Authority, SignedSwitch, issue
+        from rank_lab.offhost import paths
+        db, guard = paths(self.root)
+        public, signatures = issue(self.scope)
+        _, another = issue(self.scope)
+        valid = Authority(self.scope, public, signatures)
+        owner = await SignedSwitch.recover(BASE, db, witness=guard, create=True,
+                                           authority=valid, expected=None)
+        self.addAsyncCleanup(owner.close)
+        for i, (receipt, raw) in enumerate(((A, FIRST), (B, NEXT))):
+            for bad in (another, signatures[::-1], (b'', b'')):
+                owner.authority = replace(valid, signatures=bad)
+                with patch.object(Switch, '_start') as start, self.assertRaises(ValueError):
+                    await owner.install(receipt, raw)
+                start.assert_not_called()
+                self.assertEqual(len(owner.used), i)
+            owner.authority = valid
+            await owner.install(receipt, raw)
+            self.assertEqual(owner.active, receipt.digest)
+        expected = owner.checkpoint()
+        await owner.close()
+        with self.assertRaises(ValueError):
+            await Switch.recover(BASE, db, witness=guard)
+        with self.assertRaises(ValueError):
+            await SignedSwitch.recover(BASE, db, witness=guard, expected=expected,
+                                       authority=replace(valid, signatures=another))
+
+    async def test_both_files_restored_on_fresh_consumer(self):
+        from rank_lab.offhost import produce, restore
+        anchor, backup = await produce(self.scope, self.root / 'issuer')
+        await restore(self.scope, self.root / 'consumer', anchor, backup)
+        for i in range(3):
+            changed = list(self.scope)
+            changed[-1-i] = '2' if i != 2 else 'b'*40
+            with self.assertRaises(AssertionError):
+                await restore(tuple(changed), self.root / 'wrong', anchor, backup)
+        with self.assertRaises(AssertionError):
+            await restore(self.scope, self.root / 'missing', '', backup)
+
+    async def test_other_issuer_cannot_supply_the_backup(self):
+        from rank_lab.offhost import produce, restore
+        anchor, _ = await produce(self.scope, self.root / 'first')
+        _, unrelated = await produce(self.scope, self.root / 'second')
+        with patch.object(Switch, '_start') as start, self.assertRaises(ValueError):
+            await restore(self.scope, self.root / 'mixed', anchor, unrelated)
+        start.assert_not_called()
