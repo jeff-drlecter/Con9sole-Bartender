@@ -20,6 +20,9 @@ on:
       - 'bot.py'
       - 'tests/resident_*.py'
       - 'tests/test_resident*.py'
+      - 'tests/rank_gateway_trial.py'
+      - 'tests/rank_lab/**'
+      - 'tests/test_rank_handoff_lab.py'
 permissions:
   contents: read
 
@@ -28,14 +31,19 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository && github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      anchor: ${{ steps.trial.outputs.anchor }}
+      backup: ${{ steps.trial.outputs.backup }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
       - name: Verify resident handoff and automatic fallback without external access
+        id: trial
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TRIGGER: ${{ github.triggering_actor }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
@@ -63,5 +71,54 @@ jobs:
             echo "Fresh container $trial"
             run_fixture 10001 resident_gateway_trial --limited
           done
+          run_fixture 10001 test_resident_rank --limited
+          run_fixture 10001 rank_gateway_trial --limited
           run_fixture 10001 resident_sender_trial
           run_fixture 10002 resident_sender_trial
+          # Only synthetic state and a public verification key leave this job.
+          report="$RUNNER_TEMP/rank-report"
+          run_fixture 10001 rank_lab.offhost produce "$HEAD_SHA" "$GITHUB_RUN_ID" \
+            "$GITHUB_RUN_ATTEMPT" "$GITHUB_ACTOR_ID" "$TRIGGER" "$GITHUB_REPOSITORY_ID" > "$report"
+          grep -E '^(ISSUER|BUDGET) ' "$report"
+          for field in anchor backup; do
+            test "$(grep -Ec "^${field}=[0-9a-f]+$" "$report")" -eq 1
+            grep -E "^${field}=[0-9a-f]+$" "$report" >> "$GITHUB_OUTPUT"
+          done
+
+  restore:
+    needs: handoff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Restore both local files on a fresh runner against the separate job checkpoint
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TRIGGER: ${{ github.triggering_actor }}
+          ANCHOR: ${{ needs.handoff.outputs.anchor }}
+          BACKUP: ${{ needs.handoff.outputs.backup }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          echo "Candidate $HEAD_SHA"
+          test -n "$ANCHOR" && test -n "$BACKUP" || exit 1
+          base="$(awk '/^FROM public[.]ecr[.]aws\/docker\/library\/python:/ { print $2 }' Dockerfile)"
+          [[ "$base" =~ ^public[.]ecr[.]aws/docker/library/python:3[.]13-slim@sha256:[0-9a-f]{64}$ ]]
+          if ! docker pull "$base"; then
+            base="docker.io/library/${base##*/}"
+            docker pull "$base"
+          fi
+          timeout -k 5s 90s docker run --rm --init --pull never \
+            --network none --cpus 1 --memory 256m --memory-swap 256m \
+            --cgroupns private --pids-limit 48 --user 10001:10001 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=12m,mode=1777 \
+            --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
+            --mount "type=bind,src=$PWD/features/resident_package.py,dst=/app/features/resident_package.py,readonly" \
+            --mount "type=bind,src=$PWD/scripts/resident_release.py,dst=/app/scripts/resident_release.py,readonly" \
+            -e ANCHOR -e BACKUP -e PYTHONPATH=/app/tests:/app --entrypoint python "$base" \
+            -B -m rank_lab.offhost restore "$HEAD_SHA" "$GITHUB_RUN_ID" \
+            "$GITHUB_RUN_ATTEMPT" "$GITHUB_ACTOR_ID" "$TRIGGER" "$GITHUB_REPOSITORY_ID"

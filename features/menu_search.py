@@ -1,6 +1,7 @@
 """Private local search over active member-facing menu paths. No action is run by a search."""
 import re
 import unicodedata
+from enum import Enum
 from typing import NamedTuple
 
 import discord
@@ -96,6 +97,25 @@ def _matches(text, code):
     return sorted(matches, key=lambda match: -match.score)[:4]
 
 
+class BundledRank(Enum):
+    ORIGINAL = "A"
+    SHALLOW_FIRST = "B"
+
+
+# Image-local only. There is no durable authority for restoring a hot selection.
+# Never infer B from aliases, environment variables or a recovered database.
+_IMAGE_RANK = BundledRank.ORIGINAL
+
+
+def _rank_matches(matches, version):
+    """Reorder an already filtered shortlist, never change its membership."""
+    if version is not BundledRank.SHALLOW_FIRST or not 2 <= len(matches) <= 4:
+        return matches
+    if any(not 1 <= item.score <= 3 or item.path.count(" → ") > 7 for item in matches):
+        return matches
+    return sorted(matches, key=lambda item: (-item.score, item.path.count(" → ")))
+
+
 def find_paths(text, code):
     return [match.path for match in _matches(text, code)]
 
@@ -107,6 +127,9 @@ class MenuSearchModal(SafeModal, title="搜尋功能"):
         super().__init__()
         self.cog = cog
 
+    async def order_matches(self, matches):
+        return _rank_matches(matches, _IMAGE_RANK)
+
     async def on_submit(self, interaction):
         code = language(interaction.user)
         matches = _matches(self.query.value, code)
@@ -116,6 +139,8 @@ class MenuSearchModal(SafeModal, title="搜尋功能"):
             if alias:
                 matches = _matches(alias, code)
         if matches:
+            if len(matches) > 1:
+                matches = await self.order_matches(matches)
             heading = "喺主選單可以咁搵：" if code == "hk" else "你可以在這些位置找到功能："
             message = heading + "\n" + "\n".join(f"• {match.path}" for match in matches)
         elif links := channel_links(interaction, self.query.value, code):

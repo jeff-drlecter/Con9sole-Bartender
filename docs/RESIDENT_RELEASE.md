@@ -148,3 +148,56 @@ Before a real switch check gross organization usage before credits including
 storage, snapshots and transfer. Keep the US$4 alert and stop optional growth
 there. Hold if the month including reserve cannot be projected strictly below
 US$5. Alerts are not a hard cap. The trial provisions no Fly resources.
+
+## Bundled private search ranking (Draft)
+
+Both fixed orderings ship inside `features/menu_search.py` with the reviewed
+image. A preserves the existing shortlist. B prefers shorter menu paths only
+within a score tie, preserving order at equal depth. Both retain the existing
+four-result cutoff, matches, buttons and private reply path. Only the isolated
+test selects B. The application defaults to A on every start and for unknown
+selections. A stale file, alias, environment value or restored database cannot
+authorize B. The image excludes the ranking lab and its interpreter.
+
+This phase needs no separate feature signer. It accepts no external program,
+package selection, new IPC command or persistent rank state. The four current
+release files and their schema stay unchanged. A code change still needs an
+approved image rollout, which can disconnect. Do not report live handoff,
+automatic restoration of B, or continuous service from this test.
+
+Before any future rollout use the existing single release lock and reconcile
+the installed image and active feature revisions against its last receipt.
+Keep the current review, voice, backup, cost and health gates. Record the
+image, active package, ranking evidence, predecessor and outcome separately.
+A package SHA alone cannot establish which ranking ran. If evidence is
+missing or inconsistent, hold the next change for manual reconciliation.
+Keep the original search available. No release receipt is written by this PR.
+To remove the bundled choices use ordinary approved image rollback after
+checking compatibility. No ranking data migration is needed.
+
+### Permission proposal for a future signed manifest
+
+Review separately before enabling any independently delivered selector.
+The current production job and PR workflow keep their existing permissions.
+The following is a proposed job-local difference only for a dedicated signer
+on protected main, isolated from the Fly job and its credentials.
+
+```diff
+ permissions:
+   contents: read
++  id-token: write
++  attestations: write
+```
+
+Follow [GitHub artifact provenance](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations).
+Require a pinned, reviewed signing workflow, repository, protected ref,
+approved actor, run and attempt, exact source revision and manifest digest.
+Limit the public manifest to non-sensitive version metadata, including the
+image, selector, generation and predecessor. Verify provenance separately
+from operator approval. Never accept an attestation produced by PR code.
+
+A valid old manifest can still be stale. Before enabling automatic restore,
+require an independently retained latest record, updated after live readback
+and on subsequent rollback with a higher generation and the retired version.
+A pending, missing, contradictory or unreachable record must leave A in place
+and require reconciliation. The offline CI checkpoint lasts one run only.
