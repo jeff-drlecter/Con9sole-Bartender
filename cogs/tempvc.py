@@ -331,20 +331,40 @@ async def _try_order_temp_channels(guild: discord.Guild, category_id: int | None
         log.exception("Could not sort temp VCs: guild=%s category=%s", guild.id, category_id)
 
 
-def _tracked_game_room(channel) -> bool:
+def _tracked_music_room(channel) -> bool:
     if not isinstance(channel, discord.VoiceChannel) or not is_temp_vc_id(channel.id):
         return False
     layout = layout_for(channel.guild)
     chat = utils.TEMP_VC_CHATS.get(channel.id)
     return bool(layout and channel.category_id == layout.active_category_id
-                and any(g.chat_id == chat for g in layout.games))
+                and (chat == config.PUBLIC_CHAT_CHANNEL_ID or any(g.chat_id == chat for g in layout.games)))
+
+
+def _music_identity(channel) -> Game | lounge_voice.Lounge | None:
+    if not _tracked_music_room(channel):
+        return None
+    if utils.TEMP_VC_CHATS.get(channel.id) == config.PUBLIC_CHAT_CHANNEL_ID:
+        lounge = lounge_voice.binding(channel.guild)
+        return lounge if lounge and lounge.room_matches(channel) else None
+    return central_voice.room_game(channel)
 
 
 def _music_exception(channel: discord.VoiceChannel) -> bool:
-    # A missing member in the cache must not hide a pending room override.
-    return _tracked_game_room(channel) and any(
-        row.id == JOCKIE_MUSIC_ID and row.is_member() and row.allow for row in channel._overwrites
-    )
+    # An original lounge grant is not a temporary exception. Compare raw
+    # rows including denies, duplicates and targets missing from the cache.
+    if not _tracked_music_room(channel):
+        return False
+    if utils.TEMP_VC_CHATS.get(channel.id) == config.PUBLIC_CHAT_CHANNEL_ID:
+        lounge = lounge_voice.binding(channel.guild)
+        pair = lounge.endpoints(channel.guild) if lounge else None
+
+        def rows(source):
+            return [row for row in lounge_voice.raw_grants(source) if row[:2] == (1, JOCKIE_MUSIC_ID)]
+
+        if not pair:
+            return bool(rows(channel))
+        return rows(channel) != rows(pair[0])
+    return any(row.id == JOCKIE_MUSIC_ID and row.is_member() and row.allow for row in channel._overwrites)
 
 
 def _empty_for_cleanup(channel: discord.VoiceChannel) -> bool:
@@ -353,7 +373,7 @@ def _empty_for_cleanup(channel: discord.VoiceChannel) -> bool:
 
 
 async def schedule_delete_if_empty(
-    channel: discord.VoiceChannel, *, force: bool = False, expected_game: Game | None = None,
+    channel: discord.VoiceChannel, *, force: bool = False, expected_room: Game | lounge_voice.Lounge | None = None,
     empty_since: float | None = None, interrupted: asyncio.Event | None = None,
     deleting: set[int] | None = None,
 ) -> None:
@@ -391,7 +411,7 @@ async def schedule_delete_if_empty(
             if (not (interrupted and interrupted.is_set())
                     and isinstance(fresh, discord.VoiceChannel) and _empty_for_cleanup(fresh)
                     and is_temp_vc_id(ch_id)
-                    and (expected_game is None or central_voice.room_game(fresh) == expected_game)):
+                    and (expected_room is None or _music_identity(fresh) == expected_room)):
                 log.info("Deleting empty temp VC: channel=%s name=%s", ch_id, fresh.name)
                 if deleting is not None:
                     deleting.add(ch_id)
@@ -1118,7 +1138,7 @@ class TempVC(commands.Cog):
     async def _schedule_cleanup(self, room: discord.VoiceChannel, *, force: bool) -> None:
         # Bootstrap, sweeps and human departures must honour the same checks.
         if room.id in self._music_rooms or _music_exception(room) or (
-                _tracked_game_room(room) and JOCKIE_MUSIC_ID in room.voice_states):
+                _tracked_music_room(room) and JOCKIE_MUSIC_ID in room.voice_states):
             await self._after_music_change(room.guild, room.id)
         else:
             await schedule_delete_if_empty(room, force=force)
@@ -1137,9 +1157,9 @@ class TempVC(commands.Cog):
         if not _empty_for_cleanup(room):
             return
         since = self._music_idle_since.pop(cid, None)
-        game = central_voice.room_game(room)
-        if game:
-            await schedule_delete_if_empty(room, expected_game=game, empty_since=since,
+        identity = _music_identity(room)
+        if identity:
+            await schedule_delete_if_empty(room, expected_room=identity, empty_since=since,
                                            interrupted=self._voice_gap, deleting=self._music_deleting)
 
     @commands.Cog.listener()
@@ -1152,7 +1172,7 @@ class TempVC(commands.Cog):
             if _music_exception(after):
                 self._music_rooms.add(after.id)
                 cancel_delete_task(after.id)
-            elif _music_exception(before):
+            elif _music_exception(before) or after.id in self._music_rooms:
                 await self._after_music_change(guild, after.id)
             return
         lounge = lounge_voice.binding(guild)
@@ -1678,10 +1698,10 @@ class TempVC(commands.Cog):
         if member.bot:
             if (not self._unloading and member.id == JOCKIE_MUSIC_ID and layout_for(member.guild)
                     and getattr(before.channel, "id", None) != getattr(after.channel, "id", None)):
-                if _tracked_game_room(after.channel):
+                if _tracked_music_room(after.channel):
                     self._music_rooms.add(after.channel.id)
                     cancel_delete_task(after.channel.id)
-                if _tracked_game_room(before.channel):
+                if _tracked_music_room(before.channel):
                     await self._after_music_change(member.guild, before.channel.id)
             return
 
@@ -1698,7 +1718,7 @@ class TempVC(commands.Cog):
             if changed:
                 self._cancel_room_menu(before.channel.id, member.id)
                 room = member.guild.get_channel(before.channel.id)
-                if (_tracked_game_room(room) and not member.guild.unavailable
+                if (_tracked_music_room(room) and not member.guild.unavailable
                         and not self._voice_gap.is_set()
                         and (set(room.voice_states) == {JOCKIE_MUSIC_ID}
                              or (not room.voice_states and _music_exception(room)))):

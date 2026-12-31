@@ -2,7 +2,9 @@
 import asyncio
 import hashlib
 import json
+import time
 import unittest
+from copy import copy
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -69,6 +71,120 @@ class LoungeTests(unittest.IsolatedAsyncioTestCase):
     def centralize(self):
         self.chat.category_id = sdk.LAYOUT.chat_category_id
         self.chat.name = '綜合閒聊'
+
+    async def music_lounge(self, *, original=()):
+        self.centralize()
+        self.music = 411916947773587456
+        data = sdk.member(self.music, [])
+        data["user"]["bot"] = True
+        self.guild._add_member(discord.Member(data=data, guild=self.guild, state=self.state))
+        self.category._fill_overwrites(dict(permission_overwrites=list(original)))
+        config.PUBLIC_VOICE_LAYOUT = profile(self.category, self.hub)
+        await self.transition(HUB, 8)
+        room = self.guild.get_channel(501)
+        self.assertIs(self.move.await_args.args[0], room)
+        self.assertEqual(room.name, '閒聊 • 1')
+        self.assertIsNone(sdk.room_game(room))
+        self.assertTrue(lounge_voice.binding(self.guild).room_matches(room))
+        await self.transition(room.id, 8)
+        self.enterContext(patch.object(tempvc, 'schedule_delete_if_empty', REAL_CLEANUP))
+        self.enterContext(patch.object(utils, '_PENDING_DELETE_TASKS', {}))
+        self.addCleanup(utils.cancel_all_delete_tasks)
+        self.delete = self.state.http.delete_channel = AsyncMock()
+        self.clock = self.enterContext(patch.object(tempvc, 'time', wraps=time))
+        self.clock.monotonic.return_value = 100
+        return room
+
+    async def change_grants(self, room, grants):
+        before = copy(room)
+        room._fill_overwrites(dict(permission_overwrites=grants))
+        await self.cog.on_guild_channel_update(before, room)
+
+    async def test_lounge_music_existing_access_survives_without_override(self):
+        original = dict(sdk.grant(411916947773587456, connect=True, speak=True), type=1)
+        room = await self.music_lounge(original=[original])
+        self.assertTrue(room.permissions_for(self.guild.get_member(self.music)).connect)
+        await self.transition(room.id, self.music)
+        await self.transition(None, 8)
+        self.assertFalse(utils.has_delete_task(room.id))
+        self.clock.monotonic.return_value += 42
+        with patch('asyncio.sleep', new_callable=AsyncMock) as wait:
+            await self.transition(None, self.music)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[room.id])
+            wait.assert_awaited_once_with(78)
+        self.delete.assert_awaited_once_with(room.id, reason='Temp VC idle timeout')
+        self.assertEqual(room.overwrites, self.category.overwrites)
+
+    async def test_lounge_music_waits_for_exact_restore_and_keeps_private_controls(self):
+        deny = sdk.grant(self.guild.id, stream=False)
+        room = await self.music_lounge(original=[deny])
+        grant = dict(sdk.grant(self.music, connect=True, send_messages=True, embed_links=True), type=1)
+        await self.change_grants(room, [deny, grant])
+        self.assertFalse(lounge_voice.binding(self.guild).room_matches(room))
+        await self.transition(room.id, self.music)
+        await self.transition(None, self.music)
+        await self.transition(None, 8)
+        self.assertFalse(utils.has_delete_task(room.id))
+        await self.change_grants(room, [dict(grant, allow=0, deny=discord.Permissions.connect.flag), deny])
+        await self.cog._schedule_cleanup(room, force=True)
+        self.assertFalse(utils.has_delete_task(room.id))
+        self.clock.monotonic.return_value += 30
+        await self.change_grants(room, [deny])
+        self.assertTrue(utils.has_delete_task(room.id))
+        await self.transition(room.id, 8)
+        self.assertFalse(utils.has_delete_task(room.id))
+        self.assertEqual(self.cog._get_control_channel(self.click(room), room.id), (self.user, room, None))
+        self.delete.assert_not_called()
+
+    async def test_lounge_music_timer_rechecks_original_template(self):
+        room = await self.music_lounge()
+        await self.transition(room.id, self.music)
+        await self.transition(None, 8)
+        def drift(_):
+            self.category._fill_overwrites(dict(permission_overwrites=[sdk.grant(self.guild.id, stream=False)]))
+        with patch('asyncio.sleep', side_effect=drift):
+            await self.transition(None, self.music)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[room.id])
+        self.delete.assert_not_called()
+        self.assertTrue(utils.is_temp_vc_id(room.id))
+
+    async def test_lounge_music_restore_before_departure_and_reconnect(self):
+        room = await self.music_lounge()
+        grant = dict(sdk.grant(self.music, connect=True), type=1)
+        await self.change_grants(room, [grant])
+        await self.transition(room.id, self.music)
+        await self.transition(None, 8)
+        await self.change_grants(room, [])
+        self.assertIn(self.music, room.voice_states)
+        self.assertFalse(utils.has_delete_task(room.id))
+        self.clock.monotonic.return_value += 85
+        await self.cog.on_disconnect()
+        await self.transition(None, self.music)
+        self.assertFalse(utils.has_delete_task(room.id))
+        self.cog.bot.get_guild.return_value = self.guild
+        with patch('asyncio.sleep', new_callable=AsyncMock) as wait:
+            await self.cog.on_resumed()
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[room.id])
+            wait.assert_awaited_once_with(120)
+        self.delete.assert_awaited_once_with(room.id, reason='Temp VC idle timeout')
+
+    async def test_lounge_music_timer_rejects_rebinding_and_unrelated_member_edits(self):
+        room = await self.music_lounge()
+        await self.transition(room.id, self.music)
+        await self.transition(None, self.music)
+        self.assertNotIn(HUB, self.cog._music_rooms)
+        self.assertFalse(utils.has_delete_task(room.id))
+        await self.change_grants(room, [dict(sdk.grant(7, connect=False), type=1)])
+        await self.transition(None, 8)
+        await self.cog._schedule_cleanup(room, force=True)
+        self.assertFalse(utils.has_delete_task(room.id))
+        def rebind(_):
+            utils.TEMP_VC_CHATS[room.id] = sdk.A.chat_id
+        with patch('asyncio.sleep', side_effect=rebind):
+            await self.change_grants(room, [])
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[room.id])
+        self.delete.assert_not_called()
+        self.assertTrue(utils.is_temp_vc_id(room.id))
 
     async def test_central_lounge_non_gamer_restart_and_room_controls(self):
         self.centralize()
