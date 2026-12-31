@@ -278,7 +278,7 @@ class Trial:
             return "allocated"
 
     def reserve(self, key, request, when, *, choice=None, region_confirmed=False, observation=UNKNOWN,
-                expected_remaining=None, expected_expiry=None):
+                expected_remaining=None, expected_expiry=None, expected_source=None):
         # Synthetic decision only. No location, ID, language or network data collected.
         if region_confirmed is not True:
             raise Refused("region not confirmed")
@@ -297,6 +297,9 @@ class Trial:
             debits = {}
             spend = 1
             tier, limit = _policy(s).tier(m["level"], observation)
+            source = "booster" if m["boosts"] else tier
+            if expected_source is not None and source != expected_source:
+                raise Refused("stale source")
             if m["boosts"]:
                 model = "astra" if choice is None else choice
                 spend = COINS[model]

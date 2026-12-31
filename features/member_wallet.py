@@ -33,6 +33,10 @@ class Points:
             raise ValueError("invalid wallet snapshot")
 
 
+class ReservationDeclined(Exception):
+    """The ledger explicitly confirmed that this attempt made no reservation."""
+
+
 class PointLedger(Protocol):
     """Offline injection boundary. The ledger must revalidate inside each transaction."""
     def checkin(self, guild: int, user: int, when: datetime) -> str: ...
@@ -89,7 +93,8 @@ def _description(coins, points, hk, *, unavailable=False):
         lines.extend([f"**AI 點**　可用 {points.available}　待結算 {points.held}{limit}",
                       f"有效至 {points.expires} 香港時間當日結束"])
         if points.held:
-            lines.append("待結算點數仍佔儲位，請等候對帳。")
+            lines.append("待結算點數仍佔儲位，請等候對帳。" if points.capacity is not None
+                         else "待結算點數暫不可用，請等候對帳。")
         if not points.active:
             lines.append("AI 暫停使用，已記錄的點數保留至到期。")
     lines.append("每題預留　Terra 1 點 · Sol 2 點 · Astra 8 點")
@@ -167,6 +172,9 @@ class WalletButton(discord.ui.Button):
                         backend.confirm, *context, inter.id, self.model, self.quote), 3)
                     if not isinstance(updated, Points) or updated.held:
                         raise ValueError("unsettled")
+                except ReservationDeclined:
+                    return await finish("額度或資格已變更，今次冇扣點，請重新選擇。" if hk else
+                                        "額度或資格已變更，本次未扣點，請重新選擇。")
                 except Exception:
                     return await finish("結果待確認，請先查看錢包，勿重複提交。")
                 return await finish(f"模擬完成 · {self.model} · 剩餘 {updated.available} AI 點。")

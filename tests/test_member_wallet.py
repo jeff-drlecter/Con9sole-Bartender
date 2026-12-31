@@ -3,6 +3,7 @@ import asyncio
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,8 +13,8 @@ import config
 from cogs.daily_checkin import DailyCheckin
 from cogs.menu import Menu
 from features.daily_checkin import CheckinStore
-from features.member_wallet import Points, Wallet, WalletButton
-from ai_trial import Funding, HK, Trial, _balance, held_savings
+from features.member_wallet import Points, ReservationDeclined, Wallet, WalletButton
+from ai_trial import BOOST_POOLS, Funding, HK, Refused, Trial, _balance
 from ai_trial_policy import GuildBoosts
 from quick_bar_fakes import interaction, member
 
@@ -42,15 +43,30 @@ class MockPoints:
             raise ValueError
         s = self.trial.snapshot()
         expiry = date.fromordinal(s["start"] + s["days"] - 1)
-        return Points(_balance(s, "sim-A", "daily"), held_savings(s, "sim-A"),
-                      self.observation.capacity, expiry, self.region_ok)
+        account = s["members"]["sim-A"]
+        booster = account["boosts"] > 0
+        pools = BOOST_POOLS if booster else ("daily",)
+        remaining = sum(_balance(s, "sim-A", pool) for pool in pools)
+        held = sum(sum(r["debits"].values()) for r in s["requests"].values()
+                   if r["member"] == "sim-A" and r["state"] == "held")
+        return Points(remaining, held, None if booster else self.observation.capacity,
+                      expiry, self.region_ok and (booster or account["level"] < 350))
 
     def confirm(self, guild, user, when, request, model, expected):
         if self.read(guild, user, when) != expected:
-            raise ValueError
-        ticket = self.trial.reserve("sim-A", request, when, choice=model.lower(),
-                                    region_confirmed=self.region_ok, observation=self.observation,
-                                    expected_remaining=expected.available, expected_expiry=expected.expires)
+            raise ReservationDeclined
+        try:
+            ticket = self.trial.reserve(
+                "sim-A", request, when, choice=model.lower(), region_confirmed=self.region_ok,
+                observation=self.observation, expected_remaining=expected.available,
+                expected_expiry=expected.expires,
+                expected_source="booster" if expected.capacity is None else "saved")
+        except Refused as exc:
+            # Only a proven rejection before reservation is safe to report as no debit.
+            # A duplicate could refer to an earlier, still outstanding request.
+            if str(exc) == "duplicate request":
+                raise
+            raise ReservationDeclined from exc
         self.calls += 1
         if not self.uncertain:
             self.trial.settle(ticket.cycle, request, ticket.model, 2000, 1000)
@@ -104,8 +120,9 @@ class PrivateWalletTests(unittest.IsolatedAsyncioTestCase):
         inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         return inter.edit_original_response.await_args.kwargs
 
-    async def tap(self, control, identity=10, private=True):
+    async def tap(self, control, identity=10, private=True, *, request=900):
         inter = self.inter(identity, private)
+        inter.id = request
         await control.callback(inter)
         inter.response.defer.assert_awaited_once_with(ephemeral=True, thinking=True)
         inter.followup.send.assert_not_called()
@@ -275,3 +292,48 @@ class PrivateWalletTests(unittest.IsolatedAsyncioTestCase):
             self.points.trial.reserve("sim-A", 92, self.now, choice="terra", region_confirmed=True,
                                       expected_remaining=offer.available, expected_expiry=offer.expires)
         self.assertEqual(self.points.read(1, 10, self.now).available, 1)
+
+    async def test_independent_quotes_report_only_one_confirmed_debit(self):
+        await self.checkin()
+        self.now += timedelta(days=1)
+        second = await self.checkin(2)
+        panel = await self.tap(button(second["view"], "我的錢包"))
+        self.assertIn("可用 2", panel["embed"].description)
+        terra = button(panel["view"], "Terra")
+        controls = [button((await self.tap(terra))["view"], "確認") for _ in range(2)]
+        reserve = self.points.trial.reserve
+        barrier = Barrier(2, timeout=2)
+
+        def together(*args, **kwargs):
+            barrier.wait()
+            return reserve(*args, **kwargs)
+
+        with patch.object(self.points.trial, "reserve", side_effect=together):
+            results = await asyncio.gather(*(self.tap(c, request=i) for i, c in enumerate(controls, 71)))
+        lines = [r["content"] for r in results]
+        self.assertEqual(sum("模擬完成" in line for line in lines), 1)
+        self.assertEqual(sum("本次未扣點" in line for line in lines), 1)
+        self.assertEqual(self.points.calls, 1)
+        self.assertEqual(self.points.read(1, 10, self.now).available, 1)
+
+    async def test_booster_and_saved_balances_do_not_stack_or_follow_club_changes(self):
+        await self.checkin()
+        self.daily.store.adjust_coins(1, 20, 10, 30, 5, "fixture", self.now, 10)
+        self.daily.store.play_dice(1, 10, 31, "big", 1)
+        self.assertEqual(self.points.read(1, 10, self.now).available, 1)
+        self.now += timedelta(days=15)
+        self.points.trial.change("sim-A", self.now, 10, 1)
+        second = await self.checkin(2)
+        self.assertIn("簽到進度", second["content"])
+        panel = await self.tap(button(second["view"], "我的錢包"))
+        self.assertIn("可用 80", panel["embed"].description)
+        self.assertNotIn("儲位", panel["embed"].description)
+        quote = await self.tap(button(panel["view"], "Astra"))
+        self.assertIn("預留後餘 72", quote["content"])
+        result = await self.tap(button(quote["view"], "確認"))
+        self.assertIn("剩餘 72", result["content"])
+        self.points.trial.change("sim-A", self.now, 10, 0)
+        self.assertEqual(self.points.read(1, 10, self.now).available, 1)
+        with self.assertRaisesRegex(Refused, "stale source"):
+            self.points.trial.reserve("sim-A", 93, self.now, choice="terra", region_confirmed=True,
+                                      expected_remaining=1, expected_source="booster")
