@@ -7,7 +7,7 @@ from pathlib import Path
 import socket
 import struct
 
-from features.resident_package import ENDPOINT, MAX_BYTES, MODES, TARGETS, encode, package, sha, unpack
+from features.resident_package import ENDPOINT, MAX_BYTES, MODES, TARGETS, encode, mode_index, package, sha, unpack
 
 WORKER = Path(__file__).with_name('resident_worker.sh')
 
@@ -69,7 +69,7 @@ class Version:
         if feature is not None:
             slot = 1 + list(MODES).index(feature)
             expected = self.modes[feature]
-            value = int(expected == MODES[feature])
+            value = mode_index(feature, expected)
         else:
             slot = 1 + len(MODES) + list(self.aliases).index(term) if term in self.aliases else 0
             expected = self.aliases.get(term)
@@ -86,7 +86,7 @@ async def prepare(revision, aliases, modes):
     validate_routes(aliases)
     # The immutable script receives only bounded integers. No package text,
     # user input or application environment is exposed to the interpreter.
-    table = [-1] + [int(modes[name] == MODES[name]) for name in MODES]
+    table = [-1] + [mode_index(name, modes[name]) for name in MODES]
     table.extend(TARGETS.index(v) for v in aliases.values())
     spawn = asyncio.create_task(asyncio.create_subprocess_exec(
         '/bin/sh', str(WORKER), *map(str, table), cwd=WORKER.parent, env={},
