@@ -18,6 +18,7 @@ from core.ui import SafeView
 from features.club_blackjack import BlackjackStore
 from features.daily_checkin import COINS, CheckinStore
 from features.language_preferences import language
+from features.member_wallet import Wallet, WalletButton, checkin_note
 from features.drink_views import FeatureButton
 
 log = logging.getLogger(__name__)
@@ -72,6 +73,7 @@ class DailyCheckin(commands.Cog):
         self.store = CheckinStore(DATA_DIR / "daily_checkin.sqlite3")
         self.blackjack = BlackjackStore(self.store)
         self._games_view = None
+        self.wallet: Wallet | None = None  # Disabled until explicitly wired.
 
     async def cog_load(self):
         if self._games_view is None:
@@ -111,7 +113,7 @@ class DailyCheckin(commands.Cog):
         # to stay private even if ephemeral=False is requested.
         await inter.response.defer(ephemeral=True, thinking=True)
 
-        async def finish(key):
+        async def finish(key, *, credited=False):
             text = private_text(inter.user, key)
             card = {}
             if key == "channel":
@@ -133,10 +135,19 @@ class DailyCheckin(commands.Cog):
                         log.exception("Club coin balance unavailable")
                 # Enrich this check-in's freshly built card only. Generic member
                 # cards and their existing navigation remain unchanged.
+                wallet = getattr(self, "wallet", None)
                 if card.get("view") is not None:
                     card["view"].add_item(games_button(row=3))
+                elif isinstance(wallet, Wallet):
+                    card["view"] = SafeView(timeout=180)
+                    card["view"].add_item(games_button())
                 else:
                     card["view"] = CheckinGamesView.receipt()
+                if isinstance(wallet, Wallet):
+                    note = await checkin_note(wallet, member, when, credited=credited)
+                    if note:
+                        text += "\n" + note
+                    card["view"].add_item(WalletButton(wallet, member.id, row=3))
             await inter.edit_original_response(content=text, **card,
                                                allowed_mentions=discord.AllowedMentions.none())
 
@@ -184,9 +195,9 @@ class DailyCheckin(commands.Cog):
             await asyncio.to_thread(self.store.delivered, guild.id, member.id, when, receipt.id)
         except (discord.HTTPException, aiohttp.ClientError, OSError, sqlite3.Error):
             log.exception("Daily check-in credit saved; receipt delivery unconfirmed")
-            await finish("uncertain")
+            await finish("uncertain", credited=True)
             return
-        await finish("done")
+        await finish("done", credited=True)
 
 
 async def setup(bot):

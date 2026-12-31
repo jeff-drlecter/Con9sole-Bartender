@@ -37,6 +37,11 @@ def is_private_component(interaction: discord.Interaction) -> bool:
 
 async def show_private_menu(interaction: discord.Interaction, *, embed=None, view=None, content=None, banner=None) -> None:
     """Navigate in place only on private panels. Shared cards always open a private reply."""
+    if getattr(view, "layer", None) == "records":
+        from features.member_wallet import WalletButton, current
+        wallet = current(getattr(interaction, "client", None))
+        if wallet is not None:
+            view.add_item(WalletButton(wallet, interaction.user.id, row=2))
     artwork = banner_file(embed, banner, interaction) if embed is not None and banner else None
     if is_private_component(interaction):
         attachments = [artwork] if artwork else []

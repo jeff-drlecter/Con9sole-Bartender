@@ -277,7 +277,8 @@ class Trial:
             m["peak"] = boosts
             return "allocated"
 
-    def reserve(self, key, request, when, *, choice=None, region_confirmed=False, observation=UNKNOWN):
+    def reserve(self, key, request, when, *, choice=None, region_confirmed=False, observation=UNKNOWN,
+                expected_remaining=None, expected_expiry=None):
         # Synthetic decision only. No location, ID, language or network data collected.
         if region_confirmed is not True:
             raise Refused("region not confirmed")
@@ -333,6 +334,11 @@ class Trial:
                 checked = s["checkins"].get(key, {}).get(str(today)) == "rank"
                 pool = "daily" if checked and used == 0 else "rank"
                 additional = COST[model]
+            if expected_remaining is not None and (type(expected_remaining) is not int
+                                                   or remaining != expected_remaining):
+                raise Refused("stale balance")
+            if expected_expiry is not None and expected_expiry != date.fromordinal(s["start"] + s["days"] - 1):
+                raise Refused("stale period")
             if any(r["state"] == "held" and (r["model"] == model or r["member"] == key)
                    for r in _requests(s)):
                 raise Refused("awaiting reconciliation")
