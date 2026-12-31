@@ -10,7 +10,7 @@ from .journal import Journal
 from .worker import table
 
 ROOT = Path(__file__).resolve().parent
-BASE = '1b868aabd9ab22eaeb243e024bbfb0b478197269'
+BASE = '151805a516c223358eb7eaabcbd97c17d5cebc4c'
 REPO = 'jeff-drlecter/Con9sole-Bartender'
 SOURCE = 'd60d0158dd66693577ef829b0e6e84a7fa2806d5'
 
@@ -92,11 +92,11 @@ class Switch:
         self.journal = None
 
     @classmethod
-    async def recover(cls, image, path, *, create=False):
+    async def recover(cls, image, path, *, witness, create=False):
         if image != BASE:
             raise ValueError('incompatible image')
         owner = cls(image)
-        owner.journal = Journal(path, POLICY, create=create)
+        owner.journal = Journal(path, POLICY, witness=witness, create=create)
         owner.used.update(CHAIN[i].digest for i in owner.journal.used)
         try:
             # Rebuild only generations still confirmed healthy. Never reinstall or

@@ -142,10 +142,17 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         from pathlib import Path
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.path = Path(tmp.name) / 'history.db'
+        self.path = Path(tmp.name) / 'restore' / 'history.db'
+        self.path.parent.mkdir()
+        self.guard = Path(tmp.name) / 'retained'
+        self.guard.mkdir()
+
+    @property
+    def witness(self):
+        return self.guard / self.path.name
 
     async def boot(self, create=False):
-        owner = await Switch.recover(BASE, self.path, create=create)
+        owner = await Switch.recover(BASE, self.path, witness=self.witness, create=create)
         self.addAsyncCleanup(owner.close)
         return owner
 
@@ -194,7 +201,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             await self.boot(True)
         await owner.close()
         with self.assertRaises(ValueError):
-            await Switch.recover('f'*40, self.path)
+            await Switch.recover('f'*40, self.path, witness=self.witness)
         pristine = self.path.read_bytes()
         for row, value in ((1, 'ok1'), (1, 'try1'), (2, 'try0'), (0, 'unrelated'), (2, None)):
             self.path.write_bytes(pristine)
@@ -235,7 +242,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             self.path = self.path.with_name(phase + '.db')
             proc = await asyncio.create_subprocess_exec(
                 sys.executable, '-I', '-B', str(ROOT / 'crash_trial.py'), phase, str(self.path),
-                env={}, stdin=asyncio.subprocess.DEVNULL)
+                str(self.witness), env={}, stdin=asyncio.subprocess.DEVNULL)
             try:
                 self.assertEqual(await asyncio.wait_for(proc.wait(), 10), 73)
             finally:
@@ -255,3 +262,87 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(again.active, A.digest)
             await self.reject_replay(again)
             await again.close()
+
+    async def test_full_db_rollback_cannot_undo_promotion_or_retirement(self):
+        from rank_lab.journal import SnapshotMismatch
+        owner = await self.boot(True)
+        await owner.install(A, FIRST)
+        await owner.close()
+        snap_a = self.path.read_bytes()
+        owner = await self.boot()
+        await owner.install(B, NEXT)
+        await owner.close()
+        snap_b = self.path.read_bytes()
+
+        async def stale(snapshot):
+            current = self.path.read_bytes()
+            retained = self.witness.read_bytes()
+            self.path.write_bytes(snapshot)
+            with patch.object(Switch, '_start') as start:
+                with self.assertRaises(SnapshotMismatch):
+                    await self.boot()
+                start.assert_not_called()
+            self.assertEqual(retained, self.witness.read_bytes())
+            self.assertEqual(snapshot, self.path.read_bytes())
+            self.path.write_bytes(current)
+
+        await stale(snap_a)
+        owner = await self.boot()
+        self.assertEqual(owner.active, B.digest)
+        await owner.current.close()
+        await owner.order(sample())
+        await owner.close()
+        await stale(snap_b)
+        await stale(snap_a)
+        good = await self.boot()
+        self.assertEqual(good.active, A.digest)
+        await self.reject_replay(good)
+
+    async def test_equal_length_different_decision_and_missing_witness(self):
+        import sqlite3
+        from rank_lab.journal import SnapshotMismatch
+        owner = await self.boot(True)
+        await owner.install(A, FIRST)
+        await owner.install(B, NEXT)
+        await owner._discard(owner.current)
+        await owner.close()
+        with sqlite3.connect(self.witness) as db:
+            db.execute("UPDATE tip SET digest='wrong-at-same-step'")
+        db.close()
+        with self.assertRaises(SnapshotMismatch):
+            await self.boot()
+        self.witness.rename(self.guard / 'offline')
+        with self.assertRaises(sqlite3.OperationalError):
+            await self.boot()
+        self.assertFalse(self.witness.exists())
+        with self.assertRaises(ValueError):
+            await Switch.recover(BASE, self.path, witness=self.path.parent / 'nearby')
+
+    async def test_checkpoint_write_failure_aborts_promotion(self):
+        import sqlite3
+        owner = await self.boot(True)
+        await owner.install(A, FIRST)
+        owner.journal.db.execute("""CREATE TRIGGER guard.reject_promotion BEFORE UPDATE ON tip
+            WHEN new.step=4 BEGIN SELECT RAISE(ABORT, 'simulated failure'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            await owner.install(B, NEXT)
+        self.assertTrue(owner.closed)
+        await owner.close()
+        fresh = await self.boot()
+        self.assertEqual(fresh.active, A.digest)
+        await self.reject_replay(fresh)
+
+
+class Publication(unittest.TestCase):
+    def test_historical_publisher_and_conflicting_records(self):
+        from rank_lab.publisher_replay import replay
+        self.assertEqual(replay(), 19)
+
+    def test_draft_content_cannot_reuse_a_main_deployment(self):
+        from rank_lab.handoff import SOURCE
+        from rank_lab.publisher import audit
+        from rank_lab.publisher_replay import RECORDS, STATUS_PATH
+        with self.assertRaises(ValueError):
+            audit(RECORDS.get, SOURCE)
+        with self.assertRaises(ValueError):
+            audit({**RECORDS, STATUS_PATH: []}.get, BASE)

@@ -5,11 +5,11 @@ from pathlib import Path
 import sys
 
 
-async def crash(phase, path):
+async def crash(phase, path, witness):
     from rank_lab.handoff import A, B, BASE, ROOT, Switch
     from types import SimpleNamespace
 
-    owner = await Switch.recover(BASE, path, create=True)
+    owner = await Switch.recover(BASE, path, witness=witness, create=True)
     try:
         await owner.install(A, (ROOT / 'a.rank').read_bytes())
         record = owner._record

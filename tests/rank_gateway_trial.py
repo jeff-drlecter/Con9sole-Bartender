@@ -10,6 +10,8 @@ from time import monotonic
 from unittest.mock import patch
 
 from rank_lab.handoff import A, B, BASE, ROOT, Switch
+from rank_lab.journal import SnapshotMismatch
+from rank_lab.publisher_replay import replay
 from resident_gateway_trial import budget, check, offline, setup
 
 
@@ -32,6 +34,7 @@ async def verify(calls, owner, peer, fault, sample, reboot):
 
     await owner.install(A, (ROOT / 'a.rank').read_bytes())
     check(await ask() == stock, 'baseline differs')
+    owner = await reboot(save='A')
     old = owner.current
     preopened = await calls.open(other=True)
     # One real numeric request is in flight at the exact moment of the swap.
@@ -68,7 +71,7 @@ async def verify(calls, owner, peer, fault, sample, reboot):
     during = len(peer.acks)
     check(owner.active == B.digest and not owner.fallbacks, 'not on B')
     form = await calls.open()
-    owner = await reboot()
+    owner = await reboot(save='B', restore='A')
     check(owner.active == B.digest and await ask(other=True) == new, 'B not restored')
     broken = owner.current
     child = broken.proc
@@ -95,7 +98,7 @@ async def verify(calls, owner, peer, fault, sample, reboot):
         print('ACKs_after_stop_before_discard', pause_acks(peer.acks, after_signal, stamps[0]))
     check(owner.active == A.digest and owner.fallbacks == 1, 'did not restore A')
     check(child.returncode is not None and await ask(other=True) == stock, 'rollback incomplete')
-    owner = await reboot()
+    owner = await reboot(restore='B')
     check(owner.active == A.digest and await ask() == stock, 'rollback lost on restart')
     for receipt, name in ((A, 'a.rank'), (B, 'b.rank')):
         try:
@@ -119,6 +122,11 @@ async def trial(root, sample):
     from resident_peer import Responses, loopback, members
 
     pid = os.getpid()
+    print(f'PUBLISHER offline_replay=1 conflicts_rejected={replay()}')
+    retained = root / 'retained'
+    retained.mkdir()
+    restore = root / 'restore'
+    restore.mkdir()
     async with Bot(resident=ResidentSearch.installed()) as bot:
         await setup(bot, root)
         sample('startup')
@@ -128,13 +136,30 @@ async def trial(root, sample):
             async with loopback(bot) as (peer, gateway, reader):
                 calls.peer = peer
                 for fault in ('exit', 'stall'):
-                    history = root / (fault + '.db')
-                    owner = await Switch.recover(BASE, history, create=True)
+                    history = restore / (fault + '.db')
+                    witness = retained / history.name
+                    owner = await Switch.recover(BASE, history, witness=witness, create=True)
+                    saved = {}
 
-                    async def reboot():
+                    async def reboot(*, save=None, restore=None):
                         nonlocal owner
                         await owner.close()
-                        owner = await Switch.recover(BASE, history)
+                        if save:
+                            saved[save] = history.read_bytes()
+                        if restore:
+                            # Only the fixture may put the intact current file back.
+                            good = history.read_bytes()
+                            history.write_bytes(saved[restore])
+                            try:
+                                with patch.object(Switch, '_start', side_effect=AssertionError('stale worker')):
+                                    await Switch.recover(BASE, history, witness=witness)
+                            except SnapshotMismatch:
+                                print('SNAPSHOT', fault, f'stale_{restore}=blocked workers_started=0')
+                            else:
+                                raise AssertionError('retired version restored')
+                            finally:
+                                history.write_bytes(good)
+                        owner = await Switch.recover(BASE, history, witness=witness)
                         return owner
 
                     async def order(_modal, matches):

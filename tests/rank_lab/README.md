@@ -30,7 +30,18 @@ the four original objects, access decisions and sole reply. A pending request ca
 advance to B after a late fault. A crashed or stalled worker is discarded on lookup.
 If neither worker answers, the original local order applies. No resubmission.
 
-## Recovery within one isolated trial
+## Publisher and recovery evidence
+
+The audit covers one existing production push for the base image, never the
+draft programs. Pass a trusted repository-scoped GitHub REST reader to
+`publisher.audit` for an independent read of run 52839947607, the signed base
+commit, deploy job and production deployment 8969558474 with its latest status.
+It checks the account IDs, original and triggering actors, repository, workflow,
+event, attempt, exact revision, job and deployment association. A different
+target cannot inherit this evidence. The offline CI replay uses only a projection
+of those public records and contradictory examples. It cannot authenticate a
+caller, prove human approval or authorize a future push. No token is required
+in the container. No live workflow or delivery path uses this trial.
 
 Only two programs from jeff-drlecter/Con9sole-Bartender at commit
 `d60d0158dd66693577ef829b0e6e84a7fa2806d5` are trusted by content.
@@ -46,11 +57,21 @@ bytes and probing them again. The original in-memory switch remains available
 for stateless unit tests. A missing, inconsistent, incompatible or locked
 history blocks recovery. No automatic reset or request replay is allowed.
 
+The restored directory contains the entire history database. A different
+directory retains a checkpoint (random installation ID, step and history
+digest). The controller updates both files in one attached SQLite transaction,
+using rollback journals and FULL synchronization. It checks both before starting
+any worker. Older snapshots can have a valid internal checksum. The retained
+checkpoint rejects them, including a snapshot from before a later rollback.
+The fixture alone puts the current file back after each rejected restore.
+Missing evidence requires reconciliation, never automatic initialization.
+
 The unit suite abruptly exits the owner process before and after promotion
 and immediately after recording rollback. The separate SDK trial restarts the
 ranking controller while keeping the simulated Gateway connected. The database
-is temporary. No survival across volume loss, full snapshot rollback, hostile
-storage changes, host failure or a real Discord reconnect is claimed.
+is temporary. These are separate restore scopes on one test host. Restoring
+both files together, losing the volume, hostile storage changes, host failure
+and real Discord reconnects are outside this proof.
 
 The isolated child has an empty environment and a fixed executable and interpreter
 path. It has no OS isolation from its own account. Never supply untrusted native
