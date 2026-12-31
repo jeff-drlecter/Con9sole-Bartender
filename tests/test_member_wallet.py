@@ -1,5 +1,7 @@
 """Exercise the real private entry points with temporary Club and mock AI books."""
 import asyncio
+import os
+import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +15,7 @@ import config
 from cogs.daily_checkin import DailyCheckin
 from cogs.menu import Menu
 from features.daily_checkin import CheckinStore
-from features.member_wallet import Points, ReservationDeclined, Wallet, WalletButton
+from features.member_wallet import Points, ReservationDeclined, Wallet, WalletButton, member_wallet
 from ai_trial import BOOST_POOLS, Funding, HK, Refused, Trial, _balance
 from ai_trial_policy import GuildBoosts
 from quick_bar_fakes import interaction, member
@@ -149,6 +151,16 @@ class PrivateWalletTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.points.read(1, 10, NOW).available, 1)
 
     async def test_real_menu_to_records_and_wallet(self):
+        self.assertIn("可用 1", (await self.menu_wallet())["embed"].description)
+
+    async def test_shipped_menu_has_no_model_or_claim_path(self):
+        self.daily.wallet = member_wallet(self.daily.store)
+        panel = await self.menu_wallet()
+        self.assertIn("暫未開放", panel["embed"].description)
+        self.assertNotIn("Terra", panel["embed"].description)
+        self.assertIsNone(panel["view"])
+
+    async def menu_wallet(self):
         await self.checkin()
         with patch("cogs.menu.init_stats_db"), patch("features.menu_actions.record_usage", new=AsyncMock()), \
                 patch("features.menu_actions.add_member_hint", new=AsyncMock()):
@@ -164,7 +176,7 @@ class PrivateWalletTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(response["ephemeral"])
             entry = button(response["view"], "我的錢包")
             self.assertIsInstance(entry, WalletButton)
-            self.assertIn("可用 1", (await self.tap(entry))["embed"].description)
+            return await self.tap(entry)
 
     async def test_gate_disabled_preserves_flow_and_old_buttons_stop(self):
         first = await self.checkin()
@@ -191,7 +203,7 @@ class PrivateWalletTests(unittest.IsolatedAsyncioTestCase):
     async def test_off_distinct_from_failed_read_with_language_preference(self):
         self.user.roles.append(NS(id=33, name="語境偏好｜香港", managed=False,
                                   permissions=discord.Permissions.none()))
-        self.daily.wallet = Wallet(self.daily.store)
+        self.daily.wallet = member_wallet(self.daily.store)
         panel = await self.wallet_panel()
         self.assertIn("唔互換", panel["embed"].description)
         self.assertIn("暫未開放", panel["embed"].description)
@@ -354,3 +366,47 @@ class PrivateWalletTests(unittest.IsolatedAsyncioTestCase):
         for text in ("可用 2", "待結算 8", "儲位 8 格", "只有普通儲點預留的部分會佔儲位"):
             self.assertIn(text, description)
         self.assertIsNone(panel["view"])
+
+    async def test_wallet_only_without_keys_preserves_existing_coins_and_pending_rows(self):
+        root = self.daily.store.path.parent
+        with patch("cogs.daily_checkin.DATA_DIR", root), patch.dict(os.environ, {}, clear=True):
+            self.daily = DailyCheckin(self.bot)
+            self.bot.cogs["DailyCheckin"] = self.daily
+            self.assertIsNone(self.daily.wallet.points)
+            first = await self.checkin()
+            entry = button(first["view"], "我的錢包")
+            panel = await self.tap(entry)
+            self.assertIn("結餘 0　可用 0　待結算 0", panel["embed"].description)
+            self.assertIn("暫未開放", first["content"])
+            self.assertIsNone(panel["view"])
+            with sqlite3.connect(self.daily.store.path) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM wallet_ai_balances").fetchone()[0], 0)
+                db.executemany("INSERT INTO wallet_ai_balances VALUES(?,?,?,?,?)",
+                               [(1, 10, 5, 2, "2027-01-10"), (1, 11, 92, 3, "2027-02-10")])
+            db.close()
+            with patch.dict(os.environ, {"MEMBER_WALLET_ENABLED": "0"}):
+                self.daily = DailyCheckin(self.bot)
+                self.bot.cogs["DailyCheckin"] = self.daily
+                self.assertIsNone(self.daily.wallet)
+                self.assertNotIn("embed", await self.tap(entry))
+                self.assertEqual(self.daily.store.balance(1, 10), 10)
+            self.daily = DailyCheckin(self.bot)
+            self.bot.cogs["DailyCheckin"] = self.daily
+            duplicate = await self.checkin(2)
+            entry = button(duplicate["view"], "我的錢包")
+            before = (await self.tap(entry))["embed"].description
+            self.assertIn("結餘 5　可用 0　待結算 2", before)
+            self.assertNotIn("92", before)
+            self.now += timedelta(days=1)
+            after = (await self.tap(entry))["embed"].description
+            self.assertIn("結餘 0　可用 0　待結算 2", after)
+            self.assertEqual(self.daily.store.balance(1, 10), 10)
+            self.channel.send.assert_awaited_once()
+
+    async def test_optional_schema_failure_does_not_block_club(self):
+        with patch("features.member_wallet.connect_sqlite", side_effect=sqlite3.OperationalError):
+            self.daily.wallet = member_wallet(self.daily.store)
+        self.assertIsNone(self.daily.wallet)
+        result = await self.checkin()
+        self.assertEqual(self.daily.store.balance(1, 10), 10)
+        self.assertNotIn("AI", result["content"])

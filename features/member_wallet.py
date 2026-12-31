@@ -1,7 +1,9 @@
-"""Opt-in private wallet UI. No provider, credentials or activation by default."""
+"""Private wallet. The runtime has no AI issuer, spend path or provider."""
 from __future__ import annotations
 
 import asyncio
+import os
+import sqlite3
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Protocol
@@ -11,6 +13,7 @@ import discord
 import config
 from core.permissions import is_verified_member
 from core.ui import SafeView
+from core.sqlite_storage import connect_sqlite
 from features.daily_checkin import CheckinStore, HK
 from features.language_preferences import language
 
@@ -33,6 +36,29 @@ class Points:
             raise ValueError("invalid wallet snapshot")
 
 
+@dataclass(frozen=True)
+class PausedPoints:
+    """Read-only point balances. No grants, settlement or automatic expiry of holds."""
+    saved: int
+    held: int
+    expires: date | None
+
+
+def paused_snapshot(store: CheckinStore, guild: int, user: int, when: datetime) -> PausedPoints:
+    today = when.astimezone(HK).date()
+    with connect_sqlite(store.path) as db:
+        db.execute("PRAGMA query_only=ON")
+        row = db.execute("""SELECT saved, held, valid_through FROM wallet_ai_balances
+                            WHERE guild=? AND user=?""", (guild, user)).fetchone()
+    if row is None:
+        return PausedPoints(0, 0, None)
+    saved, held, stamp = row
+    if any(type(n) is not int or n < 0 for n in (saved, held)):
+        raise ValueError("invalid paused balance")
+    expires = date.fromisoformat(stamp)
+    return PausedPoints(saved if expires >= today else 0, held, expires)
+
+
 class ReservationDeclined(Exception):
     """The ledger explicitly confirmed that this attempt made no reservation."""
 
@@ -51,6 +77,24 @@ class PointLedger(Protocol):
 class Wallet:
     club: CheckinStore
     points: PointLedger | None = None
+
+
+def member_wallet(store: CheckinStore) -> Wallet | None:
+    """Only the wallet is shipped. Switching it off never drops balances."""
+    if os.getenv("MEMBER_WALLET_ENABLED", "1") != "1":
+        return None
+    try:
+        # Same backup and transaction policy as check-ins, independent accounting.
+        with connect_sqlite(store.path) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS wallet_ai_balances (
+                guild INTEGER NOT NULL, user INTEGER NOT NULL,
+                saved INTEGER NOT NULL CHECK(saved >= 0),
+                held INTEGER NOT NULL CHECK(held >= 0),
+                valid_through TEXT NOT NULL, PRIMARY KEY(guild, user))""")
+    except sqlite3.Error:
+        # Optional UI failure must not prevent check-ins or games from loading.
+        return None
+    return Wallet(store)
 
 
 def current(bot):
@@ -82,12 +126,18 @@ async def checkin_note(wallet, member, when, *, credited):
     return lines.get(state if type(state) is str else None, "AI 點入帳結果待確認，請查看錢包。")
 
 
-def _description(coins, points, hk, *, unavailable=False):
+def _description(coins, points, hk, *, paused=None):
     amount = f"{coins:,}" if type(coins) is int else "暫未能核對"
     lines = [f"**俱樂部幣**　{amount}"]
-    if points is None:
-        lines.append("**AI 點**　暫未能核對，已停止使用。" if unavailable else
-                     "**AI 點**　暫未開放，未有可用額度。")
+    if paused is not None:
+        lines.append("**AI 點**　暫未開放，唔派點亦唔扣點。" if hk else
+                     "**AI 點**　暫未開放，暫停派點及扣點。")
+        lines.append(f"結餘 {paused.saved}　可用 0　待結算 {paused.held}")
+        lines.append(f"帳期截至 {paused.expires}（香港時間）" if paused.expires else "尚無到期日")
+        if paused.held:
+            lines.append("待結算點數保留至核對完成。")
+    elif points is None:
+        lines.append("**AI 點**　暫未能核對，已停止使用。")
     else:
         limit = f"　儲位 {points.capacity} 格" if points.capacity is not None else ""
         lines.extend([f"**AI 點**　可用 {points.available}　待結算 {points.held}{limit}",
@@ -97,7 +147,8 @@ def _description(coins, points, hk, *, unavailable=False):
                          "待結算點數暫不可用，只有普通儲點預留的部分會佔儲位。")
         if not points.active:
             lines.append("AI 暫停使用，已記錄的點數保留至到期。")
-    lines.append("每題預留　Terra 1 點 · Sol 2 點 · Astra 8 點")
+    if points is not None and points.active:
+        lines.append("每題預留　Terra 1 點 · Sol 2 點 · Astra 8 點")
     lines.append("兩種幣唔互換，遊戲輸贏唔影響 AI 點。" if hk else "兩種幣不能互換，遊戲輸贏不影響 AI 點。")
     return discord.Embed(title="我的錢包", description="\n".join(lines), color=0x237C73)
 
@@ -147,8 +198,14 @@ class WalletButton(discord.ui.Button):
 
         backend = self.wallet.points
         context = (guild.id, self.owner, inter.created_at)
-        points = None
-        if backend is not None:
+        points = paused = None
+        if backend is None:
+            try:
+                paused = await asyncio.wait_for(asyncio.to_thread(
+                    paused_snapshot, self.wallet.club, *context), 3)
+            except Exception:
+                pass
+        else:
             try:
                 candidate = await asyncio.wait_for(asyncio.to_thread(backend.read, *context), 3)
                 if isinstance(candidate, Points) and candidate.expires >= inter.created_at.astimezone(HK).date():
@@ -199,5 +256,5 @@ class WalletButton(discord.ui.Button):
                 if points.available < cost:
                     label += f"（差 {cost - points.available} 點）"
                 panel.add_item(WalletButton(self.wallet, self.owner, row=0, label=label, model=model))
-        return await finish(embed=_description(coins, points, hk, unavailable=backend is not None),
+        return await finish(embed=_description(coins, points, hk, paused=paused),
                             view=panel)

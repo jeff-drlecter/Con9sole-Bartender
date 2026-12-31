@@ -18,7 +18,7 @@ from core.ui import SafeView
 from features.club_blackjack import BlackjackStore
 from features.daily_checkin import COINS, CheckinStore
 from features.language_preferences import language
-from features.member_wallet import Wallet, WalletButton, checkin_note
+from features.member_wallet import Wallet, WalletButton, checkin_note, member_wallet
 from features.drink_views import FeatureButton
 
 log = logging.getLogger(__name__)
@@ -73,7 +73,7 @@ class DailyCheckin(commands.Cog):
         self.store = CheckinStore(DATA_DIR / "daily_checkin.sqlite3")
         self.blackjack = BlackjackStore(self.store)
         self._games_view = None
-        self.wallet: Wallet | None = None  # Disabled until explicitly wired.
+        self.wallet = member_wallet(self.store)
 
     async def cog_load(self):
         if self._games_view is None:
