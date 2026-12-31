@@ -113,6 +113,31 @@ restores the passive reader with no persistent data changes.
    No automatic clearance is enabled. To roll back, restore the previous
    approved image and matching inspection workflow under normal safeguards.
 
+### Private final observation (Beta) — receiver first
+
+Install only in two separately authorised releases. The receiver alone
+does **not** gate an older runner. Keep the existing release lock, private
+Admin checks, backup, automatic pair and all occupancy rules. Do not
+start the first install without a supervised window for the last manual
+check. Verify the running receiver and health before enabling the waiting
+runner on the new base. Do not combine both changes on an old image or
+use emergency mode for bootstrap. Hold unrelated releases in between.
+
+The receiver accepts one local manual wait tied to the live pair. Only
+while waiting, a fresh page-one private Admin `/levels voice_check` in
+the existing admin channel can offer an acknowledgement. Match the
+candidate prefix and exact run.attempt against the locked release.
+Only the same administrator may click. This confirms an observation,
+not ownership of the external release lock or permission to deploy.
+Do not click for another operator. The 45-second wait is separate from
+the original 300-second pair deadline and neither five-second sample
+is extended. Confirm promptly. At ten seconds from command entry even
+the start of a final sample is too late. Reserve the full five seconds
+for the final transport and validation so the observation is still
+under 15 seconds old at dispatch. Missing, busy, unclear,
+changed or late evidence means stop, never infer consent or retry.
+Routine queries remain private and do not acknowledge a release.
+
 ### Ordinary deploy voice veto (Beta)
 
 Keep both private manual checks above. A successful comparison can report
