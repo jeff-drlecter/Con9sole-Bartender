@@ -364,12 +364,17 @@ def _music_exception(channel: discord.VoiceChannel) -> bool:
         if not pair:
             return bool(rows(channel))
         return rows(channel) != rows(pair[0])
-    return any(row.id == JOCKIE_MUSIC_ID and row.is_member() and row.allow for row in channel._overwrites)
+    return any(row.id == JOCKIE_MUSIC_ID and row.is_member() for row in channel._overwrites)
 
 
 def _empty_for_cleanup(channel: discord.VoiceChannel) -> bool:
-    return (not channel.guild.unavailable and not channel.voice_states and not channel.members
-            and not _music_exception(channel))
+    if channel.guild.unavailable or channel.voice_states or channel.members:
+        return False
+    # The public chat binding survives a restart, unlike the in-memory
+    # music history. Require the full original template even on a cold sweep.
+    if utils.TEMP_VC_CHATS.get(channel.id) == config.PUBLIC_CHAT_CHANNEL_ID:
+        return isinstance(_music_identity(channel), lounge_voice.Lounge)
+    return not _music_exception(channel)
 
 
 async def schedule_delete_if_empty(

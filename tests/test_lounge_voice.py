@@ -136,6 +136,27 @@ class LoungeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog._get_control_channel(self.click(room), room.id), (self.user, room, None))
         self.delete.assert_not_called()
 
+    async def test_lounge_music_cold_sweep_rechecks_discord_after_restart(self):
+        room = await self.music_lounge()
+        await self.transition(room.id, self.music)
+        await self.transition(None, 8)
+        await self.change_grants(room, [dict(sdk.grant(7, connect=False), type=1)])
+        await self.transition(None, self.music)
+        utils.TEMP_VC_IDS.clear()
+        utils.TEMP_VC_CHATS.clear()
+        await utils.bootstrap_track_temp_vcs(self.guild, name_prefixes=[])
+        self.assertEqual(utils.TEMP_VC_CHATS[room.id], self.chat.id)
+        restarted = tempvc.TempVC(self.cog.bot)
+        await restarted._schedule_cleanup(room, force=True)
+        self.assertFalse(utils.has_delete_task(room.id))
+        room._fill_overwrites(dict(permission_overwrites=[]))
+        def drift(_):
+            room._fill_overwrites(dict(permission_overwrites=[sdk.grant(302, connect=True)]))
+        with patch('asyncio.sleep', side_effect=drift):
+            await restarted._schedule_cleanup(room, force=True)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[room.id])
+        self.delete.assert_not_called()
+
     async def test_lounge_music_timer_rechecks_original_template(self):
         room = await self.music_lounge()
         await self.transition(room.id, self.music)
