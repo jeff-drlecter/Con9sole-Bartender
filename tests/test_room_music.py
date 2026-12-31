@@ -1,5 +1,6 @@
 """Simulated discord.py interactions, users, voice states, HTTP and temporary SQLite."""
 import asyncio
+import sqlite3
 from copy import copy
 from types import SimpleNamespace as NS
 import unittest
@@ -50,6 +51,8 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.stop_watch)
 
     def stop_watch(self):
+        if self.service.cleanup:
+            self.service.cleanup.cancel()
         if self.service.task:
             self.service.task.cancel()
 
@@ -185,6 +188,65 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         await self.service.recover(self.guild)
         self.assertIsNone(store.pending_music())
         self.assertFalse(acl.individual(self.room))
+
+    async def test_background_recovers_late_grant_without_another_put(self):
+        self.write.side_effect = TimeoutError()
+        self.assertEqual(await self.change(), music.PENDING)
+        self.apply(self.bot, overwrite=acl.overwrite(), reason='late')
+        self.write.side_effect = self.apply
+        await asyncio.wait_for(self.service.cleanup, 5)
+        self.assertFalse(store.pending_music())
+        self.assertEqual(acl.rows(self.room), self.original)
+        self.assertEqual(self.write.await_count, 2)
+
+    async def test_expiry_survives_read_failure(self):
+        self.assertEqual(await self.change(), music.GUIDE)
+        self.service.live.started -= 31
+        self.fetch.side_effect = TimeoutError()
+        await self.service.check(self.guild, self.service.live)
+        self.assertEqual(await self.change(), music.BLOCKED)
+        self.assertIsNotNone(self.service.cleanup)
+        self.fetch.side_effect = lambda cid: copy(self.room)
+        await asyncio.wait_for(self.service.cleanup, 5)
+        self.assertFalse(store.pending_music())
+        self.assertEqual(acl.rows(self.room), self.original)
+
+    async def test_storage_lock_during_revoke(self):
+        self.assertEqual(await self.change(), music.GUIDE)
+        with patch.object(store, 'pending_music', side_effect=sqlite3.OperationalError()):
+            self.assertEqual(await self.change(42), music.PENDING)
+        await asyncio.wait_for(self.service.cleanup, 5)
+        self.assertEqual(acl.rows(self.room), self.original)
+        self.assertFalse(store.pending_music())
+
+    async def test_definitive_rejection(self):
+        self.write.side_effect = discord.HTTPException(NS(status=400, reason='invalid'), dict(code=50035))
+        self.assertEqual(await self.change(), music.BLOCKED)
+        self.assertFalse(store.pending_music())
+        self.write.assert_awaited_once()
+
+    async def test_definitive_rejection_never_deletes_someone_elses_change(self):
+        def reject(target, **kw):
+            self.apply(target, **kw)
+            raise discord.HTTPException(NS(status=400, reason='invalid'), dict(code=50035))
+        self.write.side_effect = reject
+        self.assertEqual(await self.change(), music.PENDING)
+        await self.service.recover(self.guild)
+        self.write.assert_awaited_once()
+        self.assertEqual(acl.individual(self.room), (acl.ROW,))
+
+    async def test_leave_and_return_during_grant(self):
+        for who in (self.user.id, acl.JOCKIE):
+            async def interrupt(target, **kw):
+                self.apply(target, **kw)
+                if kw['overwrite']:
+                    for dest in ((None, 501) if who == self.user.id else (501, None)):
+                        await self.transition(dest, who)
+            self.write.side_effect = interrupt
+            self.i.id += 1
+            self.assertEqual(await self.change(), music.STOPPED)
+            self.assertEqual(acl.rows(self.room), self.original)
+            self.assertFalse(store.pending_music())
 
     async def test_other_room_already_uses_the_instance(self):
         self.guild._update_voice_state(dict(user_id=str(acl.JOCKIE)), sdk.B.hub_id)

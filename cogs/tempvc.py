@@ -1005,7 +1005,7 @@ class TempVC(commands.Cog):
     async def cog_unload(self) -> None:
         self._unloading = True
         self._access.interrupted = True
-        if self._access.live:
+        if self._access.live or self._access.granting or self._access.cleanup:
             await self._access.recover(self.bot.get_guild(config.GUILD_ID))
         self._hub_visits.clear()
         self._music_rooms.clear()
@@ -1014,6 +1014,8 @@ class TempVC(commands.Cog):
         if self._room_entry:
             self._room_entry.stop()
         tasks = [task for task in (getattr(self, "_startup_task", None), self._sweeper_task) if task is not None]
+        if self._access.cleanup:
+            tasks.append(self._access.cleanup)
         tasks.extend(self._mode_tasks.values())
         tasks.extend(task for _, task, _ in self._room_menu_tasks.values())
         self._room_menu_tasks.clear()
@@ -1775,7 +1777,7 @@ class TempVC(commands.Cog):
     ) -> None:
         if after.channel and getattr(before.channel, "id", None) != after.channel.id:
             self._music_idle_since.pop(after.channel.id, None)
-        lease = self._access.live
+        lease = self._access.live or self._access.granting
         if (lease and member.id == JOCKIE_MUSIC_ID and after.channel
                 and after.channel.id == lease.room_id and getattr(before.channel, 'id', None) != lease.room_id
                 and time.monotonic() - lease.started < room_music.JOIN_SECONDS):
@@ -1784,7 +1786,8 @@ class TempVC(commands.Cog):
                 and getattr(after.channel, 'id', None) != lease.room_id
                 and member.id in (lease.owner, JOCKIE_MUSIC_ID)):
             self._access.interrupted = True
-            await self._access.check(member.guild, lease)
+            if self._access.live is lease:
+                await self._access.check(member.guild, lease)
         if member.bot:
             if (not self._unloading and member.id == JOCKIE_MUSIC_ID and layout_for(member.guild)
                     and getattr(before.channel, "id", None) != getattr(after.channel, "id", None)):

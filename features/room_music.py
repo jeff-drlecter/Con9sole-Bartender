@@ -119,7 +119,9 @@ class MusicAccess:
         self.cog = cog
         self.lock = asyncio.Lock()
         self.live: Lease | None = None
+        self.granting: Lease | None = None
         self.task = None
+        self.cleanup = None
         self.interrupted = False
 
     def ready(self):
@@ -132,8 +134,12 @@ class MusicAccess:
         if self.live:
             if (room.id, owner) == (self.live.room_id, self.live.owner):
                 return self.live.operation
-        elif eligible(room, owner) and not store.pending_music():
-            return 0
+        elif not self.cleanup and not self.granting:
+            try:
+                if eligible(room, owner) and not store.pending_music():
+                    return 0
+            except sqlite3.Error:
+                return None
         return None
 
     async def _remove(self, guild, key):
@@ -146,15 +152,18 @@ class MusicAccess:
             if not isinstance(fresh, discord.VoiceChannel) or fresh.id != cid or fresh.guild is not guild:
                 return False
             target = acl.individual(fresh)
-            if not target and not store.applied_music(cid, op):
+            result = store.music_result(cid, op)
+            if not target and result == 0:
                 # A timeout followed by an empty read cannot exclude a late PUT.
                 return False
             if target:
-                if target != (acl.ROW,):
+                if result == -1 or target != (acl.ROW,):
                     return False
                 bot = guild.get_member(acl.JOCKIE)
                 if not bot or not bot.bot or not fresh.permissions_for(guild.me).manage_roles:
                     return False
+                # Record positive evidence even if the original PUT timed out.
+                store.confirm_music(cid, op)
                 await fresh.set_permissions(bot, overwrite=None, reason='Close temporary music access')
                 verified = await guild.fetch_channel(cid)
                 if (not isinstance(verified, discord.VoiceChannel) or verified.id != cid
@@ -166,26 +175,55 @@ class MusicAccess:
         store.finish_music(cid, op)
         return True
 
+    def _schedule_cleanup(self):
+        if not self.cog._unloading and (self.cleanup is None or self.cleanup.done()):
+            self.cleanup = asyncio.create_task(self._retry_cleanup())
+            log.warning('Music access cleanup pending; new grants suspended')
+
+    async def _retry_cleanup(self):
+        # Only reconcile the single durable reservation. Never retry a grant.
+        delay = 2
+        try:
+            while not self.cog._unloading:
+                await asyncio.sleep(delay)
+                if await self.recover(self.cog.bot.get_guild(config.GUILD_ID)):
+                    return
+                if delay == 60:
+                    log.warning('Music access still pending; verify room permissions')
+                delay = min(delay * 2, 60)
+        finally:
+            if self.cleanup is asyncio.current_task():
+                self.cleanup = None
+
     async def revoke(self, guild, key):
-        if store.pending_music() != key:
-            return BLOCKED
         self.live = None
         acl.current = None
         try:
             if await self._remove(guild, key):
+                if self.cleanup and self.cleanup is not asyncio.current_task():
+                    self.cleanup.cancel()
+                    self.cleanup = None
                 return STOPPED
-        except (discord.DiscordException, OSError, sqlite3.Error):
+        except asyncio.CancelledError:
+            self._schedule_cleanup()
+            raise
+        except (discord.DiscordException, OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
             pass
-        log.warning('Music access cleanup needs verification')
+        self._schedule_cleanup()
         return PENDING
 
     async def recover(self, guild):
         if not guild or guild.id != config.GUILD_ID or guild.unavailable:
-            return
+            return False
         async with self.lock:
-            key = store.pending_music()
+            try:
+                key = store.pending_music()
+            except sqlite3.Error:
+                self._schedule_cleanup()
+                return False
             if key and (not self.live or self.interrupted):
-                await self.revoke(guild, key)
+                return await self.revoke(guild, key) == STOPPED
+            return True
 
     async def change(self, interaction, cid, owner, previous):
         guild = interaction.guild
@@ -196,7 +234,7 @@ class MusicAccess:
                 if self.live and (self.live.room_id, self.live.owner, self.live.operation) == (cid, owner, previous):
                     return await self.revoke(guild, (cid, previous))
                 return BLOCKED
-            if self.live or store.pending_music() or not self.ready():
+            if self.live or self.cleanup or store.pending_music() or not self.ready():
                 return BLOCKED
             member, room, error = self.cog._get_control_channel(interaction, cid)
             if error or not member or member.id != owner or not eligible(room, owner):
@@ -214,10 +252,20 @@ class MusicAccess:
                 return BLOCKED
             self.interrupted = False
             lease = Lease(cid, owner, interaction.id, time.monotonic())
+            self.granting = lease
             key = (cid, lease.operation)
             try:
-                await fresh.set_permissions(_instance(guild), overwrite=acl.overwrite(),
-                                            reason='Temporary music access requested by room owner')
+                try:
+                    await fresh.set_permissions(_instance(guild), overwrite=acl.overwrite(),
+                                                reason='Temporary music access requested by room owner')
+                except discord.HTTPException as exc:
+                    if exc.status == 400 and exc.code == 50035:
+                        # The request was rejected, so even a matching new
+                        # row belongs to somebody else. Only check for absence.
+                        store.confirm_music(cid, lease.operation, rejected=True)
+                        result = await self.revoke(guild, key)
+                        return BLOCKED if result == STOPPED else result
+                    raise
                 store.confirm_music(cid, lease.operation)
                 updated = await guild.fetch_channel(cid)
                 if not isinstance(updated, discord.VoiceChannel) or not baseline.matches(updated):
@@ -237,8 +285,10 @@ class MusicAccess:
             except asyncio.CancelledError:
                 await self.revoke(guild, key)
                 raise
-            except (discord.DiscordException, OSError, sqlite3.Error, ValueError, TypeError):
+            except (discord.DiscordException, OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
                 return await self.revoke(guild, key)
+            finally:
+                self.granting = None
 
     async def _watch(self, guild, lease):
         while self.live is lease:

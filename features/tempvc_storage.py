@@ -150,17 +150,21 @@ def reserve_music(guild: int, room: int, owner: int, chat: int, operation: int) 
                             (operation, guild, room, owner, chat)).rowcount == 1
 
 
-def confirm_music(room: int, operation: int) -> None:
+def confirm_music(room: int, operation: int, *, rejected=False) -> None:
     with connect_sqlite(STATS_DB) as conn:
-        if conn.execute('UPDATE temp_voice_music SET applied=1 WHERE channel_id=? AND operation=?',
-                        (room, operation)).rowcount != 1:
+        if conn.execute('UPDATE temp_voice_music SET applied=? WHERE channel_id=? AND operation=?',
+                        (-1 if rejected else 1, room, operation)).rowcount != 1:
             raise ValueError('Music reservation changed')
 
 
-def applied_music(room: int, operation: int) -> bool:
+def music_result(room: int, operation: int) -> int:
+    """-1: definitively rejected, 0: unresolved, 1: observed write."""
     with connect_sqlite(STATS_DB) as conn:
-        return conn.execute('SELECT applied FROM temp_voice_music WHERE channel_id=? AND operation=?',
-                            (room, operation)).fetchone() == (1,)
+        row = conn.execute('SELECT applied FROM temp_voice_music WHERE channel_id=? AND operation=?',
+                            (room, operation)).fetchone()
+        if not row or row[0] not in (-1, 0, 1):
+            raise ValueError("Music reservation changed")
+        return row[0]
 
 
 def finish_music(room: int, operation: int) -> None:
