@@ -125,3 +125,48 @@ def creator_id(channel_id: int) -> int | None:
             (channel_id,),
         ).fetchone()
     return row[0] if row else None
+
+
+def pending_music() -> tuple[int, int] | None:
+    """One primary instance. Store only the room and operation, never chat or a member list."""
+    with connect_sqlite(STATS_DB) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='temp_voice_music'").fetchone():
+            return None
+        return conn.execute('SELECT channel_id, operation FROM temp_voice_music WHERE slot=1').fetchone()
+
+
+def reserve_music(guild: int, room: int, owner: int, chat: int, operation: int) -> bool:
+    # Baseline is always an absent individual overwrite. Never replace a pending removal.
+    with connect_sqlite(STATS_DB) as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        if not _has_bindings(conn):
+            return False
+        conn.execute('''CREATE TABLE IF NOT EXISTS temp_voice_music (
+            slot INTEGER PRIMARY KEY CHECK(slot=1), channel_id INTEGER NOT NULL,
+            operation INTEGER NOT NULL, applied INTEGER NOT NULL DEFAULT 0)''')
+        return conn.execute('''INSERT OR IGNORE INTO temp_voice_music
+            SELECT 1, channel_id, ?, 0 FROM temp_voice_channels JOIN temp_voice_games USING(channel_id)
+            WHERE guild_id=? AND channel_id=? AND creator_id=? AND chat_id=?''',
+                            (operation, guild, room, owner, chat)).rowcount == 1
+
+
+def confirm_music(room: int, operation: int, *, rejected=False) -> None:
+    with connect_sqlite(STATS_DB) as conn:
+        if conn.execute('UPDATE temp_voice_music SET applied=? WHERE channel_id=? AND operation=?',
+                        (-1 if rejected else 1, room, operation)).rowcount != 1:
+            raise ValueError('Music reservation changed')
+
+
+def music_result(room: int, operation: int) -> int:
+    """-1: observe only, 0: unresolved, 1: observed write."""
+    with connect_sqlite(STATS_DB) as conn:
+        row = conn.execute('SELECT applied FROM temp_voice_music WHERE channel_id=? AND operation=?',
+                            (room, operation)).fetchone()
+        if not row or row[0] not in (-1, 0, 1):
+            raise ValueError("Music reservation changed")
+        return row[0]
+
+
+def finish_music(room: int, operation: int) -> None:
+    with connect_sqlite(STATS_DB) as conn:
+        conn.execute('DELETE FROM temp_voice_music WHERE channel_id=? AND operation=?', (room, operation))

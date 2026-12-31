@@ -38,6 +38,30 @@ _SHARED = {
 }
 
 
+# Pin (hub, role) -> managed bot ID only after a per-hub effective-permission
+# comparison. Empty until audited. Never infer an application from a role name.
+REVIEWED_MEDIA_REMOVALS: dict[tuple[int, int], int] = {}
+
+
+def matches_hub_rows(channel, expected):
+    rows = channel._overwrites
+    actual = {row.id: (row.allow, row.deny) for row in rows}
+    if (len(rows) != len(actual)
+            or not all(row.is_role() and isinstance(channel.guild.get_role(row.id), discord.Role)
+                       for row in rows)
+            or any(expected.get(rid) != pair for rid, pair in actual.items())):
+        return False
+    for rid in expected.keys() - actual.keys():
+        bot_id = REVIEWED_MEDIA_REMOVALS.get((channel.id, rid))
+        role = channel.guild.get_role(rid)
+        allow, deny = expected[rid]
+        if (not bot_id or not role or not role.is_bot_managed() or role.tags.bot_id != bot_id
+                or not role.managed or role.permissions.administrator
+                or rid not in _SHARED or deny or not allow or allow & ~_MEDIA):
+            return False
+    return True
+
+
 def _profile(chat, role, allow, *, deny=0, public_deny=0, moderate=True, extra=None):
     bartender = (_VIEW | _CONNECT | _MEDIA | _CHAT | _HISTORY
                  | _bits("manage_channels", "manage_roles", "move_members"))
