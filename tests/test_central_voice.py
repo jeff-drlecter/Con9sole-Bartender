@@ -265,6 +265,19 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.delete.assert_awaited_once_with(501, reason="Temp VC idle timeout")
         self.assertFalse(utils.is_temp_vc_id(501))
 
+    async def test_cold_sweep_keeps_ambiguous_game_room(self):
+        await self.music_room()
+        self.room._fill_overwrites(dict(permission_overwrites=[*self.orig, voice_grant(302)]))
+        await self.transition(None, self.music)
+        utils.TEMP_VC_IDS.clear()
+        utils.TEMP_VC_CHATS.clear()
+        await utils.bootstrap_track_temp_vcs(self.guild, name_prefixes=[])
+        self.assertEqual(utils.TEMP_VC_CHATS[501], A.chat_id)
+        restarted = TempVC(self.cog.bot)
+        await restarted._schedule_cleanup(self.room, force=True)
+        self.assertFalse(utils.has_delete_task(501))
+        self.delete.assert_not_called()
+
     async def test_music_deny_only_is_not_removal(self):
         await self.music_room()
         deny = dict(grant(self.music, connect=False), type=1)

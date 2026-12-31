@@ -157,6 +157,16 @@ class LoungeTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(utils._PENDING_DELETE_TASKS[room.id])
         self.delete.assert_not_called()
 
+    async def test_cold_lounge_timer_cannot_switch_to_game(self):
+        room = await self.music_lounge()
+        self.guild._update_voice_state(dict(user_id="8"), None)
+        def rebind(_):
+            utils.TEMP_VC_CHATS[room.id] = sdk.A.chat_id
+        with patch('asyncio.sleep', side_effect=rebind):
+            await self.cog._schedule_cleanup(room, force=True)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[room.id])
+        self.delete.assert_not_called()
+
     async def test_lounge_music_timer_rechecks_original_template(self):
         room = await self.music_lounge()
         await self.transition(room.id, self.music)

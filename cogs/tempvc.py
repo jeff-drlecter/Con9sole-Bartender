@@ -368,13 +368,8 @@ def _music_exception(channel: discord.VoiceChannel) -> bool:
 
 
 def _empty_for_cleanup(channel: discord.VoiceChannel) -> bool:
-    if channel.guild.unavailable or channel.voice_states or channel.members:
-        return False
-    # The public chat binding survives a restart, unlike the in-memory
-    # music history. Require the full original template even on a cold sweep.
-    if utils.TEMP_VC_CHATS.get(channel.id) == config.PUBLIC_CHAT_CHANNEL_ID:
-        return isinstance(_music_identity(channel), lounge_voice.Lounge)
-    return not _music_exception(channel)
+    return (not channel.guild.unavailable and not channel.voice_states and not channel.members
+            and not _music_exception(channel))
 
 
 async def schedule_delete_if_empty(
@@ -391,6 +386,13 @@ async def schedule_delete_if_empty(
     if not _empty_for_cleanup(channel):
         cancel_delete_task(ch_id)
         return
+    # Only the chat binding survives a restart. Pin the verified identity for
+    # cold sweeps too, and never fall back to a generic timer on a mismatch.
+    if ch_id in utils.TEMP_VC_CHATS:
+        identity = _music_identity(channel)
+        if identity is None or (expected_room is not None and identity != expected_room):
+            return
+        expected_room = identity
     if has_delete_task(ch_id):
         return
 
@@ -416,7 +418,8 @@ async def schedule_delete_if_empty(
             if (not (interrupted and interrupted.is_set())
                     and isinstance(fresh, discord.VoiceChannel) and _empty_for_cleanup(fresh)
                     and is_temp_vc_id(ch_id)
-                    and (expected_room is None or _music_identity(fresh) == expected_room)):
+                    and (ch_id not in utils.TEMP_VC_CHATS if expected_room is None
+                         else _music_identity(fresh) == expected_room)):
                 log.info("Deleting empty temp VC: channel=%s name=%s", ch_id, fresh.name)
                 if deleting is not None:
                     deleting.add(ch_id)
