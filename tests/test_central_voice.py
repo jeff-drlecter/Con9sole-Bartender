@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+from copy import copy
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -12,7 +14,7 @@ import discord
 
 import config
 import utils
-from cogs.tempvc import TempVC, user_can_run_tempvc
+from cogs.tempvc import TempVC, schedule_delete_if_empty, user_can_run_tempvc
 from features import tempvc_storage
 from features.central_layout import GAME_CHATS, Game, Layout
 from features.central_voice import entry_game, hub_game, room_game
@@ -219,6 +221,255 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         event = self.guild._update_voice_state(dict(user_id=str(uid)), channel_id)
         await self.cog.on_voice_state_update(*event)
         return event
+
+    async def music_room(self):
+        self.clock = self.enterContext(patch("cogs.tempvc.time", wraps=time))
+        self.clock.monotonic.return_value = 10
+        self.music = 411916947773587456
+        for uid in (self.music, 600):
+            data = member(uid, [])
+            data["user"]["bot"] = True
+            self.guild._add_member(discord.Member(data=data, guild=self.guild, state=self.state))
+        await self.transition(A.hub_id)
+        await self.transition(501)
+        self.room = self.guild.get_channel(501)
+        self.orig = self.create.await_args.kwargs["permission_overwrites"]
+        self.extra = dict(grant(self.music, connect=True, send_messages=True, embed_links=True), type=1)
+        self.delete = self.state.http.delete_channel = AsyncMock()
+        self.enterContext(patch("cogs.tempvc.schedule_delete_if_empty", schedule_delete_if_empty))
+        self.enterContext(patch.object(utils, "_PENDING_DELETE_TASKS", {}))
+        self.addCleanup(utils.cancel_all_delete_tasks)
+        self.room._fill_overwrites(dict(permission_overwrites=[*self.orig, self.extra]))
+        self.assertIsNone(room_game(self.room))
+        await self.transition(501, self.music)
+        await self.transition(None)
+        self.assertFalse(utils.has_delete_task(501))
+
+    async def restore_room(self):
+        previous = copy(self.room)
+        self.room._fill_overwrites(dict(permission_overwrites=self.orig))
+        await self.cog.on_guild_channel_update(previous, self.room)
+        self.assertEqual(room_game(self.room), A)
+
+    async def test_music_exit_before_revocation_starts_one_timer_after_both(self):
+        await self.music_room()
+        await self.transition(None, self.music)
+        self.assertFalse(utils.has_delete_task(501))
+        await schedule_delete_if_empty(self.room, force=True)
+        self.assertFalse(utils.has_delete_task(501))
+        self.clock.monotonic.return_value += 43
+        with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
+            await self.restore_room()
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+            wait.assert_awaited_once_with(77)
+        self.delete.assert_awaited_once_with(501, reason="Temp VC idle timeout")
+        self.assertFalse(utils.is_temp_vc_id(501))
+
+    async def test_cold_sweep_keeps_ambiguous_game_room(self):
+        await self.music_room()
+        self.room._fill_overwrites(dict(permission_overwrites=[*self.orig, voice_grant(302)]))
+        await self.transition(None, self.music)
+        utils.TEMP_VC_IDS.clear()
+        utils.TEMP_VC_CHATS.clear()
+        await utils.bootstrap_track_temp_vcs(self.guild, name_prefixes=[])
+        self.assertEqual(utils.TEMP_VC_CHATS[501], A.chat_id)
+        restarted = TempVC(self.cog.bot)
+        await restarted._schedule_cleanup(self.room, force=True)
+        self.assertFalse(utils.has_delete_task(501))
+        self.delete.assert_not_called()
+
+    async def test_music_deny_only_is_not_removal(self):
+        await self.music_room()
+        deny = dict(grant(self.music, connect=False), type=1)
+        self.room._fill_overwrites(dict(permission_overwrites=[*self.orig, deny]))
+        await self.transition(None, self.music)
+        await self.cog._schedule_cleanup(self.room, force=True)
+        self.assertFalse(utils.has_delete_task(501))
+        await self.restore_room()
+        self.assertTrue(utils.has_delete_task(501))
+
+    async def test_music_leaves_first_then_revoke_after_last_human(self):
+        await self.music_room()
+        await self.transition(501)
+        await self.transition(None, self.music)
+        await self.transition(None)
+        self.clock.monotonic.return_value += 80
+        with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
+            await self.restore_room()
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+            wait.assert_awaited_once_with(40)
+        self.delete.assert_awaited_once()
+
+    async def test_music_human_last_and_sweep_cannot_bypass_gateway_or_binding(self):
+        await self.music_room()
+        await self.transition(501)
+        await self.transition(None, self.music)
+        await self.restore_room()
+        async def gap(_):
+            await self.cog.on_disconnect()
+        with patch("asyncio.sleep", side_effect=gap):
+            await self.transition(None)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+        await self.cog._schedule_cleanup(self.room, force=True)
+        self.assertFalse(utils.has_delete_task(501))
+        self.delete.assert_not_called()
+        self.room._fill_overwrites(dict(permission_overwrites=[*self.orig, voice_grant(302)]))
+        self.cog.bot.get_guild.return_value = self.guild
+        await self.cog.on_resumed()
+        await self.cog._schedule_cleanup(self.room, force=True)
+        self.assertFalse(utils.has_delete_task(501))
+        self.delete.assert_not_called()
+
+    async def test_music_guild_gap_discards_credit_before_new_sweep(self):
+        await self.music_room()
+        self.clock.monotonic.return_value += 80
+        await self.cog.on_guild_unavailable(self.guild)
+        await self.restore_room()
+        await self.transition(None, self.music)
+        self.assertFalse(utils.has_delete_task(501))
+        with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
+            await self.cog.on_guild_available(self.guild)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+            wait.assert_awaited_once_with(120)
+        self.delete.assert_awaited_once()
+
+    async def test_music_rapid_reconnect_replaces_live_timer_once(self):
+        await self.music_room()
+        await self.restore_room()
+        await self.transition(None, self.music)
+        await asyncio.sleep(0)
+        original = utils._PENDING_DELETE_TASKS[501]
+        await self.cog.on_disconnect()
+        self.cog.bot.get_guild.return_value = self.guild
+        await self.cog.on_resumed()
+        await asyncio.sleep(0)
+        replacement = utils._PENDING_DELETE_TASKS[501]
+        self.assertTrue(original.cancelled())
+        self.assertIsNot(original, replacement)
+        await self.cog.on_guild_unavailable(self.guild)
+        with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
+            await self.cog.on_guild_available(self.guild)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+            wait.assert_awaited_once_with(120)
+        self.assertTrue(replacement.cancelled())
+        self.delete.assert_awaited_once()
+
+    async def test_music_reconnect_does_not_cancel_inflight_delete(self):
+        await self.music_room()
+        await self.restore_room()
+        async def reconnect(*args, **kwargs):
+            await self.cog.on_disconnect()
+            self.cog.bot.get_guild.return_value = self.guild
+            await self.cog.on_resumed()
+            self.assertIs(utils._PENDING_DELETE_TASKS[501], asyncio.current_task())
+        self.delete.side_effect = reconnect
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            await self.transition(None, self.music)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+        self.delete.assert_awaited_once()
+        self.assertFalse(utils.is_temp_vc_id(501))
+        self.assertFalse(self.cog._music_deleting)
+
+    async def test_music_disconnect_during_countdown_blocks_delete(self):
+        await self.music_room()
+        await self.restore_room()
+        async def lose_gateway(_):
+            await self.cog.on_disconnect()
+        with patch("asyncio.sleep", side_effect=lose_gateway):
+            await self.transition(None, self.music)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+        self.delete.assert_not_called()
+
+    async def test_music_disconnect_invalidates_elapsed_time(self):
+        await self.music_room()
+        self.clock.monotonic.return_value += 180
+        await self.cog.on_disconnect()
+        self.cog.bot.get_guild.return_value = self.guild
+        await self.cog.on_resumed()
+        await self.restore_room()
+        with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
+            await self.transition(None, self.music)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+            wait.assert_awaited_once_with(120)
+        self.delete.assert_awaited_once()
+
+    async def test_music_clock_resets_when_someone_returns_before_revocation(self):
+        await self.music_room()
+        self.clock.monotonic.return_value += 180
+        await self.transition(501)
+        await self.transition(None)
+        await self.restore_room()
+        self.clock.monotonic.return_value += 5
+        with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
+            await self.transition(None, self.music)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+            wait.assert_awaited_once_with(115)
+        self.delete.assert_awaited_once()
+
+    async def test_music_timer_stops_on_game_change_or_unavailable_guild(self):
+        await self.music_room()
+        await self.restore_room()
+        def lose_binding(_):
+            utils.TEMP_VC_CHATS[501] = B.chat_id
+        with patch("asyncio.sleep", side_effect=lose_binding):
+            await self.transition(None, self.music)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+        self.delete.assert_not_called()
+        utils.TEMP_VC_CHATS[501] = A.chat_id
+        await self.transition(501, self.music)
+        with patch("asyncio.sleep", side_effect=lambda _: setattr(self.guild, "unavailable", True)):
+            await self.transition(None, self.music)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+        self.delete.assert_not_called()
+        self.assertTrue(utils.is_temp_vc_id(501))
+
+    async def test_music_revoked_before_exit_then_human_returns(self):
+        await self.music_room()
+        await self.restore_room()
+        self.assertFalse(utils.has_delete_task(501))
+        await self.transition(None, self.music)
+        self.assertTrue(utils.has_delete_task(501))
+        task = utils._PENDING_DELETE_TASKS[501]
+        await self.transition(501)
+        await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(task.cancelled())
+        self.delete.assert_not_called()
+        self.assertTrue(utils.is_temp_vc_id(501))
+
+    async def test_music_timeout_checks_uncached_occupants_and_regrant(self):
+        await self.music_room()
+        await self.restore_room()
+        def add_unknown(_):
+            self.guild._update_voice_state(dict(user_id="8"), 501)
+            self.guild._members.pop(8)
+            self.assertFalse(self.room.members)
+            self.assertIn(8, self.room.voice_states)
+        with patch("asyncio.sleep", side_effect=add_unknown):
+            await self.transition(None, self.music)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+        self.delete.assert_not_called()
+        await schedule_delete_if_empty(self.room)
+        self.assertFalse(utils.has_delete_task(501))
+        self.guild._voice_states.pop(8)
+        def regrant(_):
+            self.room._fill_overwrites(dict(permission_overwrites=[*self.orig, self.extra]))
+        with patch("asyncio.sleep", side_effect=regrant):
+            await schedule_delete_if_empty(self.room)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+        self.delete.assert_not_called()
+
+    async def test_no_music_cleanup_for_other_bots_hubs_or_ambiguous_rooms(self):
+        await self.music_room()
+        await self.restore_room()
+        self.guild._update_voice_state(dict(user_id=str(self.music)), None)
+        for uid, cid in ((600, 501), (self.music, A.hub_id), (self.music, 501)):
+            if cid == 501 and uid == self.music:
+                self.room._fill_overwrites(dict(permission_overwrites=[*self.orig, voice_grant(302)]))
+            await self.transition(cid, uid)
+            await self.transition(None, uid)
+            self.assertFalse(utils.has_delete_task(cid))
+        self.create.assert_awaited_once()
+        self.delete.assert_not_called()
 
     async def test_each_hub_visit_opens_a_new_room_and_leaves_occupants_in_place(self):
         await self.transition(B.hub_id)

@@ -570,6 +570,7 @@ class TempVCFlowTests(unittest.IsolatedAsyncioTestCase):
         utils.track_temp_vc(123, guild_id=1, creator_id=10)
         room = MagicMock(spec=discord.VoiceChannel)
         room.id, room.members = 123, []
+        room.guild.unavailable, room.voice_states, room._overwrites = False, {}, []
         with patch(
             "cogs.tempvc.set_delete_task", wraps=utils.set_delete_task
         ) as register:
