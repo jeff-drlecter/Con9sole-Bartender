@@ -534,3 +534,68 @@ class MediaRemovalTests(unittest.IsolatedAsyncioTestCase):
                 hub._fill_overwrites(dict(permission_overwrites=original))
                 self.assertEqual(central_voice.hub_game(hub), game)
                 self.user._roles.remove(game.role_id)
+
+
+class AuditedHubTests(unittest.IsolatedAsyncioTestCase):
+    setUp = sdk.CentralVoiceTests.setUp
+    add_bot_role = sdk.CentralVoiceTests.add_bot_role
+    install_profile = sdk.CentralVoiceTests.install_profile
+    create_payload = sdk.CentralVoiceTests.create_payload
+    join = sdk.CentralVoiceTests.join
+
+    apps = {
+        1400830567653576717: 491614535812120596,
+        1363086816827281569: 268478587651358721,
+        1279370342871339011: 1104973139257081909,
+        1299646320860200965: 1041679706988228639,
+    }
+    games = ('gta', 'fc', '2k', 'apex', 'bf', 'df', 'hd2', 'mh', 'tfd', 'wwm')
+
+    async def test_original_partial_clean_and_restored_hubs(self):
+        from features.hub_profiles import REVIEWED_MEDIA_REMOVALS
+        for rid, app in self.apps.items():
+            self.add_bot_role(rid, bot_id=app, held=False)
+        expected = {}
+        for slug in self.games:
+            game, hub, chat, original = self.install_profile(slug)
+            expected.update({(hub.id, rid): app for rid, app in self.apps.items()})
+            for mask in [*range(16), 0]:
+                with self.subTest(slug=slug, mask=mask):
+                    omit = {rid for i, rid in enumerate(self.apps) if mask & (1 << i)}
+                    rows = [r for r in original if r['id'] not in omit]
+                    hub._fill_overwrites(dict(permission_overwrites=rows[::-1]))
+                    self.assertEqual(central_voice.entry_game(hub, self.user), game)
+                    self.assertEqual(central_voice.entry_game(chat, self.user), game)
+                    self.assertIsNone(central_voice.entry_game(hub, self.guild.get_member(8)))
+                    self.assertFalse(hub.permissions_for(self.guild.get_member(8)).view_channel)
+            self.user._roles.remove(game.role_id)
+        self.assertEqual(REVIEWED_MEDIA_REMOVALS, expected)
+
+    async def test_clean_voice_event_moves_owner_and_fails_closed_on_drift(self):
+        for rid, app in self.apps.items():
+            self.add_bot_role(rid, bot_id=app, held=False)
+        game, hub, _, original = self.install_profile('gta')
+        rows = [r for r in original if r['id'] not in self.apps]
+        for rid in self.apps:
+            role = self.guild.get_role(rid)
+            hub._fill_overwrites(dict(permission_overwrites=rows))
+            with patch.object(role.tags, 'bot_id', 42):
+                self.assertIsNone(central_voice.hub_game(hub))
+            with patch.object(role, 'managed', False):
+                self.assertIsNone(central_voice.hub_game(hub))
+            with patch.object(role, '_permissions', discord.Permissions(administrator=True).value):
+                self.assertIsNone(central_voice.hub_game(hub))
+            for changed in (sdk.grant(rid, embed_links=False), sdk.grant(rid, connect=True)):
+                hub._fill_overwrites(dict(permission_overwrites=rows+[changed]))
+                self.assertIsNone(central_voice.hub_game(hub))
+        for row in rows:
+            hub._fill_overwrites(dict(permission_overwrites=[r for r in rows if r is not row]))
+            self.assertIsNone(central_voice.hub_game(hub))
+        hub._fill_overwrites(dict(permission_overwrites=rows))
+        await self.join(game)
+        self.create.assert_awaited_once()
+        room = self.guild.get_channel(501)
+        self.assertEqual(self.move.await_args.args, (room,))
+        self.assertEqual(central_voice.room_game(room), game)
+        self.assertTrue(room.permissions_for(self.user).connect)
+        self.assertFalse(room.permissions_for(self.guild.get_member(8)).connect)
