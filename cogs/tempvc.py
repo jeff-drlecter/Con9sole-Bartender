@@ -246,7 +246,7 @@ def _creation_options(guild, category, game: Game | None, name=None):
     chat_id = game.chat_id if game else None
     base = get_temp_channel_base_name()
     if game:
-        category, kwargs["overwrites"] = central_voice.creation_target(guild, game)
+        category, kwargs["overwrites"] = room_music.game_creation_target(guild, game)
         base = f"{game.label} •"
     elif (lounge := lounge_voice.binding(guild)) and getattr(category, 'id', None) == lounge.category:
         category, kwargs["overwrites"], chat_id = lounge.destination(guild)

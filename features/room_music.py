@@ -13,12 +13,14 @@ import discord
 import config
 import utils
 from features import central_voice as cv, lounge_voice, music_overlay as acl, tempvc_storage as store
-from features.central_layout import layout_for
+from features.central_layout import GAME_CHATS, layout_for
 
 log = logging.getLogger(__name__)
-# Enable each template only after verifying the actual editor and the
-# managed application, then reviewing the resulting server-specific change.
-APPROVED_TEMPLATES = frozenset()
+# Only the original routes. Never opt in newly configured IDs by discovery.
+APPROVED_TEMPLATES = frozenset((config.PUBLIC_CHAT_CHANNEL_ID, *GAME_CHATS))
+# Retired USE_CLYDE_AI bit in the server's default role. Never write it,
+# accept it on an app role or pass it through a channel overwrite.
+_LEGACY_DEFAULT = 1 << 47
 JOIN_SECONDS = 30
 MAX_SECONDS = 1800
 BLOCKED = '暫時無法確認房間或音樂助手權限，未開放新授權。'
@@ -34,10 +36,27 @@ def _instance(guild):
             or len(bot._roles) != 1):
         return None
     role = guild.get_role(bot._roles[0])
+    known = discord.Permissions.all().value
     if (not role or not role.is_bot_managed() or role.tags.bot_id != bot.id
-            or any(r.permissions.value & ~discord.Permissions.all().value for r in bot.roles)):
+            or role.permissions.value & ~known
+            or guild.default_role.permissions.value & ~(known | _LEGACY_DEFAULT)):
         return None
     return bot
+
+
+def game_creation_target(guild, game):
+    """Build a new public room only. Never patch existing rooms or their parent."""
+    category, grants = cv.creation_target(guild, game)
+    me = guild.me
+    if (game.chat_id in APPROVED_TEMPLATES and game.chat_id != config.PUBLIC_CHAT_CHANNEL_ID
+            and not guild.unavailable and not category.nsfw
+            and cv._owns_bot_role(me, guild.get_role(cv._BARTENDER_ROLE))
+            and me.guild_permissions.manage_roles and not me.guild_permissions.administrator
+            and category.permissions_for(me).manage_roles and _instance(guild)):
+        # Discord requires this explicit channel overwrite even to *deny*
+        # capabilities the editor does not have (e.g. streaming).
+        grants[me].manage_roles = True
+    return category, grants
 
 
 def _can_write(room):
@@ -53,10 +72,15 @@ def _can_write(room):
 
 
 def _safe_mask(room, bot):
+    known = discord.Permissions.all().value
+    if any((a | d) & ~known for _, _, a, d in acl.rows(room)):
+        return False
     masked = copy(room)
     masked._fill_overwrites(dict(permission_overwrites=[
         dict(type=t, id=i, allow=a, deny=d) for t, i, a, d in (*acl.rows(room), acl.ROW)]))
-    return (masked.permissions_for(bot).value & acl.CHANNEL) == acl.REQUIRED
+    before, after = room.permissions_for(bot), masked.permissions_for(bot)
+    return (before.view_channel and after.value & acl.CHANNEL == acl.REQUIRED
+            and not (before.value ^ after.value) & ~known)
 
 
 def eligible(room, owner_id, *, active=False):
@@ -98,7 +122,7 @@ def eligible(room, owner_id, *, active=False):
     if not game or cv.entry_game(guild.get_channel(game.hub_id), member) != game:
         return False
     try:
-        _, grants = cv.creation_target(guild, game)
+        _, grants = game_creation_target(guild, game)
     except ValueError:
         return False
     return (len(grants) == len(base._overwrites) and base.overwrites == grants

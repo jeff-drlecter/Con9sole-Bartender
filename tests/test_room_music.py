@@ -88,6 +88,80 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(acl.rows(self.room),self.original)
         self.assertEqual(self.write.await_count,2)
 
+    async def test_legacy_default_never_written_or_accepted_on_an_app(self):
+        old = 1 << 47
+        self.guild.default_role._permissions |= old
+        self.assertEqual(await self.change(), music.GUIDE)
+        self.assertFalse((acl.ROW[2] | acl.ROW[3]) & old)
+        self.assertEqual(await self.change(42), music.STOPPED)
+        self.assertEqual(acl.rows(self.room), self.original)
+        self.guild.get_role(555)._permissions |= old
+        self.assertEqual(await self.change(), music.BLOCKED)
+        self.guild.default_role._permissions |= 1 << 60
+        self.guild.get_role(555)._permissions &= ~old
+        self.assertEqual(await self.change(), music.BLOCKED)
+        self.assertEqual(self.write.await_count, 2)
+
+    async def test_unknown_channel_bits_even_legacy_are_blocked(self):
+        self.room._overwrites[0].deny |= 1 << 47
+        self.assertFalse(music._safe_mask(self.room, self.bot))
+        self.write.assert_not_awaited()
+
+    async def test_game_editor_only_new_room_private_controls_and_expiry(self):
+        editor = sdk.CentralVoiceTests.add_bot_role(self, central_voice._BARTENDER_ROLE)
+        editor._permissions = discord.Permissions.manage_roles.flag
+        self.guild.default_role._permissions |= 1 << 47
+        self.guild.get_role(555)._permissions |= discord.Permissions(
+            bypass_slowmode=True, read_message_history=True, connect=True).value
+        parent, previous = central_voice.creation_target(self.guild, sdk.A)
+        hub = self.guild.get_channel(sdk.A.hub_id)
+        old = [acl.rows(c) for c in (self.room, parent, hub)]
+        await self.transition(sdk.A.hub_id, 7)
+        await self.transition(502, 7)
+        self.assertEqual(old, [acl.rows(c) for c in (self.room, parent, hub)])
+        self.room = self.guild.get_channel(502)
+        self.assertIsNone(previous[self.guild.me].manage_roles)
+        previous[self.guild.me].manage_roles = True
+        self.assertEqual(self.room.overwrites, previous)
+        self.assertFalse(self.room.permissions_for(self.guild.get_member(8)).connect)
+        self.assertFalse(self.room.permissions_for(self.bot).connect)
+        self.assertFalse(self.room.permissions_for(self.guild.get_member(7)).manage_roles)
+        before = acl.rows(self.room)
+        self.i = self.click(self.room, 7)
+        self.i.id = 93
+        self.i.message = NS(author=self.guild.me, flags=NS(ephemeral=True))
+        await self.cog.open_control_panel_from_menu(self.i)
+        menu = self.i.response.send_message.await_args.kwargs
+        self.assertTrue(menu['ephemeral'])
+        button = next(b for b in menu['view'].children if isinstance(b, MusicButton))
+        await button.callback(self.i)
+        self.write.assert_not_awaited()
+        await self.i.response.send_message.await_args.kwargs['view'].children[0].callback(self.i)
+        self.assertEqual(self.i.edit_original_response.await_args.kwargs['content'], music.GUIDE)
+        self.assertEqual(self.room.permissions_for(self.bot).value & acl.CHANNEL, acl.REQUIRED)
+        self.assertEqual(central_voice.room_game(self.room), sdk.A)
+        self.service.live.started -= 31
+        await self.service.check(self.guild, self.service.live)
+        self.assertEqual(acl.rows(self.room), before)
+        self.assertIsNone(store.pending_music())
+
+    async def test_no_editor_on_unverified_or_unapproved_room(self):
+        def check(game=sdk.A):
+            _, grants = music.game_creation_target(self.guild, game)
+            self.assertIsNone(grants[self.guild.me].manage_roles)
+        editor = sdk.CentralVoiceTests.add_bot_role(self, central_voice._BARTENDER_ROLE)
+        check()
+        editor._permissions = discord.Permissions.manage_roles.flag
+        check(sdk.B)
+        with patch.object(music, 'APPROVED_TEMPLATES', frozenset()):
+            check()
+        self.bot._roles.append(301)
+        check()
+        self.bot._roles.remove(301)
+        editor.tags = None
+        check()
+        self.write.assert_not_awaited()
+
     async def test_foreign_or_ineligible_blocked(self):
         for member in [7,9]:
             self.assertIsNone(self.service.action(self.room,member))
