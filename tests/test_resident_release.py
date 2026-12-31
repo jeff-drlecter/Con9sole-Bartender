@@ -145,6 +145,50 @@ class Package(unittest.TestCase):
         with self.assertRaises(ValueError):
             unpack(encode(dict(packet(), tonight='standard:places,time,mode,link')), envelope=True)
 
+    def test_private_presets_are_bounded_and_canonical(self):
+        from features.resident_package import BAR_PRESETS, TONIGHT_PRESETS, mode_index, package
+
+        def select(name, **options):
+            raw = encode(dict({'schema': 1, 'mode': 'standard'}, **options))
+            return package(lambda p: raw if p == FILES[name] else (ROOT / p).read_bytes())[name]
+
+        self.assertEqual((len(BAR_PRESETS), len(TONIGHT_PRESETS)), (36, 96))
+        self.assertEqual([mode_index('bar', k) for k in ('standard', 'tonight_first')], [0, 1])
+        for n, (key, (mode, copy, highlight)) in enumerate(BAR_PRESETS.items()):
+            self.assertEqual(select('bar', mode=mode, copy=copy, highlight=highlight), key)
+            self.assertEqual(mode_index('bar', key), n)
+            self.assertEqual(unpack(encode(dict(packet(), bar=key)), envelope=True)['bar'], key)
+        for n, (key, (mode, layout, size)) in enumerate(TONIGHT_PRESETS.items()):
+            self.assertEqual(select('tonight', mode=mode, layout=layout, page_size=size), key)
+            self.assertEqual(mode_index('tonight', key), n)
+            self.assertEqual(unpack(encode(dict(packet(), tonight=key)), envelope=True)['tonight'], key)
+        for name, options in [('bar', {'mode': 'standard:guide:tonight'}), ('bar', {'copy': '@everyone'}),
+                              ('bar', {'highlight': 'admin_tool'}), ('bar', {'copy': []}),
+                              ('bar', {'url': 'https://example.invalid'}), ('bar', {'page_size': 5}),
+                              ('tonight', {'highlight': 'tonight'}), ('club', {'copy': 'guide'}),
+                              *(('tonight', {'page_size': x}) for x in [None, False, 5.0, '5', 0, 11])]:
+            with self.subTest(name=name, options=options), self.assertRaises(ValueError):
+                select(name, **options)
+        for changes in (dict(tonight='soonest:10'), dict(bar='standard:guide:admin_tool'),
+                        dict(bar='room_first:standard:standard')):
+            with self.assertRaises(ValueError):
+                unpack(encode(dict(packet(), **changes)), envelope=True)
+
+    def test_numeric_bounds_stay_local_to_each_worker_slot(self):
+        from features.resident_search import WORKER
+
+        def call(*values):
+            return subprocess.run(['/bin/sh', str(WORKER), '-1', *map(str, values)],
+                                  input=b'1 1\n2 3\n', capture_output=True, timeout=2, env={})
+
+        highest = call(95, 1, 35, 4)
+        self.assertEqual((highest.returncode, highest.stdout), (0, b'[1,95]\n[2,35]\n'))
+        for values in [(96, 1, 35), (0, 2, 0), (0, 0, 36), (0, 0, 0, 5), (0, 0, 0, -1)]:
+            with self.subTest(values=values):
+                result = call(*values)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(result.stdout)
+
     def test_no_replacement_of_existing_routes(self):
         for word in ('公會', '聯盟戰棋', '今晚有空', '每日任務'):
             with self.assertRaises(ValueError):
@@ -385,6 +429,50 @@ class GitPlan(unittest.TestCase):
         path.write_bytes(encode(dict(schema=1, mode='standard', layout=['time','places','mode','tags'])))
         with self.assertRaises(ValueError):
             release.plan(dict(self.env, RESIDENT_BEFORE=restore, GITHUB_SHA=self.commit()))
+
+    def test_card_and_page_delivery_use_real_git_one_file_per_snapshot(self):
+        initial = unpack(release.plan(self.env), envelope=True)
+        previous = self.target
+        steps = [
+            ('bar', dict(mode='room_first', copy='guide', highlight='tempvc')),
+            ('tonight', dict(mode='soonest', page_size=5)),
+            ('bar', dict(mode='standard')),
+            ('tonight', dict(mode='standard')),
+        ]
+        expected = [('room_first:guide:tempvc', 'standard'), ('room_first:guide:tempvc', 'soonest:5'),
+                    ('standard', 'soonest:5'), ('standard', 'standard')]
+        packets = []
+        for (name, options), pair in zip(steps, expected):
+            (self.root / FILES[name]).write_bytes(encode(dict(schema=1, **options)))
+            current = self.commit()
+            wire = release.plan(dict(self.env, RESIDENT_BEFORE=previous, GITHUB_SHA=current))
+            data = unpack(wire, envelope=True)
+            self.assertEqual((data['bar'], data['tonight']), pair)
+            packets.append(data)
+            previous = current
+
+        async def replay():
+            owner = ResidentSearch(self.base)
+            try:
+                await owner.install(initial)
+                for data, pair in zip(packets, expected):
+                    await owner.install(data)
+                    self.assertEqual(owner.active, data['target'])
+                    self.assertEqual(await owner.resolve('', feature='bar'), pair[0])
+                    self.assertEqual(await owner.resolve('', feature='tonight'), pair[1])
+                    self.assertEqual(await owner.resolve(TERM), '約局')
+                with self.assertRaises(ValueError):
+                    await owner.install(packets[0])
+            finally:
+                await owner.close()
+        asyncio.run(replay())
+        for name, defaults in [('bar', dict(copy='standard', highlight='standard')),
+                               ('tonight', dict(page_size=10))]:
+            (self.root / FILES[name]).write_bytes(encode(dict(schema=1, mode='standard', **defaults)))
+            current = self.commit()
+            with self.assertRaisesRegex(ValueError, 'unchanged feature'):
+                release.plan(dict(self.env, RESIDENT_BEFORE=previous, GITHUB_SHA=current))
+            previous = current
 
     def test_format_only_change_stops_before_cutover(self):
         self.file.write_bytes(self.file.read_bytes() + b' ')

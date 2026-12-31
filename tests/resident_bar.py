@@ -28,5 +28,11 @@ async def verify_bar(bot, mode):
     buttons = payload['view'].to_components()[0]['components']
     order = [b['custom_id'].split(':')[-1] for b in buttons]
     default = ['squad_plans', 'tempvc', 'tonight']
-    require(order == (default if mode == 'standard' else ['tonight', *default[:2]]), 'bar order')
+    expected = {'standard': default, 'tonight_first': ['tonight', *default[:2]],
+                'room_first:guide:tempvc': ['tempvc', 'squad_plans', 'tonight']}
+    require(order == expected[mode], 'bar order')
+    guide = mode == 'room_first:guide:tempvc'
+    require([b['style'] for b in buttons] == ([1, 2, 2] if guide else [1, 1, 1]), 'bar focus')
+    description = payload['embed'].description
+    require(('原卡報名' in description) == guide and '不會自動報名或通知隊友' in description, 'bar copy')
     print('BAR', mode, 'private_replies 1 ms %.2f' % elapsed, flush=True)

@@ -77,6 +77,46 @@ layouts. Restore the previous compatible file before reverting the image.
 The active setting remains in memory only and a cold start returns to the
 baked file. Keep the image and active version receipts separate.
 
+### Private bar copy, button focus and Tonight page size (Beta)
+
+Install the compatible image first with both release files unchanged. This
+one-time step can disconnect the Gateway. Future reviewed pushes may change
+one file at a time. Leave the other file at its verified active revision.
+
+For example, in `releases/bar.json`:
+
+```json
+{"schema":1,"mode":"room_first","copy":"guide","highlight":"tempvc"}
+```
+
+The private bar reads all three choices together. Its required `mode` is
+`standard`, `tonight_first` or `room_first`. Optional `copy` selects the
+original text (`standard`), a shorter hint (`compact`) or original-card
+signup directions (`guide`). The image supplies the localized copy and the
+warning that viewing does not sign up or notify teammates. Optional
+`highlight` keeps the existing colors (`standard`) or emphasizes one of
+`squad_plans`, `tempvc`, `tonight` on row one. Every action retains its
+original ID and permission checks. Public and persistent menus do not opt in.
+
+In a separate release, `releases/tonight.json` accepts an optional integer
+`page_size` of 5 or 10 (default). For example:
+
+```json
+{"schema":1,"mode":"standard","page_size":5}
+```
+
+Each new page rechecks visibility and eligibility before slicing. Using old
+page controls after a size or sort change returns to page one with a notice
+when results exist. A layout-only change keeps the page. Other lists keep ten.
+
+The numeric worker preserves existing indices and adds 48 five-row Tonight
+choices and 34 private bar choices. An older receiver rejects the new keys.
+Before rolling the image back, restore the old files using separate reviewed
+changes, verify each active revision and reconcile any automatic fallback
+with the deployment record. Even explicit optional defaults must be removed
+for older images. For a planned return to the original menu and list, each
+original file contains `{"schema":1,"mode":"standard"}`.
+
 ### Snapshot validation
 
 The planner packages all four committed settings in one schema 2 envelope.

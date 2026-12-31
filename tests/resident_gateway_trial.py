@@ -243,6 +243,32 @@ async def exercise(bot, owner, path, calls, sample, panels):
     await panels.verify(soonest=True, mine_first=True)
     check(owner.active == '3' * 40 and await query(ALIAS) == plan, 'layout rollback lost prior state')
     print('LAYOUT_ROLLBACK exit 1 previous_preserved 1 overlapping_searches', count, flush=True)
+
+    # The same open Gateway must render a whole private card from one snapshot.
+    # Exercise both fault paths at the user entry, not by directly calling resolve.
+    card = 'room_first:guide:tempvc'
+    worker = await stage('7', club='mine_first', bar=card)
+    await verify_bar(bot, card)
+    worker.send_signal(signal.SIGSTOP)
+    start = monotonic()
+    await verify_bar(bot, 'standard')
+    elapsed = (monotonic() - start) * 1000
+    await asyncio.wait_for(worker.wait(), 1)
+    check(owner.active == '3' * 40, 'card timeout lost prior settings')
+    await stage('8', club='mine_first', bar=card)
+    await verify_bar(bot, card)
+    count = await deliver(path, '9' * 40, query, guild, before=owner.active, bar=card,
+                          tonight='soonest:5', club='mine_first')
+    check(owner.active == '9' * 40, 'page size not active')
+    await panels.verify(soonest=True, mine_first=True, short=True)
+    worker = owner.worker
+    worker.kill()
+    await asyncio.wait_for(worker.wait(), 1)
+    await panels.verify(soonest=True, mine_first=True)
+    await verify_bar(bot, card)
+    check(owner.active == '8' * 40 and await query(ALIAS) == plan, 'lost card or alias on fallback')
+    print('PRESET_ROLLBACK bar_stall_ms %.2f page_exit 1 prior_card_kept 1 overlapping_searches'
+          % elapsed, count, flush=True)
     panels.report()
 
 
@@ -277,7 +303,7 @@ async def run(root, sample):
                 await peer.check(gateway, reader, len(calls.starts))
         finally:
             async_context.reset(ctx)
-    check(len(checks) == 22, 'missing capacity checks')
+    check(len(checks) == 28, 'missing capacity checks')
     check(not calls.duplicates and calls.starts.keys() == calls.sent.keys(), 'lost or duplicate reply')
     check(len(calls.submits) * 2 == len(calls.sent), 'incomplete modal')
     check(max(calls.durations) < 1500, 'slow response')

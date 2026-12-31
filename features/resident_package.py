@@ -20,11 +20,33 @@ TONIGHT_LAYOUTS = {
     for layout in permutations(TONIGHT_BLOCKS)
     for order in ('standard', 'soonest')
 }
-TONIGHT_MODES = tuple(TONIGHT_LAYOUTS)
+# Preserve all existing numeric slots. New sizes follow the original 48.
+TONIGHT_PRESETS = {
+    key if size == 10 else key + ':5': (order, layout, size)
+    for size in (10, 5)
+    for key, (order, layout) in TONIGHT_LAYOUTS.items()
+}
+TONIGHT_MODES = tuple(TONIGHT_PRESETS)
+
+# One lookup per card, so a release cannot mix new labels with old controls.
+BAR_ORDERS = ('standard', 'tonight_first', 'room_first')
+BAR_COPY = ('standard', 'compact', 'guide')
+BAR_HIGHLIGHTS = ('standard', 'squad_plans', 'tempvc', 'tonight')
+
+
+def _bar_key(order, copy, highlight):
+    return order if copy == highlight == 'standard' else f'{order}:{copy}:{highlight}'
+
+
+BAR_PRESETS = {
+    _bar_key(order, copy, highlight): (order, copy, highlight)
+    for copy in BAR_COPY for highlight in BAR_HIGHLIGHTS for order in BAR_ORDERS
+}
+CHOICES = {'tonight': TONIGHT_MODES, 'club': ('standard', 'mine_first'), 'bar': tuple(BAR_PRESETS)}
 
 
 def mode_index(feature, value):
-    choices = TONIGHT_MODES if feature == 'tonight' else ('standard', MODES[feature])
+    choices = CHOICES[feature]
     if not isinstance(value, str) or value not in choices:
         raise ValueError('unsupported mode')
     return choices.index(value)
@@ -49,26 +71,44 @@ def _decode(raw):
     return json.loads(raw.decode('utf-8'), object_pairs_hook=_unique)
 
 
+def _preset(name, part):
+    if not isinstance(part, dict) or type(part.get('schema')) is not int or part['schema'] != 1:
+        raise ValueError('unsupported preset')
+    extra = set(part) - {'schema', 'mode'}
+    order = part.get('mode')
+    if name == 'bar':
+        copy = part.get('copy', 'standard')
+        highlight = part.get('highlight', 'standard')
+        if (extra - {'copy', 'highlight'} or order not in BAR_ORDERS
+                or copy not in BAR_COPY or highlight not in BAR_HIGHLIGHTS):
+            raise ValueError('unsupported bar preset')
+        return _bar_key(order, copy, highlight)
+    if order not in ('standard', MODES[name]):
+        raise ValueError('unsupported preset')
+    if name == 'tonight':
+        size = part.get('page_size', 10)
+        if extra - {'layout', 'page_size'} or type(size) is not int or size not in (5, 10):
+            raise ValueError('unsupported page settings')
+        if 'layout' in part:
+            layout = part['layout']
+            if (not isinstance(layout, list) or len(layout) != len(TONIGHT_BLOCKS)
+                    or not all(isinstance(k, str) for k in layout) or set(layout) != set(TONIGHT_BLOCKS)):
+                raise ValueError('unsupported layout')
+            if tuple(layout) != TONIGHT_BLOCKS:
+                order += ':' + ','.join(layout)
+        return order if size == 10 else order + ':5'
+    if extra:
+        raise ValueError('unknown preset field')
+    return order
+
+
 def package(read):
     # One complete snapshot, assembled from a single immutable checkout/tree.
     obj = unpack(read(PATH))
     obj['schema'] = 2
     for name, path in FILES.items():
-        part = _decode(read(path))
-        layout = None
-        if name == 'tonight' and isinstance(part, dict) and 'layout' in part:
-            layout = part.pop('layout')
-            if (not isinstance(layout, list) or len(layout) != len(TONIGHT_BLOCKS)
-                    or not all(isinstance(k, str) for k in layout) or set(layout) != set(TONIGHT_BLOCKS)):
-                raise ValueError('unsupported layout')
-        if (not isinstance(part, dict) or set(part) != {'schema', 'mode'}
-                or type(part['schema']) is not int or part['schema'] != 1
-                or part['mode'] not in ('standard', MODES[name])):
-            raise ValueError('unsupported preset')
-        obj[name] = part['mode']
-        if layout is not None and tuple(layout) != TONIGHT_BLOCKS:
-            obj[name] += ':' + ','.join(layout)
-            mode_index(name, obj[name])
+        obj[name] = _preset(name, _decode(read(path)))
+        mode_index(name, obj[name])
     return obj
 
 
