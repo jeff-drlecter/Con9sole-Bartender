@@ -49,6 +49,48 @@ class ServiceGuideTests(unittest.IsolatedAsyncioTestCase):
         i.channel.send.assert_not_called()
         return reply['view']
 
+    async def test_consolidated_shortcuts_match_persistent_handlers(self):
+        public = guide_payload(guide_click())['view']
+        self.assertEqual([len(row['components']) for row in public.to_components()], [2, 2, 2])
+        self.assertEqual({x.label for x in public.children}, {
+            '認識助手', '開啟功能', '找隊友／約一局', '我的會員卡', '選擇遊戲', '語言設定'})
+        for key, restored in [('entry:language:v1', MemberEntryView(legacy=True)),
+                              ('entry:games:v2', MemberEntryView(previous=True)),
+                              ('entry:menu:v2', MemberEntryView(welcome=True))]:
+            for version in (public, restored):
+                i = guide_click(verified=False)
+                handler = AsyncMock()
+                i.client.get_cog.return_value = N(menu_entry=handler, open_main_menu=handler)
+                with patch('core.newcomer_routes.Source.resolve', return_value=(i.user, i.channel, None)):
+                    await button(version, key).callback(i)
+                if key == 'entry:games:v2':
+                    self.assertTrue(i.response.defer.await_args.kwargs['ephemeral'])
+                    self.assertTrue(i.followup.send.await_args.kwargs['ephemeral'])
+                    self.assertIn('<id:customize>', i.followup.send.await_args.kwargs['content'])
+                    i.user.add_roles.assert_not_called()
+                else:
+                    i.client.get_cog.assert_called_once_with(
+                        'Menu' if key == 'entry:menu:v2' else 'LanguagePreferences')
+                    handler.assert_awaited_once_with(i)
+                i.channel.send.assert_not_called()
+                j = guide_click()
+                j.channel.permissions_for.return_value.view_channel = False
+                await button(version, key).callback(j)
+                self.assertTrue(j.response.send_message.await_args.kwargs['ephemeral'])
+                j.client.get_cog.assert_not_called()
+                j.channel.send.assert_not_called()
+
+    async def test_public_plan_stays_guarded_before_and_after_restart(self):
+        for view in (guide_payload(guide_click())['view'], GuideActions()):
+            for verified, pending in ((False, False), (True, True)):
+                i = guide_click(verified=verified)
+                i.user.pending = pending
+                await button(view, 'assistant:team:v1').callback(i)
+                i.client.get_cog.assert_not_called()
+                self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
+                self.assertIn('我是人類', i.response.send_message.await_args.args[0])
+                i.channel.send.assert_not_called()
+
     async def test_guide_only_with_or_without_game_or_embed_access(self):
         for verified in (True, False):
             i = guide_click(verified=verified)
@@ -269,7 +311,8 @@ class IntroTests(unittest.IsolatedAsyncioTestCase):
         payload = guide_payload(i)
         self.assertEqual(payload['allowed_mentions'].to_dict(), {'parse': []})
         self.assertEqual({c.custom_id for c in payload['view'].children},
-                         {'entry:menu:v2', 'entry:intro:v2', 'assistant:team:v1', 'assistant:card:v1'})
+                         {'entry:menu:v2', 'entry:intro:v2', 'assistant:team:v1', 'assistant:card:v1',
+                          'entry:games:v2', 'entry:language:v1'})
         self.assertTrue(payload['view'].is_persistent())
         self.assertIn('找隊友', payload['embeds'][0].description)
         self.assertEqual(len(payload['attachments']), 1)
