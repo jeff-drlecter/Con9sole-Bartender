@@ -1,0 +1,264 @@
+"""Synthetic-only entitlement and spending exercise. No bot, wallet or provider adapter."""
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass
+from datetime import date, datetime
+import json
+import re
+import sqlite3
+from zoneinfo import ZoneInfo
+
+from ai_trial_policy import COST, POOLS, Policy, increment
+
+HK = ZoneInfo("Asia/Hong_Kong")
+BOOST_POOLS = ("base", "bonus", "extra")
+# Quarter microdollars per token, including a conservative short cache write.
+RATES = {"astra": (40, 160), "sol": (10, 40), "terra": (5, 20)}
+
+
+class Refused(ValueError):
+    pass
+
+
+def day(when):
+    if not isinstance(when, datetime) or when.utcoffset() is None:
+        raise Refused("timezone required")
+    return when.astimezone(HK).date().toordinal()
+
+
+def synthetic(key):
+    if type(key) is not str or not re.fullmatch("sim-[A-Z]{1,3}", key):
+        raise Refused("synthetic participants only")
+
+
+@dataclass(frozen=True)
+class Funding:
+    """All inputs are simulated. Net already excludes other uses and unsettled holds."""
+    net: int = 0
+    cap: int = 0
+    exclusive: bool = False
+    approved: bool = False
+    prices_known: bool = False
+    full_term: bool = False
+
+    def limit(self):
+        if not all(v is True for v in (self.exclusive, self.approved, self.prices_known, self.full_term)):
+            return 0
+        if any(type(v) is not int or v < 0 for v in (self.net, self.cap)):
+            return 0
+        return min(self.cap, self.net * 4 // 5)
+
+
+@dataclass(frozen=True)
+class Ticket:
+    cycle: date
+    model: str
+    pool: str
+    remaining: int
+    warning: bool
+
+
+def _policy(state):
+    return Policy(**{**state["policy"], "shares": tuple(state["policy"]["shares"])})
+
+
+def _requests(state):
+    return [r for r in state["requests"].values() if r["state"] != "refunded"]
+
+
+def _balance(state, member, pool):
+    used = sum(1 for r in _requests(state) if r["member"] == member and r["pool"] == pool)
+    return state["members"][member]["grants"][pool] - used
+
+
+def exposure(state):
+    """Committed unused + reserved (incl. unknown) + actual. Never count a slot twice."""
+    pools = dict.fromkeys(POOLS, 0)
+    for member in state["members"].values():
+        for pool, count in member["grants"].items():
+            pools[pool] += count * COST["astra"]
+    for r in _requests(state):
+        # Move one existing commitment to its reservation or actual charge.
+        committed = COST["astra"] if r["pool"] in BOOST_POOLS else 0
+        pools[r["pool"]] += r["amount"] - committed
+    return pools
+
+
+def _room(state, pool, amount, elapsed):
+    used = exposure(state)
+    ceiling = state["pools"][pool]
+    if pool in ("daily", "rank"):
+        ceiling = ceiling * elapsed // state["days"]
+    if used[pool] + amount > ceiling:
+        raise Refused("pool exhausted")
+    if sum(used.values()) + amount > state["total"]:
+        raise Refused("overall limit")
+
+
+def _member(level, boosts):
+    if type(level) is not int or level < 0 or type(boosts) is not int or boosts < 0:
+        raise Refused("unverified mock eligibility")
+    return dict(level=level, boosts=boosts, peak=boosts, grants=dict.fromkeys(BOOST_POOLS, 0))
+
+
+class Trial:
+    """Small fixture ledger. Serialize each decision and its receipt in one transaction."""
+    def __init__(self, path, *, enabled=False):
+        self.path = path
+        self.enabled = enabled
+
+    @contextmanager
+    def _write(self):
+        if self.enabled is not True:
+            raise Refused("disabled")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS cycles(start INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+            row = db.execute("SELECT body FROM cycles ORDER BY start DESC LIMIT 1").fetchone()
+            state = json.loads(row[0]) if row else {}
+            yield state
+            db.execute("INSERT OR REPLACE INTO cycles VALUES (?,?)",
+                       (state["start"], json.dumps(state, sort_keys=True)))
+
+    def open(self, start: date, days, funding, roster, policy=Policy()):
+        """Roster contains only synthetic (level, current verified weight) pairs."""
+        if type(start) is not date or type(days) is not int or not 1 <= days <= 366:
+            raise Refused("invalid cycle")
+        first = start.toordinal()
+        if type(funding) is not Funding or type(policy) is not Policy:
+            raise Refused("fixture configuration required")
+        total = funding.limit()
+        if not total:
+            raise Refused("no verified funding")
+        members = {}
+        for key, pair in roster.items():
+            synthetic(key)
+            members[key] = _member(*pair)
+        weights = {k: v["boosts"] for k, v in members.items() if v["boosts"]}
+        with self._write() as s:
+            if s and (first < s["start"] + s["days"]
+                      or any(r["state"] == "held" for r in _requests(s))):
+                raise Refused("overlap or unsettled cycle")
+            previous = {}
+            if s and first == s["start"] + s["days"]:
+                previous = {k: len(v) for k, v in s["checkins"].items() if k in weights}
+            k, grants = policy.grants(total, weights, previous)
+            for key, (base, bonus) in grants.items():
+                members[key]["grants"].update(base=base, bonus=bonus)
+            seen = s.get("seen", []) + list(s.get("requests", {}))
+            s.clear()
+            s.update(start=first, days=days, total=total, pools=policy.split(total),
+                     policy=asdict(policy), k=k, members=members, checkins={}, requests={},
+                     last=first, seen=seen)
+
+    @staticmethod
+    def _today(s, when):
+        today = day(when)
+        if not s or not s["last"] <= today < s["start"] + s["days"]:
+            raise Refused("outside current cycle or stale date")
+        s["last"] = today
+        return today
+
+    def checkin(self, member, when, *, origin="checkin", coins=10):
+        synthetic(member)
+        if origin != "checkin" or type(coins) is not int or coins != 10:
+            return False
+        with self._write() as s:
+            today = self._today(s, when)
+            if member not in s["members"]:
+                raise Refused("unknown participant")
+            dates = s["checkins"].setdefault(member, [])
+            if today in dates:
+                return False
+            dates.append(today)
+            return True
+
+    def change(self, key, when, level, boosts):
+        synthetic(key)
+        new = _member(level, boosts)
+        with self._write() as s:
+            today = self._today(s, when)
+            m = s["members"].setdefault(key, {**new, "peak": 0})
+            m.update(level=level, boosts=boosts)
+            if boosts <= m["peak"]:
+                return "unchanged"
+            days = s["days"]
+            add = increment(s["k"], m["peak"], boosts, s["start"] + days - today, days)
+            if not add:
+                return "next cycle"
+            try:
+                _room(s, "extra", add * COST["astra"], today - s["start"] + 1)
+            except Refused:
+                return "next cycle"
+            m["grants"]["extra"] += add
+            m["peak"] = boosts
+            return "allocated"
+
+    def reserve(self, key, request, when):
+        synthetic(key)
+        if type(request) is not int or not 1 <= request <= 999999:
+            raise Refused("synthetic request number required")
+        with self._write() as s:
+            today = self._today(s, when)
+            if str(request) in s["requests"] or str(request) in s["seen"]:
+                raise Refused("duplicate request")
+            m = s["members"].get(key)
+            if not m:
+                raise Refused("unknown participant")
+            if m["boosts"]:
+                model = "astra"
+                balances = {p: _balance(s, key, p) for p in BOOST_POOLS}
+                remaining = sum(balances.values())
+                if not remaining:
+                    raise Refused("personal limit")
+                pool = next(p for p in BOOST_POOLS if balances[p])
+                limit = sum(m["grants"].values())
+                additional = 0
+            else:
+                model, limit = _policy(s).tier(m["level"])
+                used = sum(r["member"] == key and r["day"] == today for r in _requests(s))
+                remaining = limit - used
+                if remaining <= 0:
+                    raise Refused("daily limit")
+                checked = today in s["checkins"].get(key, [])
+                if m["level"] < 350 and not checked:
+                    raise Refused("check in first")
+                pool = "daily" if checked and used == 0 else "rank"
+                additional = COST[model]
+            if any(r["state"] == "held" and (r["model"] == model or r["member"] == key)
+                   for r in _requests(s)):
+                raise Refused("awaiting reconciliation")
+            _room(s, pool, additional, today - s["start"] + 1)
+            s["requests"][str(request)] = dict(member=key, model=model, pool=pool, day=today,
+                                               state="held", amount=COST[model])
+            after = exposure(s)
+            warning = (sum(after.values()) * 5 >= s["total"] * 4
+                       or after[pool] * 5 >= s["pools"][pool] * 4
+                       or (limit - remaining + 1) * 5 >= limit * 4)
+            return Ticket(date.fromordinal(s["start"]), model, pool, remaining - 1, warning)
+
+    def settle(self, start, request, model, inputs, outputs, *, confirmed_free=False):
+        """Only a matching, complete synthetic bill or explicit zero-charge proof releases a hold."""
+        with self._write() as s:
+            if type(start) is not date or not s or s["start"] != start.toordinal() or type(request) is not int:
+                raise Refused("wrong cycle or request")
+            r = s["requests"].get(str(request))
+            if not r or r["state"] != "held" or model != r["model"]:
+                raise Refused("not an open matching request")
+            if type(inputs) is not int or type(outputs) is not int:
+                raise Refused("unknown usage")
+            if confirmed_free is True and inputs == outputs == 0:
+                r.update(state="refunded", amount=0)
+                return
+            if not (confirmed_free is False and 0 < inputs <= 2000 and 0 <= outputs <= 1000):
+                raise Refused("unknown usage")
+            inp, out = RATES[model]
+            amount = (inputs * inp + outputs * out + 3) // 4
+            if amount > r["amount"]:
+                raise Refused("above reservation")
+            r.update(state="settled", amount=amount, inputs=inputs, outputs=outputs)
+
+    def snapshot(self):
+        with self._write() as s:
+            if not s:
+                raise Refused("no open cycle")
+            return s
