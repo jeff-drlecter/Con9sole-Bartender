@@ -355,6 +355,7 @@ def _empty_for_cleanup(channel: discord.VoiceChannel) -> bool:
 async def schedule_delete_if_empty(
     channel: discord.VoiceChannel, *, force: bool = False, expected_game: Game | None = None,
     empty_since: float | None = None, interrupted: asyncio.Event | None = None,
+    deleting: set[int] | None = None,
 ) -> None:
     timeout = get_timeout_seconds()
     ch_id = channel.id
@@ -392,6 +393,8 @@ async def schedule_delete_if_empty(
                     and is_temp_vc_id(ch_id)
                     and (expected_game is None or central_voice.room_game(fresh) == expected_game)):
                 log.info("Deleting empty temp VC: channel=%s name=%s", ch_id, fresh.name)
+                if deleting is not None:
+                    deleting.add(ch_id)
                 try:
                     await fresh.delete(reason="Temp VC idle timeout")
                     untrack_temp_vc(ch_id)
@@ -399,6 +402,9 @@ async def schedule_delete_if_empty(
                     log.error("Missing permission to delete temp VC: channel=%s", ch_id)
                 except Exception:
                     log.exception("Failed to delete temp VC: channel=%s", ch_id)
+                finally:
+                    if deleting is not None:
+                        deleting.discard(ch_id)
             else:
                 log.debug("Skipped temp VC deletion because it is occupied or untracked: channel=%s", ch_id)
 
@@ -772,6 +778,7 @@ class TempVC(commands.Cog):
         self._pending_room_menus: dict[int, tuple[int, Game]] = {}
         self._music_idle_since: dict[int, float] = {}
         self._music_rooms: set[int] = set()
+        self._music_deleting: set[int] = set()
         self._gateway_offline = False
         self._voice_gap = asyncio.Event()
         self._room_entry: RoomMenuEntry | None = None
@@ -1102,6 +1109,10 @@ class TempVC(commands.Cog):
             if not is_temp_vc_id(cid):
                 self._music_rooms.discard(cid)
                 continue
+            # Retire the old timer, never cancel an already submitted deletion.
+            if cid in self._music_deleting:
+                continue
+            cancel_delete_task(cid)
             await self._after_music_change(guild, cid)
 
     async def _schedule_cleanup(self, room: discord.VoiceChannel, *, force: bool) -> None:
@@ -1128,7 +1139,8 @@ class TempVC(commands.Cog):
         since = self._music_idle_since.pop(cid, None)
         game = central_voice.room_game(room)
         if game:
-            await schedule_delete_if_empty(room, expected_game=game, empty_since=since, interrupted=self._voice_gap)
+            await schedule_delete_if_empty(room, expected_game=game, empty_since=since,
+                                           interrupted=self._voice_gap, deleting=self._music_deleting)
 
     @commands.Cog.listener()
     async def on_guild_channel_update(self, before, after):

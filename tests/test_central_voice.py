@@ -310,6 +310,43 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
             wait.assert_awaited_once_with(120)
         self.delete.assert_awaited_once()
 
+    async def test_music_rapid_reconnect_replaces_live_timer_once(self):
+        await self.music_room()
+        await self.restore_room()
+        await self.transition(None, self.music)
+        await asyncio.sleep(0)
+        original = utils._PENDING_DELETE_TASKS[501]
+        await self.cog.on_disconnect()
+        self.cog.bot.get_guild.return_value = self.guild
+        await self.cog.on_resumed()
+        await asyncio.sleep(0)
+        replacement = utils._PENDING_DELETE_TASKS[501]
+        self.assertTrue(original.cancelled())
+        self.assertIsNot(original, replacement)
+        await self.cog.on_guild_unavailable(self.guild)
+        with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
+            await self.cog.on_guild_available(self.guild)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+            wait.assert_awaited_once_with(120)
+        self.assertTrue(replacement.cancelled())
+        self.delete.assert_awaited_once()
+
+    async def test_music_reconnect_does_not_cancel_inflight_delete(self):
+        await self.music_room()
+        await self.restore_room()
+        async def reconnect(*args, **kwargs):
+            await self.cog.on_disconnect()
+            self.cog.bot.get_guild.return_value = self.guild
+            await self.cog.on_resumed()
+            self.assertIs(utils._PENDING_DELETE_TASKS[501], asyncio.current_task())
+        self.delete.side_effect = reconnect
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            await self.transition(None, self.music)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+        self.delete.assert_awaited_once()
+        self.assertFalse(utils.is_temp_vc_id(501))
+        self.assertFalse(self.cog._music_deleting)
+
     async def test_music_disconnect_during_countdown_blocks_delete(self):
         await self.music_room()
         await self.restore_room()
