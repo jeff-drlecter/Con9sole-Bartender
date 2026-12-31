@@ -265,6 +265,51 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.delete.assert_awaited_once_with(501, reason="Temp VC idle timeout")
         self.assertFalse(utils.is_temp_vc_id(501))
 
+    async def test_music_leaves_first_then_revoke_after_last_human(self):
+        await self.music_room()
+        await self.transition(501)
+        await self.transition(None, self.music)
+        await self.transition(None)
+        self.clock.monotonic.return_value += 80
+        with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
+            await self.restore_room()
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+            wait.assert_awaited_once_with(40)
+        self.delete.assert_awaited_once()
+
+    async def test_music_human_last_and_sweep_cannot_bypass_gateway_or_binding(self):
+        await self.music_room()
+        await self.transition(501)
+        await self.transition(None, self.music)
+        await self.restore_room()
+        async def gap(_):
+            await self.cog.on_disconnect()
+        with patch("asyncio.sleep", side_effect=gap):
+            await self.transition(None)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+        await self.cog._schedule_cleanup(self.room, force=True)
+        self.assertFalse(utils.has_delete_task(501))
+        self.delete.assert_not_called()
+        self.room._fill_overwrites(dict(permission_overwrites=[*self.orig, voice_grant(302)]))
+        self.cog.bot.get_guild.return_value = self.guild
+        await self.cog.on_resumed()
+        await self.cog._schedule_cleanup(self.room, force=True)
+        self.assertFalse(utils.has_delete_task(501))
+        self.delete.assert_not_called()
+
+    async def test_music_guild_gap_discards_credit_before_new_sweep(self):
+        await self.music_room()
+        self.clock.monotonic.return_value += 80
+        await self.cog.on_guild_unavailable(self.guild)
+        await self.restore_room()
+        await self.transition(None, self.music)
+        self.assertFalse(utils.has_delete_task(501))
+        with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
+            await self.cog.on_guild_available(self.guild)
+            await asyncio.gather(utils._PENDING_DELETE_TASKS[501])
+            wait.assert_awaited_once_with(120)
+        self.delete.assert_awaited_once()
+
     async def test_music_disconnect_during_countdown_blocks_delete(self):
         await self.music_room()
         await self.restore_room()
@@ -279,6 +324,8 @@ class CentralVoiceTests(unittest.IsolatedAsyncioTestCase):
         await self.music_room()
         self.clock.monotonic.return_value += 180
         await self.cog.on_disconnect()
+        self.cog.bot.get_guild.return_value = self.guild
+        await self.cog.on_resumed()
         await self.restore_room()
         with patch("asyncio.sleep", new_callable=AsyncMock) as wait:
             await self.transition(None, self.music)
