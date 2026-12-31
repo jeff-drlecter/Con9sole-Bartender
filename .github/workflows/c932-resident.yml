@@ -71,6 +71,7 @@ jobs:
             echo "Fresh container $trial"
             run_fixture 10001 resident_gateway_trial --limited
           done
+          run_fixture 10001 test_resident_rank --limited
           run_fixture 10001 rank_gateway_trial --limited
           run_fixture 10001 resident_sender_trial
           run_fixture 10002 resident_sender_trial

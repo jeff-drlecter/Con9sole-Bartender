@@ -1,11 +1,14 @@
 # Private search ranking handoff, offline candidate
 
-The application has one identity hook in MenuSearchModal. Only the trial binds it.
+The image contains two fixed ordering choices in MenuSearchModal. It always starts
+on A. Only the offline tests exercise B and override the hook for worker trials.
+See [the bundled rollout boundary](../../docs/RESIDENT_RELEASE.md#bundled-private-search-ranking-draft).
 No command, production handler for upgrades, release workflow, production storage
 or deployment path is added. Tests use a throwaway data directory and local SDK
 peer. Run from the repository root with the pinned dependencies and clean environment.
 
 ```sh
+PYTHONPATH=tests python -B -m test_resident_rank
 PYTHONPATH=tests python -B -m unittest test_rank_handoff_lab
 PYTHONPATH=tests python -B -m rank_gateway_trial
 ```
