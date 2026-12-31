@@ -11,6 +11,8 @@ from ai_trial_policy import COST, POOLS, Policy, increment
 
 HK = ZoneInfo("Asia/Hong_Kong")
 BOOST_POOLS = ("base", "bonus", "extra")
+COINS = {"astra": 8, "sol": 2, "terra": 1}
+UNIT = 7500
 # Quarter microdollars per token, including a conservative short cache write.
 RATES = {"astra": (40, 160), "sol": (10, 40), "terra": (5, 20)}
 
@@ -54,6 +56,7 @@ class Ticket:
     model: str
     pool: str
     remaining: int
+    coins: int
     personal_warning: bool
     pool_warning: bool
 
@@ -67,7 +70,7 @@ def _requests(state):
 
 
 def _balance(state, member, pool):
-    used = sum(1 for r in _requests(state) if r["member"] == member and r["pool"] == pool)
+    used = sum(r["debits"].get(pool, 0) for r in _requests(state) if r["member"] == member)
     return state["members"][member]["grants"][pool] - used
 
 
@@ -76,11 +79,19 @@ def exposure(state):
     pools = dict.fromkeys(POOLS, 0)
     for member in state["members"].values():
         for pool, count in member["grants"].items():
-            pools[pool] += count * COST["astra"]
+            pools[pool] += count * UNIT
     for r in _requests(state):
-        # Move one existing commitment to its reservation or actual charge.
-        committed = COST["astra"] if r["pool"] in BOOST_POOLS else 0
-        pools[r["pool"]] += r["amount"] - committed
+        if not r["debits"]:
+            pools[r["pool"]] += r["amount"]
+            continue
+        # Charge across committed slices in the same order as the debit. One question
+        # may straddle the basic/check-in boundary. Savings never buy more coins.
+        left = r["amount"]
+        for pool in BOOST_POOLS:
+            reserved = r["debits"].get(pool, 0) * UNIT
+            applied = min(reserved, left)
+            pools[pool] -= reserved - applied
+            left -= applied
     return pools
 
 
@@ -116,6 +127,8 @@ class Trial:
             db.execute("CREATE TABLE IF NOT EXISTS cycles(start INTEGER PRIMARY KEY, body TEXT NOT NULL)")
             row = db.execute("SELECT body FROM cycles ORDER BY start DESC LIMIT 1").fetchone()
             state = json.loads(row[0]) if row else {}
+            if state and state.get("unit") != UNIT:
+                raise Refused("incompatible fixture ledger")
             yield state
             db.execute("INSERT OR REPLACE INTO cycles VALUES (?,?)",
                        (state["start"], json.dumps(state, sort_keys=True)))
@@ -144,10 +157,10 @@ class Trial:
                 previous = {k: len(v) for k, v in s["checkins"].items() if k in weights}
             k, grants = policy.grants(total, weights, previous)
             for key, (base, bonus) in grants.items():
-                members[key]["grants"].update(base=base, bonus=bonus)
+                members[key]["grants"].update(base=base * COINS["astra"], bonus=bonus * COINS["astra"])
             seen = s.get("seen", []) + list(s.get("requests", {}))
             s.clear()
-            s.update(start=first, days=days, total=total, pools=policy.split(total),
+            s.update(unit=UNIT, start=first, days=days, total=total, pools=policy.split(total),
                      policy=asdict(policy), k=k, members=members, checkins={}, requests={},
                      last=first, seen=seen)
 
@@ -190,11 +203,16 @@ class Trial:
                 _room(s, "extra", add * COST["astra"], today - s["start"] + 1)
             except Refused:
                 return "next cycle"
-            m["grants"]["extra"] += add
+            m["grants"]["extra"] += add * COINS["astra"]
             m["peak"] = boosts
             return "allocated"
 
-    def reserve(self, key, request, when):
+    def reserve(self, key, request, when, *, choice=None, region_confirmed=False):
+        # Synthetic decision only. No location, ID, language or network data collected.
+        if region_confirmed is not True:
+            raise Refused("region not confirmed")
+        if choice is not None and (type(choice) is not str or choice not in COINS):
+            raise Refused("unsupported model")
         synthetic(key)
         if type(request) is not int or not 1 <= request <= 999999:
             raise Refused("synthetic request number required")
@@ -205,17 +223,28 @@ class Trial:
             m = s["members"].get(key)
             if not m:
                 raise Refused("unknown participant")
+            debits = {}
+            spend = 1
             if m["boosts"]:
-                model = "astra"
+                model = "astra" if choice is None else choice
+                spend = COINS[model]
                 balances = {p: _balance(s, key, p) for p in BOOST_POOLS}
                 remaining = sum(balances.values())
-                if not remaining:
+                if remaining < spend:
                     raise Refused("personal limit")
-                pool = next(p for p in BOOST_POOLS if balances[p])
+                left = spend
+                for pool, available in balances.items():
+                    take = min(left, available)
+                    if take:
+                        debits[pool] = take
+                        left -= take
+                pool = next(iter(debits))
                 limit = sum(m["grants"].values())
                 additional = 0
             else:
                 model, limit = _policy(s).tier(m["level"])
+                if choice is not None and choice != model:
+                    raise Refused("model not available")
                 used = sum(r["member"] == key and r["day"] == today for r in _requests(s))
                 remaining = limit - used
                 if remaining <= 0:
@@ -230,12 +259,13 @@ class Trial:
                 raise Refused("awaiting reconciliation")
             _room(s, pool, additional, today - s["start"] + 1)
             s["requests"][str(request)] = dict(member=key, model=model, pool=pool, day=today,
-                                               state="held", amount=COST[model])
+                                               state="held", amount=COST[model], debits=debits)
             after = exposure(s)
             shared = (sum(after.values()) * 5 >= s["total"] * 4
-                      or after[pool] * 5 >= s["pools"][pool] * 4)
-            personal = (limit - remaining + 1) * 5 >= limit * 4
-            return Ticket(date.fromordinal(s["start"]), model, pool, remaining - 1, personal, shared)
+                      or any(after[p] * 5 >= s["pools"][p] * 4 for p in (debits or [pool])))
+            personal = (limit - remaining + spend) * 5 >= limit * 4
+            return Ticket(date.fromordinal(s["start"]), model, pool, remaining - spend,
+                          spend if debits else 0, personal, shared)
 
     def settle(self, start, request, model, inputs, outputs, *, confirmed_free=False):
         """Only a matching, complete synthetic bill or explicit zero-charge proof releases a hold."""

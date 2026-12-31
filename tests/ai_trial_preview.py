@@ -24,7 +24,7 @@ def waiting_order(trial, queue):
     return sorted(queue, key=priority)
 
 
-async def ask(trial, key, request, when, question):
+async def ask(trial, key, request, when, question, *, choice=None, region_confirmed=False):
     # Deliberately local and deterministic. No attachments, retrieved chats, tools or URLs.
     if (type(question) is not str or not question.strip() or "://" in question
             or len(question.encode()) > 512 or "@" in question):
@@ -32,7 +32,7 @@ async def ask(trial, key, request, when, question):
     # The bounded template includes all local framing and evidence. No live tokenizer.
     if len((question + EVIDENCE + SOURCE).encode()) + 512 > 2000:
         raise Refused("input too long")
-    ticket = trial.reserve(key, request, when)
+    ticket = trial.reserve(key, request, when, choice=choice, region_confirmed=region_confirmed)
     # Simulate dispatch. Any interruption leaves the persisted reservation intact.
     await asyncio.sleep(0)
     if asyncio.current_task().cancelling():
@@ -45,11 +45,12 @@ async def ask(trial, key, request, when, question):
         raise Refused("output too long")
     # Fixed mock bill only. No discount for lower usage when counting personal questions.
     trial.settle(ticket.cycle, request, ticket.model, 1000, 200)
-    period = "本期" if ticket.model == "astra" else "今日"
-    warning = "\n個人題數已用達八成。" if ticket.personal_warning else ""
+    balance = (f"本題 {ticket.coins} 點 · 本期剩餘 {ticket.remaining} AI Coin"
+               if ticket.coins else f"今日個人餘額 {ticket.remaining} 題")
+    warning = "\n個人額度已用達八成。" if ticket.personal_warning else ""
     if ticket.pool_warning:
-        warning += "\n共用預算連已預留份額達八成，已分配的個人題數不受影響。"
-    return (f"私人預覽（模擬） · {NAMES[ticket.model]} · {period}個人餘額 {ticket.remaining} 題"
+        warning += "\n共用預算連已預留份額達八成，已分配的 AI Coin 不受影響。"
+    return (f"私人預覽（模擬） · {NAMES[ticket.model]} · {balance}"
             f"{warning}\n{answer}")
 
 
@@ -59,10 +60,11 @@ async def demo():
         when = datetime(2027, 1, 10, 10, tzinfo=HK)
         budget = Funding(100_000_000, 80_000_000, True, True, True, True)
         trial.open(date(2027, 1, 10), 30, budget,
-                   {"sim-A": (400, 2), "sim-B": (350, 0), "sim-C": (5, 0)})
+                   {"sim-A": (400, 1), "sim-B": (350, 1), "sim-C": (5, 0),
+                    "sim-D": (0, 2), "sim-E": (0, 3), "sim-F": (0, 3)})
         trial.checkin("sim-C", when)
-        print(await ask(trial, "sim-A", 1, when, PROMPT))
-        print(await ask(trial, "sim-C", 2, when, "這是最新版本嗎？"))
+        print(await ask(trial, "sim-A", 1, when, PROMPT, choice="sol", region_confirmed=True))
+        print(await ask(trial, "sim-C", 2, when, "這是最新版本嗎？", region_confirmed=True))
 
 
 if __name__ == "__main__":
