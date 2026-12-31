@@ -232,6 +232,20 @@ class MusicTests(unittest.IsolatedAsyncioTestCase):
     async def test_music_rapid_return(self):
         await self._rapid_return(acl.JOCKIE)
 
+    async def test_cache_observed_before_first_join_event(self):
+        self.assertEqual(await self.change(), music.GUIDE)
+        event = self.guild._update_voice_state(dict(user_id=str(acl.JOCKIE)), 501)
+        lease = self.service.live
+        await self.service.check(self.guild, lease)
+        self.assertTrue(lease.joined)
+        lease.started -= 31
+        await self.cog.on_voice_state_update(*event)
+        self.assertIs(self.service.live, lease)
+        self.assertEqual(self.write.await_count, 1)
+        await self.transition(None, acl.JOCKIE)
+        self.assertIsNone(self.service.live)
+        self.assertEqual(acl.rows(self.room), self.original)
+
     async def test_contradictory_bot_role_never_authorizes(self):
         self.guild.get_role(555).managed = False
         self.assertIsNone(self.service.action(self.room, self.user.id))

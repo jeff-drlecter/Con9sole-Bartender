@@ -136,6 +136,7 @@ class Lease:
     operation: int
     started: float
     joined: bool = False
+    join_event_seen: bool = False
 
 
 class MusicAccess:

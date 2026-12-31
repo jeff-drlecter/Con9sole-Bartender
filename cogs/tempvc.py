@@ -1785,8 +1785,11 @@ class TempVC(commands.Cog):
             # "before" snapshot reveals a round trip even if both end here.
             origin = getattr(before.channel, 'id', None)
             here = getattr(after.channel, 'id', None) == lease.room_id
-            if (member.id == JOCKIE_MUSIC_ID and not lease.joined and origin is None
-                    and here and time.monotonic() - lease.started < room_music.JOIN_SECONDS):
+            # The watchdog may see the first join in cache before dispatch.
+            deadline = room_music.MAX_SECONDS if lease.joined else room_music.JOIN_SECONDS
+            if (member.id == JOCKIE_MUSIC_ID and not lease.join_event_seen and origin is None
+                    and here and time.monotonic() - lease.started < deadline):
+                lease.join_event_seen = True
                 lease.joined = True
             elif origin != lease.room_id or not here:
                 self._access.interrupted = True
