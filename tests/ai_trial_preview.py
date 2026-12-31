@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ai_trial import BOOST_POOLS, COINS, Funding, HK, Refused, Trial, _balance
+from ai_trial import BOOST_POOLS, COINS, Funding, HK, Refused, Trial, _balance, held_savings
 
 SOURCE = "https://www.wherewindsmeetgame.com/news/official/BlossomsinBloomPatchNotes.html"
 PROMPT = "《燕雲十六聲》12 月 25 日的修正公告是哪個版本？"
@@ -35,14 +35,18 @@ def stamp(trial, member, when, *, region_confirmed=False):
     if result in {"saved", "full", "empty"}:
         s = trial.snapshot()
         balance = _balance(s, member, "daily")
+        pending = held_savings(s, member)
+        if pending:
+            message += f"｜{pending} 點待結算，仍佔儲點上限"
         expiry = date.fromordinal(s["start"] + s["days"] - 1)
         options = []
         for model in ("terra", "sol", "astra"):
             cost = COINS[model]
             short = f"（差 {cost - balance} 點）" if balance < cost else ""
             options.append(f"{model.title()} {cost} 點{short}")
+        action = "〔等待對帳〕" if pending else "〔選模型〕"
         message += (f"｜可用 {balance}/{s['policy']['savings_cap']} 點｜" + " · ".join(options)
-                    + f"｜有效至 {expiry} 香港時間當日結束〔選模型〕")
+                    + f"｜有效至 {expiry} 香港時間當日結束{action}")
     return message
 
 

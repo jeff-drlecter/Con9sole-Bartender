@@ -460,7 +460,10 @@ class LedgerTests(unittest.TestCase):
         later = NOW + timedelta(days=8)
         self.t.reserve(A, 1, later, choice="astra", region_confirmed=True)
         self.t = Trial(self.path, enabled=True)
-        self.assertEqual(self.save(A, 8), "full")
+        message = stamp(self.t, A, later, region_confirmed=True)
+        for text in ("儲點已滿", "可用 0/8 點", "8 點待結算，仍佔儲點上限", "等待對帳"):
+            self.assertIn(text, message)
+        self.assertNotIn("〔選模型〕", message)
         self.assertEqual(exposure(self.t.snapshot())["daily"], 60_000)
         self.t.settle(START, 1, "astra", 0, 0, confirmed_free=True)
         with self.assertRaises(Refused):

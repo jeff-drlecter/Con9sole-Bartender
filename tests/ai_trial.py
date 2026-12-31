@@ -75,6 +75,12 @@ def _balance(state, member, pool):
     return state["members"][member]["grants"][pool] - used
 
 
+def held_savings(state, member):
+    """Unconfirmed spending is unavailable but still occupies the storage cap."""
+    return sum(r["debits"].get("daily", 0) for r in _requests(state)
+               if r["member"] == member and r["state"] == "held")
+
+
 def exposure(state):
     """Committed unused + reserved (incl. unknown) + actual. Never count a slot twice."""
     pools = dict.fromkeys(POOLS, 0)
@@ -208,8 +214,7 @@ class Trial:
                     reason = "rank"
                 else:
                     # Held points still occupy space because a later refund may restore them.
-                    pending = sum(r["debits"].get("daily", 0) for r in _requests(s)
-                                  if r["member"] == member and r["state"] == "held")
+                    pending = held_savings(s, member)
                     if _balance(s, member, "daily") + pending >= _policy(s).savings_cap:
                         reason = "full"
                     else:
