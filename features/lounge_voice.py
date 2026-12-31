@@ -10,6 +10,7 @@ import re
 import discord
 
 import config
+from features import music_overlay
 from features.central_layout import GAME_CHATS, GAME_PARENTS, PRODUCTION, layout_for
 from features.central_voice import can_join, requires_binding
 import utils
@@ -112,7 +113,7 @@ class Lounge:
         return all(isinstance(c, discord.VoiceChannel) and c.category_id == parent and not c.nsfw
                    and isinstance(c.category, discord.CategoryChannel) and not c.category.nsfw
                    and (marker is not None or not requires_binding(c))
-                   and raw_grants(c) == raw_grants(pair[0])
+                   and raw_grants(music_overlay.original(c)) == raw_grants(pair[0])
                    for c in (room, current))
 
     def public_pair(self, source, voice):

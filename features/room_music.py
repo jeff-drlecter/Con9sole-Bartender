@@ -1,0 +1,264 @@
+"""Owner-initiated single-room access for one verified music application."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import sqlite3
+import time
+from copy import copy
+from dataclasses import dataclass
+
+import discord
+
+import config
+import utils
+from features import central_voice as cv, lounge_voice, music_overlay as acl, tempvc_storage as store
+from features.central_layout import layout_for
+
+log = logging.getLogger(__name__)
+# Enable each template only after verifying the actual editor and the
+# managed application, then reviewing the resulting server-specific change.
+APPROVED_TEMPLATES = frozenset()
+JOIN_SECONDS = 30
+MAX_SECONDS = 1800
+BLOCKED = '暫時無法確認房間或音樂助手權限，未開放新授權。'
+PENDING = '未確認還原，已暫停新授權，請聯絡管理員。'
+STOPPED = '已撤回本房臨時權限。如仍在播放，請在房內使用 Jockie 的 leave 指令。'
+GUIDE = ('已開放本房。請於 30 秒內在語音房聊天選取 @Jockie Music 主帳戶（非角色），'
+         '輸入 summon。房內隊友也可召用。最多 30 分鐘，可於房控提前撤回。')
+
+
+def _instance(guild):
+    bot = guild.get_member(acl.JOCKIE)
+    if (not bot or not bot.bot or bot.pending or bot.is_timed_out() or bot.guild_permissions.administrator
+            or len(bot._roles) != 1):
+        return None
+    role = guild.get_role(bot._roles[0])
+    if (not role or not role.is_bot_managed() or role.tags.bot_id != bot.id
+            or any(r.permissions.value & ~discord.Permissions.all().value for r in bot.roles)):
+        return None
+    return bot
+
+
+def _can_write(room):
+    me = room.guild.me
+    if not me or not me.bot or not room.permissions_for(me).manage_roles:
+        return False
+    # Discord restricts the bits that can be written without an explicit
+    # channel Manage Roles grant, including bits we need to deny.
+    authority = me.guild_permissions.value | room.category.permissions_for(me).value
+    return (room.overwrites_for(me).manage_roles is True
+            or any(room.overwrites_for(role).manage_roles is True for role in me.roles)
+            or not (acl.ALLOW | acl.DENY) & ~authority)
+
+
+def _safe_mask(room, bot):
+    masked = copy(room)
+    masked._fill_overwrites(dict(permission_overwrites=[
+        dict(type=t, id=i, allow=a, deny=d) for t, i, a, d in (*acl.rows(room), acl.ROW)]))
+    return (masked.permissions_for(bot).value & acl.CHANNEL) == acl.REQUIRED
+
+
+def eligible(room, owner_id, *, active=False):
+    if not isinstance(room, discord.VoiceChannel) or not utils.is_temp_vc_id(room.id):
+        return False
+    guild = room.guild
+    layout = layout_for(guild)
+    if (not layout or guild.unavailable or room.nsfw or not isinstance(room.category, discord.CategoryChannel)
+            or room.category.nsfw or room.category_id != layout.active_category_id
+            or guild.get_channel(room.id) is not room or store.creator_id(room.id) != owner_id):
+        return False
+    chat = utils.TEMP_VC_CHATS.get(room.id)
+    if not chat or chat not in APPROVED_TEMPLATES:
+        return False
+    base = acl.original(room)
+    if acl.individual(base) or (active and base is room):
+        return False
+    member, bot = guild.get_member(owner_id), _instance(guild)
+    if (not member or member.bot or member.pending or member.is_timed_out() or not bot
+            or not _can_write(room) or not _safe_mask(base, bot)
+            or base.permissions_for(bot).connect or not room.permissions_for(member).send_messages):
+        return False
+    others = set(room.voice_states) - {acl.JOCKIE}
+    if (owner_id not in others or not cv.can_join(room, member)
+            or not member.voice or member.voice.channel is not room
+            or any(not guild.get_member(uid) or guild.get_member(uid).bot for uid in others)
+            or (room.user_limit and len(others) >= room.user_limit)):
+        return False
+    destination = getattr(bot.voice, 'channel', None)
+    if ((destination is not None and (not active or destination is not room))
+            or (acl.JOCKIE in room.voice_states) != (destination is room)):
+        return False
+    if store.game_bindings(guild.id).get(room.id) != chat:
+        return False
+    if chat == config.PUBLIC_CHAT_CHANNEL_ID:
+        lounge = lounge_voice.binding(guild)
+        return bool(lounge and lounge.room_matches(room) and lounge.allows(room, member))
+    game = cv.room_game(room)
+    if not game or cv.entry_game(guild.get_channel(game.hub_id), member) != game:
+        return False
+    try:
+        _, grants = cv.creation_target(guild, game)
+    except ValueError:
+        return False
+    return (len(grants) == len(base._overwrites) and base.overwrites == grants
+            and all(not (o.allow | o.deny) & ~discord.Permissions.all().value for o in base._overwrites))
+
+
+@dataclass
+class Lease:
+    room_id: int
+    owner: int
+    operation: int
+    started: float
+    joined: bool = False
+
+
+class MusicAccess:
+    def __init__(self, cog):
+        self.cog = cog
+        self.lock = asyncio.Lock()
+        self.live: Lease | None = None
+        self.task = None
+        self.interrupted = False
+
+    def ready(self):
+        return (not self.cog._unloading and not self.cog._voice_gap.is_set()
+                and self.cog.bot.is_ready() is True)
+
+    def action(self, room, owner):
+        if not APPROVED_TEMPLATES or not room or not owner or not self.ready():
+            return None
+        if self.live:
+            if (room.id, owner) == (self.live.room_id, self.live.owner):
+                return self.live.operation
+        elif eligible(room, owner) and not store.pending_music():
+            return 0
+        return None
+
+    async def _remove(self, guild, key):
+        """Never remove a foreign edit or touch any other overwrite."""
+        cid, op = key
+        if guild.id != config.GUILD_ID or store.pending_music() != key:
+            return False
+        try:
+            fresh = await guild.fetch_channel(cid)
+            if not isinstance(fresh, discord.VoiceChannel) or fresh.id != cid or fresh.guild is not guild:
+                return False
+            target = acl.individual(fresh)
+            if not target and not store.applied_music(cid, op):
+                # A timeout followed by an empty read cannot exclude a late PUT.
+                return False
+            if target:
+                if target != (acl.ROW,):
+                    return False
+                bot = guild.get_member(acl.JOCKIE)
+                if not bot or not bot.bot or not fresh.permissions_for(guild.me).manage_roles:
+                    return False
+                await fresh.set_permissions(bot, overwrite=None, reason='Close temporary music access')
+                verified = await guild.fetch_channel(cid)
+                if (not isinstance(verified, discord.VoiceChannel) or verified.id != cid
+                        or verified.guild is not guild or acl.individual(verified)):
+                    return False
+        except discord.NotFound as exc:
+            if exc.code != 10003:
+                raise
+        store.finish_music(cid, op)
+        return True
+
+    async def revoke(self, guild, key):
+        if store.pending_music() != key:
+            return BLOCKED
+        self.live = None
+        acl.current = None
+        try:
+            if await self._remove(guild, key):
+                return STOPPED
+        except (discord.DiscordException, OSError, sqlite3.Error):
+            pass
+        log.warning('Music access cleanup needs verification')
+        return PENDING
+
+    async def recover(self, guild):
+        if not guild or guild.id != config.GUILD_ID or guild.unavailable:
+            return
+        async with self.lock:
+            key = store.pending_music()
+            if key and (not self.live or self.interrupted):
+                await self.revoke(guild, key)
+
+    async def change(self, interaction, cid, owner, previous):
+        guild = interaction.guild
+        if not guild or guild.id != config.GUILD_ID or interaction.user.id != owner:
+            return BLOCKED
+        async with self.lock:
+            if previous:
+                if self.live and (self.live.room_id, self.live.owner, self.live.operation) == (cid, owner, previous):
+                    return await self.revoke(guild, (cid, previous))
+                return BLOCKED
+            if self.live or store.pending_music() or not self.ready():
+                return BLOCKED
+            member, room, error = self.cog._get_control_channel(interaction, cid)
+            if error or not member or member.id != owner or not eligible(room, owner):
+                return BLOCKED
+            baseline = acl.Projection(guild, cid, room.category_id, acl.rows(room))
+            try:
+                fresh = await guild.fetch_channel(cid)
+            except (discord.DiscordException, OSError):
+                return BLOCKED
+            if (not isinstance(fresh, discord.VoiceChannel) or fresh.guild is not guild or fresh.id != cid
+                    or fresh.user_limit != room.user_limit or self.cog._get_control_channel(interaction, cid)[2]
+                    or fresh.category_id != baseline.parent_id or fresh.nsfw or acl.rows(fresh) != baseline.baseline
+                    or not self.ready() or not eligible(room, owner) or acl.rows(room) != baseline.baseline
+                    or not store.reserve_music(guild.id, cid, owner, utils.TEMP_VC_CHATS[cid], interaction.id)):
+                return BLOCKED
+            self.interrupted = False
+            lease = Lease(cid, owner, interaction.id, time.monotonic())
+            key = (cid, lease.operation)
+            try:
+                await fresh.set_permissions(_instance(guild), overwrite=acl.overwrite(),
+                                            reason='Temporary music access requested by room owner')
+                store.confirm_music(cid, lease.operation)
+                updated = await guild.fetch_channel(cid)
+                if not isinstance(updated, discord.VoiceChannel) or not baseline.matches(updated):
+                    return await self.revoke(guild, key)
+                # Wait briefly for the matching Gateway update, without rewriting it.
+                for _ in range(10):
+                    if baseline.matches(room) or self.interrupted:
+                        break
+                    await asyncio.sleep(.1)
+                acl.current = baseline
+                if (self.interrupted or not self.ready() or not eligible(room, owner, active=True)
+                        or time.monotonic() - lease.started >= JOIN_SECONDS):
+                    return await self.revoke(guild, key)
+                self.live = lease
+                self.task = asyncio.create_task(self._watch(guild, lease))
+                return GUIDE
+            except asyncio.CancelledError:
+                await self.revoke(guild, key)
+                raise
+            except (discord.DiscordException, OSError, sqlite3.Error, ValueError, TypeError):
+                return await self.revoke(guild, key)
+
+    async def _watch(self, guild, lease):
+        while self.live is lease:
+            await asyncio.sleep(1)
+            await self.check(guild, lease)
+
+    async def check(self, guild, lease):
+        async with self.lock:
+            if not lease or self.live is not lease or guild.id != config.GUILD_ID:
+                return
+            room = guild.get_channel(lease.room_id)
+            try:
+                healthy = self.ready() and not self.interrupted and eligible(room, lease.owner, active=True)
+            except (ValueError, TypeError, AttributeError, sqlite3.Error, discord.DiscordException):
+                healthy = False
+            if healthy:
+                present = acl.JOCKIE in room.voice_states
+                elapsed = time.monotonic() - lease.started
+                if ((lease.joined and present and elapsed < MAX_SECONDS)
+                        or (not lease.joined and elapsed < JOIN_SECONDS)):
+                    lease.joined |= present
+                    return
+            await self.revoke(guild, (lease.room_id, lease.operation))
