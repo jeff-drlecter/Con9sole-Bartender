@@ -80,10 +80,24 @@ class ProbeTests(unittest.IsolatedAsyncioTestCase):
             except asyncio.IncompleteReadError:
                 return None  # an invalid request closes the socket without a frame
 
+        manual = asyncio.create_task(exchange(['manual', *context, 'f'*32]))
+        async with asyncio.timeout(2):
+            while probe.pending_manual() is None:
+                await asyncio.sleep(.01)
+        self.assertTrue(probe.confirm_manual(probe.pending_manual(), ipc.monotonic()))
+        self.assertEqual(await manual, 0)
         results = await asyncio.gather(exchange(last), exchange(last))
         self.assertCountEqual(results, [0, None])
         self.assertIsNone(await exchange(first))
         self.assertEqual(self.read.await_count, 2)
+
+    async def test_legacy_runner_cannot_skip_manual(self):
+        probe = ipc._Probe(self.read, RUNNING, MACHINE, lambda: 3)
+        ctx = ['b'*40, RUNNING, MACHINE, '123.1', 'c'*32]
+        self.assertEqual(await probe.sample(ipc.pair_request('preflight', *ctx, 'd'*32)), 0)
+        self.assertIsNone(await probe.sample(ipc.pair_request('after-backup', *ctx, 'e'*32)))
+        self.assertIsNone(await probe.sample(ipc.pair_request('manual', *ctx, 'f'*32)))
+        self.assertEqual(self.read.await_count, 1)
 
     async def test_pair_rejects_mismatch_expiry_and_unknown(self):
         first = ['preflight', 'b'*40, RUNNING, MACHINE, '123.1', 'c'*32, 'd'*32]

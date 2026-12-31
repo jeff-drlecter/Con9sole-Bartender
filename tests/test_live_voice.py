@@ -94,6 +94,11 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
                 first = pair_request('preflight', *context, 'd'*32)
                 last = pair_request('after-backup', *context, 'e'*32)
                 self.assertEqual(await probe.sample(first), 0)
+                wait = asyncio.create_task(probe.sample(pair_request('manual', *context, 'f'*32)))
+                await asyncio.sleep(0)
+                item = probe.pending_manual()
+                self.assertTrue(probe.confirm_manual(item, item.opened))
+                self.assertEqual(await wait, 0)
                 if case == 'join_leave':
                     self.guild._voice_states.update(fixture((12, 101))._voice_states)
                     await self.event('VOICE_STATE_UPDATE', dict(guild_id=1, user_id=12, channel_id=101))

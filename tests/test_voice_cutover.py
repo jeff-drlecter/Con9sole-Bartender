@@ -21,6 +21,7 @@ from unittest.mock import patch
 from core import voice_probe_ipc as ipc
 from scripts import voice_cutover as gate
 import test_live_voice
+from test_voice_confirmation import admin_fixture, report
 from test_gateway_reader import fixture
 
 
@@ -45,7 +46,8 @@ import os, sys
 clock = g.monotonic
 def delayed(*args, **kwargs):
     start = original(*args, **kwargs)
-    g.monotonic = lambda: clock() + g.REPLY_WINDOW
+    if args[0] == "after-backup":
+        g.monotonic = lambda: clock() + g.REPLY_WINDOW
     return start
 original = g.check
 g.check = delayed
@@ -83,8 +85,17 @@ if args[:2] == ['ssh','console']:
     record(name)
     sys.exit(1 if name == 'persisted' and os.getenv('BUSY') else 0)
 import json, subprocess
-assert args[:-1] == ['machine','exec','--app','con9sole-bartender','--json','--timeout','5',os.environ['MACHINE']]
 remote = shlex.split(args[-1])
+if remote[:2] == ['/bin/sh', '-c']:
+    from features.resident_package import encode
+    assert remote[3:5] == ['resident', '/usr/local/bin/resident-sender']
+    assert remote[5] == 'a'*40
+    record('feature')
+    active = encode(dict(image=remote[5], active=os.environ['GITHUB_SHA'])).decode()
+    print(json.dumps({'stdout': active + '\nguard-exited-zero\n'}))
+    sys.exit(0)
+limit = '50' if remote[8] == 'manual' else '5'
+assert args[:-1] == ['machine','exec','--app','con9sole-bartender','--json','--timeout',limit,os.environ['MACHINE']]
 assert remote[:3] == ['python', '-u', '-c']
 # Run the actual exit wrapper and guard. Only redirect /app and the IPC socket.
 assert "cwd='/app'" in remote[3]
@@ -175,14 +186,26 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         self.monitor = self.gateway.monitor
         probe = await ipc.start_probe(self.monitor.read_count, revision=self.monitor.current_revision,
                                       running='a'*40, machine=MACHINE, guild_id=ipc._GUILD)
+        self.probe = probe
         self.addAsyncCleanup(probe.close)
 
     async def shell(self, name='Deploy to Fly.io', **options):
         env = dict(ENV, SNAPSHOT=SNAPSHOT, DRINK_DATA_DIR=str(self.root), PYTHONPATH=str(ROOT), PATH=str(self.root), RUNNER_TEMP=str(self.root),
                    GITHUB_STEP_SUMMARY=str(self.root / 'summary'), APP_COMMIT='a'*40,
                    FLY_MACHINE_ID=MACHINE) | options
-        return await asyncio.to_thread(subprocess.run, ['/bin/bash', '-e', '-c', step(name)],
-                                       cwd=self.root, env=env, capture_output=True, timeout=15)
+        task = asyncio.create_task(asyncio.to_thread(
+            subprocess.run, ['/bin/bash', '-e', '-c', step(name)],
+            cwd=self.root, env=env, capture_output=True, timeout=15))
+        if name == 'Deploy to Fly.io' and not options.get('NO_CLICK'):
+            while not task.done():
+                if self.probe.pending_manual() is not None:
+                    cog, inter = admin_fixture(self.probe)
+                    view = await report(cog, inter)
+                    if view is not None:
+                        await view.children[0].callback(inter)
+                        break
+                await asyncio.wait([task], timeout=.02)
+        return await task
 
     def trace(self):
         return (self.root / 'trace').read_text().splitlines()
@@ -191,6 +214,41 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         for name in ('Verify existing news migration', 'Record current image'):
             result = await self.shell(name, **options)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    async def test_unconfirmed_report_never_runs_final_or_deploy(self):
+        await self.begin()
+        with patch.object(ipc, 'MANUAL_WAIT', .15):
+            result = await self.shell(NO_CLICK='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.trace().count('manual'), 1)
+        self.assertNotEqual((await self.shell()).returncode, 0)
+        self.assertNotIn('after-backup', self.trace())
+        self.assertNotIn('deploy', self.trace())
+
+    async def test_bar_feature_waits_for_real_button_without_image_fallback(self):
+        # Only stub Git package selection. Use the workflow exec line, release
+        # function, manual socket, command callback, guard and fake transport.
+        wrapper = self.root / 'python'
+        script = wrapper.read_text()
+        inject = '''if [ "$1 $2" = "-m scripts.resident_release" ]; then
+  shift 2
+  exec PYEXE -B -c 'import sys
+from scripts import resident_release as r
+r.plan = lambda env: b"fixture"
+r.main(sys.argv[1:])' "$@"
+fi
+'''.replace('PYEXE', shlex.quote(sys.executable))
+        wrapper.write_text(script.replace('#!/bin/sh\n', '#!/bin/sh\n' + inject))
+        for attempt, click in [('3', False), ('4', True)]:
+            options = dict(RESIDENT_ROUTE='feature', GITHUB_RUN_ATTEMPT=attempt)
+            await self.begin(**options)
+            with patch.object(ipc, 'MANUAL_WAIT', 4 if click else .15):
+                result = await self.shell(NO_CLICK='' if click else '1', **options)
+            self.assertEqual(result.returncode == 0, click, result.stderr)
+            self.assertNotIn('deploy', self.trace())
+            self.assertEqual(self.trace().count('feature'), int(click))
+            self.assertEqual(self.trace().count('after-backup'), int(click))
+        self.assertEqual(self.trace()[-4:], ['manual', 'persisted', 'after-backup', 'feature'])
 
     async def test_stable_only_once_across_processes(self):
         await self.begin()
@@ -201,7 +259,9 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.trace().count('after-backup'), 1)
         self.assertEqual(self.trace().count('persisted'), 1)
         self.assertTrue((self.root / 'voice-123.2' / 'observe').exists())
-        self.assertLess(self.trace().index('preflight'), self.trace().index('persisted'))
+        self.assertEqual(self.trace().count('manual'), 1)
+        self.assertLess(self.trace().index('preflight'), self.trace().index('manual'))
+        self.assertLess(self.trace().index('manual'), self.trace().index('persisted'))
         self.assertLess(self.trace().index('persisted'), self.trace().index('after-backup'))
 
     def future_plan_snapshot(self):
@@ -396,6 +456,9 @@ class ResponseTests(unittest.TestCase):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 def result(cmd, **kwargs):
                     fields = shlex.split(cmd[-1])[8:]
+                    if fields[0] == 'manual':
+                        body = b'ready\nprobe 0\n' + ipc.pair_request(*fields) + b' 0\nend 12000\nguard-exited-zero\n'
+                        return subprocess.CompletedProcess(cmd, 0, json.dumps({'stdout': body.decode()}).encode(), b'')
                     if case == 'timeout':
                         raise subprocess.TimeoutExpired('fixture', 5)
                     if case == 'nonzero':
@@ -413,7 +476,7 @@ class ResponseTests(unittest.TestCase):
                 root = Path(directory) / 'voice-123.2'
                 root.mkdir()
                 (root / 'first').write_text(' '.join((*gate.identity(ENV), 'c'*32, '0')))
-                ticks = [1, 1, 1 + gate.REPLY_WINDOW, 7] if case == 'late' else [1, 1, 2, 2]
+                ticks = [1, 1, 2, 2, 2, 2 + gate.REPLY_WINDOW, 8] if case == 'late' else [1, 1, 2, 2, 2, 3, 3]
                 if case == 'expired':
                     ticks = [gate.PAIR_WINDOW]
                 with patch.object(gate, 'monotonic', side_effect=ticks), \

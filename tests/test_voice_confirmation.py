@@ -158,6 +158,7 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
     async def test_dont_show_release_details_after_ledger_await(self):
         await self.arm()
         perms = self.inter.user.guild_permissions
+        self.assertIsNotNone(await report(self.cog, self.inter))
         for case in ('revoked', 'probe', 'expired', 'revision'):
             def mutate(*args):
                 if case == 'revoked':
@@ -170,7 +171,7 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
                     self.rev += 1
                 return {}
             self.cog.ledger.voice_totals = mutate
-            with patch('features.voice_confirmation.monotonic', return_value=ipc.monotonic()) as clock:
+            with patch('features.voice_confirmation.monotonic', wraps=ipc.monotonic) as clock:
                 self.assertIsNone(await report(self.cog, self.inter))
             self.assertNotIn('123.2', self.inter.followup.send.call_args.args[0])
             perms.administrator = True
