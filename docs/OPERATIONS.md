@@ -140,6 +140,10 @@ Routine queries remain private and do not acknowledge a release.
 
 **Operator checklist for the waiting runner**
 
+Prepare the [single-use local stopwatch](PRIVATE_VOICE_REVIEW.md) and the
+private command before the wait. Start timing immediately **before** the
+command is sent. Never start a new timer for an existing report.
+
 1. Keep the pre-merge and pre-release checks, including fresh checks on an
    authorised retry. Have the authorised Admin ready in the private channel.
 2. After backup and fingerprint comparison watch for `Waiting for private
