@@ -287,3 +287,61 @@ class LinkTests(ObservationFixture):
             self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
         self.assertEqual(self.used(), 1)
         self.live.fetch.assert_not_awaited()
+
+    async def split_delay(self, outbound, inbound):
+        class Clock:
+            time = staticmethod(time.time)
+            elapsed = 0.
+
+            @staticmethod
+            def monotonic():
+                return Clock.elapsed
+
+        send = link._send
+
+        async def delayed(writer, *frame):
+            if frame[0] == 'final':
+                Clock.elapsed += outbound
+            if frame[0] == 'sampled' and frame[-1] == '8':
+                Clock.elapsed += 2.5
+            if frame[0] == 'empty_observed':
+                Clock.elapsed += inbound
+            await send(writer, *frame)
+
+        with patch.object(link, 'time', Clock), patch.object(link, '_send', delayed):
+            result, local = await self.exchange()
+        self.assertIs(local, Finding.EMPTY_OBSERVED)
+        self.assertEqual(self.live.fetch.await_count, 2)
+        return result
+
+    async def test_transport_segments_share_one_final_budget(self):
+        self.assertIs(await self.split_delay(2., 1.), Finding.UNKNOWN)
+
+    async def test_round_trip_deadline_is_exclusive(self):
+        self.assertIs(await self.split_delay(2., .5), Finding.UNKNOWN)
+
+    async def test_just_inside_round_trip_budget(self):
+        self.assertIs(await self.split_delay(2., .499), Finding.EMPTY_OBSERVED)
+
+    async def test_initial_exchange_includes_outbound_delay(self):
+        class Clock:
+            time = staticmethod(time.time)
+            elapsed = 0.
+
+            @staticmethod
+            def monotonic():
+                return Clock.elapsed
+
+        send = link._send
+
+        async def delayed(writer, *frame):
+            if frame[0] == 'observe':
+                Clock.elapsed += 2.
+            if frame[0] == 'sampled' and frame[-1] == '2':
+                Clock.elapsed += 3.
+            await send(writer, *frame)
+
+        with patch.object(link, 'time', Clock), patch.object(link, '_send', delayed):
+            self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.live.fetch.await_count, 1)
+        self.backup.assert_not_awaited()

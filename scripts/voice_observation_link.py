@@ -76,8 +76,11 @@ async def control(sock, readback):
                     _require(hello == 'hello')
                     _text(_ID, nonce)
                     admission, fields = await asyncio.to_thread(identity.admit, readback, channel)
+                    # Charge the whole exchange on this clock, starting before
+                    # the frame that first allows the peer to begin a reading.
+                    sample = time.monotonic()
                     await _send(writer, 'observe', nonce, *(fields[k] for k in _BOUND))
-                sample = report = None
+                report = None
                 for index, stage in enumerate(_STAGES):
                     wait = {'restored': PAIR_WINDOW, 'reported': MANUAL_CONFIRM}.get(stage, REPLY_WINDOW)
                     async with asyncio.timeout(wait):
@@ -87,21 +90,21 @@ async def control(sock, readback):
                     _require(message == [stage, nonce, str(index)])
                     _require(await asyncio.to_thread(admission.recheck) == fields)
                     now = time.monotonic()
-                    if stage in ('first', 'final'):
-                        sample = now
                     if stage == 'report':
                         report = now
                     if stage in ('reported', 'final'):
-                        _require(now < report + MANUAL_CONFIRM)
-                    if stage in ('ready', 'sampled'):
-                        _require(now < sample + REPLY_WINDOW)
+                        _require(report <= now < report + MANUAL_CONFIRM)
+                    if stage == 'reported':
+                        sample = now  # before 'current' permits the final read
+                    if stage in ('first', 'final', 'ready', 'sampled'):
+                        _require(sample <= now < sample + REPLY_WINDOW)
                     await _send(writer, 'current', nonce, str(index))
                 async with asyncio.timeout(REPLY_WINDOW):
                     result, echo = await _read(reader)
                 _require(echo == nonce and result in ('empty_observed', 'busy'))
                 _require(await asyncio.to_thread(admission.recheck) == fields)
                 now = time.monotonic()
-                _require(now < sample + REPLY_WINDOW and now < report + MANUAL_FRESH)
+                _require(sample <= now < sample + REPLY_WINDOW and report <= now < report + MANUAL_FRESH)
                 return Finding(result)
     except Exception:
         return Finding.UNKNOWN
