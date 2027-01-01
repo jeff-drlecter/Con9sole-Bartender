@@ -115,14 +115,18 @@ def _payload(installation, permit, evidence):
 
 
 def _verify(installation, payload, signature):
-    key = _text(r'ssh-ed25519 [A-Za-z0-9+/]{68}', installation.public_key)
+    _verify_signature(installation.public_key, _NAMESPACE, payload, signature)
+
+
+def _verify_signature(key, namespace, payload, signature):
+    _text(r'ssh-ed25519 [A-Za-z0-9+/]{68}', key)
     _require(type(signature) is bytes and 0 < len(signature) <= 1024)
     with tempfile.TemporaryDirectory() as tmp:
         signers, proof = Path(tmp) / 'signers', Path(tmp) / 'proof'
         signers.write_text(f'owner {key}\n', encoding='ascii')
         proof.write_bytes(signature)
         subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'verify', '-f', str(signers),
-                        '-I', 'owner', '-n', _NAMESPACE, '-s', str(proof)],
+                        '-I', 'owner', '-n', namespace, '-s', str(proof)],
                        input=payload, check=True, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, timeout=2, env={'LC_ALL': 'C'})
 

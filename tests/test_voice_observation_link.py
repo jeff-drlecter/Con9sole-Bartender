@@ -1,7 +1,7 @@
 """Two processes over a private socket pair, no account or service involved."""
 import asyncio
 from contextlib import closing
-import hashlib
+import json
 from pathlib import Path
 import socket
 import sqlite3
@@ -14,6 +14,8 @@ from unittest.mock import patch
 from scripts import voice_observation_authority as auth
 from scripts import voice_observation_identity as identity
 from scripts import voice_observation_link as link
+from scripts import voice_observation_readback as readback
+from scripts import voice_observation_setup as setup
 from scripts.voice_observation import Finding, Observer
 from test_voice_observation import ObservationFixture
 from test_voice_observation_authority import inputs
@@ -23,20 +25,13 @@ _CHILD = """
 import asyncio, socket, sys
 from pathlib import Path
 sys.path.insert(0, 'tests')
-from test_voice_observation_link import identity, inputs, link, approved
+from test_voice_observation_link import identity, inputs, link, readback, _ENV
 identity._CONTROLLER = Path(sys.argv[1])
+readback._environment = lambda: _ENV
 evidence = inputs(sys.argv[2])
-approval = approved(evidence)
 sock = socket.socket(fileno=int(sys.argv[3]))
-print(asyncio.run(link.control(sock, lambda: (approval, evidence))).value)
+print(asyncio.run(link.control(sock, lambda: evidence)).value)
 """
-
-
-def approved(evidence):
-    now = int(time.time())
-    permit = auth.Permit('f'*32, now, now+120, b'')
-    scope = auth._payload(identity.installation(), permit, evidence)
-    return identity.Approval('f'*32, now, now+120, hashlib.sha256(scope).hexdigest())
 
 
 def tool(*args, agent=None):
@@ -78,7 +73,8 @@ class LinkTests(ObservationFixture):
         self.ctrl, self.bot = root/'ctrl', root/'bot'
         self.enterContext(patch.object(identity, '_CONTROLLER', self.ctrl))
         self.enterContext(patch.object(identity, '_BOT', self.bot))
-        self.ctrl.mkdir(0o700)
+        setup.initialize()
+        self.enterContext(patch.object(readback, '_environment', return_value=_ENV))
         self.bot.mkdir(0o700)
         certificate(self.ctrl, 'controller.con9sole.invalid')
         certificate(self.bot, identity._SERVER)
@@ -99,17 +95,28 @@ class LinkTests(ObservationFixture):
         tool('/usr/bin/ssh-add', '-q', key, agent=agent)
         key.unlink()
         public(self.ctrl/'signer.pub', b' '.join(key.with_suffix('.pub').read_bytes().split()[:2]))
-        public(self.ctrl/'generation', b'e'*32)
         self.dbfile = self.ctrl/'use.sqlite3'
-        self.dbfile.touch(mode=0o600)
-        with closing(sqlite3.connect(self.dbfile)) as db:
-            db.execute(auth._SCHEMA)
-            db.execute(auth._GENERATION)
-            db.execute('INSERT INTO generation VALUES (?)', ('e'*32,))
-            db.commit()
         self.evidence = inputs(self.inspect()['plan_snapshot'])
-        self.approval = approved(self.evidence)
+        self.gate = root/'gate.py'
+        public(self.gate, b"import sys\nassert sys.argv[1:] == ['status']\n"
+               b"from pathlib import Path\nprint(Path(__file__).with_suffix('.json').read_text())\n")
+        public(root/'gate.json', json.dumps(self.evidence.lock).encode())
+        self.sign_approval()
         self.local = lambda: (self.admin, 'd'*32, 'a'*40)
+
+    def sign_approval(self, namespace=readback._APPROVAL):
+        key = self.ctrl.parent/'owner'
+        tool('/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key)
+        public(self.ctrl/'approver.pub', b' '.join(key.with_suffix('.pub').read_bytes().split()[:2]))
+        now = int(time.time())
+        permit = auth.Permit('f'*32, now, now+120, b'')
+        path = self.ctrl/'approval.json'
+        public(path, auth._payload(identity.installation(), permit, self.evidence))
+        tool('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', key, '-n', namespace, path)
+        key.unlink()
+        proof = path.with_suffix('.json.sig')
+        proof.chmod(0o600)
+        proof.replace(self.ctrl/'approval.sig')
 
     def stop_agent(self):
         if self.proc.poll() is None:
@@ -127,7 +134,7 @@ class LinkTests(ObservationFixture):
     async def exchange(self):
         client, bot = socket.socketpair()
         return await asyncio.wait_for(asyncio.gather(
-            link.control(client, lambda: (self.approval, self.evidence)), self.receive(bot)), 10)
+            link.control(client, lambda: self.evidence), self.receive(bot)), 10)
 
     async def separate(self):
         client, bot = socket.socketpair()
@@ -167,6 +174,70 @@ class LinkTests(ObservationFixture):
         self.backup.assert_awaited_once()
         self.report.assert_not_awaited()
 
+    async def test_independent_lock_required_before_signing(self):
+        original = self.evidence.lock
+        for override in (dict(scope='lab'), dict(actor='Other'), dict(state='uncertain'),
+                         dict(state='idle', holder=None), dict(missing=['Other']), dict(latest=None)):
+            public(self.gate.with_suffix('.json'), json.dumps(dict(original, **override)).encode())
+            self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.gate.chmod(0o644)
+        with self.assertRaises(ValueError):
+            readback.lock_status()
+        self.assertEqual(self.used(), 0)
+        self.live.fetch.assert_not_awaited()
+
+    async def test_handoff_during_backup_stops_before_report(self):
+        async def handoff(*args):
+            receipt = await self.copy(*args)
+            new = dict(self.evidence.lock['holder'], claim='abcaefff-1234-4000-a000-aaaaaaaaaaaa')
+            changed = dict(self.evidence.lock, holder=new, latest=new)
+            public(self.gate.with_suffix('.json'), json.dumps(changed).encode())
+            return receipt
+        self.backup.side_effect = handoff
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.used(), 1)
+        self.report.assert_not_awaited()
+
+    async def test_withdrawn_owner_approval_stops_final_sample(self):
+        async def withdraw(*args):
+            result = await self.page_one(*args)
+            (self.ctrl/'approval.sig').unlink()
+            return result
+        self.report.side_effect = withdraw
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.live.fetch.await_count, 1)
+        self.assertEqual(self.used(), 1)
+
+    async def test_separate_owner_and_approval_purpose(self):
+        self.sign_approval(auth._NAMESPACE)
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.sign_approval()
+        public(self.ctrl/'approver.pub', (self.ctrl/'signer.pub').read_bytes())
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.used(), 0)
+        self.live.fetch.assert_not_awaited()
+
+    async def test_no_reinitialization_or_silent_ledger_replacement(self):
+        self.assertEqual(setup.inventory(), ())
+        (self.ctrl/'peer.crt').unlink()
+        self.assertEqual(setup.inventory(), ('peer.crt',))
+        with self.assertRaises(ValueError):
+            setup.initialize()
+        public(self.ctrl.parent/'observer.initialised', b'0'*32)
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.live.fetch.assert_not_awaited()
+        self.ctrl.rename(self.ctrl.parent/'archived')
+        with self.assertRaises(FileExistsError):
+            setup.initialize()
+        self.assertFalse(self.ctrl.exists())
+
+    async def test_gate_unavailable_or_malformed(self):
+        for raw in (b'import sys; sys.exit(3)', b'print(1)', b'print(\'{"actor":1,"actor":1}\')'):
+            public(self.gate, raw)
+            self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.used(), 0)
+        self.live.fetch.assert_not_awaited()
+
     async def test_mismatched_local_session(self):
         self.local = lambda: (self.admin, '1'*32, 'a'*40)
         self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
@@ -184,7 +255,7 @@ class LinkTests(ObservationFixture):
         tool('/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', other)
         other.unlink()
         public(self.ctrl/'signer.pub', b' '.join(other.with_suffix('.pub').read_bytes().split()[:2]))
-        self.approval = approved(self.evidence)
+        self.sign_approval()
         self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
         self.assertEqual(self.used(), 0)
         self.live.fetch.assert_not_awaited()
@@ -223,7 +294,7 @@ class LinkTests(ObservationFixture):
 
     async def test_controller_disconnect_during_backup_burns_attempt(self):
         client, bot = socket.socketpair()
-        control = asyncio.create_task(link.control(client, lambda: (self.approval, self.evidence)))
+        control = asyncio.create_task(link.control(client, lambda: self.evidence))
 
         async def drop(*args):
             receipt = await self.copy(*args)

@@ -78,6 +78,8 @@ def installation():
     root = _folder(False)
     key = _text(r'ssh-ed25519 [A-Za-z0-9+/]{68}', _public(root/'signer.pub'))
     generation = _text(_ID, _public(root/'generation'))
+    _private(root.parent, stat.S_ISDIR)
+    _require(generation == _public(root.parent/'observer.initialised'))
     return Installation(key, root/'use.sqlite3', generation, pins(False)[0])
 
 

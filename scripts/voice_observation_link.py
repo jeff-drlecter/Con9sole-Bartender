@@ -7,6 +7,7 @@ import time
 
 from core.voice_probe_ipc import MANUAL_FRESH, MANUAL_CONFIRM, PAIR_WINDOW
 from scripts import voice_observation_identity as identity
+from scripts.voice_observation_readback import Readback
 from scripts.voice_cutover import REPLY_WINDOW
 from scripts.voice_observation import Context, Finding
 from scripts.voice_observation_authority import _ID, _require, _text
@@ -65,7 +66,7 @@ async def _read(reader):
     return values
 
 
-async def control(sock, readback):
+async def control(sock, operations):
     """Protected controller. No caller-selected keys, remote approvals or deploy action."""
     try:
         async with asyncio.timeout(PAIR_WINDOW):
@@ -75,7 +76,7 @@ async def control(sock, readback):
                     hello, nonce = await _read(reader)
                     _require(hello == 'hello')
                     _text(_ID, nonce)
-                    admission, fields = await asyncio.to_thread(identity.admit, readback, channel)
+                    admission, fields = await asyncio.to_thread(identity.admit, Readback(operations), channel)
                     # Charge the whole exchange on this clock, starting before
                     # the frame that first allows the peer to begin a reading.
                     sample = time.monotonic()

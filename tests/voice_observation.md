@@ -18,16 +18,17 @@ PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observa
 
 - `scripts/voice_observation_authority.py` 限一般受保護 main push。只接受由受信任控制端獨立讀回嘅資料。按共用鎖 status 格式核對 work、held、無待辦、當前與最近一次認領一致、操作者、工作號、PR 同候選。鎖本身唔代表批准。
 - 以 OpenSSH 驗證 Ed25519 簽署，專用用途 `con9sole.private-voice.observation.v1`。簽署內容由 `_payload` 從讀回值重建，包括固定 repo、workflow、當輪批准編號及期限、鎖代次、PR/head/main、CI 及覆核回執、run.attempt、機器、映像與生效版本、指定 Admin 嘅一次性會話代號、約局摘要及儲存代次。有效期最多 300 秒。簽署方只可為已獨立批准嘅單一觀察簽發，禁止用部署權限、對話文字或自行提供嘅公鑰代替。
-- `readback()` 必須由受保護控制端提供，回傳由當輪批准獨立解析嘅 Admin 及最新 Evidence，唔可以由請求或簽署檔回填。任何來源缺失、過期、撤銷、無法判斷，必須停止。測試用合成回讀，無連線至實際鎖或平台。
+- `control(sock, operations)` 嘅 operations 只提供控制端獨立即時核實嘅 Evidence。唔可以由請求或簽署檔回填。當中嘅鎖快照一律丟棄，改由 `voice_observation_readback` 每步執行原位 `gate.py status`，只繼承原操作者身份。控制端唔認領、釋放或更新鎖。鎖空閒、操作者不符、交棒、等候覆核、逾時或無法判斷均停止。
 - 同一控制機只可使用一份預先配置、持久、獨佔權限嘅防重資料庫，與發布鎖分開，無權派鎖。以 `BEGIN IMMEDIATE` 同唯一約束分別保護 run.attempt、認領編號同批准編號。未能提交即停，無自動重建或清理。只存三個編號及摘要。唔可跨機複製或還原舊庫後直接沿用，必須先撤舊授權並由可信控制端換代。未證明跨機、磁碟回捲或控制機失陷後仍可防重。
 
-## 專案獨立配置（只供驗收）
+## 專案獨立配置
 
-控制端固定用執行帳號主目錄下嘅 `Library/Application Support/Con9soleRelease/observer`，Bot 端用 `/run/con9sole-observer`。兩端各自由可信管理端預配，檔案與目錄限該帳號獨用，唔接受重導路徑或硬連結檔案。唔從 PR、環境變數或網絡請求載入信任來源。以下係介面約定，今輪唔安裝正式金鑰。
+控制端固定用執行帳號主目錄下嘅 `Library/Application Support/Con9soleRelease/observer`，Bot 端用 `/run/con9sole-observer`。兩端各自由可信管理端預配，檔案與目錄限該帳號獨用，唔接受重導路徑或硬連結檔案。唔從 PR、環境變數或網絡請求載入信任來源。只可用已覆核、受保護嘅本機副本。首次由操作員單獨執行 `voice_observation_setup.initialize()` 建立空帳本及外部代次標記，唔會產生金鑰。目錄或標記已有、半途失敗、遺失帳本都唔准自動重設。`inventory()` 只檢查檔案是否存在及基本保護，唔等於身份有效。
 
 | 位置 | 必需配置 |
 | --- | --- |
 | 控制端 | `signer.pub` 只含一條 Ed25519 公鑰，`signer.sock` 只接專用 OpenSSH agent，`generation` 為 32 個小寫十六進位字元，`use.sqlite3` 必須已有匹配代次同防重結構。 |
+| 獨立批准 | `approver.pub` 由持有人經可信途徑配置，與 signer 分開。持有人獨立核對當前範圍後提供精確 `_payload` 位元組 `approval.json` 同專用用途 `con9sole.private-voice.approval.v1` 嘅 OpenSSH 簽名 `approval.sig`。批准私鑰唔放控制端。撤銷即移除當輪批准。 |
 | 各自一套 | `local.crt`、受保護嘅 `local.key` 掛載及指定對端嘅 `peer.crt`。控制端及 Bot 必須分開身份，Bot 憑證 DNS 名為 `bot.con9sole.invalid`。此名只作驗證，程式唔查 DNS。 |
 
 1. `voice_observation_link.control` 同 `receive` 只接收已連接嘅私人串流。每輪建新 TLS 1.3 雙向認證連線，限定協議、雙方憑證指紋及單次隨機挑戰。無監聽埠、網絡尋址、明文後備或會話重用。驗收用本機 Unix socket pair，唔會接入 v2 socket。
@@ -36,4 +37,4 @@ PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observa
 
 ## 正式界線
 
-驗收用臨時代理、測試公鑰、兩張短效測試憑證及合成批准來源。無正式信任根、部署入口或自動安裝。未驗現役私人通道、正式授權與鎖即時讀回、真人送達、跨機回捲及最後樣本後嘅變化。正式接線須先獨立驗收可信讀回、身份保管及通道，核對 Gateway 無阻塞，保留原有批准、CI、私人核對、備份、健康及回退。首裝依舊版流程，候選無權批准自己。未改 workflow、Bot 啟動或 v2 配對，撤回只需關閉草稿。
+驗收用臨時代理、測試公鑰、兩張短效測試憑證、合成批准及隔離 status 程序。呢個版本無正式批核簽發、平台證據收集器、部署入口或自動安裝。未驗正式對端、有效持鎖時嘅正式授權、真人送達、跨機回捲及最後樣本後嘅變化。正式接線須先獨立驗收可信讀回、身份保管及通道，核對 Gateway 無阻塞，保留原有批准、CI、私人核對、備份、健康及回退。首裝依舊版流程，候選無權批准自己。未改 workflow、Bot 啟動或 v2 配對。停用時撤銷批准及專用身份，封存帳本與代次標記，唔好還原舊帳本。
