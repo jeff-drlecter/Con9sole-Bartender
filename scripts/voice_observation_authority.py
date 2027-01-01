@@ -1,4 +1,4 @@
-"""Dormant controller-side verifier for private observations only.
+"""Controller-side verifier for private observations only.
 
 No signing, provisioning, dispatch, deployment or manual IPC API. The controller
 owns the trust root, ledger and live readback adapters, never the request.
@@ -28,6 +28,7 @@ class Installation:
     public_key: str
     store: Path
     generation: str
+    channel: str | None = None
 
 
 _INSTALLATION: Installation | None = None
@@ -107,6 +108,9 @@ def _payload(installation, permit, evidence):
                   active=_text(_SHA, evidence.active), machine=machine, attempt=attempt,
                   ci=evidence.ci_run, verification=_text('[a-zA-Z0-9_-]{1,80}', evidence.review),
                   admin_session=_text(_ID, evidence.admin_session), plan=_text('[0-9a-f]{64}', evidence.plan))
+    if installation.channel is not None:
+        fields['channel'] = _text('[0-9a-f]{64}', installation.channel)
+        fields['issuer'] = hashlib.sha256(installation.public_key.encode('ascii')).hexdigest()
     return json.dumps(fields, sort_keys=True, separators=(',', ':')).encode('ascii')
 
 
@@ -164,11 +168,12 @@ def _consume(installation, payload):
 
 class Admission:
     """One-shot binding. No serializable result, and no cutover permissions."""
-    def __init__(self, permit, readback):
+    def __init__(self, permit, readback, *, installation_readback=None):
         self._pid = os.getpid()
         self._permit = permit
         self._read = readback
-        self._installation = _INSTALLATION
+        self._root = installation_readback or (lambda: _INSTALLATION)
+        self._installation = self._root()
         self._last = self._start = time.monotonic()
         self._wall = 0
         self._payload = None
@@ -183,7 +188,7 @@ class Admission:
 
     def ensure_fresh(self):
         root, permit = self._installation, self._permit
-        _require(root is not None and root is _INSTALLATION and self._pid == os.getpid())
+        _require(root is not None and root == self._root() and self._pid == os.getpid())
         now, wall = time.monotonic(), time.time()
         _require(type(permit.issued) is int and type(permit.expires) is int
                  and permit.issued <= wall < permit.expires <= permit.issued + PAIR_WINDOW

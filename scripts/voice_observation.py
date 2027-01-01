@@ -98,7 +98,8 @@ class Observer:
         return await self._sample(context, current, monitor, cog, inter, persisted, backup, report,
                                   admin=admin, fresh=admission.ensure_fresh)
 
-    async def _sample(self, expected, current, monitor, cog, inter, inspect, backup, report, *, admin, fresh):
+    async def _sample(self, expected, current, monitor, cog, inter, inspect, backup, report, *, admin, fresh,
+                      checkpoint=None):
         if (type(expected) is not Context or not expected.valid()
                 or expected.attempt in self._seen or len(self._seen) >= 4096):
             return Finding.UNKNOWN
@@ -108,7 +109,8 @@ class Observer:
         self._active = True
         try:
             async with asyncio.timeout(PAIR_WINDOW):
-                return await self._observe(expected, current, monitor, cog, inter, inspect, backup, report, admin, fresh)
+                return await self._observe(expected, current, monitor, cog, inter, inspect, backup, report,
+                                           admin, fresh, checkpoint)
         except _Busy:
             return Finding.BUSY
         except Exception:
@@ -116,7 +118,8 @@ class Observer:
         finally:
             self._active = False
 
-    async def _observe(self, expected, current, monitor, cog, inter, inspect, backup, report, admin, fresh):
+    async def _observe(self, expected, current, monitor, cog, inter, inspect, backup, report, admin, fresh,
+                       checkpoint):
         first = last = self.clock()
         revision = monitor.current_revision()
         probe = cog.bot._voice_probe
@@ -131,8 +134,10 @@ class Observer:
             last = stamp
             return stamp
 
-        def boundary():
+        async def boundary(stage):
             tick()
+            if checkpoint is not None:
+                await checkpoint(stage)
             actual = current()
             _require(type(actual) is Context and actual.valid() and actual == expected)
             _require(cog.bot is monitor.bot and cog.bot._voice_monitor is monitor
@@ -164,15 +169,22 @@ class Observer:
         async def read(report_time=None):
             start = tick()
             async with asyncio.timeout(REPLY_WINDOW):
-                boundary()
+                await boundary('first' if report_time is None else 'final')
                 digest = fingerprint()
-                ready = boundary()
+                ready = await boundary('ready')
                 _require(ready < start + REPLY_WINDOW)
                 if report_time is not None:
                     _require(ready < report_time + MANUAL_CONFIRM)
                 count = await monitor.read_count()
                 _require(fingerprint() == digest)
-                finished = boundary()
+                finished = await boundary('sampled')
+                if checkpoint is not None:
+                    # A remote recheck yields the loop. Do not reuse the
+                    # pre-await ledger or timestamp after that round trip.
+                    _require(fingerprint() == digest)
+                    _require(monitor.current_revision() == revision)
+                    fresh()
+                    finished = tick()
                 _require(finished < start + REPLY_WINDOW)
                 if report_time is not None:
                     _require(finished < report_time + MANUAL_FRESH)
@@ -184,7 +196,7 @@ class Observer:
         original = await read()
         challenge = object()
         receipt = await backup(expected, challenge)
-        boundary()
+        await boundary('restored')
         _require(type(receipt) is Restore and type(receipt.context) is Context
                  and receipt.context.valid() and receipt.context == expected
                  and receipt.challenge is challenge and receipt.verified is True
@@ -192,10 +204,10 @@ class Observer:
 
         # Observe page one of the private command, without accepting a click,
         # parsing UI text or injecting a manual result into the release probe.
-        observed = boundary()
+        observed = await boundary('report')
         report_challenge = object()
         async with asyncio.timeout(MANUAL_CONFIRM):
             _require(await report(cog, inter, report_challenge) is report_challenge)
-        _require(boundary() < observed + MANUAL_CONFIRM)
+        _require(await boundary('reported') < observed + MANUAL_CONFIRM)
         _require(await read(observed) == original)
         return Finding.EMPTY_OBSERVED

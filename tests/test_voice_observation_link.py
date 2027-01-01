@@ -1,0 +1,289 @@
+"""Two processes over a private socket pair, no account or service involved."""
+import asyncio
+from contextlib import closing
+import hashlib
+from pathlib import Path
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from unittest.mock import patch
+
+from scripts import voice_observation_authority as auth
+from scripts import voice_observation_identity as identity
+from scripts import voice_observation_link as link
+from scripts.voice_observation import Finding, Observer
+from test_voice_observation import ObservationFixture
+from test_voice_observation_authority import inputs
+
+_ENV = {'LC_ALL': 'C', 'PATH': '/usr/bin:/bin', 'SSH_ASKPASS_REQUIRE': 'never'}
+_CHILD = """
+import asyncio, socket, sys
+from pathlib import Path
+sys.path.insert(0, 'tests')
+from test_voice_observation_link import identity, inputs, link, approved
+identity._CONTROLLER = Path(sys.argv[1])
+evidence = inputs(sys.argv[2])
+approval = approved(evidence)
+sock = socket.socket(fileno=int(sys.argv[3]))
+print(asyncio.run(link.control(sock, lambda: (approval, evidence))).value)
+"""
+
+
+def approved(evidence):
+    now = int(time.time())
+    permit = auth.Permit('f'*32, now, now+120, b'')
+    scope = auth._payload(identity.installation(), permit, evidence)
+    return identity.Approval('f'*32, now, now+120, hashlib.sha256(scope).hexdigest())
+
+
+def tool(*args, agent=None):
+    env = dict(_ENV, SSH_AUTH_SOCK=str(agent)) if agent else _ENV
+    subprocess.run(args, check=True, timeout=5, env=env, stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
+def certificate(directory, name):
+    config = directory/'req.cnf'
+    config.write_text(f"""[req]
+prompt = no
+distinguished_name = dn
+x509_extensions = ext
+[dn]
+CN = {name}
+[ext]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+subjectAltName = DNS:{name}
+""")
+    tool('/usr/bin/openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout',
+         '-out', directory/'local.key')
+    tool('/usr/bin/openssl', 'req', '-new', '-x509', '-days', '1', '-sha256',
+         '-config', config, '-key', directory/'local.key', '-out', directory/'local.crt')
+    (directory/'local.key').chmod(0o600)
+    (directory/'local.crt').chmod(0o600)
+
+
+def public(path, raw):
+    path.write_bytes(raw)
+    path.chmod(0o600)
+
+
+class LinkTests(ObservationFixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/tmp'))).resolve()
+        self.ctrl, self.bot = root/'ctrl', root/'bot'
+        self.enterContext(patch.object(identity, '_CONTROLLER', self.ctrl))
+        self.enterContext(patch.object(identity, '_BOT', self.bot))
+        self.ctrl.mkdir(0o700)
+        self.bot.mkdir(0o700)
+        certificate(self.ctrl, 'controller.con9sole.invalid')
+        certificate(self.bot, identity._SERVER)
+        public(self.ctrl/'peer.crt', (self.bot/'local.crt').read_bytes())
+        public(self.bot/'peer.crt', (self.ctrl/'local.crt').read_bytes())
+        key = root/'temporary'
+        tool('/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key)
+        agent = self.ctrl/'signer.sock'
+        self.proc = subprocess.Popen(['/usr/bin/ssh-agent', '-D', '-a', agent], env=_ENV,
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+        self.addCleanup(self.stop_agent)
+        for _ in range(100):
+            if agent.is_socket() or self.proc.poll() is not None:
+                break
+            await asyncio.sleep(.01)
+        self.assertTrue(agent.is_socket())
+        tool('/usr/bin/ssh-add', '-q', key, agent=agent)
+        key.unlink()
+        public(self.ctrl/'signer.pub', b' '.join(key.with_suffix('.pub').read_bytes().split()[:2]))
+        public(self.ctrl/'generation', b'e'*32)
+        self.dbfile = self.ctrl/'use.sqlite3'
+        self.dbfile.touch(mode=0o600)
+        with closing(sqlite3.connect(self.dbfile)) as db:
+            db.execute(auth._SCHEMA)
+            db.execute(auth._GENERATION)
+            db.execute('INSERT INTO generation VALUES (?)', ('e'*32,))
+            db.commit()
+        self.evidence = inputs(self.inspect()['plan_snapshot'])
+        self.approval = approved(self.evidence)
+        self.local = lambda: (self.admin, 'd'*32, 'a'*40)
+
+    def stop_agent(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            self.proc.wait(timeout=3)
+
+    def used(self):
+        with closing(sqlite3.connect(self.dbfile)) as db:
+            return db.execute('SELECT count(*) FROM observations').fetchone()[0]
+
+    async def receive(self, stream):
+        return await link.receive(stream, Observer(), self.local, self.live.monitor, self.cog,
+                                  self.inter, self.inspect, self.backup, self.report)
+
+    async def exchange(self):
+        client, bot = socket.socketpair()
+        return await asyncio.wait_for(asyncio.gather(
+            link.control(client, lambda: (self.approval, self.evidence)), self.receive(bot)), 10)
+
+    async def separate(self):
+        client, bot = socket.socketpair()
+        with client:
+            worker = await asyncio.create_subprocess_exec(
+                sys.executable, '-B', '-c', _CHILD, self.ctrl, self.evidence.plan, str(client.fileno()),
+                pass_fds=(client.fileno(),), cwd=Path(__file__).resolve().parents[1], stdout=asyncio.subprocess.PIPE)
+        try:
+            observed = await asyncio.wait_for(self.receive(bot), 10)
+            out, _ = await asyncio.wait_for(worker.communicate(), 10)
+            self.assertEqual(worker.returncode, 0)
+            return Finding(out.decode().strip()), observed
+        finally:
+            if worker.returncode is None:
+                worker.kill()
+                await worker.wait()
+
+    async def test_agent_and_separate_controller_without_button_and_no_replay(self):
+        self.assertEqual(await self.separate(), (Finding.EMPTY_OBSERVED,)*2)
+        self.assertEqual(self.used(), 1)
+        self.assertEqual(await self.separate(), (Finding.UNKNOWN,)*2)
+        self.assertEqual(self.live.fetch.await_count, 2)
+        self.assertEqual(self.live.query.await_count, 2)
+        self.backup.assert_awaited_once()
+        self.report.assert_awaited_once()
+        self.assertIsNone(self.probe.confirmed)
+        self.assertIsNone(self.probe.pair)
+
+    async def test_revocation_during_backup(self):
+        async def backup(*args):
+            receipt = await self.copy(*args)
+            self.evidence.gates['approval_current'] = False
+            return receipt
+        self.backup.side_effect = backup
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.used(), 1)
+        self.backup.assert_awaited_once()
+        self.report.assert_not_awaited()
+
+    async def test_mismatched_local_session(self):
+        self.local = lambda: (self.admin, '1'*32, 'a'*40)
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.used(), 1)
+        self.live.fetch.assert_not_awaited()
+
+    async def test_missing_signer_socket(self):
+        self.stop_agent()
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.used(), 0)
+        self.live.fetch.assert_not_awaited()
+
+    async def test_distinct_signer_cannot_use_other_key_in_agent(self):
+        other = self.ctrl/'other'
+        tool('/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', other)
+        other.unlink()
+        public(self.ctrl/'signer.pub', b' '.join(other.with_suffix('.pub').read_bytes().split()[:2]))
+        self.approval = approved(self.evidence)
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.used(), 0)
+        self.live.fetch.assert_not_awaited()
+
+    async def test_active_change_after_approval_cannot_be_resigned(self):
+        self.evidence.runner['GITHUB_RUN_ATTEMPT'] = '3'
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.used(), 0)
+        self.live.fetch.assert_not_awaited()
+
+    async def test_config_must_be_private_and_not_redirected(self):
+        signer = self.ctrl/'signer.pub'
+        signer.chmod(0o664)
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        signer.chmod(0o600)
+        signer.rename(self.ctrl/'other.pub')
+        signer.symlink_to(self.ctrl/'other.pub')
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.used(), 0)
+        self.live.fetch.assert_not_awaited()
+
+    async def test_unrecognised_client_and_server_fail_before_admission(self):
+        # Keep certificates valid and the server DNS name identical. Only the
+        # dedicated peer pin differs from the credential being presented.
+        rogue = self.bot.parent/'rogue'
+        rogue.mkdir(0o700)
+        certificate(rogue, identity._SERVER)
+        for folder in (self.bot, self.ctrl):
+            peer = folder/'peer.crt'
+            saved = peer.read_bytes()
+            public(peer, (rogue/'local.crt').read_bytes())
+            self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+            public(peer, saved)
+        self.assertEqual(self.used(), 0)
+        self.live.fetch.assert_not_awaited()
+
+    async def test_controller_disconnect_during_backup_burns_attempt(self):
+        client, bot = socket.socketpair()
+        control = asyncio.create_task(link.control(client, lambda: (self.approval, self.evidence)))
+
+        async def drop(*args):
+            receipt = await self.copy(*args)
+            control.cancel()
+            await asyncio.gather(control, return_exceptions=True)
+            return receipt
+
+        self.backup.side_effect = drop
+        try:
+            self.assertIs(await asyncio.wait_for(self.receive(bot), 10), Finding.UNKNOWN)
+        finally:
+            control.cancel()
+            await asyncio.gather(control, return_exceptions=True)
+        self.assertEqual(self.used(), 1)
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.live.fetch.await_count, 1)
+        self.report.assert_not_awaited()
+
+    async def test_voice_change_after_report_stops_final_sample(self):
+        async def change(*args):
+            receipt = await self.page_one(*args)
+            await self.live.event('VOICE_STATE_UPDATE', dict(guild_id=1, user_id=13, channel_id=102))
+            return receipt
+        self.report.side_effect = change
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.report.assert_awaited_once()
+        self.assertEqual(self.live.fetch.await_count, 1)
+        self.assertIsNone(self.probe.confirmed)
+
+    async def test_new_pending_work_during_last_round_trip(self):
+        original = link._send
+
+        async def delayed(writer, *frame):
+            if frame[0] == 'current' and frame[-1] == '8':
+                self.db.execute("INSERT INTO squad_card_posts VALUES ('uncertain')")
+                self.db.commit()
+            await original(writer, *frame)
+
+        with patch.object(link, '_send', delayed):
+            self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.live.fetch.await_count, 2)
+
+    async def test_revoked_certificate_during_report(self):
+        async def revoked(*args):
+            result = await self.page_one(*args)
+            (self.bot/'peer.crt').unlink()
+            return result
+        self.report.side_effect = revoked
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.live.fetch.await_count, 1)
+
+    async def test_wrong_challenge_stops_before_sampling(self):
+        original = link._send
+
+        async def wrong(writer, *frame):
+            if frame[0] == 'observe':
+                frame = ('observe', '0'*32, *frame[2:])
+            await original(writer, *frame)
+
+        with patch.object(link, '_send', wrong):
+            self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.used(), 1)
+        self.live.fetch.assert_not_awaited()

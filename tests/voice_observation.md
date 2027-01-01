@@ -3,7 +3,7 @@
 目的係驗證能否由程式收齊空房證據，毋須由 Admin 趕喺私人報告下撳掣。只移除**演練內**嘅點擊依賴。保留指定 Admin 嘅私人查房入口，未處理無人值守發布。
 
 ```sh
-PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observation_authority
+PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observation_authority test_voice_observation_link
 ```
 
 ## 證據如何串連
@@ -21,8 +21,19 @@ PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observa
 - `readback()` 必須由受保護控制端提供，回傳由當輪批准獨立解析嘅 Admin 及最新 Evidence，唔可以由請求或簽署檔回填。任何來源缺失、過期、撤銷、無法判斷，必須停止。測試用合成回讀，無連線至實際鎖或平台。
 - 同一控制機只可使用一份預先配置、持久、獨佔權限嘅防重資料庫，與發布鎖分開，無權派鎖。以 `BEGIN IMMEDIATE` 同唯一約束分別保護 run.attempt、認領編號同批准編號。未能提交即停，無自動重建或清理。只存三個編號及摘要。唔可跨機複製或還原舊庫後直接沿用，必須先撤舊授權並由可信控制端換代。未證明跨機、磁碟回捲或控制機失陷後仍可防重。
 
-## 首裝及後續決定
+## 專案獨立配置（只供驗收）
 
-兩個 scripts 模組只提供候選介面，無 CLI 或啟用設定。未安裝信任根，無人可以透過本版攞到正式許可。測試只喺臨時目錄建立合成簽署者及資料庫，兩個獨立進程共用同一份紀錄。未改 workflow、Bot、正式鎖或 v2 配對。取消演練只需關閉草稿。
+控制端固定用執行帳號主目錄下嘅 `Library/Application Support/Con9soleRelease/observer`，Bot 端用 `/run/con9sole-observer`。兩端各自由可信管理端預配，檔案與目錄限該帳號獨用，唔接受重導路徑或硬連結檔案。唔從 PR、環境變數或網絡請求載入信任來源。以下係介面約定，今輪唔安裝正式金鑰。
 
-正式接線仍須核准簽發者及公鑰保管、單一可信控制端與即時回讀來源，以及控制端與 Bot 間嘅已認證傳輸。讀回必須限時且唔阻塞 Gateway，正式 Bot 唔應執行控制機嘅本機檔案操作。實機需要驗撤銷、斷線、最後取樣至切換之間嘅變化，以及原有 CI、私人核對、備份、健康、回退等門檻。首裝繼續按現役流程，候選版本無權批准自己。
+| 位置 | 必需配置 |
+| --- | --- |
+| 控制端 | `signer.pub` 只含一條 Ed25519 公鑰，`signer.sock` 只接專用 OpenSSH agent，`generation` 為 32 個小寫十六進位字元，`use.sqlite3` 必須已有匹配代次同防重結構。 |
+| 各自一套 | `local.crt`、受保護嘅 `local.key` 掛載及指定對端嘅 `peer.crt`。控制端及 Bot 必須分開身份，Bot 憑證 DNS 名為 `bot.con9sole.invalid`。此名只作驗證，程式唔查 DNS。 |
+
+1. `voice_observation_link.control` 同 `receive` 只接收已連接嘅私人串流。每輪建新 TLS 1.3 雙向認證連線，限定協議、雙方憑證指紋及單次隨機挑戰。無監聽埠、網絡尋址、明文後備或會話重用。驗收用本機 Unix socket pair，唔會接入 v2 socket。
+2. 控制端嘅獨立批准來源須喺簽署前固定 `Approval`（編號、有效期、已批准嘅規範內容 SHA-256），讀回時另配當前 `Evidence`。控制端按 `_payload` 重建內容，包括專用簽署公鑰及兩端憑證指紋。摘要不符即停。只由專用 agent 簽署，驗簽及提交防重紀錄後先送出最少觀察欄位。簽署私鑰、簽名、會員 ID、共用鎖原文全不傳輸。憑證或公鑰換代須先撤回舊批准，保留舊帳本並重新核准。
+3. Bot 信任已認證嘅控制端作驗簽方，另按本地會話核對 Admin、機器、映像及生效版。逐步核對次序、授權、憑證及語音修訂。末次通訊後再讀持久狀態，包含通訊時間核對 5／10／15 秒。只有控制端收到配對結果並重驗後先完成觀察，Bot 端局部結果無效力。斷線、超時或撤銷均停止。
+
+## 正式界線
+
+驗收用臨時代理、測試公鑰、兩張短效測試憑證及合成批准來源。無正式信任根、部署入口或自動安裝。未驗現役私人通道、正式授權與鎖即時讀回、真人送達、跨機回捲及最後樣本後嘅變化。正式接線須先獨立驗收可信讀回、身份保管及通道，核對 Gateway 無阻塞，保留原有批准、CI、私人核對、備份、健康及回退。首裝依舊版流程，候選無權批准自己。未改 workflow、Bot 啟動或 v2 配對，撤回只需關閉草稿。
