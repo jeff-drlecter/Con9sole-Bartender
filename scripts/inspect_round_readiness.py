@@ -345,7 +345,7 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False, emergency=Fals
                 raise ValueError('Private positions need reconciliation')
             from features.plan_position_store import load
             try:
-                load(path('squad_plans.json'), book, now, margin=SCHEDULED_MARGIN)
+                load(path('squad_plans.json'), book, now, margin=SCHEDULED_MARGIN + (5 if emergency else 0))
             except (OSError, ValueError, TypeError, KeyError, OverflowError):
                 raise ValueError('Private positions need reconciliation') from None
         eligible = (book.get('schema') == 2 and bool(current) and not picker
@@ -356,7 +356,10 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False, emergency=Fals
                      and (not emergency or (evidence['emergency_schedule_installed']
                           and all(p.get('instant') is False and p.get('origin') == 'scheduled'
                                   for _, p in current)))
-                     and scheduled_snapshot(book, current, now))
+                     and scheduled_snapshot(book, current, now)
+                     # Reserve the entire runner round trip without relaxing
+                     # any lower bound (e.g. an assembly already being due).
+                     and (not emergency or scheduled_snapshot(book, current, now + 5)))
         if scheduled:
             check_voice_records(cards)
         evidence.update(resumable_scheduled=scheduled, plan_snapshot=hashlib.sha256(payload).hexdigest(),
@@ -470,10 +473,15 @@ if __name__=='__main__':
         raise SystemExit('Readiness inspection unavailable; deployment remains unverified') from None
     if report:
         result.pop('plan_snapshot')
-    print(json.dumps(result,ensure_ascii=False))
+    if not (emergency and matching):
+        print(json.dumps(result,ensure_ascii=False))
     if '--require-idle' in sys.argv:
         try:
             require_idle(result, preserve_instant=recording or matching, emergency=emergency)
+            if emergency and matching:
+                digest = result['plan_snapshot']
+                print('emergency_checked=' + ':'.join((*globals()['_verified_emergency_probe'], digest,
+                      digest if result['resumable_scheduled'] else 'none')))
             if recording:
                 print('checked_plans=' + result['plan_snapshot'])
                 print('scheduled_check=' + (result['plan_snapshot'] if result['resumable_scheduled'] else 'none'))

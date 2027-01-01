@@ -57,7 +57,16 @@ g.run(os.environ, sys.argv[1:])' "${@:3}"
       fi ;;
     'scripts/measure_deploy_gap.py '*) : ;;
     'scripts/preflight_release.py --compare') echo "$SNAPSHOT" ;;
-    '-m scripts.emergency_voice_release') echo emergency ;;
+    '-m scripts.emergency_voice_release')
+        if [[ "$3" == cutover ]]; then
+            echo scheduled_check=none > "$RUNNER_TEMP/plan-preflight.log"
+            command python -B -c 'import os, sys
+from scripts import emergency_voice_release as gate
+gate.prepare = lambda *args: "fixture"
+gate.dispatch(os.environ, {}, None, sys.argv[1:])' "${@:4}"
+        else
+            echo emergency
+        fi ;;
     *) echo fixture ;;
   esac
 }
@@ -80,8 +89,9 @@ if args[:2] == ['deploy', '--image']:
 if args[0] == 'status':
     sys.exit(0)
 if args[:2] == ['ssh','console']:
-    assert args[2:5] == ['--app', 'con9sole-bartender', '-C']
     name = 'persisted' if '--match-plans' in args[-1] else 'precheck'
+    target = ['--machine', os.environ['MACHINE']] if name == 'persisted' else []
+    assert args[2:-1] == ['--app', 'con9sole-bartender', *target, '-C']
     record(name)
     sys.exit(1 if name == 'persisted' and os.getenv('BUSY') else 0)
 import json, subprocess

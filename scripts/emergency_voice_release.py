@@ -3,7 +3,9 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import urlopen
@@ -140,10 +142,49 @@ def prepare(stage, env, inputs, directory, get=github):
     return command(directory, record_plans=True, readiness_source=source)
 
 
+def dispatch(env, inputs, directory, args, get=github):
+    """Keep the entire final round trip and validation inside the five-second budget."""
+    from scripts.preflight_release import scheduled_check
+    sha, machine = env['GITHUB_SHA'], env['MACHINE']
+    deploy = ['flyctl', 'deploy', '--image', f'registry.fly.io/con9sole-bartender:git-{sha}',
+              '--ha=false', '--update-only', '--only-machines', machine, '--strategy', 'rolling']
+    require(env['REQUEST'] == 'emergency' and env['RESIDENT_ROUTE'] == 'image'
+            and args[1:] == deploy and re.fullmatch('[a-f0-9]{64}', args[0]), 'invalid emergency cutover')
+    digest = args[0]
+    scheduled = scheduled_check((Path(env['RUNNER_TEMP']) / 'plan-preflight.log').read_text(), digest)
+    command = prepare('cutover', env, inputs, directory, get)
+    expected = ':'.join((sha, machine, env['GITHUB_RUN_ID'] + '.1', digest, scheduled))
+    ssh = ['flyctl', 'ssh', 'console', '--app', 'con9sole-bartender', '--machine', machine,
+           '-C', f'{command} --require-idle --match-plans {digest}']
+    started = time.monotonic_ns()
+    try:
+        reply = subprocess.run(ssh, capture_output=True, check=True, timeout=5)
+    except subprocess.SubprocessError:
+        raise ValueError('Release held: final emergency inspection failed') from None
+    warning = 'WARNING: approved emergency release with persisted active voice. Review shutdown/ready evidence.'
+    receipt = 'emergency_checked=' + expected
+    output = reply.stdout.replace(b'\r\n', b'\n')
+    signed_off = (receipt + '\n').encode('ascii')
+    occupied = output == (warning + '\n').encode('ascii') + signed_off
+    require(occupied or (scheduled == 'none' and output == signed_off),
+            'invalid emergency inspection receipt')
+    if occupied:
+        print(warning, flush=True)
+    require(0 <= time.monotonic_ns() - started < 5_000_000_000, 'emergency inspection expired')
+    with open(env['GITHUB_STEP_SUMMARY'], 'a') as out:
+        print(f'- Cutover requested {datetime.now(timezone.utc).isoformat()} for {sha}', file=out)
+    require(0 <= time.monotonic_ns() - started < 5_000_000_000, 'emergency inspection expired')
+    os.execvp(deploy[0], deploy)
+
+
 if __name__ == '__main__':
     try:
         event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
-        print(prepare(sys.argv[1], os.environ, event.get('inputs', {}), Path(__file__).resolve().parent))
+        directory = Path(__file__).resolve().parent
+        if sys.argv[1] == 'cutover':
+            dispatch(os.environ, event.get('inputs', {}), directory, sys.argv[2:])
+        else:
+            print(prepare(sys.argv[1], os.environ, event.get('inputs', {}), directory))
     except (OSError, ValueError, LookupError, TypeError) as exc:
         raise SystemExit(str(exc) if str(exc).startswith('Release held:') else
                          'Release held: request or GitHub evidence unavailable') from None

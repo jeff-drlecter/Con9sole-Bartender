@@ -412,7 +412,10 @@ evidence. Ordinary releases still require idle voice and private confirmation.
   books, ongoing assembly operations and live plans hold the release.
 - Require verified persisted voice and an independent, fully covered, occupied
   Gateway observation from that machine for the approved attempt. Re-read
-  readiness after the observation within the same five seconds. This extra
+  readiness after the observation. Reserve five extra seconds outside the
+  booking and FC choice margins. The runner requires a unique matching receipt
+  and less than five seconds from SSH launch through validation and audit to
+  the final dispatch check. A final check alone does not prove deployment. This extra
   veto cannot authorise deployment or guarantee a stable roster after dispatch.
 - Match the complete plan digest across preflight, verified backup, final
   inspection and the post-release read after the nine health checks. Check the

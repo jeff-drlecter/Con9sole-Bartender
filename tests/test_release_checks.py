@@ -63,7 +63,10 @@ class Checks(unittest.TestCase):
         first, last = section.split("Record current image and verify persistent backup")
         self.assertIn('checks="$(python scripts/preflight_release.py)"', first)
         self.assertEqual(first.count("flyctl ssh console"), 1)
-        self.assertLess(last.index("preflight_command --require-idle"), last.index("flyctl deploy --image"))
+        self.assertLess(last.index('guard=(python -m scripts.emergency_voice_release cutover "$snapshot")'),
+                        last.index('"${guard[@]}" flyctl deploy --image'))
+        dispatch = (root / 'scripts/emergency_voice_release.py').read_text().split('def dispatch(', 1)[1]
+        self.assertLess(dispatch.index('--require-idle --match-plans'), dispatch.index('os.execvp('))
         names = ["inspect_round_readiness", "verify_community_runtime", "verify_news_category_state"]
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)

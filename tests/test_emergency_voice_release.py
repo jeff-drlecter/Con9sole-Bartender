@@ -221,38 +221,58 @@ class EmergencyVoice(unittest.TestCase):
         (self.root / 'occupancy').write_text('{"covered":true,"humans":4}')
         return book, key
 
-    def simulate_switch(self, first, backup):
+    def simulate_switch(self, first, backup, *, elapsed_ns=None, fault=''):
         """Run the actual image switch step locally. No external tools on PATH."""
         workflow = (ROOT / '.github/workflows/fly-deploy.yml').read_text()
         body = workflow.split('- name: Deploy to Fly.io\n', 1)[1].split('\n      - name:', 1)[0]
         shell = textwrap.dedent(body.split('run: |\n', 1)[1])
         (self.root/'plan-preflight.log').write_text(first)
         (self.root/'plan-backup.log').write_text(backup)
-        (self.root/'guard').write_text(self.stage('cutover'))
+        (self.root/'evidence').write_text(json.dumps([self.inputs, self.api]))
+        (self.root/'dispatch.py').write_text("""
+import json, os, sys
+from pathlib import Path
+from unittest.mock import Mock
+from scripts import emergency_voice_release as release
+inputs, api = json.loads(Path('evidence').read_text())
+if os.environ['ELAPSED']:
+    release.time.monotonic_ns = Mock(side_effect=[0, 1, int(os.environ['ELAPSED'])])
+release.dispatch(os.environ, inputs, Path.cwd(), sys.argv[1:], api.__getitem__)
+""")
+        fly = self.root/'flyctl'
+        fly.write_text(r"""#!/bin/bash
+case "$1" in
+    ssh) [[ "$2 $3 $4 $5 $6 $7" == 'console --app con9sole-bartender --machine abcd -C' ]] || exit 1
+         "$PY" -c 'import shlex, subprocess, sys, os
+cmd = shlex.split(sys.argv[1])
+assert cmd[:2] == ["python", "-c"]
+child = subprocess.run([sys.executable, *cmd[1:]], capture_output=True)
+out = child.stdout
+if os.environ["FAULT"] == "missing": out = b""
+if os.environ["FAULT"] == "duplicate": out += out
+if os.environ["FAULT"] == "stale": out = out.replace(b"42.1", b"41.1")
+sys.stdout.buffer.write(out)
+sys.exit(child.returncode)' "$8" ;;
+    deploy) echo "$*" >> switches ;;
+    *) exit 1 ;;
+esac
+""")
+        fly.chmod(0o700)
         stubs = r"""
 date() { echo simulated; }
 mv() { /bin/mv "$@"; }
 python() {
   case "$1" in
     -m) [[ "$2 $3" == 'scripts.emergency_voice_release cutover' ]] || return 1
-        printf '%s' "$(<guard)" ;;
+        "$PY" dispatch.py "${@:4}" ;;
     scripts/preflight_release.py) "$PY" "$ROOT/$1" "${@:2}" ;;
     scripts/measure_deploy_gap.py) return 0 ;;
     *) return 1 ;;
   esac
 }
-flyctl() {
-  case "$1" in
-    ssh) "$PY" -c 'import shlex, subprocess, sys
-cmd = shlex.split(sys.argv[1])
-assert cmd[:2] == ["python", "-c"]
-sys.exit(subprocess.run([sys.executable, *cmd[1:]]).returncode)' "$6" ;;
-    deploy) echo "$*" >> switches ;;
-    *) return 1 ;;
-  esac
-}
 """
         env = dict(self.env, ROOT=str(ROOT), PY=sys.executable, PATH=str(self.root),
+                   ELAPSED='' if elapsed_ns is None else str(elapsed_ns), FAULT=fault,
                    REQUEST='emergency', RESIDENT_ROUTE='image', RUNNER_TEMP=str(self.root),
                    DRINK_DATA_DIR=str(self.root), PYTHONPATH=str(ROOT), APP_COMMIT=PREVIOUS,
                    PYTHONDONTWRITEBYTECODE='1')
@@ -301,6 +321,20 @@ sys.exit(subprocess.run([sys.executable, *cmd[1:]]).returncode)' "$6" ;;
         self.assertEqual(len(switches.read_text().splitlines()), 1)
         self.assertNotEqual(post().returncode, 0)
 
+    def test_runner_rejects_late_or_ambiguous_success_before_dispatch(self):
+        self.scheduled_call()
+        first = self.remote(self.stage('preflight'))
+        backup = self.remote('python', '-c', (ROOT / 'scripts/backup_runtime.py').read_text(), MAIN)
+        for elapsed in (5_000_000_000, 5_100_000_000, -1):
+            check = self.simulate_switch(first.stdout, backup.stdout, elapsed_ns=elapsed)
+            self.assertNotEqual(check.returncode, 0)
+            self.assertIn('inspection expired', check.stderr)
+        for fault in ('missing', 'duplicate', 'stale'):
+            check = self.simulate_switch(first.stdout, backup.stdout, fault=fault)
+            self.assertNotEqual(check.returncode, 0)
+            self.assertIn('inspection receipt', check.stderr)
+        self.assertFalse((self.root / 'switches').exists())
+
     def test_emergency_schedule_requires_installed_policy_and_all_evidence(self):
         book, key = self.scheduled_call()
         cmd = self.stage('preflight')
@@ -326,7 +360,8 @@ sys.exit(subprocess.run([sys.executable, *cmd[1:]]).returncode)' "$6" ;;
                     with self.assertRaises(ValueError):
                         require_idle({**complete, field:not complete[field]}, preserve_instant=True, emergency=True)
         for change in (dict(dirty=True), dict(status='gathering'), dict(voice_attempt=True),
-                       dict(start=int(time.time()) + 1800), dict(instant=True, origin='instant')):
+                       dict(start=int(time.time()) + 1800), dict(start=int(time.time()) + 1803),
+                       dict(instant=True, origin='instant')):
             row = json.loads(self.book.read_bytes())
             row['plans'][key] = dict(book.get(key), **change)
             self.book.write_text(json.dumps(row))
@@ -459,8 +494,8 @@ sys.exit(subprocess.run([sys.executable, *cmd[1:]]).returncode)' "$6" ;;
         self.assertEqual(workflow.count('REQUEST: ${{ steps.request.outputs.mode }}'), 2)
         self.assertEqual(workflow.count('flyctl deploy --image'), 1)
         tokens = ['python scripts/verify.py all', 'emergency_voice_release request', 'release_machine.py',
-                  'emergency_voice_release preflight', 'backup_runtime.py', 'emergency_voice_release cutover',
-                  'preflight_release.py --compare', '--require-idle --match-plans', 'measure_deploy_gap.py',
+                  'emergency_voice_release preflight', 'backup_runtime.py', 'preflight_release.py --compare',
+                  'emergency_voice_release cutover "$snapshot"', 'measure_deploy_gap.py',
                   'flyctl deploy --image', 'Verify Fly.io machine status', 'verify_release.py', 'Report recovery']
         offsets = [workflow.index(token) for token in tokens]
         self.assertEqual(offsets, sorted(offsets))
