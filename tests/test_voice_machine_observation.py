@@ -7,12 +7,14 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import textwrap
 import time
 from unittest.mock import Mock, patch
 
 from scripts import voice_observation_enrollment as enroll
 from scripts import voice_machine_observation as machine
 from scripts import voice_workload as workload
+from scripts import voice_workload_link as link
 from scripts.voice_observation import Finding
 from test_voice_observation import ObservationFixture
 from test_voice_observation_authority import inputs
@@ -38,6 +40,193 @@ process.stdout.write(JSON.stringify([jwk,tokens]));
 
 
 class MachineTests(ObservationFixture):
+    def workflow(self):
+        return (Path(__file__).resolve().parents[1]/'.github/workflows/voice-attest.yml').read_text()
+
+    def test_reusable_workflow_limits(self):
+        source = self.workflow()
+        self.assertEqual(source.split('on: ', 1)[1].splitlines()[0], 'workflow_call')
+        self.assertEqual(source.count('id-token: write'), 1)
+        self.assertIn('permissions: {}', source)
+        for word in ('github.event.inputs', 'workflow_dispatch', 'secrets.', 'contents:', 'actions/checkout',
+                     'environment:', 'continue-on-error', 'GITHUB_OUTPUT', 'pull_request:'):
+            self.assertNotIn(word, source)
+        self.assertEqual(source.count('uses: '), 1)
+        self.assertIn('actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd', source)
+        check = textwrap.dedent(source.split('run: |\n', 1)[1].split('\n      - name:', 1)[0])
+        env = {**self.state.release.runner, 'BRANCH_PROTECTED':'true', 'OWNER_ID':'232558228',
+               'REPOSITORY_ID':'1057886080','RUNNER_ENVIRONMENT':'github-hosted',
+               'CALLER':machine.auth._WORKFLOW, 'CALLER_SHA':'b'*40}
+        for name in ('', 'GITHUB_REPOSITORY','BRANCH_PROTECTED','OWNER_ID','REPOSITORY_ID','GITHUB_REF',
+                     'GITHUB_EVENT_NAME','CALLER','CALLER_SHA','RUNNER_ENVIRONMENT','RUNNER_DEBUG'):
+            actual = {**env, name:'invalid'} if name else env
+            rc = subprocess.run(['/bin/bash', '-c', check], env=actual, timeout=2).returncode
+            self.assertEqual(rc == 0, not name, name)
+        for addr in ('example.com', '127.0.0.1', '1.2.3.4', '169.254.1.1'):
+            with self.assertRaises(ValueError):
+                link.registration(addr)
+
+    async def test_legacy_before_workload_handshake(self):
+        old = replace(self.actual, protocol='v2')
+        forbidden = Mock(side_effect=AssertionError)
+        a, b = socket.socketpair()
+        with b, patch.object(link, '_accept', forbidden):
+            result = await link.observe_job(a, lambda: old, forbidden, forbidden, forbidden)
+            self.assertEqual(result, (machine.Readiness.LEGACY, Finding.UNKNOWN))
+            self.assertEqual(b.recv(1), b'')
+        forbidden.assert_not_called()
+
+    def run_record(self):
+        repo = dict(id=1057886080, full_name=machine.auth.REPO, private=False, owner={'id':232558228})
+        return dict(id=123,run_attempt=2,workflow_id=195784690,path='.github/workflows/fly-deploy.yml',
+                    event='push', head_branch='main', head_sha='b'*40, status='in_progress', conclusion=None,
+                    repository=repo, head_repository=repo,
+                    referenced_workflows=[dict(path=self.claims('unused')['job_workflow_ref'],sha='d'*40)])
+
+    def test_public_run_must_still_be_live_and_pinned(self):
+        fields = dict(attempt='123.2', target='b'*40, verifier='d'*40)
+        row = self.run_record()
+        with patch.object(workload, '_public_json', return_value=row) as fetch:
+            workload.current_run(fields)
+            fetch.assert_called_once_with('https://api.github.com/repos/jeff-drlecter/Con9sole-Bartender/actions/runs/123')
+            for change in (dict(run_attempt=3), dict(run_attempt=True),dict(id=122),dict(workflow_id=1),
+                           dict(status='completed'),dict(conclusion='failure'),dict(head_sha='a'*40),
+                           dict(event='pull_request'),dict(head_branch='other'),dict(referenced_workflows=[]),
+                           dict(head_repository=dict(row['repository'], id=1)),
+                           dict(referenced_workflows=[dict(row['referenced_workflows'][0],sha='c'*40)])):
+                fetch.return_value = dict(row, **change)
+                with self.assertRaises(ValueError):
+                    workload.current_run(fields)
+
+    async def job(self, mode):
+        # Run the reusable job's actual script. Substitute only the toolkit,
+        # fixture enrollment and a connected socket pair. No listener or DNS.
+        self.configure()
+        first = self.run_record()
+        last = dict(first, status='completed') if mode == 'ended' else first
+        self.run_read = self.enterContext(patch.object(workload, '_public_json', side_effect=[first,last]))
+        enroll.provision_tls(False, workload=True)
+        profile, digest = link.registration('10.0.0.1')
+        source = self.workflow()
+        if mode != 'unenrolled':
+            source = link.enrolled_workflow(source, digest)
+        if mode == 'different_profile':
+            profile += ' '
+        if mode == 'different_peer':
+            (self.ctrl/'workload.crt').rename(self.ctrl/'old.crt')
+            (self.ctrl/'workload.key').rename(self.ctrl/'old.key')
+            enroll.provision_tls(False, workload=True)
+        if mode == 'revoked':
+            async def revoke(*args):
+                receipt = await self.copy(*args)
+                (self.ctrl/'workload.crt').rename(self.ctrl/'withdrawn.crt')
+                return receipt
+            self.backup.side_effect = revoke
+        js = textwrap.dedent(source.split('script: |\n',1)[1])
+        harness = """
+const crypto = require('node:crypto'), net = require('node:net'), library = require('node:tls');
+const {profile, body, script, fd} = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+process.env.OBSERVER_PUBLIC_PROFILE = profile;
+const {privateKey, publicKey} = crypto.generateKeyPairSync('rsa', {modulusLength:2048});
+const kid = 'lab-test';
+process.stdout.write(JSON.stringify({...publicKey.export({format:'jwk'}),kid,alg:'RS256',use:'sig'})+'\\n');
+const encode = x => Buffer.from(JSON.stringify(x)).toString('base64url');
+let calls=0, failed=0, bridges=0;
+const toolkit = {
+  isDebug: () => false,
+  setFailed: () => failed++,
+  async getIDToken(aud) {
+    calls++;
+    const input = encode({kid,alg:'RS256',typ:'JWT'})+'.'+encode({...body,aud});
+    return input+'.'+crypto.sign('RSA-SHA256', Buffer.from(input),privateKey).toString('base64url');
+  }
+};
+function modules(name) {
+  if (name !== 'node:tls') return require(name);
+  return {connect(opts) {
+    bridges++;
+    return library.connect({...opts, socket:new net.Socket({fd,readable:true,writable:true})});
+  }};
+}
+const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
+new AsyncFunction('require','core',script)(modules,toolkit)
+ .then(()=>process.stdout.write(JSON.stringify([calls,failed,bridges])))
+ .catch(()=>{process.exitCode=1;});
+"""
+        src, dst = socket.socketpair()
+        claims = self.claims('unbound')
+        if mode == 'wrong_attempt':
+            claims['run_attempt'] = '9'
+        with src, dst:
+            fd = dst.fileno()
+            proc = await asyncio.create_subprocess_exec(
+                str(self.node), '-e', harness, pass_fds=(fd,), env={'LC_ALL':'C'},
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            dst.close()
+            try:
+                proc.stdin.write(json.dumps(dict(profile=profile, body=claims, script=js, fd=fd)).encode())
+                await proc.stdin.drain()
+                proc.stdin.close()
+                self.keys[:] = [json.loads(await asyncio.wait_for(proc.stdout.readline(),5))]
+                async def connect():
+                    a,b = socket.socketpair()
+                    self.receiver = asyncio.create_task(machine.receive(
+                        b, self.live.monitor, lambda: self.actual, self.inspect, self.backup))
+                    return a
+                self.receiver = None
+                result = await asyncio.wait_for(link.observe_job(src, lambda:self.actual, connect,
+                                                lambda:self.state, self.coverage),12)
+                if self.receiver is not None:
+                    await asyncio.wait_for(self.receiver,5)
+                self.assertEqual(await asyncio.wait_for(proc.wait(),5), 0)
+                return result, json.loads(await proc.stdout.read())
+            finally:
+                if proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+
+    async def test_pinned_job_to_controller_to_bot(self):
+        self.assertEqual(await self.job('match'),
+                         ((machine.Readiness.COMPATIBLE, Finding.EMPTY_OBSERVED), [1,0,1]))
+        self.backup.assert_awaited_once()
+        self.report.assert_not_awaited()
+        self.assertIsNone(self.probe.confirmed)
+        self.assertEqual(self.run_read.call_count, 2)
+
+    async def test_run_ended_before_last_readback_stops_ack(self):
+        self.assertEqual(await self.job('ended'),
+                         ((machine.Readiness.COMPATIBLE, Finding.UNKNOWN), [1,1,1]))
+        self.assertEqual(self.run_read.call_count, 2)
+        self.backup.assert_awaited_once()
+
+    async def test_no_route_enrolled_never_asks_for_token(self):
+        self.assertEqual(await self.job('unenrolled'),
+                         ((machine.Readiness.HOLD, Finding.UNKNOWN), [0,1,0]))
+        self.backup.assert_not_awaited()
+
+    async def test_changed_workload_leaf_stops_before_issue(self):
+        (_, finding), calls = await self.job('different_peer')
+        self.assertIs(finding, Finding.UNKNOWN)
+        self.assertEqual(calls, [0,1,1])
+        self.run_read.assert_not_called()
+        self.backup.assert_not_awaited()
+
+    async def test_revoke_workload_identity_during_backup(self):
+        self.assertEqual(await self.job('revoked'),
+                         ((machine.Readiness.COMPATIBLE, Finding.UNKNOWN), [1,1,1]))
+        self.assertTrue((self.ctrl/'withdrawn.crt').is_file())
+        self.assertEqual(self.live.fetch.await_count, 1)
+
+    async def test_changed_profile_never_asks_for_token(self):
+        self.assertEqual(await self.job('different_profile'),
+                         ((machine.Readiness.HOLD, Finding.UNKNOWN), [0,1,0]))
+        self.backup.assert_not_awaited()
+
+    async def test_other_job_attempt_cannot_pass(self):
+        self.assertEqual(await self.job('wrong_attempt'),
+                         ((machine.Readiness.COMPATIBLE, Finding.UNKNOWN), [1,1,1]))
+        self.backup.assert_not_awaited()
+
     def test_reusable_job_adapter_binds_raw_challenge_and_never_returns_an_assertion(self):
         probe = """
 const attest = require('./scripts/voice_workload_request.cjs');
@@ -66,7 +255,7 @@ const channel = {
   assert.equal(submitted, 2);
 })().catch(() => {process.exitCode = 1;});
 """
-        out = subprocess.check_output([workload._NODE, '-e', probe, workload.audience(b'test packet')],
+        out = subprocess.check_output([self.node, '-e', probe, workload.audience(b'test packet')],
                                       cwd=Path(__file__).resolve().parents[1], timeout=5,
                                       env={'LC_ALL':'C'})
         self.assertEqual(out, b'')
@@ -78,7 +267,7 @@ const channel = {
         self.bot = self.root2/'receiver'
         self.enterContext(patch.object(identity, '_CONTROLLER', self.ctrl))
         self.enterContext(patch.object(identity, '_BOT', self.bot))
-        self.enterContext(patch.object(workload, '_NODE', Path(shutil.which('node'))))
+        self.node = Path(shutil.which('node'))
         self.keys = []
         self.enterContext(patch.object(workload, '_keys', side_effect=lambda: self.keys))
         setup.initialize()
@@ -120,7 +309,7 @@ const channel = {
                     job_workflow_sha='d'*40)
 
     def sign(self, rows):
-        data = subprocess.check_output([workload._NODE, '-e', _LAB], env={'LC_ALL': 'C'},
+        data = subprocess.check_output([self.node, '-e', _LAB], env={'LC_ALL': 'C'},
                                        input=json.dumps(rows).encode(), timeout=6)
         key, tokens = json.loads(data)
         self.keys[:] = [key]

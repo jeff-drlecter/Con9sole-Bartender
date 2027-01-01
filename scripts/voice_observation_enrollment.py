@@ -40,9 +40,9 @@ def _fingerprint(pem):
     return identity._pin(der)
 
 
-def _cert(path, server):
+def _cert(path, server, *, workload=False):
     fingerprint = _fingerprint(identity._public(path))
-    host = identity._SERVER if server else _CLIENT
+    host = 'workload.con9sole.invalid' if workload else (identity._SERVER if server else _CLIENT)
     role = 'Server' if server else 'Client'
     extensions = _run(_VERIFY, 'x509', '-in', path, '-noout', '-ext',
                       'basicConstraints,keyUsage,extendedKeyUsage,subjectAltName')
@@ -57,13 +57,15 @@ def _cert(path, server):
     return fingerprint
 
 
-def provision_tls(server):
+def provision_tls(server, *, workload=False):
     """Generate only this endpoint's credential on its protected local mount."""
+    _require(type(workload) is bool and (not workload or server is False))
     root = identity._folder(server)
-    key, leaf = root/'local.key', root/'local.crt'
+    stem = 'workload' if workload else 'local'
+    key, leaf = root/(stem+'.key'), root/(stem+'.crt')
     _unused(key, leaf)
-    name = identity._SERVER if server else _CLIENT
-    purpose = 'serverAuth' if server else 'clientAuth'
+    name = 'workload.con9sole.invalid' if workload else (identity._SERVER if server else _CLIENT)
+    purpose = 'serverAuth' if server or workload else 'clientAuth'
     with tempfile.TemporaryDirectory(dir=root) as temp:
         folder = Path(temp)
         conf = folder/'req.cnf'
@@ -76,7 +78,7 @@ def provision_tls(server):
         _run(_OPENSSL, 'req', '-new', '-x509', '-days', '90', '-sha256', '-config', conf,
              '-key', private, '-out', public)
         _private(private, stat.S_ISREG)
-        fingerprint = _cert(public, server)
+        fingerprint = _cert(public, server or workload, workload=workload)
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
         ctx.load_cert_chain(public, private, password=lambda: b'')
         # Same filesystem, exclusive publication. Partial state cannot be silently replaced.

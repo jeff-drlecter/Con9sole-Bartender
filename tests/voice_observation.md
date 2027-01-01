@@ -10,11 +10,20 @@ PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observa
 
 1. 受保護主程式先用真實運行版本、機器、生效版本、協議及健康狀態執行 `voice_machine_observation.preflight`，放喺認領鎖、發起部署及備份之前。唔讀候選版當現役。舊 v2 回傳 `supervised_first_install_required`。不明、未獲信任或錯版本回傳 `missing_or_unverified_receiver`。兩者都要停。`observe` 連線前再次做同一檢查。
 2. 可信控制端預先固定 `workload-policy.json`，只含已安裝接收端完整 SHA（receiver）、受保護可重用工作流程完整 SHA（verifier）、GitHub 實際 subject（subject）。唔接受任務輸入或 PR 設定信任來源。控制端重新核對原鎖、授權範圍、CI、06、合併樹、成本、回退、先前兩份不同來源時點嘅獨立查房收據及狀態。每次讀回都要核對撤銷及有效性。
-3. 只限將來獨立受保護嘅 `voice-attest.yml`，由原正常 main push 引用完整 SHA，核對工作只需 `id-token: write`，唔獲部署密鑰，唔執行候選程式。固定可信副本嘅 `voice_workload_request.cjs` 經 Actions core 同已認證私人通道讀一次挑戰，按原始位元組嘅 SHA-256 申領 [GitHub OIDC 身份](https://docs.github.com/en/actions/reference/security/oidc)，只喺原連線送返一次。唔寫檔、日誌、工作輸出或重試。無啟用 workflow 或改任何權限。
-4. `voice_workload` 向 GitHub 固定公開 JWKS 端點讀驗簽公鑰，唔跟重新導向。用 Node 原生驗簽，核對 public repo、owner 數字 ID、主分支保護、事件、託管環境、工作流程、可重用版本、執行及次數、挑戰同有效期。控制端需受信任系統 Node（Linux `/usr/bin/node` 或 Mac `/opt/homebrew/bin/node`），欠缺即停。隔離測試用測試機現有 Node 自產短期合成材料，無真 GitHub 令牌或實際機器授權。
+3. `voice-attest.yml` 只接受 `workflow_call`。由正常 main push 引用完整 SHA，核對工作只需 `id-token: write`，唔獲部署密鑰，唔執行候選程式。固定 SHA 嘅 Actions toolkit 經已認證私人連線收一次 32 bytes 挑戰摘要，按該摘要申領 [GitHub OIDC 身份](https://docs.github.com/en/actions/reference/security/oidc)，只喺原連線送返一次。原先 `voice_workload_request.cjs` 係本機參考介面。正式工作將程式固定喺可重用版本入面，唔 checkout 候選分支，唔將令牌寫檔、記錄或輸出。
+4. `voice_workload` 向 GitHub 固定公開 JWKS 端點讀公鑰，唔跟重新導向。用系統 OpenSSL 匯入公鑰並驗 RS256，訊息及簽章只經管道輸入。核對 public repo、owner 數字 ID、主分支保護、事件、託管環境、工作流程、可重用版本、執行及次數、挑戰同有效期。控制端毋須 Node。隔離測試仍用 Node 執行工作程式及簽發合成身份。
 5. 專用簽署代理同現有防重紀錄沿用，機器觀察獨立用途。備份還原對帳後再由獨立來源核對全域空房。最後讀回須保持同一挑戰、範圍、收據及完整覆蓋，任何語音事件或失聯即撤銷。Bot 兩次取樣都要原 HTTP 及 Gateway 覆蓋，逐步重查修訂。磁碟盤點移至背景執行，保留每段 5 秒、開始最後取樣 10 秒、完成 15 秒、整輪 300 秒上限。局部空房同控制端結果都唔可以當發布許可。
 
+### 工作身份同控制端接線
+
+- GitHub 工作及控制端用獨立 TLS 1.3 身份。已有私人路由及獨立授權先可登記。控制端 `provision_tls(False, workload=True)` 專用工作憑證同 Bot 雙向認證嗰兩套分開。`voice_workload_link.registration` 只接受核實嘅私網 IPv4，回傳公開設定同摘要。唔可以將私人金鑰放入 GitHub。需要既有私人連線送到 `observe_job`，無 listener、開放埠、新服務或自動網絡配置。
+- `C9_OBSERVER_PUBLIC_PROFILE` 只放已核實嘅公開設定。獨立核對摘要後以 `enrolled_workflow` 準備固定摘要嘅版本供覆核。未登記嘅模板、改過設定、錯 TLS 身份或舊版接收端一律停止。僅憑修改 repo 變數無法重定向工作身份。已登記版再按精確 SHA 固定到受保護呼叫端同獨立控制端。未登記或未接入前，呢份 Draft 唔會自行啟動，無權改 production 或 emergency-voice。
+- 既有機器及角色保護先行，保留獨立查房及發布鎖。`observe_job` 收已連接嘅私人 socket，申領前同最後回覆前各查一次 [GitHub 公開執行紀錄](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run)，只接受指定 workflow ID、唯一固定版本、同一次仍在執行嘅正式 push。取消、失聯、限流、換版或超時都停。最後確認只代表核對完成，禁止用 GitHub job 成功狀態或事後重播代替切換當刻嘅即時撤銷檢查。
+- 真實連線需要獨立核實 GitHub 託管 runner 至控制端嘅現有私人路徑、接收端、發布鎖、即時授權及查房來源。未證實呢條路徑存在。唔可將私人地址當成已連通。現有 Fly workflow 唔呼叫此工作，亦無新增任何正式權限。隔離驗收只代入合成簽發者、測試憑證及 socket pair。
+
 ### 首裝及回退
+
+普通首裝可以由另一位獲正式授權嘅真人 Admin 擔任今輪操作員。只用本人獲准帳戶、指定伺服器同 Admin 頻道，核實群組管理員資格及全語音房同舞台可見性。查房者本人要對應當輪 run.attempt 同鎖定版本，喺原時限內自行確認。唔代按、共用帳戶、加權限或用機器收據冒充。未確認有合資格操作員就維持暫停。
 
 現役 v2 同發布器各自要求當輪私人確認。沿用 OPERATIONS 指定分階段程序，第一階段須原流程有人監督，唔可以由候選版為自己放行。接收端未獲核實前唔啟用新發布端。若完全唔接受首裝監督就保持暫停。正式啟用仍欠可信策略與固定工作流程、獨立查房及授權讀回、兩端受保護配置與私人連線、切換前撤銷驗收同獨立批准。實際服務及現有工作流程無接線。回退須先停用新呼叫端、保留帳本及代次，再按原規則核對舊版組合。唔可因新流程失敗自動降級重試。
 

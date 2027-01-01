@@ -1,0 +1,99 @@
+name: Private workload observation (Beta)
+
+# No push, dispatch, pull_request or production environment. Only a separately
+# approved caller may reference the reviewed commit of this reusable job.
+on: workflow_call
+
+permissions: {}
+
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      id-token: write
+    steps:
+      - name: Check the caller before requesting an identity
+        env:
+          CALLER: ${{ github.workflow_ref }}
+          CALLER_SHA: ${{ github.workflow_sha }}
+          BRANCH_PROTECTED: ${{ github.ref_protected }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = jeff-drlecter/Con9sole-Bartender
+          test "$REPOSITORY_ID" = 1057886080
+          test "$OWNER_ID" = 232558228
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/main
+          test "$BRANCH_PROTECTED" = true
+          test "$CALLER" = jeff-drlecter/Con9sole-Bartender/.github/workflows/fly-deploy.yml@refs/heads/main
+          test "$CALLER_SHA" = "$GITHUB_SHA"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "${RUNNER_DEBUG:-0}" = 0
+
+      - name: Bind one GitHub identity to one private observation
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          OBSERVER_PUBLIC_PROFILE: ${{ vars.C9_OBSERVER_PUBLIC_PROFILE }}
+        with:
+          retries: 0
+          script: |
+            // Enrollment is a separate reviewed change. Only a digest of the
+            // approved private route and public certificate belongs here.
+            const profileDigest = null;
+            const tls = require('node:tls');
+            const {createHash, X509Certificate} = require('node:crypto');
+            const {isIPv4} = require('node:net');
+            const {once} = require('node:events');
+            const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+            let conn;
+            try {
+              const text = process.env.OBSERVER_PUBLIC_PROFILE;
+              if (core.isDebug() || !text || text.length > 8192 || hash(text) !== profileDigest)
+                throw Error();
+              const {address, certificate} = JSON.parse(text);
+              if (!isIPv4(address) || !/^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)/.test(address))
+                throw Error();
+              const pin = hash(new X509Certificate(certificate).raw);
+              const alpn = 'con9sole-workload-1';
+              conn = tls.connect({
+                host:address, port:443, servername:'workload.con9sole.invalid',
+                ca:certificate, minVersion:'TLSv1.3', maxVersion:'TLSv1.3',
+                ALPNProtocols:[alpn], rejectUnauthorized:true
+              });
+              conn.on('error', () => conn.destroy());
+              conn.setTimeout(5000, () => conn.destroy());
+              const chunks = conn.iterator({destroyOnReturn:false});
+              await once(conn, 'secureConnect');
+              if (!conn.authorized || conn.isSessionReused() || conn.alpnProtocol !== alpn ||
+                  hash(conn.getPeerCertificate().raw) !== pin) throw Error();
+              async function read(n) {
+                const data = [];
+                while (n > 0) {
+                  const {done, value} = await chunks.next();
+                  if (done || value.length > n) throw Error();
+                  data.push(value);
+                  n -= value.length;
+                }
+                return Buffer.concat(data);
+              }
+              const challenge = await read(32);
+              const aud = 'urn:con9sole:voice-observation:v1:' + challenge.toString('hex');
+              const assertion = await core.getIDToken(aud);
+              if (conn.destroyed || typeof assertion !== 'string' ||
+                  !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(assertion) ||
+                  assertion.length > 16384) throw Error();
+              const header = Buffer.alloc(2);
+              header.writeUInt16BE(assertion.length);
+              conn.setTimeout(300000);
+              conn.write(Buffer.concat([header, Buffer.from(assertion, 'ascii')]));
+              const receipt = Buffer.from('observation-only\n');
+              if (!(await read(receipt.length)).equals(receipt)) throw Error();
+            } catch {
+              core.setFailed('Private observation unavailable');
+            } finally {
+              if (conn) conn.destroy();
+            }
