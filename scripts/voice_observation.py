@@ -95,9 +95,10 @@ class Observer:
             return Finding.UNKNOWN
         finally:
             self._active = False
-        return await self._sample(context, current, monitor, cog, inter, persisted, backup, report, admin=admin)
+        return await self._sample(context, current, monitor, cog, inter, persisted, backup, report,
+                                  admin=admin, fresh=admission.ensure_fresh)
 
-    async def _sample(self, expected, current, monitor, cog, inter, inspect, backup, report, *, admin):
+    async def _sample(self, expected, current, monitor, cog, inter, inspect, backup, report, *, admin, fresh):
         if (type(expected) is not Context or not expected.valid()
                 or expected.attempt in self._seen or len(self._seen) >= 4096):
             return Finding.UNKNOWN
@@ -107,7 +108,7 @@ class Observer:
         self._active = True
         try:
             async with asyncio.timeout(PAIR_WINDOW):
-                return await self._observe(expected, current, monitor, cog, inter, inspect, backup, report, admin)
+                return await self._observe(expected, current, monitor, cog, inter, inspect, backup, report, admin, fresh)
         except _Busy:
             return Finding.BUSY
         except Exception:
@@ -115,7 +116,7 @@ class Observer:
         finally:
             self._active = False
 
-    async def _observe(self, expected, current, monitor, cog, inter, inspect, backup, report, admin):
+    async def _observe(self, expected, current, monitor, cog, inter, inspect, backup, report, admin, fresh):
         first = last = self.clock()
         revision = monitor.current_revision()
         probe = cog.bot._voice_probe
@@ -149,6 +150,7 @@ class Observer:
             _require(type(rooms) is list)
             if rooms:
                 raise _Busy
+            fresh()
             return tick()
 
         def fingerprint():
@@ -170,7 +172,10 @@ class Observer:
                     _require(ready < report_time + MANUAL_CONFIRM)
                 count = await monitor.read_count()
                 _require(fingerprint() == digest)
-                _require(boundary() < start + REPLY_WINDOW)
+                finished = boundary()
+                _require(finished < start + REPLY_WINDOW)
+                if report_time is not None:
+                    _require(finished < report_time + MANUAL_FRESH)
                 _require(type(count) is int and count >= 0)
                 if count:
                     raise _Busy
@@ -193,5 +198,4 @@ class Observer:
             _require(await report(cog, inter, report_challenge) is report_challenge)
         _require(boundary() < observed + MANUAL_CONFIRM)
         _require(await read(observed) == original)
-        _require(boundary() < observed + MANUAL_FRESH)
         return Finding.EMPTY_OBSERVED

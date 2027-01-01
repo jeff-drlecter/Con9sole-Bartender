@@ -1,6 +1,6 @@
 """Synthetic keys, independent Python processes and real one-shot storage."""
 import asyncio
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -84,7 +84,7 @@ class BindingTests(ObservationFixture):
         return self.live.guild.get_member(12), self.evidence
 
     async def bound(self):
-        return await Observer().observe(self.permit, self.readback, self.live.monitor, self.cog,
+        return await Observer(lambda: self.now).observe(self.permit, self.readback, self.live.monitor, self.cog,
                                         self.inter, self.inspect, self.backup, self.report, admin=self.admin)
 
     def used(self):
@@ -177,6 +177,58 @@ class BindingTests(ObservationFixture):
         self.assertEqual(self.live.fetch.await_count, 1)
         self.assertEqual(self.used(), 1)
         self.report.assert_awaited_once()
+
+    async def test_last_boundary_is_inside_the_five_second_budget(self):
+        original = self.readback
+        boundaries = 0
+
+        def slow():
+            nonlocal boundaries
+            if self.live.fetch.await_count == 2:
+                boundaries += 1
+                self.now += 2.5
+            return original()
+
+        with patch.object(self, 'readback', slow):
+            result = await self.bound()
+        if result is Finding.EMPTY_OBSERVED:
+            self.assertLess(self.now, 105.)
+        self.assertEqual(boundaries, 1)
+        self.assertIs(result, Finding.EMPTY_OBSERVED)
+
+    async def test_exact_five_seconds_in_final_readback_must_stop(self):
+        original = self.readback
+
+        def late():
+            if self.live.fetch.await_count == 2:
+                self.now += 5
+            return original()
+
+        with patch.object(self, 'readback', late):
+            self.assertIs(await self.bound(), Finding.UNKNOWN)
+        self.assertEqual(self.live.fetch.await_count, 2)
+
+    async def test_permit_expires_while_closing_final_store_read(self):
+        class Clock:
+            monotonic = staticmethod(time.monotonic)
+            time = staticmethod(time.time)
+
+        finished = 0
+
+        @contextmanager
+        def delayed(db):
+            nonlocal finished
+            with closing(db):
+                yield db
+            if self.live.fetch.await_count == 2:
+                finished += 1
+                Clock.time = staticmethod(lambda: self.permit.expires)
+
+        with patch.object(auth, 'time', Clock), patch.object(auth, 'closing', delayed):
+            self.assertIs(await self.bound(), Finding.UNKNOWN)
+        self.assertEqual(finished, 1)
+        self.assertEqual(self.live.fetch.await_count, 2)
+        self.assertEqual(self.used(), 1)
 
     async def test_signed_observation_stops_on_voice_change_and_reused_context(self):
         async def changed(*args):

@@ -70,7 +70,7 @@ class ObservationFixture(unittest.IsolatedAsyncioTestCase):
     async def observe(self):
         return await self.trial._sample(self.expected, lambda: self.current, self.live.monitor,
                                         self.cog, self.inter, self.inspect, self.backup, self.report,
-                                        admin=self.admin)
+                                        admin=self.admin, fresh=lambda: None)
 
 
 class ObservationTests(ObservationFixture):

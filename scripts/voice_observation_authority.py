@@ -142,8 +142,10 @@ def _consume(installation, payload):
     """One irreversible admission per claim, approval AND run.attempt, before sampling."""
     file_id = _store(installation)
     fields = json.loads(payload)
+    # A second short writer can overlap the winner's post-commit readback.
+    # Wait only for the local file lock, inside the original time bounds.
     with closing(sqlite3.connect(installation.store.as_uri() + '?mode=rw', uri=True,
-                                 timeout=0, isolation_level=None)) as db:
+                                 timeout=0.1, isolation_level=None)) as db:
         db.execute('PRAGMA trusted_schema=OFF')
         db.execute('PRAGMA fullfsync=ON')
         db.execute('PRAGMA synchronous=EXTRA')
@@ -173,16 +175,20 @@ class Admission:
         self._file = None
 
     def _check(self):
+        self.ensure_fresh()
+        current = self._read()
+        payload = _payload(self._installation, self._permit, current)
+        self.ensure_fresh()
+        return payload
+
+    def ensure_fresh(self):
         root, permit = self._installation, self._permit
         _require(root is not None and root is _INSTALLATION and self._pid == os.getpid())
-        current = self._read()
-        payload = _payload(root, permit, current)
         now, wall = time.monotonic(), time.time()
         _require(type(permit.issued) is int and type(permit.expires) is int
                  and permit.issued <= wall < permit.expires <= permit.issued + PAIR_WINDOW
                  and self._wall <= wall and self._last <= now < self._start + PAIR_WINDOW)
         self._last, self._wall = now, wall
-        return payload
 
     def begin(self):
         _require(self._payload is None)
@@ -194,12 +200,13 @@ class Admission:
 
     def recheck(self):
         _require(self._file is not None and _store(self._installation) == self._file)
-        _require(self._check() == self._payload)
         fields = json.loads(self._payload)
         with closing(sqlite3.connect(self._installation.store.as_uri() + '?mode=ro',
-                                     uri=True, timeout=0)) as db:
+                                     uri=True, timeout=0.1)) as db:
             db.execute('PRAGMA trusted_schema=OFF')
             _require(db.execute('SELECT value FROM generation').fetchall() == [(self._installation.generation,)])
             _require(db.execute('SELECT digest FROM observations WHERE attempt=?',
                                 (fields['attempt'],)).fetchall() == [(hashlib.sha256(self._payload).hexdigest(),)])
+        _require(_store(self._installation) == self._file)
+        _require(self._check() == self._payload)
         return fields
