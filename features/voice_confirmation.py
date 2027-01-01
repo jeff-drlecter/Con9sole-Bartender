@@ -3,7 +3,7 @@ from time import monotonic
 
 import discord
 
-from core.voice_probe_ipc import MANUAL_CONFIRM, _GUILD, _Probe
+from core.voice_probe_ipc import MANUAL_CONFIRM, _GUILD, _Probe, manual_confirm_open
 
 _ADMIN_CHANNEL = 1425054477597016084
 
@@ -42,7 +42,7 @@ class _Confirmation(discord.ui.View):
         return (inter.user.id == self.owner and _eligible(self.cog, inter)
                 and self.cog.bot._voice_probe is self.probe
                 and self.probe.pending_manual() is self.item
-                and 0 <= monotonic() - self.observed < MANUAL_CONFIRM)
+                and manual_confirm_open(self.observed, monotonic()))
 
     @property
     def prompt(self):
