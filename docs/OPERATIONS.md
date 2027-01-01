@@ -364,8 +364,19 @@ use an ordinary idle release. Ship `scripts/emergency_scheduled.version` with
 the inspector. Never create it on a running machine. An older workflow or a
 rerun of an older commit cannot use the new rules. Both emergency reads
 require the running image to provide the in-memory plan validator. The checks
-never open a writable plan store or trigger its migration. Missing CI links to
-the PR or a different tested base also hold the run.
+never open a writable plan store or trigger its migration.
+
+Both Python jobs must verify the PR merge ref, checked-out commit and ordered
+parents before running project code. Each must report one successful
+`PR checkout v1 <PR> <tested-merge-SHA>` step on the same successful run.
+The verifier reads the tested commit from GitHub and checks its parents
+against the actual previous main and reviewed head, and its tree against
+the release. If the run explicitly returns an empty `pull_requests` list,
+the head commit must also identify exactly one merged PR matching that
+repository, number, base, head and resulting main. Missing fields, conflicting
+links, unavailable commits or legacy jobs without those steps stop the run.
+Never backfill CI evidence from logs. Keep the workflow and verifier together
+on rollback and use ordinary release gates if the evidence is unavailable.
 
 1. Obtain Jeff's incident-specific permission for a single PR and exact reviewed head.
    Record 06 acceptance, successful required jobs, live voice check, absence of other

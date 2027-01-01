@@ -21,6 +21,7 @@ from scripts.verify_release import CHECKS
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD, MAIN, PREVIOUS = ('a' * 40, 'b' * 40, 'c' * 40)
+TESTED = 'd' * 40
 
 
 class EmergencyVoice(unittest.TestCase):
@@ -38,16 +39,23 @@ class EmergencyVoice(unittest.TestCase):
         self.pull = dict(number=17, merged=True, base=dict(ref='main', repo=repo),
                          head=dict(sha=HEAD, repo=repo), merge_commit_sha=MAIN)
         self.ci = dict(event='pull_request', status='completed', conclusion='success',
+                       path='.github/workflows/python-checks.yml',
                        head_repository=repo, head_sha=HEAD, id=29, pull_requests=[
                            dict(number=17, head=dict(sha=HEAD), base=dict(ref='main', sha=PREVIOUS))])
+        self.jobs = [dict(name=name, run_id=29, head_sha=HEAD, status='completed', conclusion='success',
+                          steps=[dict(name=f'PR checkout v1 17 {TESTED}', status='completed', conclusion='success')])
+                     for name in ('validate', 'runtime-python')]
+        self.associations = f'commits/{HEAD}/pulls?per_page=2'
         self.api = {
+            self.associations: [],
             'environments/emergency-voice': dict(id=19, name='emergency-voice',
                 deployment_branch_policy=dict(protected_branches=True, custom_branch_policies=False),
                 protection_rules=[dict(type='required_reviewers', reviewers=[
                     dict(type='User', reviewer=dict(self.review['user']))])]),
             'actions/runs/42/approvals': [self.review],
-            'actions/runs/29/jobs': dict(total_count=2, jobs=[
-                dict(name=name, conclusion='success') for name in ('validate', 'runtime-python')]),
+            'actions/runs/29/jobs': dict(total_count=2, jobs=self.jobs),
+            'git/commits/' + TESTED: dict(sha=TESTED, tree=dict(sha=HEAD),
+                                          parents=[dict(sha=PREVIOUS), dict(sha=HEAD)]),
             'pulls/17': self.pull,
             'git/commits/' + MAIN: dict(sha=MAIN, tree=dict(sha=HEAD), parents=[dict(sha=PREVIOUS)]),
             'git/commits/' + HEAD: dict(sha=HEAD, tree=dict(sha=HEAD)),
@@ -58,6 +66,45 @@ class EmergencyVoice(unittest.TestCase):
 
     def stage(self, stage):
         return prepare(stage, self.env, self.inputs, self.root, self.api.__getitem__)
+
+    def test_empty_run_links_need_unique_merged_pr_and_both_checkouts(self):
+        linked = dict(self.pull, state='closed', merged_at='2027-01-01T00:00:00Z',
+                      base=dict(self.pull['base'], sha=PREVIOUS))
+        self.api[self.associations] = [linked]
+        for bad in (None, [linked, linked], [dict(linked, number=18)]):
+            self.ci['pull_requests'] = bad
+            with self.assertRaises(ValueError):
+                self.stage('request')
+        self.ci['pull_requests'] = []
+        self.assertEqual(self.stage('request'), 'emergency')
+        self.assertIn(f'CI 29, tested {TESTED}', self.stage('review'))
+        for bad in ([], [linked, linked], [dict(linked, state='open')], [dict(linked, merged_at=None)],
+                    [dict(linked, merge_commit_sha=HEAD)], [dict(linked, number=18)],
+                    [dict(linked, head=dict(sha=HEAD, repo=dict(full_name='other/repo')))],
+                    [dict(linked, base=dict(linked['base'], sha=MAIN))]):
+            self.api[self.associations] = bad
+            with self.assertRaises(ValueError):
+                self.stage('request')
+        self.api[self.associations] = [linked]
+        self.jobs[1]['steps'] = []
+        with self.assertRaises(ValueError):
+            self.stage('request')
+
+    def test_checkout_receipts_bind_same_run_pr_and_exact_tested_tree(self):
+        tested = self.api['git/commits/' + TESTED]
+        job = self.jobs[0]
+        step = job['steps'][0]
+        for target, field, bad in [
+                (self.ci, 'path', 'other.yml'), (self.api['actions/runs/29/jobs'], 'total_count', 3),
+                (job, 'run_id', 30), (job, 'head_sha', MAIN), (job, 'status', 'queued'),
+                (job, 'steps', []), (job, 'steps', [step, step]), (step, 'conclusion', 'skipped'),
+                (step, 'status', 'queued'), (step, 'name', f'PR checkout v1 18 {TESTED}'),
+                (step, 'name', f'PR checkout v1 17 {MAIN}'), (tested, 'sha', MAIN),
+                (tested, 'parents', tested['parents'][::-1]), (tested['tree'], 'sha', MAIN)]:
+            old, target[field] = target[field], bad
+            with self.subTest(field=field, bad=bad), self.assertRaises(ValueError):
+                self.stage('request')
+            target[field] = old
 
     def test_policy_before_review_and_binding_at_each_stage(self):
         key = 'environments/emergency-voice'

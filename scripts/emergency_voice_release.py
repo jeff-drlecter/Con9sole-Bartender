@@ -94,24 +94,56 @@ def authorize(env, inputs, get=github):
             and re.fullmatch(SHA, parents[0]) and parents[1:] in ([], [head])
             and re.fullmatch(SHA, merged['tree']['sha'])
             and merged['tree']['sha'] == candidate['tree']['sha'], 'unreviewed merge contents')
+    ci_id, tested = verify_ci(get, pr, head, parents[0], sha, merged['tree']['sha'])
+    require(get('git/ref/heads/main')['object']['sha'] == sha, 'main moved')
+    return parents[0], (f'Jeff (jeff-drlecter) approved VOICE run {run}, PR {pr}, head {head}, '
+                        f'main {sha}, previous {parents[0]}, CI {ci_id}, tested {tested}, reason {reason}')
+
+
+def verify_ci(get, pr, head, base, sha, tree):
+    """Bind both successful job checkouts to the reviewed PR and exact release tree."""
     runs = get(f'actions/workflows/python-checks.yml/runs?event=pull_request&head_sha={head}&per_page=1')
     ci = runs['workflow_runs'][0]
-    require(ci['event'] == 'pull_request' and ci['head_sha'] == head and ci['status'] == 'completed'
+    require(ci['path'] == '.github/workflows/python-checks.yml' and ci['event'] == 'pull_request'
+            and ci['head_sha'] == head and ci['status'] == 'completed'
             and ci['conclusion'] == 'success' and ci['head_repository']['full_name'] == REPO,
             'exact candidate CI unverified')
-    require(len(ci['pull_requests']) == 1, 'missing or ambiguous CI association')
-    linked = ci['pull_requests'][0]
+    links = ci['pull_requests']
+    if links == []:
+        # Closed PRs may no longer appear on a run. Never override conflicting metadata.
+        links = get(f'commits/{head}/pulls?per_page=2')
+        require(isinstance(links, list) and len(links) == 1 and links[0]['state'] == 'closed'
+                and links[0]['merged_at'] and links[0]['merge_commit_sha'] == sha
+                and links[0]['head']['repo']['full_name'] == links[0]['base']['repo']['full_name'] == REPO,
+                'missing or ambiguous merged PR evidence')
+    require(isinstance(links, list) and len(links) == 1, 'missing or ambiguous CI association')
+    linked = links[0]
     require(linked['number'] == int(pr) and linked['head']['sha'] == head
-            and linked['base']['ref'] == 'main' and linked['base']['sha'] == parents[0],
+            and linked['base']['ref'] == 'main' and linked['base']['sha'] == base,
             'CI does not cover this PR and merge base')
     require(type(ci['id']) is int and ci['id'] > 0, 'invalid CI run')
     jobs = get(f'actions/runs/{ci["id"]}/jobs')
-    require(jobs['total_count'] == len(jobs['jobs']) and all(
-        [j['conclusion'] for j in jobs['jobs'] if j['name'] == name] == ['success']
-        for name in ('validate', 'runtime-python')), 'required jobs not green')
-    require(get('git/ref/heads/main')['object']['sha'] == sha, 'main moved')
-    return parents[0], (f'Jeff (jeff-drlecter) approved VOICE run {run}, PR {pr}, head {head}, '
-                        f'main {sha}, previous {parents[0]}, CI {ci["id"]}, reason {reason}')
+    require(jobs['total_count'] == len(jobs['jobs']), 'incomplete job evidence')
+    tested = set()
+    for name in ('validate', 'runtime-python'):
+        matches = [j for j in jobs['jobs'] if j['name'] == name]
+        require(len(matches) == 1, 'missing or duplicate CI job')
+        job = matches[0]
+        require(job['run_id'] == ci['id'] and job['head_sha'] == head
+                and job['status'] == 'completed' and job['conclusion'] == 'success',
+                'required jobs not green')
+        steps = [s for s in job['steps'] if s['name'].startswith('PR checkout ')]
+        require(len(steps) == 1 and steps[0]['status'] == 'completed'
+                and steps[0]['conclusion'] == 'success', 'missing or ambiguous checkout evidence')
+        receipt = re.fullmatch(fr'PR checkout v1 {pr} ({SHA})', steps[0]['name'])
+        require(receipt, 'wrong PR checkout')
+        tested.add(receipt[1])
+    require(len(tested) == 1, 'different tested revisions')
+    revision = tested.pop()
+    commit = get(f'git/commits/{revision}')
+    require(commit['sha'] == revision and [p['sha'] for p in commit['parents']] == [base, head]
+            and commit['tree']['sha'] == tree, 'tested merge does not match release')
+    return ci['id'], revision
 
 
 def prepare(stage, env, inputs, directory, get=github):
