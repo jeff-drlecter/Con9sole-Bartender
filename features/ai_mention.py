@@ -214,7 +214,7 @@ class TrialQuestions:
         return await self.pilot.offer(source.message)
 
     async def quote(self, source):
-        if await self.current(source):
+        if await self.current(source) and self.pilot.accepting():
             return Quote("", 1, source.message, trial=True)
 
     async def confirm(self, source, quote):
@@ -256,7 +256,8 @@ class PrivateQuestion(discord.ui.Modal, title="私人提問"):
 
     async def on_submit(self, i):
         frozen = self.prompt.value
-        if self.is_finished() or not await self.valid(i) or self.is_finished():
+        if (self.is_finished() or not await self.valid(i) or self.is_finished()
+                or not self.pilot.accepting()):
             return await i.response.send_message(UNAVAILABLE, ephemeral=True, allowed_mentions=NONE)
         self.stop()
         await i.response.send_message("免費試用，答案只供本人查看。"+NOTICE,

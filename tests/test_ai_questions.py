@@ -34,6 +34,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.guild = NS(id=1, unavailable=False, fetch_member=AsyncMock(return_value=self.me))
         self.bot.get_guild.return_value = self.guild
         self.actor = member(10, guild=self.guild)
+        self.actor.pending = False
         self.actor.roles = [NS(id=config.VERIFIED_ROLE_ID)]
         self.channel = MagicMock(spec=discord.TextChannel)
         self.channel.guild, self.channel.id = self.guild, 100
@@ -109,4 +110,34 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         await cog.on_message(m)
         m.reply.assert_awaited_once()
         self.session.post.assert_called_once()
+        await cog.cog_unload()
+
+    async def test_pending_member_rejected_on_refresh(self):
+        cog = await self.start()
+        i = interaction(self.actor, guild=self.guild)
+        i.client = self.bot
+        form = cog.service.private_form(i)
+        self.actor.pending = True
+        self.assertIsNone(cog.service.private_form(i))
+        self.assertFalse(await form.valid(i))
+        self.assertIsNone(await cog.service.channel(1, 10, 100))
+        self.session.post.assert_not_called()
+        await cog.cog_unload()
+
+    async def test_exhaustion_blocks_both_entries_and_outstanding_form(self):
+        cog = await self.start()
+        i = interaction(self.actor, guild=self.guild)
+        i.client = self.bot
+        form = cog.service.private_form(i)
+        for request in range(1, 9):
+            self.assertTrue(self.budget.reserve(request, self.now))
+            self.assertFalse(cog.service.pilot.accepting())
+            self.budget.complete(request)
+        self.assertIsNone(cog.service.private_form(i))
+        self.assertFalse(await cog.service.pilot.offer(90))
+        with patch.object(cog.service, "current", AsyncMock(return_value=True)):
+            self.assertIsNone(await cog.service.quote(NS(message=90)))
+        await form.on_submit(i)
+        self.assertNotIn("view", i.response.send_message.await_args.kwargs)
+        self.session.post.assert_not_called()
         await cog.cog_unload()

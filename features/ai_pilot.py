@@ -1,5 +1,6 @@
 """Opt-in, single-grant OpenAI pilot. No startup registration or secrets here."""
 import asyncio
+import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -49,23 +50,41 @@ class Budget:
 
             db.execute("CREATE TABLE offered (request INTEGER PRIMARY KEY)")
 
-    def offer(self, request):
-        if type(request) is not int or not 0 < request < 2**63 or not self.path.is_file():
+    def _available(self, db, now):
+        if db.execute("SELECT * FROM funding").fetchall() != [self.grant.key()]:
             return False
-        with connect_sqlite(self.path) as db:
-            return db.execute("INSERT OR IGNORE INTO offered VALUES (?)", (request,)).rowcount == 1
+        count, blocked = db.execute(
+            "SELECT count(*), count(*) FILTER (WHERE state != 'complete') FROM pilot"
+        ).fetchone()
+        return not blocked and (count + 1) * HOLD <= self.grant.limit(now)
 
-    def reserve(self, request, now):
-        if type(request) is not int or not 0 < request < 2**63 or not self.path.is_file():
+    def available(self, now):
+        # Display only. Never block a modal on a busy writer or create a missing ledger.
+        from contextlib import closing
+        if self.path.is_symlink() or not self.path.is_file():
+            return False
+        try:
+            with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+                db.execute("BEGIN")
+                return self._available(db, now)
+        except (sqlite3.Error, OSError):
+            return False
+
+    def offer(self, request, now):
+        if type(request) is not int or not 0 < request < 2**63 or self.path.is_symlink() or not self.path.is_file():
             return False
         with connect_sqlite(self.path) as db:
             db.execute("BEGIN IMMEDIATE")
-            if db.execute("SELECT * FROM funding").fetchall() != [self.grant.key()]:
+            if not self._available(db, now):
                 return False
-            count, blocked = db.execute(
-                "SELECT count(*), count(*) FILTER (WHERE state != 'complete') FROM pilot"
-            ).fetchone()
-            if blocked or (count + 1) * HOLD > self.grant.limit(now):
+            return db.execute("INSERT OR IGNORE INTO offered VALUES (?)", (request,)).rowcount == 1
+
+    def reserve(self, request, now):
+        if type(request) is not int or not 0 < request < 2**63 or self.path.is_symlink() or not self.path.is_file():
+            return False
+        with connect_sqlite(self.path) as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not self._available(db, now):
                 return False
             return db.execute("INSERT OR IGNORE INTO pilot VALUES (?, 'held')",
                               (request,)).rowcount == 1
@@ -115,8 +134,11 @@ class Pilot:
     def grant_active(self):
         return self.post is not None and self.budget.grant.limit(self.clock()) >= HOLD
 
+    def accepting(self):
+        return self.enabled is True and self.grant_active() and self.budget.available(self.clock())
+
     async def offer(self, request):
-        return await asyncio.to_thread(self.budget.offer, request)
+        return await asyncio.to_thread(self.budget.offer, request, self.clock())
 
     async def ask(self, request, prompt, *, consent=False, permitted):
         """Caller owns the user-specific, one-shot confirmation and private delivery."""

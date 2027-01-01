@@ -58,7 +58,8 @@ class QuestionsRuntime(TrialQuestions):
         member, channel = await fresh_access(guild, user_id, cid)
         if (not isinstance(channel, discord.TextChannel) or channel.type != discord.ChannelType.text
                 or channel.id != cid or channel.guild.id != guild_id or channel.is_nsfw()
-                or member.id != user_id or not is_verified_member(member)):
+                or member.id != user_id or member.bot or member.pending is not False
+                or not is_verified_member(member)):
             return None
         me = copy(await guild.fetch_member(self.bot.user.id))
         me.guild = channel.guild
@@ -80,7 +81,7 @@ class QuestionsRuntime(TrialQuestions):
         """For the owner-bound, authorised assistant card only. Never use a public fallback."""
         if (i.client is not self.bot or i.guild_id != config.GUILD_ID or i.user.bot
                 or i.user.id not in self.members or i.channel_id not in self.channels
-                or self.pilot.enabled is not True or not self.pilot.grant_active()):
+                or i.user.pending is not False or not self.pilot.accepting()):
             return None
 
         async def check(inter):
