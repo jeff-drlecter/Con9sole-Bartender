@@ -39,6 +39,7 @@ def _queue(data, now):
     for revision in (version["base"], version["head"], version["tree"], scope["main"]):
         _sha(revision)
     _expect(version["base"] != version["head"])
+    _expect(version["tree"] not in (version["base"], version["head"], scope["main"]))
     if scope["round"] == "premerge":
         _expect(scope["main"] == version["base"])
     else:

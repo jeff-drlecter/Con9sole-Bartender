@@ -63,6 +63,13 @@ class QueueTests(unittest.TestCase):
         row["scope"]["main"] = TARGET
         self.assertEqual(read(queue=row), HOLD)
 
+    def test_repeated_commit_in_place_of_tree_is_not_a_version(self):
+        for commit in (OLD, HEAD, TARGET):
+            row = queue()
+            # All references agree but describe an impossible object type.
+            row["scope"]["version"]["tree"] = commit
+            self.assertEqual(read(queue=row), HOLD)
+
     def test_reuse_exact_version_checks_only(self):
         row = queue()
         for key in ("ci", "review"):
