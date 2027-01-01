@@ -1,5 +1,6 @@
 """Exercise the private command and actual component with synthetic interactions."""
 import asyncio
+import math
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -187,3 +188,29 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(ipc, 'monotonic', return_value=view.observed + 10):
             self.assertIsNone(await self.probe.sample(frame('after-backup', 'f')))
         self.assertEqual(self.probe.read_count.await_count, 1)
+
+    async def test_fractional_confirmation_deadline(self):
+        # Subtracting these timestamps rounds the elapsed time below ten.
+        observed = 23.3
+        deadline = observed + 10
+        before = math.nextafter(deadline, -math.inf)
+        after = math.nextafter(deadline, math.inf)
+        for start, expected in ((before, 0), (deadline, None), (after, None)):
+            with (self.subTest(start=start),
+                  patch.object(ipc, 'monotonic', return_value=observed) as clock,
+                  patch('cogs.community_levels.time', monotonic=clock),
+                  patch('features.voice_confirmation.monotonic', clock)):
+                probe = ipc._Probe(AsyncMock(return_value=0), 'a'*40, 'abc', lambda: 1)
+                cog, inter = admin_fixture(probe)
+                self.assertEqual(await probe.sample(frame('preflight', 'd')), 0)
+                wait = asyncio.create_task(probe.sample(frame('manual', 'e')))
+                self.addCleanup(wait.cancel)
+                await asyncio.sleep(0)
+                view = await report(cog, inter)
+                self.assertEqual(view.observed, observed)
+                await view.children[0].callback(inter)
+                self.assertEqual(await asyncio.wait_for(wait, 2), 0)
+                clock.return_value = start
+                self.assertEqual(await probe.sample(frame('after-backup', 'f')), expected)
+                self.assertIsNone(await probe.sample(frame('after-backup', '1')))
+                self.assertEqual(probe.read_count.await_count, 2 if expected == 0 else 1)

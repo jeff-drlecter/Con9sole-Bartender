@@ -32,6 +32,11 @@ MANUAL_CONFIRM = MANUAL_FRESH - int(_TIMEOUT)
 _MANUAL_PREFIX = f'v2 {_GUILD} manual '.encode()
 
 
+def manual_confirm_open(observed, now):
+    # At the deadline, subtracting fractional timestamps can round below 10s.
+    return observed <= now < observed + MANUAL_CONFIRM
+
+
 def _sha(value):
     return re.fullmatch('[0-9a-f]{40}', value) and value != '0' * 40
 
@@ -123,7 +128,8 @@ class _Probe:
 
     def confirm_manual(self, item, observed):
         if (item is None or item is not self.pending_manual()
-                or not item.opened <= observed <= monotonic() < observed + MANUAL_CONFIRM):
+                or not item.opened <= observed
+                or not manual_confirm_open(observed, monotonic())):
             return False
         item.answer.set_result(observed)
         return True
@@ -170,7 +176,7 @@ class _Probe:
                     async with asyncio.timeout(MANUAL_WAIT):
                         observed = await item.answer
                     if (self.closing or not item.valid(self.revision())
-                            or not 0 <= monotonic() - observed < MANUAL_CONFIRM):
+                            or not manual_confirm_open(observed, monotonic())):
                         return None
                     self.pair = key, (*previous[1], challenge), previous[2]
                     self.confirmed = observed
@@ -178,7 +184,7 @@ class _Probe:
                 finally:
                     self.manual = None
             if phase == 'after-backup':
-                if confirmed is None or not 0 <= started - confirmed < MANUAL_CONFIRM:
+                if confirmed is None or not manual_confirm_open(confirmed, started):
                     return None
             count = await self.read_count()
             current = self.revision()
