@@ -84,8 +84,85 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
         reader.feed_eof()
         self.assertIsNone(self.monitor.current_revision())
 
+    def use_member_parser(self):
+        state = self.guild._state
+        state._get_guild = self.client.get_guild
+        state.dispatch = self.monitor.dispatch
+        self.client.ws._discord_parsers['GUILD_MEMBER_UPDATE'] = (
+            lambda data: discord.state.ConnectionState.parse_guild_member_update(state, data))
+
+    async def nickname(self, uid=12, **changes):
+        user = dict(id=str(uid), username='fixture', discriminator='0', avatar=None, bot=uid in (10, 11))
+        await self.event('GUILD_MEMBER_UPDATE',
+                         dict(guild_id='1', user=user, roles=[], flags=0, nick='fixture') | changes)
+
+    async def test_nickname_during_inventory_does_not_drop_empty_sample(self):
+        self.use_member_parser()
+        revision = self.monitor.current_revision()
+
+        async def fetch(gid):
+            await self.nickname()
+            return self.raw(gid)
+
+        self.fetch.side_effect = fetch
+        self.assertEqual(await self.monitor.read_count(), 0)
+        self.assertEqual(self.guild.get_member(12).nick, 'fixture')
+        self.assertEqual(self.monitor.current_revision(), revision)
+        self.fetch.assert_awaited_once()
+        self.query.assert_awaited_once()
+
+    async def test_uncertain_or_relevant_members_still_stop_inventory(self):
+        for case, uid, changes in (
+            ('self', 10, {}), ('bot', 11, {}), ('stage', 12, {}), ('voice', 12, {}),
+            ('unknown', 99, {}), ('screening', 12, {'pending': True}),
+            ('missing_parser', 12, {}), ('foreign', 12, {'guild_id': '2'}),
+            ('permissions', 12, {'roles': ['42']}),
+        ):
+            with self.subTest(case=case):
+                room = {'stage': 102, 'voice': 101}.get(case)
+                self.guild = fixture((12, room)) if room else fixture()
+                self.client.user = self.guild.me
+                await self.connect()
+                if case != 'missing_parser':
+                    self.use_member_parser()
+
+                async def fetch(gid):
+                    await self.nickname(uid, **changes)
+                    return self.raw(gid)
+
+                self.fetch.side_effect = fetch
+                with self.assertLogs('core.live_voice') as log:
+                    self.assertIsNone(await self.monitor.read_count())
+                self.assertEqual(log.output, ['WARNING:core.live_voice:Voice coverage unknown at scope_revision'])
+                self.query.assert_not_awaited()
+
+    async def test_pending_parser_is_not_a_sample_or_a_skippable_frame(self):
+        self.monitor.dispatch('socket_event_type', 'GUILD_MEMBER_UPDATE')
+        self.assertIsNone(self.monitor.current_revision())
+        self.assertIsNone(await self.monitor.read_count())
+        await self.event('PRESENCE_UPDATE')
+        self.assertIsNone(self.monitor.baseline)
+
+    async def test_http_scope_diagnostics_do_not_retry_or_disclose_data(self):
+        for attr, value, category in (('is_ratelimited', lambda: True, 'scope_rate_limit'),
+                                      ('sequence', 555, 'scope_sequence')):
+            await self.connect()
+            self.fetch.reset_mock()
+
+            async def fetch(gid):
+                setattr(self.client.ws, attr, value)
+                return self.raw(gid)
+
+            self.fetch.side_effect = fetch
+            with self.assertLogs('core.live_voice') as log:
+                self.assertIsNone(await self.monitor.read_count())
+            self.assertEqual(log.output, ['WARNING:core.live_voice:Voice coverage unknown at ' + category])
+            self.fetch.assert_awaited_once()
+            self.query.assert_not_awaited()
+
     async def test_release_pair_not_just_two_empty_samples(self):
-        for case in ('stable', 'join_leave', 'role', 'disconnect', 'resync', 'pending', 'gap', 'replaced'):
+        for case in ('stable', 'nickname', 'member_role', 'join_leave', 'role', 'disconnect',
+                     'resync', 'pending', 'gap', 'replaced'):
             with self.subTest(case=case):
                 await self.connect()
                 monitor = self.monitor
@@ -99,6 +176,9 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
                 item = probe.pending_manual()
                 self.assertTrue(probe.confirm_manual(item, item.opened))
                 self.assertEqual(await wait, 0)
+                if case in ('nickname', 'member_role'):
+                    self.use_member_parser()
+                    await self.nickname(roles=['42'] if case == 'member_role' else [])
                 if case == 'join_leave':
                     self.guild._voice_states.update(fixture((12, 101))._voice_states)
                     await self.event('VOICE_STATE_UPDATE', dict(guild_id=1, user_id=12, channel_id=101))
@@ -116,7 +196,7 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
                     await self.event('PRESENCE_UPDATE', step=2)
                 if case == 'replaced':
                     probe = _Probe(monitor.read_count, 'a'*40, 'abc', monitor.current_revision)
-                self.assertEqual(await probe.sample(last), 0 if case == 'stable' else None)
+                self.assertEqual(await probe.sample(last), 0 if case in ('stable', 'nickname') else None)
                 self.assertIsNone(await probe.sample(last))
                 monitor.pending = None
 

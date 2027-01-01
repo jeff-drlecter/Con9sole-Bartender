@@ -140,11 +140,27 @@ class LiveVoice:
         self.sequence = None
         self.home = None
         self.baseline = None
+        self._member_pending = False
+        self._cosmetic_update = False
 
     def dispatch(self, event, *args):
         if event == "disconnect":
             self.gap = "disconnect"
             self.invalidate()
+            return
+        if event == "member_update" and self._member_pending:
+            # The pinned parser dispatches this synchronously only for a
+            # previously cached member. Keep just the comparison result.
+            old, new = args
+            guild = self.baseline
+            self._cosmetic_update = (
+                discord.__version__ == "2.7.1" and guild is not None and old.guild is new.guild is guild
+                and old.id == new.id != self.bot.user.id and new.bot is False
+                and guild.get_member(new.id) is new and new.id not in guild._voice_states
+                and old._roles == new._roles and old.pending == new.pending
+                and all(guild.get_role(role) is not None for role in new._roles)
+                and old.timed_out_until == new.timed_out_until and old._flags == new._flags
+            )
             return
         if event != "socket_event_type":
             return
@@ -161,14 +177,18 @@ class LiveVoice:
                 self.gap = "socket_replaced"
             self.invalidate()
             return
-        elif type(ws.sequence) is not int or self.sequence != ws.sequence:
+        elif self._member_pending or type(ws.sequence) is not int or self.sequence != ws.sequence:
             self.gap = "dispatch_gap"
             self.invalidate()
             return
         else:
             self.sequence += 1
 
-        if name.startswith(("GUILD_ROLE_", "CHANNEL_", "GUILD_MEMBER_", "STAGE_INSTANCE_")) or name in (
+        if name == "GUILD_MEMBER_UPDATE":
+            # No sample is usable until the matching post-parser callback.
+            self._member_pending = True
+            self._cosmetic_update = False
+        elif name.startswith(("GUILD_ROLE_", "CHANNEL_", "GUILD_MEMBER_", "STAGE_INSTANCE_")) or name in (
             "VOICE_STATE_UPDATE", "GUILD_CREATE", "GUILD_DELETE", "GUILD_UPDATE",
         ):
             self.revision += 1
@@ -196,6 +216,15 @@ class LiveVoice:
                 self.gap = "sequence_gap"
                 self.invalidate()
                 return
+            if name == "GUILD_MEMBER_UPDATE":
+                if not (self._member_pending and self._cosmetic_update
+                        and _channel_id(data.get('guild_id')) == self.guild_id
+                        and _channel_id(data['user']['id']) != self.bot.user.id
+                        and data['user'].get('bot', False) is False
+                        and type(data.get('roles')) is list
+                        and all(_channel_id(role) for role in data['roles'])):
+                    self.revision += 1
+                self._member_pending = self._cosmetic_update = False
             if name == "GUILD_MEMBERS_CHUNK":
                 if self.pending is not None and data.get('nonce') == self.pending[0]:
                     future = self.pending[1]
@@ -282,18 +311,32 @@ class LiveVoice:
             self.gap = stage
             self.invalidate()
 
-    def _current(self, guild, revision):
+    def _coverage_gap(self, guild, revision):
         bot = self.bot
         ws = self.socket
-        return (
-            revision == self.revision and guild is self.baseline and guild is not None
-            and guild is bot.get_guild(self.guild_id) and guild.unavailable is False
-            and ws is not None and ws is bot.ws and ws.open is True
-            and type(ws.sequence) is int and ws.sequence == self.sequence
-            and bot.is_ready() and not bot.is_closed()
-            and all(getattr(bot.intents, flag) is True for flag in ('guilds', 'members', 'voice_states'))
-            and guild.me.id == bot.user.id and not ws.is_ratelimited()
-        )
+        if self._member_pending:
+            return "scope_pending"
+        if revision != self.revision:
+            return "scope_revision"
+        if (guild is None or guild is not self.baseline or guild is not bot.get_guild(self.guild_id)
+                or guild.unavailable is not False):
+            return "scope_guild"
+        if ws is None or ws is not bot.ws or ws.open is not True:
+            return "scope_socket"
+        if type(ws.sequence) is not int or ws.sequence != self.sequence:
+            return "scope_sequence"
+        if not bot.is_ready() or bot.is_closed():
+            return "scope_ready"
+        if not all(getattr(bot.intents, flag) is True for flag in ('guilds', 'members', 'voice_states')):
+            return "scope_intents"
+        if guild.me is None or guild.me.id != bot.user.id:
+            return "scope_identity"
+        if ws.is_ratelimited():
+            return "scope_rate_limit"
+        return None
+
+    def _current(self, guild, revision):
+        return self._coverage_gap(guild, revision) is None
 
     def current_revision(self) -> int | None:
         """Require an idle local receiver. Cannot see events still in transit."""
@@ -359,7 +402,9 @@ class LiveVoice:
                     self.baseline = None
                     return None
                 stage = "scope_changed"
-                if not self._current(guild, revision):
+                gap = self._coverage_gap(guild, revision)
+                if gap is not None:
+                    stage = gap
                     return None
                 stage = "cache_incomplete"
                 first = cache_snapshot(guild, self.guild_id, inventory)
