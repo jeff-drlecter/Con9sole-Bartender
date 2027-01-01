@@ -12,6 +12,7 @@ import time
 from unittest.mock import patch
 
 from scripts import voice_observation_authority as auth
+from scripts import voice_observation_enrollment as enrollment
 from scripts import voice_observation_identity as identity
 from scripts import voice_observation_link as link
 from scripts import voice_observation_readback as readback
@@ -162,6 +163,69 @@ class LinkTests(ObservationFixture):
         self.report.assert_awaited_once()
         self.assertIsNone(self.probe.confirmed)
         self.assertIsNone(self.probe.pair)
+
+    async def test_fresh_enrollment_through_private_report(self):
+        root = self.ctrl.parent/'new'
+        root.mkdir(0o700)
+        self.ctrl, self.bot = root/'ctrl', root/'bot'
+        self.enterContext(patch.object(identity, '_CONTROLLER', self.ctrl))
+        self.enterContext(patch.object(identity, '_BOT', self.bot))
+        setup.initialize()
+        self.bot.mkdir(0o700)
+        client = enrollment.provision_tls(False)
+        bot = enrollment.provision_tls(True)
+        with self.assertRaises(ValueError):
+            enrollment.provision_tls(False)
+        with self.assertRaises(ValueError):
+            enrollment.enroll_peer(False, (self.bot/'local.crt').read_bytes(), client)
+        with self.assertRaises(ValueError):
+            enrollment.enroll_peer(False, (self.ctrl/'local.crt').read_bytes(), client)
+        with self.assertRaises(ValueError):
+            enrollment.enroll_peer(False, (self.bot/'local.crt').read_bytes()*2, bot)
+        self.assertFalse((self.ctrl/'peer.crt').exists())
+        enrollment.enroll_peer(False, (self.bot/'local.crt').read_bytes(), bot)
+        enrollment.enroll_peer(True, (self.ctrl/'local.crt').read_bytes(), client)
+        self.assertEqual(identity.pins(True)[0], identity.pins(False)[0])
+        public(root/'gate.py', self.gate.read_bytes())
+        public(root/'gate.json', json.dumps(self.evidence.lock).encode())
+        with enrollment.signing_session():
+            self.sign_approval()
+            key = self.ctrl/'approver.pub'
+            owner = identity._public(key)
+            fingerprint = subprocess.check_output(
+                ['/usr/bin/ssh-keygen', '-lf', key], env=_ENV).decode().split()[1]
+            key.unlink()
+            with self.assertRaises(ValueError):
+                enrollment.enroll_approver(owner, 'SHA256:'+'A'*43)
+            enrollment.enroll_approver(owner, fingerprint)
+            with self.assertRaises(ValueError):
+                enrollment.enroll_approver(owner, fingerprint)
+            self.assertEqual(setup.inventory(), ())
+            with self.assertRaises(ValueError):
+                with enrollment.signing_session():
+                    self.fail('parallel signer')
+            self.assertEqual(await self.separate(), (Finding.EMPTY_OBSERVED,)*2)
+            self.assertIsNone(self.probe.confirmed)
+        self.assertFalse((self.ctrl/'signer.sock').exists())
+        self.assertFalse((self.ctrl/'signer.pub').exists())
+        with enrollment.signing_session():
+            self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.assertEqual(self.live.fetch.await_count, 2)
+
+    async def test_agent_cleans_up_on_exception_without_replacing_existing_files(self):
+        root = self.ctrl.parent/'exception'
+        root.mkdir(0o700)
+        with patch.object(identity, '_CONTROLLER', root/'ctrl'):
+            setup.initialize()
+            with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                with enrollment.signing_session():
+                    raise RuntimeError('interrupted')
+            self.assertEqual(sorted(path.name for path in identity._CONTROLLER.iterdir()),
+                             ['generation', 'use.sqlite3'])
+            (identity._CONTROLLER/'local.key').symlink_to(root/'absent')
+            with self.assertRaises(ValueError):
+                enrollment.provision_tls(False)
+            self.assertFalse((root/'absent').exists())
 
     async def test_revocation_during_backup(self):
         async def backup(*args):
