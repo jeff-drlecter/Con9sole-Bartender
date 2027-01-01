@@ -79,7 +79,7 @@ class Evidence:
     gates: dict
 
 
-def _payload(installation, permit, evidence):
+def _common(evidence):
     env, gate = evidence.runner, evidence.lock
     _require(env['GITHUB_REPOSITORY'] == REPO and env['GITHUB_REF'] == 'refs/heads/main'
              and env['GITHUB_REF_PROTECTED'] == 'true' and env['GITHUB_EVENT_NAME'] == 'push'
@@ -94,20 +94,26 @@ def _payload(installation, permit, evidence):
              and row['candidate'] == evidence.head == evidence.ci_head == evidence.review_head
              and type(row['pr']) is int and row['pr'] > 0
              and type(evidence.ci_run) is int and evidence.ci_run > 0)
-    for name in ('approval_current', 'merge_tree_matches', 'ci_success', 'review_passed',
-                 'admin_premerge', 'admin_prerelease', 'readiness', 'cost', 'rollback'):
+    for name in ('merge_tree_matches', 'ci_success', 'review_passed', 'readiness', 'cost', 'rollback'):
         _require(evidence.gates[name] is True)
     # Canonical bytes are reconstructed from trusted sources on every check.
     # No generic "approved" flag, transferable private reply or caller-supplied key.
-    fields = dict(purpose=_NAMESPACE, workflow=_WORKFLOW, mode='ordinary-push',
-                  generation=_text(_ID, installation.generation),
-                  approval=_text(_ID, permit.approval), issued=permit.issued, expires=permit.expires,
+    return dict(workflow=_WORKFLOW, mode='ordinary-push',
                   claim=_text(_CLAIM, row['claim']), operator=_text('[A-Za-z0-9_-]{1,64}', row['owner']),
                   ticket=_text('C9-[1-9][0-9]{0,8}', row['ticket']), pr=row['pr'],
                   head=_text(_SHA, evidence.head), target=target, running=running, image=env['IMAGE'],
                   active=_text(_SHA, evidence.active), machine=machine, attempt=attempt,
                   ci=evidence.ci_run, verification=_text('[a-zA-Z0-9_-]{1,80}', evidence.review),
-                  admin_session=_text(_ID, evidence.admin_session), plan=_text('[0-9a-f]{64}', evidence.plan))
+                  plan=_text('[0-9a-f]{64}', evidence.plan))
+
+
+def _payload(installation, permit, evidence):
+    for name in ('approval_current', 'admin_premerge', 'admin_prerelease'):
+        _require(evidence.gates[name] is True)
+    fields = _common(evidence)
+    fields.update(purpose=_NAMESPACE, generation=_text(_ID, installation.generation),
+                  approval=_text(_ID, permit.approval), issued=permit.issued, expires=permit.expires,
+                  admin_session=_text(_ID, evidence.admin_session))
     if installation.channel is not None:
         fields['channel'] = _text('[0-9a-f]{64}', installation.channel)
         fields['issuer'] = hashlib.sha256(installation.public_key.encode('ascii')).hexdigest()
@@ -170,6 +176,19 @@ def _consume(installation, payload):
     return file_id
 
 
+def _check_receipt(installation, file_id, payload):
+    _require(_store(installation) == file_id)
+    fields = json.loads(payload)
+    with closing(sqlite3.connect(installation.store.as_uri() + '?mode=ro',
+                                 uri=True, timeout=0.1)) as db:
+        db.execute('PRAGMA trusted_schema=OFF')
+        _require(db.execute('SELECT value FROM generation').fetchall() == [(installation.generation,)])
+        _require(db.execute('SELECT digest FROM observations WHERE attempt=?',
+                            (fields['attempt'],)).fetchall() == [(hashlib.sha256(payload).hexdigest(),)])
+    _require(_store(installation) == file_id)
+    return fields
+
+
 class Admission:
     """One-shot binding. No serializable result, and no cutover permissions."""
     def __init__(self, permit, readback, *, installation_readback=None):
@@ -208,14 +227,7 @@ class Admission:
         return self.recheck()
 
     def recheck(self):
-        _require(self._file is not None and _store(self._installation) == self._file)
-        fields = json.loads(self._payload)
-        with closing(sqlite3.connect(self._installation.store.as_uri() + '?mode=ro',
-                                     uri=True, timeout=0.1)) as db:
-            db.execute('PRAGMA trusted_schema=OFF')
-            _require(db.execute('SELECT value FROM generation').fetchall() == [(self._installation.generation,)])
-            _require(db.execute('SELECT digest FROM observations WHERE attempt=?',
-                                (fields['attempt'],)).fetchall() == [(hashlib.sha256(self._payload).hexdigest(),)])
-        _require(_store(self._installation) == self._file)
+        _require(self._file is not None)
+        fields = _check_receipt(self._installation, self._file, self._payload)
         _require(self._check() == self._payload)
         return fields

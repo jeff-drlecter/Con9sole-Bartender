@@ -1,12 +1,24 @@
 # 私人查房授權與免按鍵演練（未啟用）
 
-目的係驗證能否由程式收齊空房證據，毋須由 Admin 趕喺私人報告下撳掣。只移除**演練內**嘅點擊依賴。保留指定 Admin 嘅私人查房入口，未處理無人值守發布。
+同一份 Draft 有兩條隔離演練。新路徑由機器獨立觀察，舊路徑保留 Admin 原本入口。兩者都無權切換映像或套用功能版本。舊發布流程維持原狀。
 
 ```sh
-PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observation_authority test_voice_observation_link
+PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observation_authority test_voice_observation_link test_voice_machine_observation
 ```
 
-## 證據如何串連
+## 無人值守查房（Beta）
+
+1. 受保護主程式先用真實運行版本、機器、生效版本、協議及健康狀態執行 `voice_machine_observation.preflight`，放喺認領鎖、發起部署及備份之前。唔讀候選版當現役。舊 v2 回傳 `supervised_first_install_required`。不明、未獲信任或錯版本回傳 `missing_or_unverified_receiver`。兩者都要停。`observe` 連線前再次做同一檢查。
+2. 可信控制端預先固定 `workload-policy.json`，只含已安裝接收端完整 SHA（receiver）、受保護可重用工作流程完整 SHA（verifier）、GitHub 實際 subject（subject）。唔接受任務輸入或 PR 設定信任來源。控制端重新核對原鎖、授權範圍、CI、06、合併樹、成本、回退、先前兩份不同來源時點嘅獨立查房收據及狀態。每次讀回都要核對撤銷及有效性。
+3. 只限將來獨立受保護嘅 `voice-attest.yml`，由原正常 main push 引用完整 SHA，核對工作只需 `id-token: write`，唔獲部署密鑰，唔執行候選程式。固定可信副本嘅 `voice_workload_request.cjs` 經 Actions core 同已認證私人通道讀一次挑戰，按原始位元組嘅 SHA-256 申領 [GitHub OIDC 身份](https://docs.github.com/en/actions/reference/security/oidc)，只喺原連線送返一次。唔寫檔、日誌、工作輸出或重試。無啟用 workflow 或改任何權限。
+4. `voice_workload` 向 GitHub 固定公開 JWKS 端點讀驗簽公鑰，唔跟重新導向。用 Node 原生驗簽，核對 public repo、owner 數字 ID、主分支保護、事件、託管環境、工作流程、可重用版本、執行及次數、挑戰同有效期。控制端需受信任系統 Node（Linux `/usr/bin/node` 或 Mac `/opt/homebrew/bin/node`），欠缺即停。隔離測試用測試機現有 Node 自產短期合成材料，無真 GitHub 令牌或實際機器授權。
+5. 專用簽署代理同現有防重紀錄沿用，機器觀察獨立用途。備份還原對帳後再由獨立來源核對全域空房。最後讀回須保持同一挑戰、範圍、收據及完整覆蓋，任何語音事件或失聯即撤銷。Bot 兩次取樣都要原 HTTP 及 Gateway 覆蓋，逐步重查修訂。磁碟盤點移至背景執行，保留每段 5 秒、開始最後取樣 10 秒、完成 15 秒、整輪 300 秒上限。局部空房同控制端結果都唔可以當發布許可。
+
+### 首裝及回退
+
+現役 v2 同發布器各自要求當輪私人確認。沿用 OPERATIONS 指定分階段程序，第一階段須原流程有人監督，唔可以由候選版為自己放行。接收端未獲核實前唔啟用新發布端。若完全唔接受首裝監督就保持暫停。正式啟用仍欠可信策略與固定工作流程、獨立查房及授權讀回、兩端受保護配置與私人連線、切換前撤銷驗收同獨立批准。實際服務及現有工作流程無接線。回退須先停用新呼叫端、保留帳本及代次，再按原規則核對舊版組合。唔可因新流程失敗自動降級重試。
+
+## 原有 Admin 路徑嘅證據如何串連
 
 1. `Observer.observe` 先獨立讀回指定 Admin 同預審、私查、持鎖及版本證據，驗證簽名，再以 SQLite 交易登記已用。每次跨步重驗，成功登記後即使取消、無回覆、程序退出都唔會退回名額。
 2. 以現有 LiveVoice 核對 HTTP 語音房清單及 Gateway 狀態，涵蓋 AFK 及舞台。檢查現有約局與通知狀態，即使可恢復嘅活躍約局亦保守停止。合成資料經現有備份及 SQLite 還原檢查，再比對約局快照。

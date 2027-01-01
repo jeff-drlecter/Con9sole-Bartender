@@ -102,6 +102,19 @@ def admit(readback, channel):
     permit = Permit(approved.approval, approved.issued, approved.expires, b'')
     payload = _payload(root, permit, evidence)
     _require(approved.approved_digest == _pin(payload))
+    signature = _sign(root, payload, _NAMESPACE)
+
+    def live():
+        current, evidence = readback()
+        _require(type(current) is Approval and current == approved)
+        return evidence
+
+    admission = Admission(replace(permit, signature=signature), live, installation_readback=installation)
+    fields = admission.begin()
+    return admission, fields
+
+
+def _sign(root, payload, namespace):
     agent = _folder(False)/'signer.sock'
     _private(agent, stat.S_ISSOCK)
     # Standalone public file. Never consult an inherited agent, user key paths
@@ -109,16 +122,9 @@ def admit(readback, channel):
     with tempfile.TemporaryDirectory() as tmp:
         public = Path(tmp)/'identity.pub'
         public.write_text(root.public_key + '\n', encoding='ascii')
-        proof = subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'sign', '-f', str(public), '-n', _NAMESPACE],
+        proof = subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'sign', '-f', str(public), '-n', namespace],
                                input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                start_new_session=True, check=True, timeout=2,
                                env={'SSH_AUTH_SOCK': str(agent), 'SSH_ASKPASS_REQUIRE': 'never', 'LC_ALL': 'C'})
 
-    def live():
-        current, evidence = readback()
-        _require(type(current) is Approval and current == approved)
-        return evidence
-
-    admission = Admission(replace(permit, signature=proof.stdout), live, installation_readback=installation)
-    fields = admission.begin()
-    return admission, fields
+    return proof.stdout
