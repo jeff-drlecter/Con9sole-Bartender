@@ -1,4 +1,4 @@
-"""Offline-only, no-click observation rehearsal. No authority or wire format."""
+"""Dormant private voice observation. No cutover authority or manual IPC."""
 import asyncio
 from dataclasses import dataclass
 from enum import Enum
@@ -11,6 +11,7 @@ from core.voice_probe_ipc import MANUAL_CONFIRM, MANUAL_FRESH, PAIR_WINDOW
 from features.voice_confirmation import _eligible
 from scripts.inspect_round_readiness import require_idle
 from scripts.voice_cutover import REPLY_WINDOW
+from scripts.voice_observation_authority import Admission
 
 
 class Finding(Enum):
@@ -28,7 +29,7 @@ class Context:
     running: str
     machine: str
     attempt: str
-    owner: object  # opaque fixture for the approved claim, never a credential
+    owner: object  # local handle for the verified claim, never a credential
 
     def valid(self):
         return bool(type(self.owner) is object and self.target != self.running
@@ -56,17 +57,47 @@ def _require(ok):
         raise ValueError('Incomplete observation')
 
 
-class Rehearsal:
-    """One observer per synthetic receiver lifetime. Never touches the v2 pair."""
+class Observer:
+    """One observer per receiver lifetime. Never touches the v2 pair."""
 
     def __init__(self, clock=monotonic):
         self.clock = clock
         self._seen = set()
         self._active = False
 
-    async def observe(self, expected, current, monitor, cog, inter, inspect, backup, report, *, admin):
-        # current() represents prior approval, private checks, CI and the live
-        # lock, returning None on any doubt. Rehearsal cannot attest these.
+    async def observe(self, permit, readback, monitor, cog, inter, inspect, backup, report, *, admin):
+        """Trusted adapters only. Resolve the admin session independently of the permit."""
+        if self._active:
+            return Finding.UNKNOWN
+        def resolve():
+            # Resolve the signed session from the controller's current approval,
+            # independently of the member presenting the interaction.
+            approved_admin, evidence = readback()
+            _require(approved_admin is admin and admin is not None)
+            return evidence
+
+        admission = Admission(permit, resolve)
+        try:
+            self._active = True
+            async with asyncio.timeout(REPLY_WINDOW):
+                bound = await asyncio.to_thread(admission.begin)
+            context = Context(bound['target'], bound['running'], bound['machine'], bound['attempt'], object())
+
+            def current():
+                admission.recheck()
+                return context
+
+            def persisted():
+                result = inspect()
+                _require(result['plan_snapshot'] == bound['plan'])
+                return result
+        except Exception:
+            return Finding.UNKNOWN
+        finally:
+            self._active = False
+        return await self._sample(context, current, monitor, cog, inter, persisted, backup, report, admin=admin)
+
+    async def _sample(self, expected, current, monitor, cog, inter, inspect, backup, report, *, admin):
         if (type(expected) is not Context or not expected.valid()
                 or expected.attempt in self._seen or len(self._seen) >= 4096):
             return Finding.UNKNOWN
@@ -106,7 +137,8 @@ class Rehearsal:
             _require(cog.bot is monitor.bot and cog.bot._voice_monitor is monitor
                      and cog.bot._voice_probe is probe and probe.closing is False
                      and (probe.running, probe.machine) == (expected.running, expected.machine)
-                     and probe.pair is None and probe.manual is None and probe.sampling is False
+                     and probe.pair is None and probe.manual is None and probe.confirmed is None
+                     and probe.sampling is False
                      and guild is monitor.baseline is inter.guild and guild.id == monitor.guild_id
                      and guild.get_member(actor) is admin
                      and type(inter.user.id) is int and inter.user.id == actor
@@ -153,7 +185,7 @@ class Rehearsal:
                  and receipt.challenge is challenge and receipt.verified is True
                  and type(receipt.snapshot) is str and receipt.snapshot == original)
 
-        # Rehearse page one of the private command, without accepting a click,
+        # Observe page one of the private command, without accepting a click,
         # parsing UI text or injecting a manual result into the release probe.
         observed = boundary()
         report_challenge = object()

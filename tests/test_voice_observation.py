@@ -13,10 +13,10 @@ from scripts import backup_runtime, inspect_round_readiness
 import test_live_voice
 from test_voice_confirmation import admin_fixture, frame
 from test_gateway_reader import fixture
-from voice_observation import Context, Finding, Rehearsal, Restore
+from scripts.voice_observation import Context, Finding, Observer as Rehearsal, Restore
 
 
-class ObservationTests(unittest.IsolatedAsyncioTestCase):
+class ObservationFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         (self.root / 'cogs').mkdir()
@@ -68,10 +68,12 @@ class ObservationTests(unittest.IsolatedAsyncioTestCase):
         return challenge
 
     async def observe(self):
-        return await self.trial.observe(self.expected, lambda: self.current, self.live.monitor,
+        return await self.trial._sample(self.expected, lambda: self.current, self.live.monitor,
                                         self.cog, self.inter, self.inspect, self.backup, self.report,
                                         admin=self.admin)
 
+
+class ObservationTests(ObservationFixture):
     async def test_empty_private_page_without_click_never_satisfies_installed_pair(self):
         self.assertIs(await self.observe(), Finding.EMPTY_OBSERVED)
         self.assertEqual(self.live.fetch.await_count, 2)
