@@ -152,6 +152,7 @@ asyncio.run(run())
             env = dict(os.environ)
             for name in (
                 "DISCORD_TOKEN",
+                "AI_PILOT_ENABLED", "AI_PILOT_CHANNELS", "AI_PILOT_MEMBERS", "OPENAI_API_KEY",
                 "DISCORD_BOT_TOKEN",
                 "TWITCH_BOT_OAUTH",
                 "TWITCH_BOT_USERNAME",
@@ -188,7 +189,7 @@ asyncio.run(run())
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout.strip().splitlines()[-1])
         expected = """
-            audit_monitor bot_health cheers community_audit community_directory community_levels
+            ai_questions audit_monitor bot_health cheers community_audit community_directory community_levels
             community_outcomes confession daily_bar daily_checkin drink duplicate game_tag gta_translation
             helper_sandbox invites language_preferences maintenance member_entry menu news_permissions
             permission_audit ping reload repeated_message_monitor role role_channel_factory rss_delivery
