@@ -44,7 +44,8 @@ eligible logical bytes for live storage. Budget at least the largest observed
 copy, with an explicit allowance for growth. The estimator reports the current
 gap against twice the live bytes plus 1 MiB. It compares zero, three when
 available, the first prefix projected to leave 15% after two writes, and the
-full eligible pool. Each write must meet the initial threshold. Estimates
+full eligible pool. Each write must meet the initial threshold and fit the
+whole budgeted copy. A zero writer shortfall alone cannot guarantee a write. Estimates
 assume fixed live size and no other writes or automatic pruning. Count failed
 deployments that made backups too. The theoretical scenario includes unproven
 points. Only caller-attested redundant points enter the reviewed scenario.

@@ -49,6 +49,16 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(result["two_write_goal"], 23*MIB)
         self.assertEqual(result["options"][-1]["writes"], 2)
 
+    def test_each_projected_write_must_fit_even_if_writer_threshold_is_lower(self):
+        for free, expected in [(3, 0), (12, 1), (15, 1), (24, 2)]:
+            result = self.run_preview(live_bytes=MIB, copy_budget=12*MIB, free=free*MIB)
+            self.assertEqual(result["required"], 3*MIB)
+            self.assertEqual(result["shortfall"], 0)
+            self.assertEqual(result["options"][0]["writes"], expected)
+        self.rows[0] = replace(self.rows[0], allocated=12*MIB)
+        result = self.run_preview(live_bytes=MIB, free=15*MIB)
+        self.assertEqual(result["options"][0]["writes"], 1)
+
     def test_holds_cannot_be_used_and_size_never_shrinks(self):
         self.rows[3] = replace(self.rows[3], allocated=2*MIB, disposition="hold")
         result = self.run_preview()

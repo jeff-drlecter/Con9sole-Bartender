@@ -65,6 +65,7 @@ def forecast(points, *, successes, as_of, total, free, live_bytes, copy_budget):
     # A checksum alone does not prove an independent, compatible restore.
     required = 2 * _integer(live_bytes) + MIB
     cost = max(_integer(copy_budget), *(p.allocated for p in points))
+    threshold = max(required, cost)
     reserve = (total * 15 + 99) // 100
     goal = max(required + cost, reserve + 2 * cost)
     options = []
@@ -78,7 +79,7 @@ def forecast(points, *, successes, as_of, total, free, live_bytes, copy_budget):
             if first is None and available >= goal:
                 first = count
             if count in (0, 3, first, len(pool)):
-                writes = 0 if available < required else 1 + (available - required) // cost
+                writes = 0 if available < threshold else 1 + (available - threshold) // cost
                 options.append(dict(scope=scope,
                                     count=count, retained=n-count, recovered=recovered,
                                     projected_free=available, writes=writes,
