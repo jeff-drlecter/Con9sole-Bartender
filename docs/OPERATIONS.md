@@ -359,7 +359,10 @@ the same environment ID, approval and version before using Fly, during preflight
 and immediately before cutover. Never configure the gate by running the workflow.
 Do not rely on this path until independently verified in GitHub.
 
-The first installation must use an ordinary idle release. Both emergency reads
+The first installation, including the combined voice and booking policy, must
+use an ordinary idle release. Ship `scripts/emergency_scheduled.version` with
+the inspector. Never create it on a running machine. An older workflow or a
+rerun of an older commit cannot use the new rules. Both emergency reads
 require the running image to provide the in-memory plan validator. The checks
 never open a writable plan store or trigger its migration. Missing CI links to
 the PR or a different tested base also hold the run.
@@ -383,8 +386,8 @@ the PR or a different tested base also hold the run.
    Public read-only GitHub API failures, rate limits and ambiguous responses hold the run.
 4. Check the UTC audit lines before backup and before cutover. Both live reads
    must validate the old runtime and the persisted session records. Only verified
-   active voice changes to a warning. No active plan qualifies, even an untouched
-   instant card. Active or unsettled invite links, pending voice cleanup and room
+   active voice changes to a warning. For concurrent bookings apply the checks
+   below. Active or unsettled invite links, pending voice cleanup and room
    updates also block. Delivery, runtime, migration, backup restore, plan fingerprints,
    single machine, post-deploy SHA and health gates still apply.
 5. Record run ID, reason, versions, requested cutover and the observed shutdown
@@ -394,6 +397,29 @@ the PR or a different tested base also hold the run.
    missed intervals against the existing ledger with duplicate protection and an
    audit trail. Never infer points, replay notices or auto-award. Restore the
    workflow and matching scripts together if reverting this policy.
+
+#### Scheduled bookings during an approved voice emergency
+
+Keep the release lock and private Admin observations before release and at
+cutover. Record the occupied call and the presence of recoverable bookings in
+the incident decision without posting member data. Stop on unknown or conflicting
+evidence. Ordinary releases still require idle voice and private confirmation.
+
+- Before backup and at cutover, require the running image's durable v3 reader
+  and emergency scheduling marker. Every active card must be a scheduled
+  booking passing the full restart policy, including its time margin, delivery
+  history, roster, consent and any FC choice receipts. Instant cards, mixed
+  books, ongoing assembly operations and live plans hold the release.
+- Require verified persisted voice and an independent, fully covered, occupied
+  Gateway observation from that machine for the approved attempt. Re-read
+  readiness after the observation within the same five seconds. This extra
+  veto cannot authorise deployment or guarantee a stable roster after dispatch.
+- Match the complete plan digest across preflight, verified backup, final
+  inspection and the post-release read after the nine health checks. Check the
+  original cards and controls, notification receipts and voice recovery. Keep
+  the original volume and compatible rollback image. On discrepancy hold and
+  reconcile without overwriting newer records or replaying EXP or notifications.
+  Revert the marker and associated scripts together in an ordinary idle window.
 
 ### Retiring the legacy weekly activity reminder
 

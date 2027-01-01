@@ -126,9 +126,14 @@ def prepare(stage, env, inputs, directory, get=github):
     previous, audit = approval
     with open(env['GITHUB_STEP_SUMMARY'], 'a') as out:
         print(f'- {datetime.now(timezone.utc).isoformat()} {stage} verified — {audit}', file=out)
-    # The runner supplies only a validated SHA to the inline inspection. No member
-    # data, approval text, API credentials or new remote command-line switch.
-    source = f'_verified_previous_commit = {previous!r}\n' + (directory / 'inspect_round_readiness.py').read_text()
+    # Bind the extra live observation to this reviewed attempt and existing machine.
+    # No new remote switch, credentials, member data or user-supplied prose.
+    machine = env['MACHINE']
+    require(re.fullmatch('[0-9a-f]{1,32}', machine), 'invalid existing machine')
+    probe = (env['GITHUB_SHA'], machine, env['GITHUB_RUN_ID'] + '.1')
+    source = (f'_verified_previous_commit = {previous!r}\n'
+              f'_verified_emergency_probe = {probe!r}\n'
+              + (directory / 'inspect_round_readiness.py').read_text())
     if stage == 'cutover':
         return shlex.join(['python', '-c', source])
     from scripts.preflight_release import command
