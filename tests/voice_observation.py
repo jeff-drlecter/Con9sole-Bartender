@@ -1,0 +1,165 @@
+"""Offline-only, no-click observation rehearsal. No authority or wire format."""
+import asyncio
+from dataclasses import dataclass
+from enum import Enum
+from math import isfinite
+import re
+from time import monotonic
+
+from cogs.community_levels import _voice_rooms
+from core.voice_probe_ipc import MANUAL_CONFIRM, MANUAL_FRESH, PAIR_WINDOW
+from features.voice_confirmation import _eligible
+from scripts.inspect_round_readiness import require_idle
+from scripts.voice_cutover import REPLY_WINDOW
+
+
+class Finding(Enum):
+    EMPTY_OBSERVED = 'empty_observed'
+    BUSY = 'busy'
+    UNKNOWN = 'unknown'
+
+    def __bool__(self):
+        raise TypeError('Observations are not permissions')
+
+
+@dataclass(frozen=True)
+class Context:
+    target: str
+    running: str
+    machine: str
+    attempt: str
+    owner: object  # opaque fixture for the approved claim, never a credential
+
+    def valid(self):
+        return bool(type(self.owner) is object and self.target != self.running
+                and all(type(v) is str and v != '0'*40 and re.fullmatch('[0-9a-f]{40}', v)
+                        for v in (self.target, self.running))
+                and type(self.machine) is str and re.fullmatch('[0-9a-f]{1,32}', self.machine)
+                and type(self.attempt) is str
+                and re.fullmatch(r'[1-9][0-9]{0,18}\.[1-9][0-9]{0,8}', self.attempt))
+
+
+@dataclass(frozen=True)
+class Restore:
+    context: Context
+    challenge: object
+    snapshot: str
+    verified: bool
+
+
+class _Busy(Exception):
+    pass
+
+
+def _require(ok):
+    if not ok:
+        raise ValueError('Incomplete observation')
+
+
+class Rehearsal:
+    """One observer per synthetic receiver lifetime. Never touches the v2 pair."""
+
+    def __init__(self, clock=monotonic):
+        self.clock = clock
+        self._seen = set()
+        self._active = False
+
+    async def observe(self, expected, current, monitor, cog, inter, inspect, backup, report, *, admin):
+        # current() represents prior approval, private checks, CI and the live
+        # lock, returning None on any doubt. Rehearsal cannot attest these.
+        if (type(expected) is not Context or not expected.valid()
+                or expected.attempt in self._seen or len(self._seen) >= 4096):
+            return Finding.UNKNOWN
+        self._seen.add(expected.attempt)
+        if self._active:
+            return Finding.UNKNOWN
+        self._active = True
+        try:
+            async with asyncio.timeout(PAIR_WINDOW):
+                return await self._observe(expected, current, monitor, cog, inter, inspect, backup, report, admin)
+        except _Busy:
+            return Finding.BUSY
+        except Exception:
+            return Finding.UNKNOWN
+        finally:
+            self._active = False
+
+    async def _observe(self, expected, current, monitor, cog, inter, inspect, backup, report, admin):
+        first = last = self.clock()
+        revision = monitor.current_revision()
+        probe = cog.bot._voice_probe
+        guild, actor = inter.guild, inter.user.id
+        _require(type(revision) is int and revision >= 0 and type(actor) is int and actor > 0)
+
+        def tick():
+            nonlocal last
+            stamp = self.clock()
+            _require(type(first) in (float, int) and type(stamp) in (float, int)
+                     and isfinite(stamp) and 0 <= first <= last <= stamp < first + PAIR_WINDOW)
+            last = stamp
+            return stamp
+
+        def boundary():
+            tick()
+            actual = current()
+            _require(type(actual) is Context and actual.valid() and actual == expected)
+            _require(cog.bot is monitor.bot and cog.bot._voice_monitor is monitor
+                     and cog.bot._voice_probe is probe and probe.closing is False
+                     and (probe.running, probe.machine) == (expected.running, expected.machine)
+                     and probe.pair is None and probe.manual is None and probe.sampling is False
+                     and guild is monitor.baseline is inter.guild and guild.id == monitor.guild_id
+                     and guild.get_member(actor) is admin
+                     and type(inter.user.id) is int and inter.user.id == actor
+                     and inter.guild_id == guild.id and _eligible(cog, inter))
+            rev = monitor.current_revision()
+            _require(type(rev) is int and rev == revision)
+            rooms = _voice_rooms(guild, guild.get_member(actor))
+            _require(type(rooms) is list)
+            if rooms:
+                raise _Busy
+            return tick()
+
+        def fingerprint():
+            state = inspect()
+            require_idle(state)  # deliberately hold even recoverable active plans
+            _require(state.get('plan_memory_only_possible') is False)
+            digest = state['plan_snapshot']
+            _require(type(digest) is str and re.fullmatch('[0-9a-f]{64}', digest))
+            return digest
+
+        async def read(report_time=None):
+            start = tick()
+            async with asyncio.timeout(REPLY_WINDOW):
+                boundary()
+                digest = fingerprint()
+                ready = boundary()
+                _require(ready < start + REPLY_WINDOW)
+                if report_time is not None:
+                    _require(ready < report_time + MANUAL_CONFIRM)
+                count = await monitor.read_count()
+                _require(fingerprint() == digest)
+                _require(boundary() < start + REPLY_WINDOW)
+                _require(type(count) is int and count >= 0)
+                if count:
+                    raise _Busy
+                return digest
+
+        original = await read()
+        challenge = object()
+        receipt = await backup(expected, challenge)
+        boundary()
+        _require(type(receipt) is Restore and type(receipt.context) is Context
+                 and receipt.context.valid() and receipt.context == expected
+                 and receipt.challenge is challenge and receipt.verified is True
+                 and type(receipt.snapshot) is str and receipt.snapshot == original)
+
+        # Rehearse page one of the private command, without accepting a click,
+        # parsing UI text or injecting a manual result into the release probe.
+        observed = boundary()
+        report_challenge = object()
+        async with asyncio.timeout(MANUAL_CONFIRM):
+            _require(await report(cog, inter, report_challenge) is report_challenge)
+        _require(boundary() < observed + MANUAL_CONFIRM)
+        _require(await read(observed) == original)
+        _require(boundary() < observed + MANUAL_FRESH)
+        return Finding.EMPTY_OBSERVED
