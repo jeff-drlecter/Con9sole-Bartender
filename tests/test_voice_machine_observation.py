@@ -125,11 +125,15 @@ class MachineTests(ObservationFixture):
         js = textwrap.dedent(source.split('script: |\n',1)[1])
         harness = """
 const crypto = require('node:crypto'), net = require('node:net'), library = require('node:tls');
-const {profile, body, script, fd} = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const {profile, body, script, fd, mode} = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
 process.env.OBSERVER_PUBLIC_PROFILE = profile;
-const {privateKey, publicKey} = crypto.generateKeyPairSync('rsa', {modulusLength:2048});
+// Pre-admission failures must never reach the issuer. Don't allocate a
+// signing identity in those tests.
+const issuing = ['match','ended','revoked','wrong_attempt'].includes(mode);
+const {privateKey, publicKey} = issuing ? crypto.generateKeyPairSync('rsa', {modulusLength:2048}) : {};
 const kid = 'lab-test';
-process.stdout.write(JSON.stringify({...publicKey.export({format:'jwk'}),kid,alg:'RS256',use:'sig'})+'\\n');
+const key = issuing ? {...publicKey.export({format:'jwk'}),kid,alg:'RS256',use:'sig'} : {};
+process.stdout.write(JSON.stringify(key)+'\\n');
 const encode = x => Buffer.from(JSON.stringify(x)).toString('base64url');
 let calls=0, failed=0, bridges=0;
 const toolkit = {
@@ -145,7 +149,10 @@ function modules(name) {
   if (name !== 'node:tls') return require(name);
   return {connect(opts) {
     bridges++;
-    return library.connect({...opts, socket:new net.Socket({fd,readable:true,writable:true})});
+    const stream = library.connect({...opts, socket:new net.Socket({fd,readable:true,writable:true})});
+    if (mode === 'timeout') setImmediate(()=>stream.emit('timeout'));
+    if (mode === 'closed') setImmediate(()=>stream.destroy());
+    return stream;
   }};
 }
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
@@ -164,10 +171,15 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             dst.close()
             try:
-                proc.stdin.write(json.dumps(dict(profile=profile, body=claims, script=js, fd=fd)).encode())
+                proc.stdin.write(json.dumps(dict(profile=profile, body=claims, script=js, fd=fd, mode=mode)).encode())
                 await proc.stdin.drain()
                 proc.stdin.close()
                 self.keys[:] = [json.loads(await asyncio.wait_for(proc.stdout.readline(),5))]
+                if mode in ('timeout','closed'):
+                    # Keep our side open without a handshake. A clean exit
+                    # without a settled script would produce no result here.
+                    self.assertEqual(await asyncio.wait_for(proc.wait(), 7), 0)
+                    return json.loads(await proc.stdout.read())
                 async def connect():
                     a,b = socket.socketpair()
                     self.receiver = asyncio.create_task(machine.receive(
@@ -192,6 +204,14 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.report.assert_not_awaited()
         self.assertIsNone(self.probe.confirmed)
         self.assertEqual(self.run_read.call_count, 2)
+
+    async def test_timeout_during_handshake_marks_job_failed(self):
+        self.assertEqual(await self.job('timeout'), [0,1,1])
+        self.backup.assert_not_awaited()
+
+    async def test_close_during_handshake_marks_job_failed(self):
+        self.assertEqual(await self.job('closed'), [0,1,1])
+        self.backup.assert_not_awaited()
 
     async def test_run_ended_before_last_readback_stops_ack(self):
         self.assertEqual(await self.job('ended'),

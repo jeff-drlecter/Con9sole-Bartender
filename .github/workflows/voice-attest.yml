@@ -47,7 +47,6 @@ jobs:
             const tls = require('node:tls');
             const {createHash, X509Certificate} = require('node:crypto');
             const {isIPv4} = require('node:net');
-            const {once} = require('node:events');
             const hash = bytes => createHash('sha256').update(bytes).digest('hex');
             let conn;
             try {
@@ -65,11 +64,19 @@ jobs:
                 ALPNProtocols:[alpn], rejectUnauthorized:true
               });
               conn.on('error', () => conn.destroy());
-              conn.setTimeout(5000, () => conn.destroy());
-              const chunks = conn.iterator({destroyOnReturn:false});
-              await once(conn, 'secureConnect');
+              // A close without error must settle the promise too. A pending
+              // promise alone does not keep a Node action alive.
+              conn.setTimeout(5000, () => conn.destroy(Error('timeout')));
+              await new Promise((resolve, reject) => {
+                const stop = () => reject(Error('handshake unavailable'));
+                const timer = setTimeout(() => { stop(); conn.destroy(); }, 5000);
+                conn.once('error', stop);
+                conn.once('close', () => { clearTimeout(timer); stop(); });
+                conn.once('secureConnect', () => { clearTimeout(timer); resolve(); });
+              });
               if (!conn.authorized || conn.isSessionReused() || conn.alpnProtocol !== alpn ||
                   hash(conn.getPeerCertificate().raw) !== pin) throw Error();
+              const chunks = conn.iterator({destroyOnReturn:false});
               async function read(n) {
                 const data = [];
                 while (n > 0) {
