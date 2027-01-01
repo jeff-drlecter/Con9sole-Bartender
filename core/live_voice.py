@@ -202,6 +202,28 @@ class LiveVoice:
             # handler can run between this callback and the library parser.
             ws.wait_for(name, lambda _: True, lambda data: self._parsed(ws, name, data))
 
+    def _off_call_profile(self, data):
+        # The SDK ignores joined_at on update and coerces some absent or
+        # malformed values to defaults. Require evidence in the frame too.
+        if not self._member_pending or not self._cosmetic_update:
+            return False
+        uid = _channel_id(data['user']['id'])
+        member = self.baseline.get_member(uid)
+        joined = data.get('joined_at')
+        return (
+            _channel_id(data.get('guild_id')) == self.guild_id
+            and member is not None and member.id == uid != self.bot.user.id
+            and member.bot is False and uid not in self.baseline._voice_states
+            and data['user'].get('bot', False) is False
+            and type(joined) is str and member.joined_at is not None
+            and discord.utils.parse_time(joined) == member.joined_at
+            and type(data.get('flags')) is int and data['flags'] == member._flags
+            and type(data.get('pending', False)) is bool
+            and data.get('mute', False) is False and data.get('deaf', False) is False
+            and type(data.get('roles')) is list
+            and sorted(_channel_id(role) for role in data['roles']) == list(member._roles)
+        )
+
     def _parsed(self, ws, name, data):
         stage = "gateway_frame"
         try:
@@ -217,12 +239,7 @@ class LiveVoice:
                 self.invalidate()
                 return
             if name == "GUILD_MEMBER_UPDATE":
-                if not (self._member_pending and self._cosmetic_update
-                        and _channel_id(data.get('guild_id')) == self.guild_id
-                        and _channel_id(data['user']['id']) != self.bot.user.id
-                        and data['user'].get('bot', False) is False
-                        and type(data.get('roles')) is list
-                        and all(_channel_id(role) for role in data['roles'])):
+                if not self._off_call_profile(data):
                     self.revision += 1
                 self._member_pending = self._cosmetic_update = False
             if name == "GUILD_MEMBERS_CHUNK":

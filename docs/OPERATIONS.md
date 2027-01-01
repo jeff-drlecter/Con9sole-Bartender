@@ -222,7 +222,7 @@ emergency process below and its manual checks remain unchanged.
 
 Only a parsed update for an already cached human outside voice and stage
 can leave the member revision unchanged. The pinned parser must demonstrate
-unchanged roles, screening, timeout and flags on that guild. Missing parser
+unchanged roles, screening, join time, timeout and flags on that guild. Missing parser
 evidence, updates to the Bot, membership changes, and all voice transitions
 still invalidate the observation. During HTTP inventory a fixed local
 `scope_revision` diagnostic distinguishes a changed revision from socket,

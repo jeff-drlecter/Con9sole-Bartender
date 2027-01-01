@@ -85,16 +85,20 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.monitor.current_revision())
 
     def use_member_parser(self):
+        self.guild.get_member(12).joined_at = discord.utils.parse_time('2026-01-01T00:00:00+00:00')
         state = self.guild._state
         state._get_guild = self.client.get_guild
         state.dispatch = self.monitor.dispatch
         self.client.ws._discord_parsers['GUILD_MEMBER_UPDATE'] = (
             lambda data: discord.state.ConnectionState.parse_guild_member_update(state, data))
 
-    async def nickname(self, uid=12, **changes):
+    async def nickname(self, uid=12, omit=None, **changes):
         user = dict(id=str(uid), username='fixture', discriminator='0', avatar=None, bot=uid in (10, 11))
-        await self.event('GUILD_MEMBER_UPDATE',
-                         dict(guild_id='1', user=user, roles=[], flags=0, nick='fixture') | changes)
+        data = dict(guild_id='1', user=user, roles=[], flags=0, nick='fixture', avatar=None,
+                    joined_at='2026-01-01T00:00:00+00:00') | changes
+        if omit:
+            del data[omit]
+        await self.event('GUILD_MEMBER_UPDATE', data)
 
     async def test_nickname_during_inventory_does_not_drop_empty_sample(self):
         self.use_member_parser()
@@ -117,6 +121,10 @@ class LiveVoiceTests(unittest.IsolatedAsyncioTestCase):
             ('unknown', 99, {}), ('screening', 12, {'pending': True}),
             ('missing_parser', 12, {}), ('foreign', 12, {'guild_id': '2'}),
             ('permissions', 12, {'roles': ['42']}),
+            ('rejoined', 12, {'joined_at': '2026-02-01T00:00:00+00:00'}),
+            ('missing_join', 12, {'omit': 'joined_at'}), ('missing_flags', 12, {'omit': 'flags'}),
+            ('bad_flags', 12, {'flags': False}), ('bad_screening', 12, {'pending': 0}),
+            ('muted', 12, {'mute': True}), ('deaf', 12, {'deaf': True}),
         ):
             with self.subTest(case=case):
                 room = {'stage': 102, 'voice': 101}.get(case)
