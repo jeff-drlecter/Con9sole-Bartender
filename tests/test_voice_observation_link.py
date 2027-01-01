@@ -213,6 +213,13 @@ class LinkTests(ObservationFixture):
         self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
         self.sign_approval()
         public(self.ctrl/'approver.pub', (self.ctrl/'signer.pub').read_bytes())
+        # A valid owner-purpose signature by the observation agent must still fail.
+        path = self.ctrl/'approval.json'
+        tool('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', self.ctrl/'signer.pub',
+             '-n', readback._APPROVAL, path, agent=self.ctrl/'signer.sock')
+        public(self.ctrl/'approval.sig', path.with_suffix('.json.sig').read_bytes())
+        key, data, signature = readback._grant()
+        auth._verify_signature(key, readback._APPROVAL, data, signature)
         self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
         self.assertEqual(self.used(), 0)
         self.live.fetch.assert_not_awaited()
@@ -221,9 +228,14 @@ class LinkTests(ObservationFixture):
         self.assertEqual(setup.inventory(), ())
         (self.ctrl/'peer.crt').unlink()
         self.assertEqual(setup.inventory(), ('peer.crt',))
+        public(self.ctrl/'peer.crt', (self.bot/'local.crt').read_bytes())
+        self.assertEqual(setup.inventory(), ())
+        identity.installation()
         with self.assertRaises(ValueError):
             setup.initialize()
-        public(self.ctrl.parent/'observer.initialised', b'0'*32)
+        public(self.ctrl.parent/'observer.initialised', b'd'*32)
+        with self.assertRaises(ValueError):
+            identity.installation()
         self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
         self.live.fetch.assert_not_awaited()
         self.ctrl.rename(self.ctrl.parent/'archived')
