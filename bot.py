@@ -12,6 +12,7 @@ from discord.ext import commands
 import config
 from core.app_command_errors import handle_app_command_error
 from core.command_sync import CommandSync
+from core.slash_localization import SlashTranslator
 from core.config_validation import validate_config
 from core.logging_config import configure_logging
 from core.live_voice import LiveVoice
@@ -159,6 +160,7 @@ class Bot(commands.Bot):
             log.warning("No cogs loaded from %s", cogs_dir)
 
         self.tree.clear_commands(guild=None)
+        await self.tree.set_translator(SlashTranslator())
         scopes = [None]
         if config.GUILD_ID:
             scopes.append(discord.Object(id=config.GUILD_ID))

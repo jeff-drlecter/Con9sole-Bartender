@@ -8,6 +8,8 @@ import discord
 from discord import app_commands
 
 from core.command_sync import CommandSync
+from core.slash_localization import SlashTranslator
+from core.slash_text import COMMANDS
 
 
 class CommandSyncTests(unittest.IsolatedAsyncioTestCase):
@@ -121,3 +123,58 @@ class CommandSyncTests(unittest.IsolatedAsyncioTestCase):
         await worker.sync()
         await worker.sync()
         self.assertEqual(http.bulk_upsert_global_commands.await_count, 4)
+
+    async def test_static_translation_restart_change_failed_write_removal_and_force(self):
+        async def start():
+            worker, http = self.worker()
+
+            @worker.tree.command(name="ping", description="Bot 反應時間")
+            async def ping(interaction: discord.Interaction):
+                pass
+
+            await worker.tree.set_translator(SlashTranslator())
+            return worker, http.bulk_upsert_global_commands
+
+        first, send = await start()
+        await first.sync()
+        self.assertEqual(send.await_count, 1)
+        worker, send = await start()
+        await worker.sync()
+        send.assert_not_awaited()
+        with patch.dict(COMMANDS, {"ping": ("測試延遲", *COMMANDS["ping"][1:])}):
+            send.side_effect = OSError("ambiguous")
+            with self.assertRaises(OSError):
+                await worker.sync()
+            self.assertFalse(list(self.data.glob("*.json")))
+            send.side_effect = None
+            await worker.sync()
+            await worker.sync()
+            self.assertEqual(send.await_count, 2)
+            entry, = send.await_args.kwargs["payload"]
+            self.assertEqual(entry["name_localizations"]["zh-TW"], "測試延遲")
+        await worker.sync()
+        await worker.sync(force=True)
+        self.assertEqual(send.await_count, 4)
+        await worker.tree.set_translator(None)
+        await worker.sync()
+        await worker.sync()
+        self.assertEqual(send.await_count, 5)
+        self.assertNotIn("name_localizations", send.await_args.kwargs["payload"][0])
+
+    async def test_missing_guild_entries_block_even_a_forced_overwrite(self):
+        worker, http = self.worker()
+        self.command(worker)
+        await worker.tree.set_translator(SlashTranslator())
+        with self.assertRaisesRegex(RuntimeError, "Incomplete"):
+            await worker.sync(guild=self.guild, force=True)
+        http.bulk_upsert_guild_commands.assert_not_awaited()
+
+    async def test_subclass_with_dynamic_output_must_not_inherit_caching(self):
+        class Dynamic(SlashTranslator):
+            pass
+
+        worker, http = self.worker()
+        await worker.tree.set_translator(Dynamic())
+        await worker.sync()
+        await worker.sync()
+        self.assertEqual(http.bulk_upsert_global_commands.await_count, 2)
