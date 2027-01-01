@@ -36,7 +36,8 @@ class EmergencyVoice(unittest.TestCase):
         self.review = dict(state='approved', user=dict(id=232558228, login='jeff-drlecter'),
                            environments=[dict(name='emergency-voice', id=19)], comment=f'VOICE 42 17 {HEAD} {MAIN} 修正跨區搬房')
         repo = dict(full_name=REPO)
-        self.pull = dict(number=17, merged=True, base=dict(ref='main', repo=repo),
+        self.pull = dict(number=17, merged=True, state='closed', merged_at='2027-01-01T00:00:00Z',
+                         base=dict(ref='main', repo=repo, sha=PREVIOUS),
                          head=dict(sha=HEAD, repo=repo), merge_commit_sha=MAIN)
         self.ci = dict(event='pull_request', status='completed', conclusion='success',
                        path='.github/workflows/python-checks.yml',
@@ -68,8 +69,8 @@ class EmergencyVoice(unittest.TestCase):
         return prepare(stage, self.env, self.inputs, self.root, self.api.__getitem__)
 
     def test_empty_run_links_need_unique_merged_pr_and_both_checkouts(self):
-        linked = dict(self.pull, state='closed', merged_at='2027-01-01T00:00:00Z',
-                      base=dict(self.pull['base'], sha=PREVIOUS))
+        linked = self.pull.copy()
+        del linked['merged']  # GitHub's commit association list omits this field.
         self.api[self.associations] = [linked]
         for bad in (None, [linked, linked], [dict(linked, number=18)]):
             self.ci['pull_requests'] = bad
@@ -78,7 +79,10 @@ class EmergencyVoice(unittest.TestCase):
         self.ci['pull_requests'] = []
         self.assertEqual(self.stage('request'), 'emergency')
         self.assertIn(f'CI 29, tested {TESTED}', self.stage('review'))
+        with patch.dict(self.pull, base=dict(self.pull['base'], sha=MAIN)), self.assertRaises(ValueError):
+            self.stage('request')
         for bad in ([], [linked, linked], [dict(linked, state='open')], [dict(linked, merged_at=None)],
+                    [dict(linked, merged=False)], [dict(linked, merged=None)],
                     [dict(linked, merge_commit_sha=HEAD)], [dict(linked, number=18)],
                     [dict(linked, head=dict(sha=HEAD, repo=dict(full_name='other/repo')))],
                     [dict(linked, base=dict(linked['base'], sha=MAIN))]):
@@ -160,8 +164,8 @@ class EmergencyVoice(unittest.TestCase):
                                release_commit=PREVIOUS, incident_reason='issue\n# injected')),
             (self.review, dict(state='rejected', comment='approved', environments=[dict(name='test')])),
             (self.review['user'], dict(id=10, login='other')),
-            (self.pull, dict(number=18, merged=False, merge_commit_sha=HEAD)),
-            (self.pull['head'], dict(sha=MAIN)), (self.pull['base'], dict(ref='test')),
+            (self.pull, dict(number=18, merged=False, state='open', merged_at=None, merge_commit_sha=HEAD)),
+            (self.pull['head'], dict(sha=MAIN)), (self.pull['base'], dict(ref='test', sha=MAIN)),
             (self.api['git/commits/' + HEAD]['tree'], dict(sha=PREVIOUS)),
             (self.api['git/ref/heads/main']['object'], dict(sha=PREVIOUS)),
             (self.ci, dict(head_sha=MAIN, conclusion='failure', status='queued', pull_requests=[])),

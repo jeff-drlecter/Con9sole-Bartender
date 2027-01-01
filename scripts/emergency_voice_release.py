@@ -84,6 +84,7 @@ def authorize(env, inputs, get=github):
             'Jeff must approve this exact emergency request')
     pull = get(f'pulls/{pr}')
     require(pull['number'] == int(pr) and pull['merged'] is True and pull['base']['ref'] == 'main'
+            and pull['state'] == 'closed' and pull['merged_at']
             and pull['head']['repo']['full_name'] == pull['base']['repo']['full_name'] == REPO
             and pull['head']['sha'] == head and pull['merge_commit_sha'] == sha,
             'PR does not match this release')
@@ -91,7 +92,8 @@ def authorize(env, inputs, get=github):
     candidate = get(f'git/commits/{head}')
     parents = [p['sha'] for p in merged['parents']]
     require(merged['sha'] == sha and candidate['sha'] == head and len(parents) in (1, 2)
-            and re.fullmatch(SHA, parents[0]) and parents[1:] in ([], [head])
+            and re.fullmatch(SHA, parents[0]) and pull['base']['sha'] == parents[0]
+            and parents[1:] in ([], [head])
             and re.fullmatch(SHA, merged['tree']['sha'])
             and merged['tree']['sha'] == candidate['tree']['sha'], 'unreviewed merge contents')
     ci_id, tested = verify_ci(get, pr, head, parents[0], sha, merged['tree']['sha'])
@@ -113,7 +115,8 @@ def verify_ci(get, pr, head, base, sha, tree):
         # Closed PRs may no longer appear on a run. Never override conflicting metadata.
         links = get(f'commits/{head}/pulls?per_page=2')
         require(isinstance(links, list) and len(links) == 1 and links[0]['state'] == 'closed'
-                and links[0]['merged_at'] and links[0]['merge_commit_sha'] == sha
+                and links[0]['merged_at'] and links[0].get('merged', True) is True
+                and links[0]['merge_commit_sha'] == sha
                 and links[0]['head']['repo']['full_name'] == links[0]['base']['repo']['full_name'] == REPO,
                 'missing or ambiguous merged PR evidence')
     require(isinstance(links, list) and len(links) == 1, 'missing or ambiguous CI association')
