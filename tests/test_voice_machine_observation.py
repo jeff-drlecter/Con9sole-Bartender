@@ -193,6 +193,29 @@ const channel = {
         self.assertEqual(await self.exchange(), [Finding.BUSY]*2)
         self.backup.assert_not_awaited()
 
+    async def revoked_at(self, target):
+        self.configure()
+        calls = 0
+        def inventory():
+            nonlocal calls
+            state = self.inspect()
+            calls += 1
+            if calls == target:
+                (self.bot/'peer.crt').rename(self.bot/'withdrawn.crt')
+            return state
+        self.assertEqual(await self.exchange(inventory), [Finding.UNKNOWN]*2)
+        self.assertEqual(calls, target)
+        self.assertTrue((self.bot/'withdrawn.crt').is_file())
+
+    async def test_peer_revoked_during_last_read_before_backup(self):
+        await self.revoked_at(3)
+        self.backup.assert_not_awaited()
+
+    async def test_peer_revoked_during_last_read_before_reply(self):
+        await self.revoked_at(6)
+        self.backup.assert_awaited_once()
+        self.assertEqual(self.live.fetch.await_count, 2)
+
     async def test_inconsistent_stage_cache_stops_as_unknown(self):
         self.configure()
         self.live.guild._voice_states.update(fixture((13, 102))._voice_states)

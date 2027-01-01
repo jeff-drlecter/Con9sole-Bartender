@@ -259,9 +259,16 @@ async def receive(sock, monitor, runtime, inspect, backup):
                 _require(type(current) is Receiver and current.healthy is True and current == expected)
                 wall = now
 
+            def read_inventory():
+                # Disk I/O can release the event loop long enough for peer
+                # trust to be withdrawn. Sample the binding after the read.
+                state = inspect()
+                _require(identity.pins(True)[0] == channel)
+                return state
+
             async def inventory():
                 check()
-                state = await asyncio.to_thread(inspect)
+                state = await asyncio.to_thread(read_inventory)
                 check()
                 require_idle(state)
                 _require(state.get('plan_memory_only_possible') is False and state['plan_snapshot'] == plan)
