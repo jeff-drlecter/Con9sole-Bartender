@@ -103,7 +103,7 @@ def emergency_schedule_installed(app_root):
 
 
 def verify_emergency_occupancy(previous, context):
-    """Extra veto for combined releases. A live count alone never permits cutover."""
+    """Extra veto for P0 releases. A live count alone never permits cutover."""
     import subprocess
     candidate, machine, attempt = context
     try:
@@ -408,10 +408,12 @@ def require_idle(result, *, preserve_instant=False, emergency=False):
                  and result.get('plan_memory_only_possible') is False
                  and (durable or result.get('resumable_instant_only') is True))
     if emergency:
+        if (not verified_active or result.get('emergency_occupied') is not True
+                or result.get('emergency_schedule_installed') is not True
+                or result.get('plan_policy_installed') is not True):
+            raise ValueError('P0 requires installed recovery and both persisted and live occupied voice')
         resumable = (resumable and durable and verified_active
-                     and result.get('resumable_instant_only') is False
-                     and result.get('emergency_schedule_installed') is True
-                     and result.get('emergency_occupied') is True)
+                     and result.get('resumable_instant_only') is False)
         if result.get('resumable_scheduled') is True and not resumable:
             raise ValueError('Incomplete emergency schedule evidence')
     blocked = [key for key in flags if result.get(key) is not False
@@ -467,7 +469,7 @@ if __name__=='__main__':
         result=inspect(root, snapshot=recording or matching or report, emergency=emergency)
         if matching and result['plan_snapshot'] != args[2]:
             raise SystemExit('Plan book changed after preflight. Deployment held.')
-        if emergency and result.get('resumable_scheduled') and result['persisted_active_voice_sessions_present']:
+        if emergency and result['persisted_active_voice_sessions_present']:
             result = confirm_emergency_schedule(root, result, previous, globals().get('_verified_emergency_probe'))
     except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,AttributeError,ImportError):
         raise SystemExit('Readiness inspection unavailable; deployment remains unverified') from None

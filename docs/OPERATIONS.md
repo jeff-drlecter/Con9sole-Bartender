@@ -343,6 +343,14 @@ No storage migration is involved.
 
 ### Emergency voice release (Beta, manual only)
 
+**P0 Emergency.** Only Jeff can designate a single incident as P0. Record the
+PR, scope, release owner and reason in its existing work item. Give it the
+next available slot on the shared release lock. Never preempt the holder,
+clear a lock, bundle an unrelated change or infer approval from queue position.
+An incident designation cannot change a historical workflow. Do not dispatch
+an older run with missing PR evidence, an unresolved confirmation failure or
+an unknown cutover. Preserve the ordinary idle installation requirement.
+
 Normal main pushes and ordinary manual runs skip both emergency jobs. Keep
 `production` and its existing protection unchanged. Adding a required reviewer to
 that shared environment would pause ordinary releases too.
@@ -391,12 +399,14 @@ on rollback and use ordinary release gates if the evidence is unavailable.
    `emergency_voice` and enter the PR number, full reviewed head, full resulting
    main SHA and a public non-sensitive reason (5–160 letters, digits, spaces or
    simple punctuation). Jeff must approve that run's `emergency-voice` review with
-   the exact comment `VOICE <run-id> <number> <head> <main> <reason>` using single spaces.
+   the exact comment `P0 VOICE <run-id> <number> <head> <main> <reason>` using single spaces.
    No prior comment, rerun, checkbox or chat approval substitutes for the
    [run review history](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run).
    Public read-only GitHub API failures, rate limits and ambiguous responses hold the run.
 4. Check the UTC audit lines before backup and before cutover. Both live reads
-   must validate the old runtime and the persisted session records. Only verified
+   must validate the old runtime, both installed policy markers, the persisted
+   session records and a fresh, complete, occupied Gateway result, even without
+   bookings. If everyone leaves, stop and use the ordinary process. Only verified
    active voice changes to a warning. For concurrent bookings apply the checks
    below. Active or unsettled invite links, pending voice cleanup and room
    updates also block. Delivery, runtime, migration, backup restore, plan fingerprints,
@@ -434,6 +444,24 @@ evidence. Ordinary releases still require idle voice and private confirmation.
   the original volume and compatible rollback image. On discrepancy hold and
   reconcile without overwriting newer records or replaying EXP or notifications.
   Revert the marker and associated scripts together in an ordinary idle window.
+
+#### Room controls after a restart
+
+- Confirm the same room, owner, name, limit, game binding and original room
+  message after the health checks. Use the persistent 房控選單 on that message.
+  Do not repost it or mention the owner again. Hold further releases if a room
+  or binding cannot be verified. Reconcile current state before considering a
+  compatible rollback. Do not recreate rooms from a stale backup.
+- For a game room owner's private panel issued by this version, the first
+  click after restart within ten minutes redraws the original private message
+  from the current room. Select the intended action again. Never replay a
+  deletion, rename, grant or recruitment on recovery. Recovery requires the
+  original interaction user, current room ownership, membership, game access
+  and ready Gateway. No interaction tokens or messages are saved.
+- Earlier random button IDs, dismissed or expired private messages, open
+  modals and grant confirmations cannot be rebound. Reopen from the room
+  message. For a booking use the original 名單／房控 button. A restored room
+  entry does not attest to an old private panel or a live Discord client.
 
 ### Retiring the legacy weekly activity reminder
 

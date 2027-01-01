@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       emergency_voice:
-        description: "Emergency voice only (Beta) — requires Jeff's separate approval"
+        description: "P0 Emergency (Beta) — requires Jeff's run-specific P0 VOICE approval"
         type: boolean
         default: false
       incident_pr:

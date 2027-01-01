@@ -34,7 +34,7 @@ class EmergencyVoice(unittest.TestCase):
         self.inputs = dict(emergency_voice='true', incident_pr='17', reviewed_head=HEAD,
                            release_commit=MAIN, incident_reason='修正跨區搬房')
         self.review = dict(state='approved', user=dict(id=232558228, login='jeff-drlecter'),
-                           environments=[dict(name='emergency-voice', id=19)], comment=f'VOICE 42 17 {HEAD} {MAIN} 修正跨區搬房')
+                           environments=[dict(name='emergency-voice', id=19)], comment=f'P0 VOICE 42 17 {HEAD} {MAIN} 修正跨區搬房')
         repo = dict(full_name=REPO)
         self.pull = dict(number=17, merged=True, state='closed', merged_at='2027-01-01T00:00:00Z',
                          base=dict(ref='main', repo=repo, sha=PREVIOUS),
@@ -114,7 +114,7 @@ class EmergencyVoice(unittest.TestCase):
         key = 'environments/emergency-voice'
         gate = self.api[key]
         self.assertEqual(prepare('policy', self.env, self.inputs, self.root, {key:gate}.__getitem__), '19')
-        self.assertIn('VOICE run 42', self.stage('review'))
+        self.assertIn('P0 VOICE run 42', self.stage('review'))
         for bad in [dict(gate, protection_rules=[]), dict(gate, name='production'),
                     dict(gate, deployment_branch_policy=None),
                     dict(gate, protection_rules=[dict(type='required_reviewers', reviewers=[
@@ -126,6 +126,8 @@ class EmergencyVoice(unittest.TestCase):
         for stage in ('review', 'request', 'preflight', 'cutover'):
             for target, field, bad in [
                     (self.env, 'REVIEW_ENVIRONMENT_ID', ''),
+                    (self.review, 'comment', self.review['comment'].removeprefix('P0 ')),
+                    (self.review, 'comment', self.review['comment'].replace('P0 ', 'P1 ')),
                     (self.review, 'comment', self.review['comment'].replace('42 ', '41 ')),
                     (self.review, 'comment', self.review['comment'].replace(HEAD, PREVIOUS)),
                     (self.review['environments'][0], 'name', 'production'),
@@ -215,6 +217,7 @@ class EmergencyVoice(unittest.TestCase):
 
     def test_actual_ssh_payloads_backup_and_races(self):
         self.stores()
+        self.occupied_probe()
         before = self.cards.read_bytes()
         ordinary = self.remote(command(self.root, record_plans=True))
         self.assertNotEqual(ordinary.returncode, 0)
@@ -233,7 +236,7 @@ class EmergencyVoice(unittest.TestCase):
         self.assertIn('WARNING:', last.stdout)
         self.assertEqual(self.cards.read_bytes(), before)
         audit = (self.root / 'audit').read_text()
-        for text in [HEAD, MAIN, PREVIOUS, '修正跨區搬房', 'run 42', 'PR 17', 'cutover', 'preflight']:
+        for text in [HEAD, MAIN, PREVIOUS, '修正跨區搬房', 'P0 VOICE run 42', 'PR 17', 'cutover', 'preflight']:
             self.assertIn(text, audit)
         self.assertNotIn('PRIVATE', first.stdout + last.stdout + audit)
         self.assertNotEqual(self.remote(final, *args, commit=MAIN).returncode, 0)
@@ -247,10 +250,6 @@ class EmergencyVoice(unittest.TestCase):
 
     def scheduled_call(self):
         self.stores()
-        scripts = self.root / 'scripts'
-        scripts.mkdir()
-        for name in ('scheduled_restart.version', 'emergency_scheduled.version'):
-            (scripts / name).write_bytes((ROOT / 'scripts' / name).read_bytes())
         now = int(time.time())
         book = PlanBook(self.book, clock=lambda: now - 600)
         key = book.create(guild=2, channel=3, owner=10, game='TFT', mode='Duo',
@@ -260,6 +259,14 @@ class EmergencyVoice(unittest.TestCase):
         book.act(key, 20, 'join_due', generation=1)
         book.availability(key, 'available')
         book.clean(key)
+        self.occupied_probe()
+        return book, key
+
+    def occupied_probe(self):
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        for name in ('scheduled_restart.version', 'emergency_scheduled.version'):
+            (scripts / name).write_bytes((ROOT / 'scripts' / name).read_bytes())
         # Substitute only the local probe transport. No Fly or Discord connection.
         probe = self.root / 'core'
         probe.mkdir()
@@ -270,7 +277,31 @@ class EmergencyVoice(unittest.TestCase):
             f'assert sys.argv[1:] == {["--phase","compare","--candidate",MAIN,"--running",PREVIOUS,"--machine","abcd","--attempt","42.1"]!r}\n'
             'print(pathlib.Path("occupancy").read_text())\n')
         (self.root / 'occupancy').write_text('{"covered":true,"humans":4}')
-        return book, key
+
+    def test_p0_voice_only_needs_fresh_coverage_even_without_bookings(self):
+        self.stores()
+        self.occupied_probe()
+        payload = self.stage('preflight')
+        first = self.remote(payload)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        backup = self.remote('python', '-c', (ROOT / 'scripts/backup_runtime.py').read_text(), MAIN)
+        digest = compare(first.stdout, backup.stdout)
+        switched = self.simulate_switch(first.stdout, backup.stdout)
+        self.assertEqual(switched.returncode, 0, switched.stderr)
+        marker = self.root / 'scripts' / 'emergency_scheduled.version'
+        marker.unlink()
+        self.assertNotEqual(self.simulate_switch(first.stdout, backup.stdout).returncode, 0)
+        marker.write_bytes((ROOT/'scripts'/marker.name).read_bytes())
+        for response in ('{"covered":true,"humans":0}', '{"covered":false,"humans":4}', ''):
+            (self.root / 'occupancy').write_text(response)
+            self.assertNotEqual(self.remote(payload).returncode, 0)
+            result = self.remote(self.stage('cutover'), '--require-idle', '--match-plans', digest)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn('emergency_checked=', result.stdout)
+        (self.root / 'occupancy').write_text('{"covered":true,"humans":4}')
+        self.cards.write_text('{"sessions":{}}')
+        self.assertNotEqual(self.remote(payload).returncode, 0)
+        self.assertEqual(len((self.root/'switches').read_text().splitlines()), 1)
 
     def simulate_switch(self, first, backup, *, elapsed_ns=None, fault=''):
         """Run the actual image switch step locally. No external tools on PATH."""
@@ -434,7 +465,10 @@ python() {
 
     def test_strict_flags_no_stacked_exemptions(self):
         self.stores()
-        result = inspect(self.root, {}, app_root=self.root, snapshot=True, emergency=True)
+        self.occupied_probe()
+        result = dict(inspect(self.root, {}, app_root=self.root, snapshot=True, emergency=True),
+                      emergency_occupied=True)
+        require_idle(result, preserve_instant=True, emergency=True)
         for key in result:
             if key.endswith('_present'):
                 for value in (None, 1, 'true', True):

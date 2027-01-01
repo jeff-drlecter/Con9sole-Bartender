@@ -80,8 +80,8 @@ def authorize(env, inputs, get=github):
     require(review['state'] == 'approved' and review['user']['id'] == OWNER_ID
             and review['user']['login'] == 'jeff-drlecter'
             and [(e.get('name'), e.get('id')) for e in review['environments']] == [(REVIEW_ENV, identity)]
-            and review['comment'] == f'VOICE {run} {pr} {head} {sha} {reason}',
-            'Jeff must approve this exact emergency request')
+            and review['comment'] == f'P0 VOICE {run} {pr} {head} {sha} {reason}',
+            'Jeff must designate this exact run as P0 Emergency')
     pull = get(f'pulls/{pr}')
     require(pull['number'] == int(pr) and pull['merged'] is True and pull['base']['ref'] == 'main'
             and pull['state'] == 'closed' and pull['merged_at']
@@ -98,7 +98,7 @@ def authorize(env, inputs, get=github):
             and merged['tree']['sha'] == candidate['tree']['sha'], 'unreviewed merge contents')
     ci_id, tested = verify_ci(get, pr, head, parents[0], sha, merged['tree']['sha'])
     require(get('git/ref/heads/main')['object']['sha'] == sha, 'main moved')
-    return parents[0], (f'Jeff (jeff-drlecter) approved VOICE run {run}, PR {pr}, head {head}, '
+    return parents[0], (f'Jeff (jeff-drlecter) approved P0 VOICE run {run}, PR {pr}, head {head}, '
                         f'main {sha}, previous {parents[0]}, CI {ci_id}, tested {tested}, reason {reason}')
 
 
@@ -201,10 +201,8 @@ def dispatch(env, inputs, directory, args, get=github):
     output = reply.stdout.replace(b'\r\n', b'\n')
     signed_off = (receipt + '\n').encode('ascii')
     occupied = output == (warning + '\n').encode('ascii') + signed_off
-    require(occupied or (scheduled == 'none' and output == signed_off),
-            'invalid emergency inspection receipt')
-    if occupied:
-        print(warning, flush=True)
+    require(occupied, 'invalid emergency inspection receipt')
+    print(warning, flush=True)
     require(0 <= time.monotonic_ns() - started < 5_000_000_000, 'emergency inspection expired')
     with open(env['GITHUB_STEP_SUMMARY'], 'a') as out:
         print(f'- Cutover requested {datetime.now(timezone.utc).isoformat()} for {sha}', file=out)

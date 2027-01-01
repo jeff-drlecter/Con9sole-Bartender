@@ -6,6 +6,7 @@ import logging
 import re
 import sqlite3
 import time
+from uuid import uuid4
 from typing import Dict, Optional, Union
 
 import discord
@@ -615,6 +616,44 @@ class MusicConfirm(SafeView):
                                                  allowed_mentions=discord.AllowedMentions.none())
 
 
+class RestoreRoomPanel(discord.ui.DynamicItem[discord.ui.Button],
+                       template=r"tempvc:panel:v1:(?P<boot>[0-9a-f]{16}):(?P<room>[1-9][0-9]{0,19}):[0-9a-f]{32}"):
+    """Old private buttons can only redraw the originating panel, never replay an action."""
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match):
+        button = cls(item)
+        button.boot = match['boot']
+        button.room_id = int(match['room'])
+        return button
+
+    async def callback(self, interaction):
+        cog = interaction.client.get_cog("TempVC")
+        # discord.py also dispatches a live message's normal per-view callback.
+        if not cog or cog._unloading or self.boot == cog.panel_boot:
+            return
+        message, guild = interaction.message, interaction.guild
+        if (not message or not message.flags.ephemeral or not guild or guild.id != config.GUILD_ID
+                or not guild.me or message.author.id != guild.me.id
+                or message.channel.id != interaction.channel_id):
+            return
+        original = getattr(message.interaction_metadata, "user", None)
+        room = guild.get_channel(self.room_id)
+        if (not original or original.id != interaction.user.id or not cog._bootstrapped
+                or cog._gateway_offline or not cog.bot.is_ready()
+                or not 0 <= (interaction.created_at - message.created_at).total_seconds() < 600
+                or not isinstance(room, discord.VoiceChannel)
+                or not cog._room_menu_owner(room, original.id)
+                or cog._get_control_channel(interaction, room.id)[1] is not room):
+            await interaction.response.send_message("請喺原本語音房重新開啟「房控選單」。", ephemeral=True)
+            return
+        view = TempVCControlView(cog, channel_id=room.id, guild_id=guild.id, user_id=original.id)
+        await interaction.response.edit_message(
+            content=wording_text(interaction.user, "房控已還原，請重新選擇操作。") + "\n"
+                    + _build_control_panel_message(room, wording_member=interaction.user),
+            view=wording_view(interaction.user, view), allowed_mentions=discord.AllowedMentions.none())
+
+
 class TempVCControlView(SafeView):
     def __init__(self, cog: "TempVC", *, channel_id: int, guild_id: int | None = None, user_id: int | None = None):
         super().__init__(timeout=600)
@@ -633,6 +672,13 @@ class TempVCControlView(SafeView):
         guild_id = guild_id or (room.guild.id if room is not None else None)
         if guild_id is not None:
             self.add_item(discord.ui.Button(label="加入語音房", emoji="🎧", url=f"https://discord.com/channels/{guild_id}/{channel_id}", row=0))
+        if isinstance(cog, TempVC):
+            for item in self.children:
+                if isinstance(item, discord.ui.Button) and not item.url:
+                    item.custom_id = f"tempvc:panel:v1:{cog.panel_boot}:{channel_id}:{uuid4().hex}"
+
+    async def interaction_check(self, interaction):
+        return not getattr(self.cog, '_unloading', False)
 
     @discord.ui.button(label="改名", emoji="✏️", style=discord.ButtonStyle.secondary, row=1)
     async def rename_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
@@ -867,6 +913,7 @@ class TempVC(commands.Cog):
         self._gateway_offline = False
         self._voice_gap = asyncio.Event()
         self._room_entry: RoomMenuEntry | None = None
+        self.panel_boot = uuid4().hex[:16]
         self._access = room_music.MusicAccess(self)
 
     async def set_community_name(self, channel, name, *, owner_id, source, mode='') -> bool:
@@ -996,6 +1043,7 @@ class TempVC(commands.Cog):
         self._community_names = tempvc_storage.community_names(config.GUILD_ID)
         self._room_entry = RoomMenuEntry(self)
         self.bot.add_view(self._room_entry)
+        self.bot.add_dynamic_items(RestoreRoomPanel)
         self._startup_task = asyncio.create_task(self._start_after_ready())
 
     async def _start_after_ready(self) -> None:
@@ -1004,6 +1052,7 @@ class TempVC(commands.Cog):
 
     async def cog_unload(self) -> None:
         self._unloading = True
+        self.bot.remove_dynamic_items(RestoreRoomPanel)
         self._access.interrupted = True
         if self._access.live or self._access.granting or self._access.cleanup:
             await self._access.recover(self.bot.get_guild(config.GUILD_ID))
