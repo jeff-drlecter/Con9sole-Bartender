@@ -33,6 +33,26 @@ def interaction(source):
 
 
 class ServerEntryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_guide_and_mention_hints_match_the_public_menu(self):
+        from features.assistant_intro import GUIDE
+        from features.member_hints import TIPS
+        from features.menu_actions import send_public_entry
+        message = N(reply=AsyncMock())
+        await send_public_entry(message)
+        reply = message.reply.await_args.kwargs
+        menu = next(b for b in reply['view'].children if b.custom_id == 'entry:menu:v2')
+        self.assertIn(f'「{menu.label}」', GUIDE)
+        self.assertEqual(reply['allowed_mentions'].to_dict(), {'parse': []})
+        tips = [tip for tip in TIPS if tip.kind == 'mention']
+        self.assertTrue(tips)
+        for tip in tips:
+            for code in ('hk', 'tw', 'neutral'):
+                text = tip.text(code)
+                self.assertRegex(text, r'@Con9sole[， ]')
+                self.assertNotIn('<@', text)
+                if tip.key == 'mention_open':
+                    self.assertIn(f'「{menu.label}」', text)
+
     async def test_mention_fallback_uses_shared_welcome_controls(self):
         from bot import Bot
         user = N(id=99)

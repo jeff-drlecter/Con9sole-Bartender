@@ -89,7 +89,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(HintStore, 'reserve', return_value=TIPS[0]) as reserve:
                 await add_member_hint(self.bot, self.inter, embed, context='menu' if private else 'drink', private=private)
             self.assertEqual(embed.description, '原有內容')
-            self.assertTrue(embed.footer.text.startswith(self.embed.footer.text + '\n💡 ' + expected + ' @Con9sole｜俱樂部助手'))
+            self.assertTrue(embed.footer.text.startswith(self.embed.footer.text + '\n💡 ' + expected + ' @Con9sole，'))
             self.assertEqual(embed.footer.icon_url, self.embed.footer.icon_url)
             self.assertEqual(embed.fields, self.embed.fields)
             self.assertEqual(reserve.call_args.args[2], 20 if private else 10)
@@ -130,7 +130,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
             for _ in range(2):
                 await add_member_hint(self.bot, self.inter, embed, context='menu', private=True)
         reserve.assert_called_once()
-        self.assertEqual(embed.to_dict()['footer'], {'text': '💡 單獨提及 @Con9sole｜俱樂部助手，再按「開主選單」。'})
+        self.assertEqual(embed.to_dict()['footer'], {'text': '💡 單獨提及 @Con9sole，再按「開啟主選單」。'})
         self.assertEqual(embed.description, '選單')
 
     async def test_full_footer_or_full_embed_skips_before_reserving(self):
@@ -180,7 +180,7 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
         kwargs = self.inter.channel.send.call_args.kwargs
         self.assertTrue(kwargs['silent'])
         self.assertNotIn('💡', kwargs['embed'].description)
-        self.assertEqual(kwargs['embed'].footer.text, 'Vincent van Gogh\n💡 單獨提及 @Con9sole｜俱樂部助手，再按「開主選單」。')
+        self.assertEqual(kwargs['embed'].footer.text, 'Vincent van Gogh\n💡 單獨提及 @Con9sole，再按「開啟主選單」。')
         self.assertGreater(len(kwargs['view'].children), 0)
         self.assertFalse(kwargs['allowed_mentions'].users)
         self.assertFalse(kwargs['allowed_mentions'].everyone)
