@@ -213,7 +213,11 @@ candidate prefix and exact run.attempt against the locked release.
 Only the same administrator may click. This confirms an observation,
 not ownership of the external release lock or permission to deploy.
 Do not click for another operator. The new receiver waits at most 90 seconds within the
-original 300-second pair. Offer up to 75 seconds for human review. Withhold or
+original 300-second pair. Only the human wait uses non-interactive flyctl SSH
+on the exact machine with a 95-second outer limit. Require clean exit, no
+stderr, a strict JSON envelope and the matching guard receipt. Never fall
+back or retry. Both automated reads still use five-second Machine Exec.
+Offer up to 75 seconds for human review. Withhold or
 retire a page with less than 60 seconds remaining on delivery. The current
 receiver governs first installation, so its old 10-second button cannot be
 extended by a newer runner. A click requests a fresh inventory within four
