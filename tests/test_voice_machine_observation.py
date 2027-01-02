@@ -201,26 +201,30 @@ class MachineTests(ObservationFixture):
             self.backup.side_effect = revoke
         js = textwrap.dedent(source.split('script: |\n',1)[1])
         harness = """
-const crypto = require('node:crypto'), net = require('node:net'), library = require('node:tls');
-const {profile, body, script, fd, mode} = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const net = require('node:net'), library = require('node:tls');
+const {profile, body, script, fd, mode, signer} = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
 process.env.OBSERVER_PUBLIC_PROFILE = profile;
 if (mode !== 'no_exec') process.env.C9_OBSERVE_EXEC = 'fixture';
-// Pre-admission failures must never reach the issuer. Don't allocate a
-// signing identity in those tests.
-const issuing = mode.startsWith('direct') || mode.startsWith('tcp') || ['match','ended','revoked','wrong_attempt'].includes(mode);
-const {privateKey, publicKey} = issuing ? crypto.generateKeyPairSync('rsa', {modulusLength:2048}) : {};
-const kid = 'lab-test';
-const key = issuing ? {...publicKey.export({format:'jwk'}),kid,alg:'RS256',use:'sig'} : {};
-process.stdout.write(JSON.stringify(key)+'\\n');
-const encode = x => Buffer.from(JSON.stringify(x)).toString('base64url');
 let calls=0, failed=0, bridges=0;
 const toolkit = {
   isDebug: () => false,
   setFailed: () => failed++,
   async getIDToken(aud) {
     calls++;
-    const input = encode({kid,alg:'RS256',typ:'JWT'})+'.'+encode({...body,aud});
-    return input+'.'+crypto.sign('RSA-SHA256', Buffer.from(input),privateKey).toString('base64url');
+    if (signer == null || calls !== 1) throw Error();
+    // Sign each fresh challenge with the suite's disposable issuer.
+    // No private key leaves the issuer process.
+    const peer = new net.Socket({fd:signer,readable:true,writable:true});
+    const lines = require('node:readline').createInterface({input:peer});
+    try {
+      const reply = require('node:events').once(lines, 'line');
+      peer.write(JSON.stringify([[{}, {...body,aud}]])+'\\n');
+      const [, [token]] = JSON.parse((await reply)[0]);
+      return token;
+    } finally {
+      lines.close();
+      peer.destroy();
+    }
   }
 };
 let round = 0, port;
@@ -291,16 +295,20 @@ new AsyncFunction('require','core',script)(modules,toolkit)
             claims['run_attempt'] = '9'
         with src, dst:
             fd = src.getsockname()[1] if tcp else dst.fileno()
+            signer = None
+            if tcp or mode.startswith('direct') or mode in ('match','ended','revoked','wrong_attempt'):
+                self.sign([])  # Obtain the public fixture key before starting the exchange.
+                signer = self.issuer(self.node).fileno()
+            handles = (() if tcp else (fd,)) + (() if signer is None else (signer,))
             proc = await asyncio.create_subprocess_exec(
-                str(self.node), '-e', harness, pass_fds=() if tcp else (fd,), env={'LC_ALL':'C'},
+                str(self.node), '-e', harness, pass_fds=handles, env={'LC_ALL':'C'},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             if not tcp:
                 dst.close()
             try:
-                proc.stdin.write(json.dumps(dict(profile=profile, body=claims, script=js, fd=fd, mode=mode)).encode())
+                proc.stdin.write(json.dumps(dict(profile=profile, body=claims, script=js, fd=fd, mode=mode, signer=signer)).encode())
                 await proc.stdin.drain()
                 proc.stdin.close()
-                self.keys[:] = [json.loads(await asyncio.wait_for(proc.stdout.readline(),5))]
                 if mode in ('timeout','closed'):
                     # Keep our side open without a handshake. A clean exit
                     # without a settled script would produce no result here.

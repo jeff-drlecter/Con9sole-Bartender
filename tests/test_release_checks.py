@@ -48,10 +48,14 @@ class Checks(unittest.TestCase):
              'test_voice_observation_link', 'test_other',
              'test_voice_observation_authority', 'test_voice_fence'],
         ):
+            names.extend(("test_release_admission", "test_release_control"))
             suite = unittest.TestSuite(module(name) for name in names)
             expected = list(parallel_checks.ids(suite))
             first, second = [list(parallel_checks.ids(g)) for g in parallel_checks.split(suite)]
             self.assertEqual(parallel_checks.validate((expected, first), (expected, second)), len(names))
+            cutover = first if 'test_voice_cutover.case' in first else second
+            for name in ('test_release_admission', 'test_release_control'):
+                self.assertIn(name + '.case', cutover)
             heavy = second if 'test_voice_cutover.case' in first else first
             for name in ('test_voice_machine_observation', 'test_voice_observation_link', 'test_resident_release',
                          'test_voice_fence', 'test_voice_observation_authority'):
