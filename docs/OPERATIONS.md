@@ -15,11 +15,18 @@ with production credentials. The job carries observation evidence only.
   mandate, exact grant, approved history, CI attempt, route, feature switch
   and both prior receipts. No emergency, rerun, Admin receipt substitution
   or fallback. Removing either mandate stops further admission.
-* Check capacity for a normal rollback copy, a tagged comparison and the next
-  release reserve before writing. Never prune here. Verify the normal copy
-  separately and require a fresh complete independent observation after
-  backup. Recheck persisted idle state, plan digest, policy and continuous
-  coverage before and after sealing. Do not extend any observation window.
+* The controller reads the sole ledger and independent witness and signs a
+  fresh nonce for each phase under `con9sole.release.automatic.lock.v1`.
+  Match the policy and reservation while held and again when sealed
+  (uncertain), including the exact archive digest at sealing. Never issue a
+  new reservation or accept a cached signature in the handoff.
+* Reserve space for one verified archive plus the next release and the
+  existing free-space floor. Never prune here. The receiver independently
+  checks the fresh challenge-tagged comparison. After acknowledgement,
+  retain that same directory as the rollback copy under the writer lock.
+  Stop on leftovers, collisions or changed identity. Reconcile interrupted
+  moves manually. Recheck persisted idle state, plan digest, policy and
+  continuous coverage before and after sealing. Do not extend any window.
 * The protected submit adapter must atomically recheck the current grant,
   pinned image and machine, voice revision, backup and absolute deadline on
   the same host. Call `request.require_fresh()` after the final readback at
@@ -27,7 +34,9 @@ with production credentials. The job carries observation evidence only.
   identity or grant deadline. No enqueue or retry. A sealed fence,
   cancellation or uncertain result requires independent reconciliation before
   reuse. A submitted request still needs actual runtime, health, continuity
-  and rollback checks. Reconcile both backup folders before another attempt.
+  and rollback checks. For a separately authorized code rollback verify
+  the previous image, machine, volume and active version pair. Preserve
+  subsequent writes and delivery receipts. Never rewind data automatically.
 
 Activation requires separately verified issuer isolation, authoritative live
 readbacks, migration of the single lock with its independent witness, a

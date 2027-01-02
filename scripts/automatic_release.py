@@ -7,20 +7,26 @@ observer can supply a target, sign a release or acknowledge the v2 waiter.
 import asyncio
 from dataclasses import asdict, dataclass
 from enum import Enum
+import fcntl
 import hashlib
 import json
+import os
+import secrets
+import stat
+from pathlib import Path
 import time
 
 from core.voice_probe_ipc import MANUAL_CONFIRM, MANUAL_FRESH, PAIR_WINDOW
 from scripts import backup_runtime, inspect_round_readiness, release_admission, release_control, resident_release
-from scripts import voice_direct, voice_fence, voice_machine_observation as machine
+from scripts import release_machine, voice_direct, voice_fence, voice_machine_observation as machine
 from scripts import voice_observation_identity as identity, voice_observation_readback as readback
 from scripts import voice_release_authority as authority
 from scripts.voice_cutover import REPLY_WINDOW
 from scripts.voice_observation import Finding
-from scripts.voice_observation_authority import _require, _verify_signature
+from scripts.voice_observation_authority import _private, _require, _text, _verify_signature
 
 _PURPOSE = 'con9sole.release.automatic.v1'
+_TRANSFER = 'con9sole.release.automatic.lock.v1'
 
 
 class Outcome(Enum):
@@ -32,14 +38,16 @@ class Outcome(Enum):
         raise TypeError('Handoff is not deployment evidence')
 
 
-def _manifest(folder, fields, *, written=None):
-    """Reopen the normal backup, never use the diagnostic copy for rollback."""
+def _manifest(folder, fields, tag, *, written=None):
+    """Only the current verified session may adopt this exact archive."""
     marker = folder / 'manifest.json'
     _require(folder.resolve(strict=True) == folder and not marker.is_symlink())
+    _private(folder, stat.S_ISDIR)
+    _private(marker, stat.S_ISREG)
     raw = marker.read_bytes()
     data = json.loads(raw, object_pairs_hook=readback._unique)
     _require(data['target_sha'] == fields['target'] and data['ready'] is True
-             and data['pruned_backups'] == 0 and 'observation' not in data)
+             and data['pruned_backups'] == 0 and data['observation'] == _text('[a-f0-9]{64}', tag))
     plan, = [f['sha256'] for f in data['files'] if f['path'] == 'squad_plans.json']
     _require(plan == fields['plan'])
     if written is not None:
@@ -55,6 +63,50 @@ def _manifest(folder, fields, *, written=None):
 
 
 @dataclass(frozen=True)
+class Archive:
+    folder: Path
+    tag: str
+    digest: str
+    parent_id: tuple
+    folder_id: tuple
+
+    def retain(self, data, fields):
+        """Rename once on the same filesystem, under the writer's own lock.
+
+        Only after the receiver independently verified this challenge. Never
+        adopt a previous comparison, overwrite a release or copy live stores.
+        A partial handoff or crash must be reconciled, never guessed.
+        """
+        root = data / 'release_backups'
+        stage = root / backup_runtime.OBSERVATION_DIR
+        source = self.folder
+        dest = root / source.name
+        _require(source.parent == stage and backup_runtime.BACKUP_NAME.fullmatch(source.name)
+                 and source.resolve(strict=True) == source and not stage.is_mount())
+        fd = os.open(data, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _private(root, stat.S_ISDIR)
+            _require(_private(stage, stat.S_ISDIR) == self.parent_id
+                     and list(stage.iterdir()) == [source] and not os.path.lexists(dest)
+                     and _private(source, stat.S_ISDIR) == self.folder_id
+                     and _manifest(source, fields, self.tag) == self.digest)
+            _require(not os.path.lexists(dest) and _private(source, stat.S_ISDIR) == self.folder_id)
+            source.rename(dest)
+            _require(_private(dest, stat.S_ISDIR) == self.folder_id
+                     and _private(stage, stat.S_ISDIR) == self.parent_id)
+            stage.rmdir()  # Only our own, now empty staging directory.
+            parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(parent)
+            finally:
+                os.close(parent)
+            return dest
+        finally:
+            os.close(fd)
+
+
+@dataclass(frozen=True)
 class Request:
     target: str
     machine: str
@@ -66,6 +118,19 @@ class Request:
     expires: float
     checked_wall: float
     checked_mono: float
+    previous: str
+    previous_active: str
+    previous_image: str
+    volume: str
+
+    def verify_previous(self, machines, receiver):
+        """Check the pinned prior pair and volume. Never a rollback approval."""
+        actual = release_machine.validate(machines)
+        _require(actual == dict(machine=self.machine, rollback_image=self.previous_image,
+                                persistent_volume=self.volume)
+                 and type(receiver) is machine.Receiver and receiver.healthy is True
+                 and (receiver.machine, receiver.running, receiver.active)
+                 == (self.machine, self.previous, self.previous_active))
 
     def require_fresh(self):
         """Also called by the protected adapter immediately at the send."""
@@ -79,11 +144,12 @@ def _approval():
             readback._read(folder/'automatic-release.sig', 1024))
 
 
-def _policy(state, grant, observation, route, before, enabled):
+def _policy(state, grant, observation, route, before, enabled, volume):
     return release_control._raw(dict(
         purpose=_PURPOSE, grant=asdict(grant), release=voice_fence.intent(state.release),
         observation=hashlib.sha256(observation).hexdigest(), route=route, before=before,
-        enabled=enabled, premerge=state.premerge, prerelease=state.prerelease))
+        volume=_text('[A-Za-z0-9_-]{1,96}', volume), enabled=enabled,
+        premerge=state.premerge, prerelease=state.prerelease))
 
 
 def _route(env, fields, commits):
@@ -109,7 +175,7 @@ def _current(state, fence, env, material, observation):
     trust, raw, _ = material
     _require(trust.machine == fields['machine'] and fence.grant.generation == trust.generation)
     _require(raw == _policy(state, fence.grant, observation[1], env['RESIDENT_ROUTE'],
-                            env['RESIDENT_BEFORE'], env['RESIDENT_ENABLED']))
+                            env['RESIDENT_BEFORE'], env['RESIDENT_ENABLED'], env['PERSISTENT_VOLUME']))
     return fields
 
 
@@ -120,7 +186,7 @@ def _deadline(window):
                window.restored + MANUAL_FRESH, window.sample + REPLY_WINDOW)
 
 
-def _request(window, fence, fields, route, manifest):
+def _request(window, fence, fields, route, manifest, volume):
     # Sample monotonic first. Time spent reading either clock cannot extend
     # the absolute OIDC expiry or the lifetime of the independent grant.
     mono, wall = time.monotonic(), time.time()
@@ -130,10 +196,57 @@ def _request(window, fence, fields, route, manifest):
                    fence.start + (fence.grant.expires - fence.created))
     _require(mono < deadline)
     return Request(fields['target'], fields['machine'], fields['attempt'], route,
-                   manifest, fields['plan'], deadline, expires, wall, mono)
+                   manifest, fields['plan'], deadline, expires, wall, mono,
+                   fields['running'], fields['active'], fields['image'], volume)
 
 
-async def handoff(host, fence, env):
+def _held(raw, witness):
+    # Re-open only the pre-existing migrated ledger, never a caller-selected
+    # database or a cached claim. Fence opens mode=ro/rw, never creates.
+    grant = voice_fence.Grant(**release_control._parse(raw)['grant'])
+    return voice_fence.Fence(identity._folder(False) / 'authority.db', grant, witness)
+
+
+def _receipt(host, fence, release, material, *, manifest=None):
+    """Require the enrolled controller to attest the same live reservation.
+
+    The protected attestor reads the sole ledger and external witness
+    independently. Its interface accepts a nonce and phase, never bytes
+    chosen by the workflow for signing.
+    """
+    trust, raw, _ = material
+    start = time.monotonic()
+    phase = 'held' if manifest is None else 'uncertain'
+    nonce = secrets.token_hex(16)
+
+    def verify():
+        if manifest is None:
+            fence.check(release)
+        else:
+            fence.require_sealed(release)
+        with fence._transaction() as db:
+            live = fence._check(db)
+        _require(live.phase == phase and live.epoch == fence.grant.epoch
+                 and live.generation == trust.generation and _approval() == material)
+        return live
+
+    current = verify()
+    proof = host.attest(nonce, phase)
+    payload = transfer_payload(nonce, current, raw, manifest)
+    _verify_signature(trust.controller, _TRANSFER, payload, proof)
+    _require(verify() == current and start <= time.monotonic() < start + REPLY_WINDOW)
+
+
+def transfer_payload(nonce, current, policy, manifest):
+    _text('[a-f0-9]{32}', nonce)
+    _require(type(current) is voice_fence.Witness and current.sole_authority is True)
+    if manifest is not None:
+        _text('[a-f0-9]{64}', manifest)
+    return release_control._raw(dict(nonce=nonce, witness=asdict(current),
+                                     policy=hashlib.sha256(policy).hexdigest(), manifest=manifest))
+
+
+async def handoff(host, env):
     """One protected controller call. A lost submit reply is never retried.
 
     The trusted host pins the data root. The job cannot supply paths.
@@ -143,7 +256,6 @@ async def handoff(host, fence, env):
     """
     sealing = False
     try:
-        _require(type(fence) is voice_fence.Fence)
         env = dict(env)
         async with asyncio.timeout(REPLY_WINDOW):
             material = await asyncio.to_thread(_approval)
@@ -154,9 +266,14 @@ async def handoff(host, fence, env):
             root = await asyncio.to_thread(identity.installation)
             _require(len({trust.issuer, trust.controller, root.public_key, observation[0]}) == 4)
             await asyncio.to_thread(_verify_signature, trust.issuer, _PURPOSE, raw, signature)
+            fence = await asyncio.to_thread(_held, raw, host.witness)
             state = await asyncio.to_thread(host.operations)
-            fields = _current(state, fence, env, material, observation)
-            _require(fence.check(state.release) == fields)
+            fields = await asyncio.to_thread(_current, state, fence, env, material, observation)
+            volume = env['PERSISTENT_VOLUME']
+            before = await asyncio.to_thread(host.machines)
+            _require(release_machine.validate(before) == dict(machine=fields['machine'],
+                     persistent_volume=volume, rollback_image=fields['image']))
+            await asyncio.to_thread(_receipt, host, fence, state.release, material)
             # voice_direct independently verifies this exact observation mandate,
             # including GitHub history and CI, before accepting the workload.
             commits = tuple(release_control._parse(observation[1])['commits'])
@@ -172,14 +289,14 @@ async def handoff(host, fence, env):
 
         async def archive(target, challenge):
             _require(not copies and target == fields['target'])
-            normal, written = await asyncio.to_thread(
-                backup_runtime.backup, host.data, target, reserve_comparison=True)
-            manifest = await asyncio.to_thread(_manifest, normal, fields, written=written)
-            copies.append((normal, manifest))
-            operations()
-            fence.check(state.release)
-            shadow, _ = await asyncio.to_thread(backup_runtime.backup, host.data, target, observation=challenge)
-            return shadow.name
+            folder, written = await asyncio.to_thread(
+                backup_runtime.backup, host.data, target, observation=challenge)
+            digest = await asyncio.to_thread(_manifest, folder, fields, challenge, written=written)
+            copies.append(Archive(folder, challenge, digest, _private(folder.parent, stat.S_ISDIR),
+                                  _private(folder, stat.S_ISDIR)))
+            await asyncio.to_thread(operations)
+            await asyncio.to_thread(fence.check, state.release)
+            return folder.name
 
         def observed(window):
             _require(not samples and len(copies) == 1)
@@ -191,11 +308,13 @@ async def handoff(host, fence, env):
         _require(status is machine.Readiness.COMPATIBLE and finding is Finding.EMPTY_OBSERVED)
         window, = samples
         third = window.third
-        (normal, manifest), = copies
-        request = _request(window, fence, fields, route, manifest)
+        snapshot, = copies
+        request = _request(window, fence, fields, route, snapshot.digest, volume)
 
         def boundary():
-            _require(host.inventory() == state.receiver and _manifest(normal, fields) == manifest)
+            receiver = host.inventory()
+            _require(receiver == state.receiver)
+            request.verify_previous(host.machines(), receiver)
             persisted = inspect_round_readiness.inspect(host.data, app_root=host.app, snapshot=True)
             inspect_round_readiness.require_idle(persisted)
             _require(persisted.get('plan_memory_only_possible') is False
@@ -208,16 +327,23 @@ async def handoff(host, fence, env):
                      and latest.challenge is third.challenge)
             request.require_fresh()
 
+        def retain():
+            boundary()
+            fence.check(state.release)
+            return snapshot.retain(host.data, fields)
+
         def seal():
             request.require_fresh()
             fence.seal(state.release)
-            fence.require_sealed(state.release)
+            _receipt(host, fence, state.release, material, manifest=snapshot.digest)
+            _require(_private(normal, stat.S_ISDIR) == snapshot.folder_id
+                     and _manifest(normal, fields, snapshot.tag) == snapshot.digest)
             boundary()
             fence.require_sealed(state.release)
 
         # No work is queued past the deadline. Reconcile even if sealing fails
         # partway through the persistent ledger / independent witness update.
-        await asyncio.to_thread(boundary)
+        normal = await asyncio.to_thread(retain)
         sealing = True
         await asyncio.to_thread(seal)
         request.require_fresh()

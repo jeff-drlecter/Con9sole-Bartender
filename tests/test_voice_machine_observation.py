@@ -418,7 +418,8 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         path = str(self.root2/'attest.sock')
         self.enterContext(patch.object(direct.bridge, 'ENDPOINT', path))
         self.state = replace(self.state, release=proposal(self.state.release))
-        fence = setup_fence(self.root2, self.state.release)
+        fence = setup_fence(self.ctrl if mode.startswith('direct_shadow_auto') else self.root2,
+                            self.state.release)
         self.provision_approval(fence)
         if mode.startswith('direct_shadow_auto'):
             self.api['/actions/runs/123']['run_attempt'] = 1
@@ -526,7 +527,7 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         fence.claim(release)
         env = dict(release.runner, GITHUB_REPOSITORY_ID=workload._ID,
                    GITHUB_REPOSITORY_OWNER_ID=workload._OWNER,
-                   RESIDENT_ROUTE='image', RESIDENT_BEFORE='a'*40, RESIDENT_ENABLED='1')
+                   RESIDENT_ROUTE='image', RESIDENT_BEFORE='a'*40, RESIDENT_ENABLED='1', PERSISTENT_VOLUME='vol_fixture')
         key = self.root2/'release-issuer'
         def fresh(name):
             tool('/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', name)
@@ -534,24 +535,46 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         trust = auto.release_control.Trust('abc', fence.grant.generation, fresh(key), fresh(self.root2/'lock'))
         self.enterContext(patch.object(auto.release_control, '_enrollment', return_value=trust))
         payload = self.ctrl/'automatic-release.json'
-        public(payload, auto._policy(self.state, fence.grant, authority._material()[1], 'image', 'a'*40, '1'))
+        public(payload, auto._policy(self.state, fence.grant, authority._material()[1], 'image', 'a'*40, '1', 'vol_fixture'))
         tool('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', key, '-n', auto._PURPOSE, payload)
         key.unlink()
         public(self.ctrl/'automatic-release.sig', payload.with_suffix('.json.sig').read_bytes())
         self.enterContext(patch.object(auto.release_admission, '_history'))
         self.enterContext(patch.object(auto.resident_release, 'plan', return_value=None))
 
+        lock_key = self.root2/'lock'
+        proofs = []
+
+        def attest(nonce, phase):
+            witness = fence.authority.read()
+            self.assertEqual(witness.phase, phase)
+            if phase == 'uncertain' and mode.endswith('_replay'):
+                return proofs[0]
+            digest = None
+            if phase == 'uncertain':
+                normal, = backup_runtime.completed_backups(self.root/'release_backups')
+                digest = auto.hashlib.sha256((normal/'manifest.json').read_bytes()).hexdigest()
+            raw = auto.transfer_payload(nonce, witness, payload.read_bytes(), digest)
+            proof = subprocess.run(['/usr/bin/ssh-keygen','-Y','sign','-f',lock_key,'-n',auto._TRANSFER],
+                input=raw, capture_output=True, check=True, timeout=2,
+                env={'LC_ALL':'C','SSH_ASKPASS_REQUIRE':'never'}).stdout
+            proofs.append(proof)
+            return proof
+
         write = backup_runtime.backup
         def archive(*args, **options):
             folder, manifest = write(*args, **options)
-            if options.get('observation'):
-                self.tags.append(options['observation'])
-                if mode.endswith('_withdraw'):
-                    payload.unlink()
-                if mode.endswith('_backup'):
-                    (self.normal/'stores'/'squad_plans.json').write_bytes(b'{}')
-            else:
-                self.normal = folder
+            self.tags.append(options['observation'])
+            self.staged = folder
+            self.normal = folder.parent.parent / folder.name
+            self.inode = (folder/'stores'/'squad_plans.json').stat().st_ino
+            if mode.endswith('_withdraw'):
+                payload.unlink()
+            if mode.endswith('_backup'):
+                (folder/'stores'/'squad_plans.json').write_bytes(b'{}')
+            if mode.endswith('_collision'):
+                self.normal.mkdir()
+                (self.normal/'keep').write_bytes(b'prior')
             return folder, manifest
         self.enterContext(patch.object(backup_runtime, 'backup', archive))
 
@@ -579,30 +602,38 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                 path.write_bytes(path.read_bytes()+b' ')
             self.enterContext(patch.object(auto.voice_fence.Fence, 'seal', changed))
         self.sent = []
+        self.machines = [dict(id='abc', state='started', config=dict(image=env['IMAGE'],
+                               mounts=[dict(path='/data', volume='vol_fixture')]))]
         host = SimpleNamespace(operations=lambda:self.state, inventory=lambda:self.actual, listen=listener,
-                               coverage=coverage, data=self.root, app=self.root, submit=send)
+                               coverage=coverage, data=self.root, app=self.root, submit=send,
+                               witness=fence.authority, attest=attest, machines=lambda:self.machines)
         self.fence = fence
         if mode.endswith('_ok'):
             # All of these must fail before opening a listener or taking a second claim.
             for extra in (dict(RESIDENT_ROUTE='feature'), dict(GITHUB_RUN_ATTEMPT='2'),
-                          dict(GITHUB_SHA='f'*40), dict(REQUEST='emergency')):
-                self.assertIs(await auto.handoff(host, fence, dict(env, **extra)), auto.Outcome.STOPPED)
+                          dict(GITHUB_SHA='f'*40), dict(REQUEST='emergency'), dict(PERSISTENT_VOLUME='other'),
+                          dict(GITHUB_EVENT_NAME='workflow_dispatch', REQUEST='emergency')):
+                self.assertIs(await auto.handoff(host, dict(env, **extra)), auto.Outcome.STOPPED)
             for name in ('approval_current', 'production_protected', 'range_authorized', 'single_machine',
                          'independent_coverage', 'cost', 'rollback', 'review_passed'):
                 release.gates[name] = False
-                self.assertIs(await auto.handoff(host, fence, env), auto.Outcome.STOPPED)
+                self.assertIs(await auto.handoff(host, env), auto.Outcome.STOPPED)
                 release.gates[name] = True
             with patch.object(auto, '_approval', return_value=(trust, *authority._material()[1:])):
-                self.assertIs(await auto.handoff(host, fence, env), auto.Outcome.STOPPED)
+                self.assertIs(await auto.handoff(host, env), auto.Outcome.STOPPED)
             self.assertEqual(fence.authority.read().phase, 'held')
             self.assertFalse(self.sent or self.tags)
         with patch.object(backup_runtime, 'verified_backup_bytes',
                           wraps=backup_runtime.verified_backup_bytes) as audit:
-            result = await auto.handoff(host, fence, env)
+            result = await auto.handoff(host, env)
         if mode.endswith('_ok'):
-            self.assertEqual(sum(c.args == (self.normal,) for c in audit.call_args_list), 2)
+            self.assertEqual(len(proofs), 2)
+            self.assertEqual(sum(c.args == (self.normal,) for c in audit.call_args_list), 1)
+            self.assertFalse(self.staged.parent.exists())
+            self.assertEqual((self.normal/'stores'/'squad_plans.json').stat().st_ino, self.inode)
+            self.assertEqual(backup_runtime.completed_backups(self.normal.parent), [self.normal])
         if fence.authority.read().phase == 'uncertain':
-            self.assertIs(await auto.handoff(host, fence, env), auto.Outcome.STOPPED)
+            self.assertIs(await auto.handoff(host, env), auto.Outcome.STOPPED)
         return result
 
     async def test_automatic_exact_release(self):
@@ -617,6 +648,61 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.report.assert_not_awaited()
         self.assertEqual(len(self.tags), 1)
         self.assertEqual(self.live.fetch.await_count, 2)
+
+    async def test_automatic_image_failure_and_separate_code_rollback(self):
+        # A failed synthetic candidate commits live state before exiting.
+        # Reopen with the previous reader, never rewind the database.
+        import sys
+        import sqlite3
+        from contextlib import closing
+        self.db.execute('CREATE TABLE credits (event TEXT PRIMARY KEY, exp INTEGER, notified INTEGER)')
+        self.db.commit()
+        outcome, _ = await self.job('direct_shadow_auto_failure')
+        self.assertIs(outcome, auto.Outcome.SUBMITTED)
+        request, = self.sent
+        path = 'community_stats.sqlite3'
+        failed = subprocess.run([sys.executable, '-I', '-B', '-c',
+            'import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); '
+            'db.execute("INSERT INTO credits VALUES (?,?,?)", ("event", 5, 1)); '
+            'db.commit(); db.close(); sys.exit(7)', str(self.root/path)],
+            env={'LC_ALL':'C'}, timeout=5)
+        self.assertEqual(failed.returncode, 7)
+        with self.assertRaises(ValueError):
+            request.verify_previous(self.machines, replace(self.actual, running=request.target))
+        with self.assertRaises(ValueError):
+            request.verify_previous(self.machines * 2, self.actual)
+        with patch.dict(self.machines[0]['config']['mounts'][0], volume='other'), self.assertRaises(ValueError):
+            request.verify_previous(self.machines, self.actual)
+        # Simulated host rollback evidence, no Fly API or authority to retry.
+        request.verify_previous(self.machines, self.actual)
+        with closing(sqlite3.connect((self.normal/'stores'/path).as_uri()+'?mode=ro&immutable=1', uri=True)) as copy:
+            self.assertEqual(copy.execute('PRAGMA integrity_check').fetchall(), [('ok',)])
+            self.assertEqual(copy.execute('SELECT * FROM credits').fetchall(), [])
+        with closing(sqlite3.connect(self.root/path)) as current:
+            self.assertEqual(current.execute('INSERT OR IGNORE INTO credits VALUES (?,?,?)',
+                                             ('event', 5, 1)).rowcount, 0)
+            self.assertEqual(current.execute('SELECT * FROM credits').fetchall(), [('event', 5, 1)])
+        self.assertEqual(self.fence.authority.read().phase, 'uncertain')
+        with self.assertRaises(ValueError):
+            self.fence.reconcile()
+        self.fence.authority.terminal = True
+        self.fence.reconcile()
+        self.assertEqual(self.fence.authority.read().phase, 'closed')
+        with self.assertRaises(ValueError):
+            self.fence.claim(self.state.release)
+
+    async def test_automatic_replayed_lock_attestation(self):
+        outcome, _ = await self.job('direct_shadow_auto_replay')
+        self.assertIs(outcome, auto.Outcome.UNCERTAIN)
+        self.assertFalse(self.sent)
+        self.assertEqual(self.fence.authority.read().phase, 'uncertain')
+
+    async def test_automatic_never_overwrites_a_backup(self):
+        outcome, _ = await self.job('direct_shadow_auto_collision')
+        self.assertIs(outcome, auto.Outcome.STOPPED)
+        self.assertEqual((self.normal/'keep').read_bytes(), b'prior')
+        self.assertTrue(self.staged.is_dir())
+        self.assertFalse(self.sent)
 
     async def test_automatic_lost_reply_not_retried(self):
         outcome, _ = await self.job('direct_shadow_auto_lost')
@@ -647,12 +733,12 @@ new AsyncFunction('require','core',script)(modules,toolkit)
 
     def test_automatic_shorter_identity_or_grant_caps_send(self):
         window = machine.Window(95, 96, 99, 100, None, 1000, 1001, ())
-        fields = dict(target='a', machine='b', attempt='1.1', plan='c')
+        fields = dict(target='a', machine='b', attempt='1.1', plan='c', running='d', active='d', image='e')
         for identity_exp, grant_exp in ((1001, 1030), (1030, 1001)):
             fence = Mock(start=95, created=995, grant=Mock(expires=grant_exp))
             with patch.object(auto, 'time') as clock:
                 clock.monotonic.return_value, clock.time.return_value = 100.25, 1000.25
-                req = auto._request(replace(window, expires=identity_exp), fence, fields, 'image', 'x')
+                req = auto._request(replace(window, expires=identity_exp), fence, fields, 'image', 'x', 'vol')
                 self.assertEqual((req.deadline, req.expires), (101, 1001))
                 req.require_fresh()
                 for mono, wall in ((101, 1000.5), (100.5, 1001), (102, 1002), (100.5, 1000)):
@@ -670,10 +756,10 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         from scripts import backup_runtime
         with patch.object(backup_runtime, 'checked_usage', return_value=Mock(total=10**8, free=17_000_000)):
             with self.assertRaisesRegex(ValueError, 'reserve'):
-                backup_runtime.backup(self.root, 'b'*40, environ={}, reserve_comparison=True)
+                backup_runtime.backup(self.root, 'b'*40, environ={}, observation='a'*64)
             self.assertFalse(list((self.root/'release_backups').iterdir()))
             with self.assertRaises(ValueError):
-                backup_runtime.backup(self.root, 'b'*40, reserve_comparison=True, prune_if_needed=True)
+                backup_runtime.backup(self.root, 'b'*40, observation='a'*64, prune_if_needed=True)
 
     async def test_automatic_corrupt_normal_backup(self):
         outcome, _ = await self.job('direct_shadow_auto_backup')
