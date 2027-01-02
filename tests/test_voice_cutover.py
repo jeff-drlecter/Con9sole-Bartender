@@ -89,7 +89,8 @@ if args[:2] == ['deploy', '--image']:
     sys.exit(1 if os.getenv('FAIL_DEPLOY') else 0)
 if args[0] == 'status':
     sys.exit(0)
-persisted = shlex.split(args[-1])[-2:-1] == ['--match-plans']
+remote = shlex.split(args[-1])
+persisted = remote[-2:-1] == ['--match-plans']
 if args[:2] == ['ssh','console'] and ('--machine' not in args or persisted):
     name = 'persisted' if persisted else 'precheck'
     target = ['--machine', os.environ['MACHINE']] if name == 'persisted' else []
@@ -97,7 +98,6 @@ if args[:2] == ['ssh','console'] and ('--machine' not in args or persisted):
     record(name)
     sys.exit(1 if name == 'persisted' and os.getenv('BUSY') else 0)
 import json, subprocess
-remote = shlex.split(args[-1])
 if remote[:2] == ['/bin/sh', '-c']:
     from features.resident_package import encode
     assert remote[3:5] == ['resident', '/usr/local/bin/resident-sender']
@@ -117,7 +117,7 @@ wrapper = remote[3].replace("cwd='/app'", "cwd='.'")
 # The fixture injects local socket bindings after the original digest check.
 bootstrap = Path('socket_fixture.py').read_text()
 wrapper = wrapper.replace('child = subprocess.run(', 'payload = ' + repr(bootstrap) + ' + payload\nchild = subprocess.run(')
-child = subprocess.run([sys.executable, '-u', '-c', wrapper, *remote[4:]], capture_output=True)
+child = subprocess.run([sys.executable, '-S', '-u', '-c', wrapper, *remote[4:]], capture_output=True)
 if remote[8] == 'manual':
     sys.stdout.buffer.write(child.stdout)
     sys.stderr.buffer.write(child.stderr)
@@ -191,7 +191,7 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         (self.root / 'fake.py').write_text(REMOTE)
         (self.root / 'socket_fixture.py').write_text(SOCKET_FIXTURE)
         fly = self.root / 'flyctl'
-        fly.write_text('#!/bin/sh\nexec python -B fake.py "$@"\n')
+        fly.write_text('#!/bin/sh\nexec python -B -S fake.py "$@"\n')
         fly.chmod(0o700)
         self.enterContext(patch.object(ipc, '_PATH', self.root / 'voice' / 'probe.sock'))
         self.enterContext(patch.object(ipc, '_UID', os.geteuid()))

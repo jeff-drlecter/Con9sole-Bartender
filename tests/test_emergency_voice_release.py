@@ -314,18 +314,17 @@ class EmergencyVoice(unittest.TestCase):
         (self.root/'dispatch.py').write_text("""
 import json, os, sys
 from pathlib import Path
-from unittest.mock import Mock
 from scripts import emergency_voice_release as release
 inputs, api = json.loads(Path('evidence').read_text())
 if os.environ['ELAPSED']:
-    release.time.monotonic_ns = Mock(side_effect=[0, 1, int(os.environ['ELAPSED'])])
+    release.time.monotonic_ns = iter([0, 1, int(os.environ['ELAPSED'])]).__next__
 release.dispatch(os.environ, inputs, Path.cwd(), sys.argv[1:], api.__getitem__)
 """)
         fly = self.root/'flyctl'
         fly.write_text(r"""#!/bin/bash
 case "$1" in
     ssh) [[ "$2 $3 $4 $5 $6 $7" == 'console --app con9sole-bartender --machine abcd -C' ]] || exit 1
-         "$PY" -c 'import shlex, subprocess, sys, os
+         "$PY" -S -c 'import shlex, subprocess, sys, os
 cmd = shlex.split(sys.argv[1])
 assert cmd[:2] == ["python", "-c"]
 child = subprocess.run([sys.executable, *cmd[1:]], capture_output=True)
