@@ -89,8 +89,9 @@ if args[:2] == ['deploy', '--image']:
     sys.exit(1 if os.getenv('FAIL_DEPLOY') else 0)
 if args[0] == 'status':
     sys.exit(0)
-if args[:2] == ['ssh','console'] and ('--machine' not in args or '--match-plans' in args[-1]):
-    name = 'persisted' if '--match-plans' in args[-1] else 'precheck'
+persisted = shlex.split(args[-1])[-2:-1] == ['--match-plans']
+if args[:2] == ['ssh','console'] and ('--machine' not in args or persisted):
+    name = 'persisted' if persisted else 'precheck'
     target = ['--machine', os.environ['MACHINE']] if name == 'persisted' else []
     assert args[2:-1] == ['--app', 'con9sole-bartender', *target, '-C']
     record(name)
