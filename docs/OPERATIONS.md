@@ -212,12 +212,15 @@ the existing admin channel can offer an acknowledgement. Match the
 candidate prefix and exact run.attempt against the locked release.
 Only the same administrator may click. This confirms an observation,
 not ownership of the external release lock or permission to deploy.
-Do not click for another operator. The 45-second wait is separate from
-the original 300-second pair deadline and neither five-second sample
-is extended. Confirm promptly. At ten seconds from command entry even
-the start of a final sample is too late. Reserve the full five seconds
-for the final transport and validation so the observation is still
-under 15 seconds old at dispatch. Missing, busy, unclear,
+Do not click for another operator. The new receiver waits at most 90 seconds within the
+original 300-second pair. Offer up to 75 seconds for human review. Withhold or
+retire a page with less than 60 seconds remaining on delivery. The current
+receiver governs first installation, so its old 10-second button cannot be
+extended by a newer runner. A click requests a fresh inventory within four
+seconds. Recheck identity, revision and the attempt before accepting. Start
+the final sample within ten seconds of that new inventory's start, leaving
+the full five seconds for dispatch within the original 15-second freshness
+limit. The earlier displayed count alone can never authorize cutover. Missing, busy, unclear,
 changed or late evidence means stop, never infer consent or retry.
 Routine queries remain private and do not acknowledge a release.
 

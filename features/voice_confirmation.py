@@ -5,10 +5,13 @@ from time import monotonic, time
 
 import discord
 
-from core.voice_probe_ipc import MANUAL_CONFIRM, MANUAL_WAIT, PAIR_WINDOW, _GUILD, _Probe, manual_confirm_open
+from core.voice_probe_ipc import MANUAL_WAIT, PAIR_WINDOW, _GUILD, _Probe, manual_confirm_open
 
 _ADMIN_CHANNEL = 1425054477597016084
 _log = logging.getLogger(__name__)
+_CLICK_WINDOW = 75
+_MIN_VISIBLE = 60
+_CHECK_BUDGET = 4
 
 
 def _eligible(cog, inter):
@@ -30,22 +33,26 @@ def offer(cog, inter, requested):
     if not isinstance(probe, _Probe) or not _eligible(cog, inter):
         return None
     item = probe.pending_manual()
-    if item is not None and item.opened <= requested:
+    if item is not None and not item.checking and item.opened <= requested:
         return _Confirmation(cog, inter.user.id, probe, item, requested)
     return None
 
 
 class _Confirmation(discord.ui.View):
     def __init__(self, cog, owner, probe, item, requested):
-        super().__init__(timeout=MANUAL_CONFIRM)
+        super().__init__(timeout=_CLICK_WINDOW)
         self.cog, self.owner, self.probe, self.item = cog, owner, probe, item
         self.observed = requested
-        self.deadline = min(requested + MANUAL_CONFIRM, item.opened + MANUAL_WAIT, item.first + PAIR_WINDOW)
+        self.deadline = min(requested + _CLICK_WINDOW, item.opened + MANUAL_WAIT - 5,
+                            item.first + PAIR_WINDOW - 10)
+        self.delivered = False
         self._expiry = None
 
     def track(self, message):
-        # SDK timeouts start at delivery and can reset on interaction. The
-        # decision clock started earlier, before the command's first await.
+        # No shortened click windows on late delivery. Never extend a pair.
+        self.delivered = self.deadline - monotonic() >= _MIN_VISIBLE
+        if not self.delivered:
+            self.deadline = monotonic()
         self._expiry = asyncio.create_task(self._retire(message))
 
     async def _retire(self, message):
@@ -62,18 +69,21 @@ class _Confirmation(discord.ui.View):
             _log.warning('Private confirmation display update unavailable')
 
     def current(self, inter):
+        now = monotonic()
         return (inter.user.id == self.owner and _eligible(self.cog, inter)
                 and self.cog.bot._voice_probe is self.probe
                 and self.probe.pending_manual() is self.item
-                and manual_confirm_open(self.observed, monotonic()))
+                and self.item.opened <= self.observed <= now < self.deadline
+                and (self.delivered or (self.deadline - now >= _MIN_VISIBLE
+                                        and manual_confirm_open(self.observed, now))))
 
     @property
     def prompt(self):
         cutoff = int(time() + max(0, self.deadline - monotonic()))
         return (f'發布核對 (Beta) · {self.item.candidate[:12]} · {self.item.attempt}\n'
-                f'確認限時由查房開始計，最長 {MANUAL_CONFIRM} 秒，截止 <t:{cutoff}:T>（<t:{cutoff}:R>）。\n'
+                f'確認窗口最長 {_CLICK_WINDOW} 秒，截止 <t:{cutoff}:T>（<t:{cutoff}:R>）。\n'
                 '只限本輪發布人核對版本、執行編號及空房結果後按下方按鈕。'
-                '逾時失效，確認後仍須通過自動檢查。')
+                '按下後會重新查房。狀態改變、逾時或無法核實即停止。')
 
     @discord.ui.button(label='已核對本輪空房', style=discord.ButtonStyle.secondary)
     async def confirm(self, inter, button):
@@ -84,8 +94,24 @@ class _Confirmation(discord.ui.View):
         except (discord.HTTPException, OSError, TimeoutError):
             _log.warning('Private confirmation acknowledgement unavailable')
             return
-        accepted = (self.current(inter)
-                    and self.probe.confirm_manual(self.item, self.observed))
+        accepted = False
+        if self.delivered and self.current(inter) and not self.item.checking:
+            # Claim before awaiting. Other private pages for this attempt
+            # cannot start another inventory or revive a failed observation.
+            self.item.checking = True
+            started = monotonic()
+            try:
+                async with asyncio.timeout(_CHECK_BUDGET):
+                    count = await self.probe.read_count()
+                accepted = (type(count) is int and count == 0
+                            and started <= monotonic() < started + _CHECK_BUDGET
+                            and self.current(inter)
+                            and self.probe.confirm_manual(self.item, started))
+            except Exception:
+                _log.warning('Private confirmation recheck unavailable')
+            finally:
+                if not accepted and not self.item.answer.done():
+                    self.item.answer.set_result(None)
         if accepted:
             self.stop()
         await inter.followup.send('已記錄本輪核對，請以發布結果為準。' if accepted else

@@ -95,7 +95,7 @@ if remote[:2] == ['/bin/sh', '-c']:
     active = encode(dict(image=remote[5], active=os.environ['GITHUB_SHA'])).decode()
     print(json.dumps({'stdout': active + '\nguard-exited-zero\n'}))
     sys.exit(0)
-limit = '50' if remote[8] == 'manual' else '5'
+limit = '95' if remote[8] == 'manual' else '5'
 assert args[:-1] == ['machine','exec','--app','con9sole-bartender','--json','--timeout',limit,os.environ['MACHINE']]
 assert remote[:3] == ['python', '-u', '-c']
 # Run the actual exit wrapper and guard. Only redirect /app and the IPC socket.
@@ -322,6 +322,21 @@ fi
         self.assertEqual(self.trace().count('deploy'), 1)
         self.assertLess(self.trace().index('persisted'), self.trace().index('after-backup'))
 
+    async def test_final_busy_even_after_successful_click(self):
+        await self.begin()
+        original = self.probe.sample
+        async def occupied(request):
+            if b' after-backup ' in request:
+                self.gateway.guild._voice_states.update(fixture((12, 102))._voice_states)
+                self.gateway.guild._voice_states[12].channel = self.gateway.guild.get_channel(102)
+            return await original(request)
+        self.probe.sample = occupied
+        result = await self.shell()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'occupied', result.stderr)
+        self.assertEqual(self.trace()[-1], 'after-backup')
+        self.assertNotIn('deploy', self.trace())
+
     async def test_observed_busy_success_is_a_stop(self):
         await self.begin()
         self.gateway.guild._voice_states.update(fixture((12, 102))._voice_states)
@@ -330,8 +345,8 @@ fi
         self.assertEqual(await self.monitor.read_count(), 1)
         result = await self.shell()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b'occupied', result.stderr)
-        self.assertEqual(self.trace()[-1], 'after-backup')
+        self.assertEqual(self.trace()[-1], 'manual')
+        self.assertNotIn('after-backup', self.trace())
         self.assertNotIn('deploy', self.trace())
 
     async def test_changes_between_checks(self):
