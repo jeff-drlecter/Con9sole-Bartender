@@ -6,6 +6,7 @@ from pathlib import Path
 import pwd
 import ssl
 import stat
+import sys
 import subprocess
 import tempfile
 import time
@@ -16,7 +17,8 @@ from scripts.voice_observation_authority import (
 from core.voice_probe_ipc import PAIR_WINDOW
 
 # Provision separately, outside the checkout and the production data volume.
-_CONTROLLER = Path(pwd.getpwuid(os.geteuid()).pw_dir) / 'Library/Application Support/Con9soleRelease/observer'
+_CONTROLLER = (Path('/var/lib/con9sole-observer/controller') if sys.platform == 'linux' else
+               Path(pwd.getpwuid(os.geteuid()).pw_dir) / 'Library/Application Support/Con9soleRelease/observer')
 _BOT = Path('/run/con9sole-observer')
 _PROTOCOL = 'con9sole-observe-1'
 _SERVER = 'bot.con9sole.invalid'

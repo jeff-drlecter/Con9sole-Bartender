@@ -3,10 +3,22 @@
 同一份 Draft 有兩條隔離演練。新路徑由機器獨立觀察，舊路徑保留 Admin 原本入口。兩者都無權切換映像或套用功能版本。舊發布流程維持原狀。
 
 ```sh
-PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observation_authority test_voice_observation_link test_voice_machine_observation
+PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observation_authority test_voice_observation_link test_voice_machine_observation test_voice_fence
 ```
 
-## 私人 TCP 交接（Beta，未安裝）
+## GitHub 直連 Fly（Beta，未啟用）
+
+新工作只認固定機器及公開憑證摘要，由 `direct_registration` 產生待覆核設定。舊 TCP 設定不適用，失敗亦不轉用 Mac。工作透過 [Fly Machines API](https://docs.fly.io/api/machines/openapi.json) 將 TLS 1.3 加密資料經標準輸入送到固定指令。只容許四次順序交換，分別作兩段握手、一次 OIDC 驗證及備份後存活核對。禁用重新導向同重試。HTTP 200 仍須有明確成功退出狀態、正確次序同加密回執。斷線、分段不完整、錯序或超時即停。無公開監聽埠。
+
+- `voice_direct.observe` 由受保護宿主核實現役映像及原有證據，先過預檢再用唯一授權來源認領。每輪只接受同機受限 Unix socket。GitHub 唔可以控制鎖、版本、命令、查房結果或切換。正式部署端繼續用原有 production 保護，查房工作唔可以借用部署密鑰。
+- `voice_fence` 需要預先核准嘅專案唯一台帳同獨立持久記錄。遷移前須停止舊鎖接受新認領、核清在途工作及全部舊收據、確認舊端不能再發鎖。禁止兩套同時生效。每次轉移核對儲存代次、順序、完整歷史摘要，以原值相符才可更新。認領、批准、執行次數同範圍均不可重用。發送結果不明時保留鎖，只有獨立核實終態先可交棒。過期或程序退出不會自動解鎖。回退須先停用新入口，對帳後保留最新防重紀錄。
+- 防重驗收有真 SQLite 跨程序競爭。外部見證、授權來源、Fly API、GitHub 簽發及現役盤點均用替身。模擬本地台帳回捲時獨立記錄仍保留，兩份同時回捲不在保證範圍。正式啟用前要驗證獨立見證可用、跨機持久性、Linux 控制端隔離及簽署工具、獨立查房來源、實際延遲及費用。未登記摘要，未掛載專用限指令憑證，未遷移正式鎖。無新 Machine 或正式工作呼叫。
+
+### 首裝決策
+
+先用已安裝接收端核對，狀態不明即停止。現役 v2 只接受同一位 Admin 即時確認，OIDC 只能證明執行工作身份。依 [原發布手冊](../docs/OPERATIONS.md#private-final-observation-beta--mandatory-for-ordinary-cutovers)，無人首裝在現有規則下不可行。保持暫停。只有現役端已獨立支援並核准機器核對，先可以測試無人接入。查房成功仍無切換權。
+
+## 先前私人 TCP 驗收（只保留隔離對照）
 
 用 `scripts.voice_private_transport` 接收已由受保護宿主開好、專供單次連線嘅非阻塞 TCP 監聽 socket。模組唔會自行監聽、開防火牆、轉發埠、建立 VPN、接觸部署密鑰或執行發布。每次只接受一條指定來源連線，隨即關閉監聽。逾時、來源不符或未知即終止，唔改用其他地址。
 
@@ -23,7 +35,7 @@ PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observa
 4. `voice_workload` 向 GitHub 固定公開 JWKS 端點讀公鑰，唔跟重新導向。用系統 OpenSSL 匯入公鑰並驗 RS256，訊息及簽章只經管道輸入。核對 public repo、owner 數字 ID、主分支保護、事件、託管環境、工作流程、可重用版本、執行及次數、挑戰同有效期。控制端毋須 Node。隔離測試仍用 Node 執行工作程式及簽發合成身份。
 5. 專用簽署代理同現有防重紀錄沿用，機器觀察獨立用途。備份還原對帳後再由獨立來源核對全域空房。最後讀回須保持同一挑戰、範圍、收據及完整覆蓋，任何語音事件或失聯即撤銷。Bot 兩次取樣都要原 HTTP 及 Gateway 覆蓋，逐步重查修訂。磁碟盤點移至背景執行，保留每段 5 秒、開始最後取樣 10 秒、完成 15 秒、整輪 300 秒上限。局部空房同控制端結果都唔可以當發布許可。
 
-### 工作身份同控制端接線
+### 工作身份同舊 TCP 對照
 
 - GitHub 工作及控制端用獨立 TLS 1.3 身份。已有私人路由及獨立授權先可登記。控制端 `provision_tls(False, workload=True)` 專用工作憑證同 Bot 雙向認證嗰兩套分開。`voice_workload_link.registration` 只接受核實嘅私網 IPv4，回傳公開設定同摘要。唔可以將私人金鑰放入 GitHub。需要既有私人連線送到 `observe_job`，無 listener、開放埠、新服務或自動網絡配置。
 - `C9_OBSERVER_PUBLIC_PROFILE` 只放已核實嘅公開設定。獨立核對摘要後以 `enrolled_workflow` 準備固定摘要嘅版本供覆核。未登記嘅模板、改過設定、錯 TLS 身份或舊版接收端一律停止。僅憑修改 repo 變數無法重定向工作身份。已登記版再按精確 SHA 固定到受保護呼叫端同獨立控制端。未登記或未接入前，呢份 Draft 唔會自行啟動，無權改 production 或 emergency-voice。
@@ -32,7 +44,7 @@ PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observa
 
 ### 首裝及回退
 
-普通首裝可以由另一位獲正式授權嘅真人 Admin 擔任今輪操作員。只用本人獲准帳戶、指定伺服器同 Admin 頻道，核實群組管理員資格及全語音房同舞台可見性。查房者本人要對應當輪 run.attempt 同鎖定版本，喺原時限內自行確認。唔代按、共用帳戶、加權限或用機器收據冒充。未確認有合資格操作員就維持暫停。
+首裝只用本人獲准帳戶、指定伺服器同 Admin 頻道，核實管理員資格及全語音房同舞台可見性。查房者本人要對應當輪 run.attempt 同鎖定版本，喺原時限內自行確認。唔代按、共用帳戶、加權限或用機器收據冒充。未確認有合資格操作員就維持暫停。
 
 現役 v2 同發布器各自要求當輪私人確認。沿用 OPERATIONS 指定分階段程序，第一階段須原流程有人監督，唔可以由候選版為自己放行。接收端未獲核實前唔啟用新發布端。若完全唔接受首裝監督就保持暫停。正式啟用仍欠可信策略與固定工作流程、獨立查房及授權讀回、兩端受保護配置與私人連線、切換前撤銷驗收同獨立批准。實際服務及現有工作流程無接線。回退須先停用新呼叫端、保留帳本及代次，再按原規則核對舊版組合。唔可因新流程失敗自動降級重試。
 
@@ -53,7 +65,7 @@ PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observa
 
 ## 專案獨立配置
 
-控制端固定用執行帳號主目錄下嘅 `Library/Application Support/Con9soleRelease/observer`，Bot 端用 `/run/con9sole-observer`。兩端各自由可信管理端預配，檔案與目錄限該帳號獨用，唔接受重導路徑或硬連結檔案。唔從 PR、環境變數或網絡請求載入信任來源。只可用已覆核、受保護嘅本機副本。首次由操作員單獨執行 `voice_observation_setup.initialize()` 建立空帳本及外部代次標記，唔會產生金鑰。目錄或標記已有、半途失敗、遺失帳本都唔准自動重設。`inventory()` 只檢查檔案是否存在及基本保護，唔等於身份有效。
+Linux 直連控制端用 `/var/lib/con9sole-observer/controller`。舊 Mac 控制端用執行帳號主目錄下嘅 `Library/Application Support/Con9soleRelease/observer`，Bot 端用 `/run/con9sole-observer`。兩端各自由可信管理端預配，檔案與目錄限該帳號獨用，唔接受重導路徑或硬連結檔案。唔從 PR、環境變數或網絡請求載入信任來源。只可用已覆核、受保護嘅本機副本。首次由操作員單獨執行 `voice_observation_setup.initialize()` 建立空帳本及外部代次標記，唔會產生金鑰。目錄或標記已有、半途失敗、遺失帳本都唔准自動重設。`inventory()` 只檢查檔案是否存在及基本保護，唔等於身份有效。
 
 | 位置 | 必需配置 |
 | --- | --- |
@@ -76,4 +88,4 @@ PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observa
 
 ## 正式界線
 
-驗收用臨時代理、測試公鑰、兩張短效測試憑證、合成批准及隔離 status 程序。呢個版本無正式批核簽發、平台證據收集器、部署入口或自動安裝。未驗正式對端、有效持鎖時嘅正式授權、真人送達、跨機回捲及最後樣本後嘅變化。正式接線須先獨立驗收可信讀回、身份保管及通道，核對 Gateway 無阻塞，保留原有批准、CI、私人核對、備份、健康及回退。首裝依舊版流程，候選無權批准自己。未改 workflow、Bot 啟動或 v2 配對。停用時撤銷批准及專用身份，封存帳本與代次標記，唔好還原舊帳本。
+驗收用臨時代理、測試公鑰、兩張短效測試憑證、合成批准及隔離 status 程序。呢個版本無正式批核簽發、平台證據收集器、部署入口或自動安裝。未驗正式對端、有效持鎖時嘅正式授權、真人送達、跨機回捲及最後樣本後嘅變化。正式接線須先獨立驗收可信讀回、身份保管及通道，核對 Gateway 無阻塞，保留原有批准、CI、私人核對、備份、健康及回退。首裝依舊版流程，候選無權批准自己。未改正式部署 workflow、Bot 啟動或 v2 配對。停用時撤銷批准及專用身份，封存帳本與代次標記，唔好還原舊帳本。

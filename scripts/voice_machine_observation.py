@@ -16,6 +16,7 @@ from scripts import voice_observation_authority as auth
 from scripts import voice_observation_identity as identity
 from scripts import voice_observation_readback as readback
 from scripts import voice_workload as workload
+from scripts import voice_fence
 from scripts.inspect_round_readiness import require_idle
 from scripts.voice_cutover import REPLY_WINDOW
 from scripts.voice_observation import Context, Finding, Restore
@@ -112,6 +113,17 @@ class Coverage:
     humans: int
 
 
+def require_evidence(current):
+    _require(type(current) is Evidence and type(current.release) is auth.Evidence
+             and preflight(current.receiver) is Readiness.COMPATIBLE
+             and current.premerge != current.prerelease and current.release.admin_session == '')
+    for guard in ('scope_authorized', 'premerge_verified', 'prerelease_verified',
+                  'run_current', 'policy_current', 'independent_coverage'):
+        _require(current.release.gates[guard] is True)
+    _text('[a-f0-9]{64}', current.premerge)
+    _text('[a-f0-9]{64}', current.prerelease)
+
+
 class _Session:
     def __init__(self, operations, channel, nonce):
         self.pid = os.getpid()
@@ -128,15 +140,19 @@ class _Session:
 
     def snapshot(self):
         current = self.operations()
-        _require(type(current) is Evidence and type(current.release) is auth.Evidence
-                 and preflight(current.receiver) is Readiness.COMPATIBLE)
-        evidence = replace(current.release, lock=readback._held())
+        require_evidence(current)
+        fence = voice_fence.CURRENT.get()
+        if fence is None:
+            evidence = replace(current.release, lock=readback._held())
+        else:
+            _require(type(fence) is voice_fence.Fence)
+            evidence = current.release
+            fence.check(evidence)
         fields = auth._common(evidence)
-        for guard in ('scope_authorized', 'premerge_verified', 'prerelease_verified',
-                      'run_current', 'policy_current', 'independent_coverage'):
-            _require(evidence.gates[guard] is True)
-        _require(current.premerge != current.prerelease and evidence.admin_session == ''
-                 and self.policy == _policy() and self.root == identity.installation()
+        if fence is not None:
+            fields.update(fence_generation=fence.grant.generation, fence_epoch=fence.grant.epoch,
+                          grant_id=fence.grant.approval)
+        _require(self.policy == _policy() and self.root == identity.installation()
                  and (fields['running'], fields['machine'], fields['active']) ==
                      (current.receiver.running, current.receiver.machine, current.receiver.active))
         fields.update(purpose=_PROTOCOL, generation=self.root.generation, channel=self.root.channel,

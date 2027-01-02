@@ -14,6 +14,8 @@ from unittest.mock import Mock, patch
 from scripts import voice_observation_enrollment as enroll
 from scripts import voice_machine_observation as machine
 from scripts import voice_workload as workload
+from scripts import voice_direct as direct
+from test_voice_fence import setup as setup_fence
 from scripts import voice_workload_link as link
 from scripts import voice_private_transport as transport
 from scripts.voice_observation import Finding
@@ -173,7 +175,7 @@ class MachineTests(ObservationFixture):
         last = dict(first, status='completed') if mode == 'ended' else first
         self.run_read = self.enterContext(patch.object(workload, '_public_json', side_effect=[first,last]))
         enroll.provision_tls(False, workload=True)
-        profile, digest = link.registration('10.0.0.1')
+        profile, digest = link.direct_registration('abc')
         source = self.workflow()
         if mode != 'unenrolled':
             source = link.enrolled_workflow(source, digest)
@@ -194,9 +196,10 @@ class MachineTests(ObservationFixture):
 const crypto = require('node:crypto'), net = require('node:net'), library = require('node:tls');
 const {profile, body, script, fd, mode} = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
 process.env.OBSERVER_PUBLIC_PROFILE = profile;
+if (mode !== 'no_exec') process.env.C9_OBSERVE_EXEC = 'fixture';
 // Pre-admission failures must never reach the issuer. Don't allocate a
 // signing identity in those tests.
-const issuing = mode.startsWith('tcp') || ['match','ended','revoked','wrong_attempt'].includes(mode);
+const issuing = mode.startsWith('direct') || mode.startsWith('tcp') || ['match','ended','revoked','wrong_attempt'].includes(mode);
 const {privateKey, publicKey} = issuing ? crypto.generateKeyPairSync('rsa', {modulusLength:2048}) : {};
 const kid = 'lab-test';
 const key = issuing ? {...publicKey.export({format:'jwk'}),kid,alg:'RS256',use:'sig'} : {};
@@ -212,13 +215,32 @@ const toolkit = {
     return input+'.'+crypto.sign('RSA-SHA256', Buffer.from(input),privateKey).toString('base64url');
   }
 };
+let round = 0, port;
+globalThis.fetch = async (url, opts) => {
+  const {command, stdin, timeout} = JSON.parse(opts.body);
+  const n = round++;
+  if (url !== 'https://api.machines.dev/v1/apps/con9sole-bartender/machines/abc/exec' ||
+      opts.method !== 'POST' || opts.redirect !== 'error' || opts.headers.Authorization !== 'Bearer fixture' ||
+      command.join(' ') !== '/usr/local/bin/python -I /app/scripts/voice_direct_exec.py' ||
+      timeout !== (n===2 ? 300 : 5) || !stdin.startsWith(n+':') || n>3 ||
+      Buffer.from(stdin.slice(2),'base64').includes('eyJraWQiOi')) throw Error();
+  if (mode === 'direct_fail') return new Response(JSON.stringify({exit_code:1,stdout:stdin}));
+  if (mode === 'direct_drop' && n === 3) throw Error();
+  port ??= new net.Socket({fd,readable:true,writable:true});
+  const data = await new Promise((resolve,reject) => {
+    port.once('data',resolve);
+    port.once('end',reject);
+    port.write(stdin+'\\n');
+  });
+  return new Response(JSON.stringify({exit_code:0,exit_signal:0,stderr:'',stdout:data.toString()}));
+};
 function modules(name) {
   if (name !== 'node:tls') return require(name);
   return {connect(opts) {
     bridges++;
+    if (mode.startsWith('direct')) return library.connect(opts);
     if (mode.startsWith('tcp')) {
-      if (opts.host !== '10.0.0.1' || opts.port !== 443) throw Error();
-      const client = library.connect({...opts, host:'127.0.0.1', port:fd});
+      const client = library.connect({...opts, socket:undefined, host:'127.0.0.1', port:fd});
       if (mode === 'tcp_drop') {
         const send = client.write.bind(client);
         client.write = chunk => send(chunk, () => client.end());
@@ -233,7 +255,7 @@ function modules(name) {
 }
 const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
 new AsyncFunction('require','core',script)(modules,toolkit)
- .then(()=>process.stdout.write(JSON.stringify([calls,failed,bridges])))
+ .then(()=>{port?.destroy(); process.stdout.write(JSON.stringify([calls,failed,bridges,...(mode.startsWith('direct')?[round]:[])]));})
  .catch(()=>{process.exitCode=1;});
 """
         tcp = mode.startswith('tcp')
@@ -279,7 +301,9 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                         b, self.live.monitor, lambda: self.actual, self.inspect, self.backup))
                     return a
                 self.receiver = None
-                if tcp:
+                if mode.startswith('direct'):
+                    result = await self.direct_job(src, connect)
+                elif tcp:
                     result, _ = await asyncio.wait_for(asyncio.gather(
                         transport.controller(src, lambda:self.actual, lambda:self.state, self.coverage),
                         transport.receiver(dst, self.live.monitor, lambda:self.actual, self.inspect, self.backup)
@@ -296,6 +320,89 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                 if proc.returncode is None:
                     proc.kill()
                     await proc.wait()
+
+    async def direct_job(self, src, connect):
+        path = str(self.root2/'attest.sock')
+        self.enterContext(patch.object(direct.bridge, 'ENDPOINT', path))
+        fence = setup_fence(self.root2, self.state.release)
+        ready = asyncio.Event()
+        def acquire(release):
+            fence.claim(release)
+            return fence
+        def listener():
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(path)
+            Path(path).chmod(0o600)
+            sock.setblocking(False)
+            sock.listen(1)
+            ready.set()
+            return sock
+        async def fly():
+            await ready.wait()
+            reader, writer = await asyncio.open_connection(sock=src)
+            try:
+                for _ in range(4):
+                    data = await reader.readline()
+                    if not data:
+                        break
+                    result = await asyncio.to_thread(direct.bridge.exchange, data.rstrip(b'\n'))
+                    writer.write(result)
+                    await writer.drain()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        with patch.object(machine.readback, 'lock_status', side_effect=AssertionError('Mac lock')):
+            result, _ = await asyncio.wait_for(asyncio.gather(
+                direct.observe(lambda:self.actual, acquire, listener, connect, lambda:self.state, self.coverage),
+                fly()), 12)
+        with self.assertRaises(ValueError):
+            acquire(self.state.release)
+        return result
+
+    async def test_direct_pinned_job_no_mac(self):
+        self.assertEqual(await self.job('direct'),
+                         ((machine.Readiness.COMPATIBLE, Finding.EMPTY_OBSERVED), [1,0,1,4]))
+        self.backup.assert_awaited_once()
+        self.report.assert_not_awaited()
+        self.assertIsNone(self.probe.confirmed)
+
+    async def test_direct_failed_exec_no_oidc_or_backup(self):
+        result, stats = await self.job('direct_fail')
+        self.assertEqual(stats, [0,1,1,1])
+        self.assertIs(result[1], Finding.UNKNOWN)
+        self.backup.assert_not_awaited()
+
+    async def test_direct_lost_after_backup(self):
+        result, stats = await self.job('direct_drop')
+        self.assertEqual(stats, [1,1,1,4])
+        self.assertIs(result[1], Finding.UNKNOWN)
+        self.backup.assert_awaited_once()
+
+    async def test_direct_legacy_stops_before_claim(self):
+        forbidden = Mock(side_effect=AssertionError)
+        for actual, status in ((replace(self.actual, protocol='v2'), machine.Readiness.LEGACY),
+                               (None, machine.Readiness.HOLD)):
+            result = await direct.observe(lambda:actual, forbidden, forbidden, forbidden, forbidden, forbidden)
+            self.assertEqual(result, (status, Finding.UNKNOWN))
+        forbidden.assert_not_called()
+
+    async def test_direct_unverified_evidence_before_claim(self):
+        forbidden = Mock(side_effect=AssertionError)
+        self.state.release.gates['independent_coverage'] = False
+        result = await direct.observe(lambda:self.actual, forbidden, forbidden, forbidden,
+                                      lambda:self.state, forbidden)
+        self.assertEqual(result, (machine.Readiness.HOLD, Finding.UNKNOWN))
+        forbidden.assert_not_called()
+
+    async def test_direct_no_exec_permission(self):
+        self.assertEqual(await self.job('no_exec'), ((machine.Readiness.HOLD, Finding.UNKNOWN), [0,1,0]))
+        self.backup.assert_not_awaited()
+
+    def test_direct_frame_order_bound(self):
+        self.assertEqual(direct.bridge.unpack(b'0:YQ==', 0), b'a')
+        for frame in (b'3:YQ==', b'0:', b'0:YQ===', b'0:' + b'YQ=='*9000):
+            with self.assertRaises(ValueError):
+                direct.bridge.unpack(frame, 0)
 
     async def test_pinned_job_to_controller_to_bot(self):
         self.assertEqual(await self.job('match'),

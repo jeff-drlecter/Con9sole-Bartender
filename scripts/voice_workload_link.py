@@ -27,13 +27,22 @@ def private_address(address):
 
 def registration(address):
     """Return public enrollment material only. Never write files or configure GitHub."""
-    from scripts.voice_observation_enrollment import _cert
     private_address(address)
+    return _profile(address=address)
+
+
+def direct_registration(machine_id):
+    from scripts.voice_observation_authority import _text
+    return _profile(machine=_text('[a-f0-9]{1,32}', machine_id))
+
+
+def _profile(**route):
+    from scripts.voice_observation_enrollment import _cert
     leaf = identity._folder(False)/'workload.crt'
     pin = _cert(leaf, True, workload=True)
     certificate = identity._public(leaf)
     _require(identity._pin(ssl.PEM_cert_to_DER_cert(certificate)) == pin)
-    text = json.dumps(dict(address=address, certificate=certificate), separators=(',', ':'))
+    text = json.dumps(dict(**route, certificate=certificate), separators=(',', ':'))
     return text, hashlib.sha256(text.encode('ascii')).hexdigest()
 
 

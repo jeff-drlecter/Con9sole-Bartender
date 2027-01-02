@@ -46,20 +46,58 @@ jobs:
             const profileDigest = null;
             const tls = require('node:tls');
             const {createHash, X509Certificate} = require('node:crypto');
-            const {isIPv4} = require('node:net');
+            const {Duplex} = require('node:stream');
             const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-            let conn;
+            let conn, wire;
+            const cancel = new AbortController();
             try {
               const text = process.env.OBSERVER_PUBLIC_PROFILE;
               if (core.isDebug() || !text || text.length > 8192 || hash(text) !== profileDigest)
                 throw Error();
-              const {address, certificate} = JSON.parse(text);
-              if (!isIPv4(address) || !/^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)/.test(address))
+              const {machine, certificate} = JSON.parse(text);
+              // Dedicated, command-scoped Machine exec credential. Deliberately
+              // not mounted in this Draft. Never inherit the deploy token.
+              const access = process.env.C9_OBSERVE_EXEC;
+              if (!access || typeof machine !== 'string' || !/^[a-f0-9]{1,32}$/.test(machine) || /^0+$/.test(machine))
                 throw Error();
               const pin = hash(new X509Certificate(certificate).raw);
               const alpn = 'con9sole-workload-1';
+              const url = 'https://api.machines.dev/v1/apps/con9sole-bartender/machines/' + machine + '/exec';
+              let seq = 0;
+              async function exchange(chunk) {
+                const n = seq++;
+                const stdin = n + ':' + chunk.toString('base64');
+                if (n >= 4 || stdin.length > 32768 || !chunk.length) throw Error();
+                const timeout = n === 2 ? 300 : 5;
+                const command = ['/usr/local/bin/python','-I','/app/scripts/voice_direct_exec.py'];
+                const reply = await globalThis.fetch(url, {
+                  method:'POST', redirect:'error', headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
+                  signal:AbortSignal.any([cancel.signal, AbortSignal.timeout(timeout*1000)]),
+                  body:JSON.stringify({command, stdin, timeout})
+                });
+                if (reply.status !== 200 || reply.redirected) throw Error();
+                let size = 0, parts = [];
+                for await (const part of reply.body) {
+                  if ((size += part.length) > 65536) throw Error();
+                  parts.push(part);
+                }
+                const r = JSON.parse(Buffer.concat(parts).toString('utf8'));
+                if (r.exit_code !== 0 || ('exit_signal' in r && r.exit_signal !== 0) ||
+                    ('stderr' in r && r.stderr !== '') || typeof r.stdout !== 'string' ||
+                    r.stdout.length > 32768 || !r.stdout.startsWith(n+':')) throw Error();
+                const data = Buffer.from(r.stdout.slice(2),'base64');
+                if (!data.length || n+':'+data.toString('base64') !== r.stdout) throw Error();
+                wire.push(data);
+              }
+              wire = new Duplex({
+                read(){},
+                write(chunk, encoding, done) {
+                  exchange(chunk).then(() => done(), () => done(Error('exchange unavailable')));
+                }
+              });
+              wire.on('error', () => conn?.destroy(Error('transport unavailable')));
               conn = tls.connect({
-                host:address, port:443, servername:'workload.con9sole.invalid',
+                socket:wire, servername:'workload.con9sole.invalid',
                 ca:certificate, minVersion:'TLSv1.3', maxVersion:'TLSv1.3',
                 ALPNProtocols:[alpn], rejectUnauthorized:true
               });
@@ -106,5 +144,7 @@ jobs:
             } catch {
               core.setFailed('Private observation unavailable');
             } finally {
+              cancel.abort();
               if (conn) conn.destroy();
+              if (wire) wire.destroy();
             }
