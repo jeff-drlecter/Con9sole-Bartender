@@ -67,7 +67,68 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum('已記錄' in x.args[0] for x in self.inter.followup.send.call_args_list), 1)
         self.assertEqual(await self.probe.sample(frame('after-backup', 'f')), 0)
         self.assertIsNone(await self.probe.sample(frame('after-backup', 'f')))
-        self.assertEqual(self.probe.read_count.await_count, 2)
+        self.assertEqual(self.probe.read_count.await_count, 3)
+        await asyncio.wait_for(view._expiry, 1)
+        self.assertTrue(view.children[0].disabled)
+        self.inter.followup.send.return_value.edit.assert_awaited_once()
+
+    async def test_delayed_delivery_disables_only_original_without_accepting(self):
+        await self.arm()
+        message = self.inter.followup.send.return_value
+        with patch('features.voice_confirmation.monotonic', wraps=ipc.monotonic) as clock:
+            async def late(*args, **kwargs):
+                self.assertTrue(kwargs['wait'])
+                self.assertIn(':R>', args[0])
+                clock.return_value = kwargs['view'].deadline - 59
+                return message
+            self.inter.followup.send.side_effect = late
+            view = await report(self.cog, self.inter)
+            await asyncio.wait_for(view._expiry, 1)
+            self.assertTrue(view.children[0].disabled)
+            self.assertFalse(view.current(self.inter))
+            message.edit.assert_awaited_once()
+            self.assertIs(message.edit.call_args.kwargs['view'], view)
+            self.assertEqual(view.children[0].label, '本輪按鈕已失效，請以發布結果為準')
+            self.assertFalse(message.edit.call_args.kwargs['allowed_mentions'].to_dict()['parse'])
+            self.assertEqual(self.inter.followup.send.await_count, 1)
+            self.assertFalse(self.wait.done())
+            self.assertFalse(self.probe.manual.answer.done())
+
+    async def test_cancelled_report_edit_error_never_resends(self):
+        await self.arm()
+        message = self.inter.followup.send.return_value
+        message.edit.side_effect = OSError('synthetic disconnect')
+        view = await report(self.cog, self.inter)
+        self.wait.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.wait
+        with self.assertLogs('features.voice_confirmation', level='WARNING'):
+            await asyncio.wait_for(view._expiry, 1)
+        self.assertTrue(view.children[0].disabled)
+        message.edit.assert_awaited_once()
+        self.assertEqual(self.inter.followup.send.await_count, 1)
+        self.assertIsNone(await self.probe.sample(frame('after-backup', 'f')))
+
+    async def test_private_display_deadline_is_earliest_live_limit(self):
+        await self.arm()
+        item = self.probe.pending_manual()
+        item.opened = ipc.monotonic() - ipc.MANUAL_WAIT + 4
+        item.first = ipc.monotonic() - ipc.PAIR_WINDOW + 2
+        view = await report(self.cog, self.inter)
+        self.assertIsNone(view)
+        self.assertFalse(self.wait.done())
+
+    async def test_lost_click_acknowledgement_does_not_confirm_or_resend(self):
+        await self.arm()
+        view = await report(self.cog, self.inter)
+        self.inter.response.defer.side_effect = TimeoutError('synthetic disconnect')
+        with self.assertLogs('features.voice_confirmation', level='WARNING') as logs:
+            await view.children[0].callback(self.inter)
+        self.assertIn('acknowledgement unavailable', logs.output[0])
+        self.assertNotIn('synthetic disconnect', logs.output[0])
+        self.assertFalse(self.wait.done())
+        self.assertFalse(self.probe.manual.answer.done())
+        self.assertEqual(self.inter.followup.send.await_count, 1)
 
     async def test_wrong_scope_and_no_confirmation_on_report_alone(self):
         await self.arm()
@@ -185,9 +246,9 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.probe.confirm_manual(view.item, view.observed))
         await view.children[0].callback(self.inter)
         self.assertEqual(await self.wait, 0)
-        with patch.object(ipc, 'monotonic', return_value=view.observed + 10):
+        with patch.object(ipc, 'monotonic', return_value=self.probe.confirmed + 10):
             self.assertIsNone(await self.probe.sample(frame('after-backup', 'f')))
-        self.assertEqual(self.probe.read_count.await_count, 1)
+        self.assertEqual(self.probe.read_count.await_count, 2)
 
     async def test_fractional_confirmation_deadline(self):
         # Subtracting these timestamps rounds the elapsed time below ten.
@@ -213,4 +274,75 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
                 clock.return_value = start
                 self.assertEqual(await probe.sample(frame('after-backup', 'f')), expected)
                 self.assertIsNone(await probe.sample(frame('after-backup', '1')))
-                self.assertEqual(probe.read_count.await_count, 2 if expected == 0 else 1)
+                self.assertEqual(probe.read_count.await_count, 3 if expected == 0 else 2)
+
+    async def test_full_minute_click_then_fresh_count_and_final_sample(self):
+        await self.arm()
+        view = await report(self.cog, self.inter)
+        self.assertGreaterEqual(view.deadline - ipc.monotonic(), 60)
+        stamp = view.observed + 61
+        with (patch.object(ipc, 'monotonic', return_value=stamp),
+              patch('features.voice_confirmation.monotonic', return_value=stamp)):
+            await view.children[0].callback(self.inter)
+            self.assertEqual(await self.wait, 0)
+            self.assertEqual(self.probe.confirmed, stamp)
+            self.assertEqual(await self.probe.sample(frame('after-backup','f')), 0)
+            self.assertEqual(self.probe.read_count.await_count, 3)
+
+    async def test_unknown_recheck_consumes_even_with_two_views(self):
+        await self.arm()
+        views = [await report(self.cog, self.inter) for _ in range(2)]
+        self.probe.read_count.return_value = None
+        await asyncio.gather(*(v.children[0].callback(self.inter) for v in views))
+        self.assertIsNone(await self.wait)
+        self.assertEqual(self.probe.read_count.await_count, 2)
+        self.assertIsNone(await self.probe.sample(frame('after-backup','f')))
+
+    async def test_revision_changed_during_recheck(self):
+        await self.arm()
+        view = await report(self.cog, self.inter)
+        async def change():
+            self.rev += 1
+            return 0
+        self.probe.read_count.side_effect = change
+        await view.children[0].callback(self.inter)
+        self.assertIsNone(await self.wait)
+        self.assertIsNone(self.probe.confirmed)
+
+    async def test_click_deadline_is_exclusive(self):
+        await self.arm()
+        view = await report(self.cog, self.inter)
+        with patch('features.voice_confirmation.monotonic', return_value=view.deadline):
+            await view.children[0].callback(self.inter)
+        self.assertFalse(self.wait.done())
+        self.assertEqual(self.probe.read_count.await_count, 1)
+
+    async def test_full_click_window_excludes_ack_and_fresh_recheck(self):
+        await self.arm()
+        with (patch.object(ipc, 'monotonic', return_value=ipc.monotonic()) as clock,
+              patch('features.voice_confirmation.monotonic', clock),
+              patch('cogs.community_levels.time', monotonic=clock)):
+            message = self.inter.followup.send.return_value
+
+            async def deliver(*args, **kwargs):
+                if 'view' in kwargs:
+                    clock.return_value = kwargs['view'].deadline - 60.5
+                return message
+
+            async def acknowledge(**kwargs):
+                clock.return_value += 1.6
+
+            async def fresh():
+                clock.return_value += 2
+                return 0
+
+            self.inter.followup.send.side_effect = deliver
+            view = await report(self.cog, self.inter)
+            clock.return_value += 59
+            self.inter.response.defer.side_effect = acknowledge
+            self.probe.read_count.side_effect = fresh
+            await view.children[0].callback(self.inter)
+            self.assertGreater(clock.return_value, view.deadline)
+            self.assertEqual(await self.wait, 0)
+            self.assertEqual(self.probe.confirmed, clock.return_value - 2)
+            self.assertEqual(await self.probe.sample(frame('after-backup', 'f')), 0)

@@ -25,6 +25,19 @@ def split(suite):
             groups[index] = unittest.TestSuite(mod for mod in group if mod is not cutover)
             groups[1 - index].addTest(cutover)
             break
+    # The direct GitHub runner now exercises a full TLS exchange and signed
+    # policy per case. Keep that suite away from the long cutover fixtures.
+    for index, group in enumerate(groups):
+        if any(next(ids(mod), '').startswith('test_voice_cutover.') for mod in group):
+            for target, name in ((1 - index, 'test_voice_machine_observation'),
+                                 (1 - index, 'test_voice_observation_link'),
+                                 (1 - index, 'test_voice_fence'),
+                                 (1 - index, 'test_voice_observation_authority')):
+                for mod in list(groups[1 - target]):
+                    if next(ids(mod), '').startswith(name + '.'):
+                        groups[1 - target] = unittest.TestSuite(m for m in groups[1 - target] if m is not mod)
+                        groups[target].addTest(mod)
+            break
     return groups
 
 

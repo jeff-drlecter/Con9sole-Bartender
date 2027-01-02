@@ -25,6 +25,7 @@ MIN_READY_BACKUPS = 3
 FIRST_LIMIT = 8
 NORMAL_LIMIT = 3
 POLICY_DIR = '.retention-v1'
+OBSERVATION_DIR = '.comparison-v1'
 BACKUP_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}')
 
 
@@ -173,14 +174,17 @@ def ensure_backup_space(destination, required, prune, limit):
     return removed
 
 
-def backup(root, target, *, environ=None, prune_if_needed=False, maintain_reserve=False):
+def backup(root, target, *, environ=None, prune_if_needed=False, maintain_reserve=False, observation=None):
+    if observation is not None and (not re.fullmatch('[0-9a-f]{64}', observation)
+                                    or prune_if_needed or maintain_reserve):
+        raise ValueError('Invalid observation backup scope.')
     if maintain_reserve and not prune_if_needed:
         raise ValueError('Reserve maintenance requires explicit pruning approval.')
     root = Path(root).resolve(strict=True)
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return _backup_locked(root, target, environ, prune_if_needed, maintain_reserve)
+        return _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, observation)
     finally:
         os.close(directory)
 
@@ -206,7 +210,27 @@ def copy_store(source, copied, relative):
         source.backup(copied)
 
 
-def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve):
+def _comparison_reserve(destination, files, copies, *, floor=0):
+    # SQLite's online copy includes committed pages still in WAL. Re-read
+    # both sizes, including after copying, without checkpointing active DBs.
+    size = 0
+    for path in files:
+        wal = path.with_name(path.name + '-wal')
+        if wal.is_symlink() or path.is_symlink():
+            raise ValueError('Unexpected comparison source link.')
+        try:
+            size += wal.stat().st_size
+        except FileNotFoundError:
+            pass
+        size += path.stat().st_size
+    budget = max(floor, 2 * size + 1024 * 1024)
+    usage = checked_usage(destination)
+    if usage.free < copies * budget + (usage.total * 15 + 99) // 100:
+        raise ValueError('Observation would consume the release reserve.')
+    return budget
+
+
+def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, observation=None):
     env = os.environ if environ is None else environ
     if not re.fullmatch(r'[0-9a-f]{40}', target):
         raise ValueError('A full target commit SHA is required.')
@@ -243,8 +267,15 @@ def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve):
     if not files:
         raise ValueError('Runtime is empty; refusing an empty backup.')
     required = 2 * sum(p.stat().st_size for p in files) + 1024 * 1024
+    if observation is not None:
+        # Do not mint a release restore point or consume normal retention.
+        # Reserve room for the next full backup *and* the normal free-space
+        # target. No retries over an unreconciled or partial shadow copy.
+        required = _comparison_reserve(destination, files, 2, floor=required)
+        destination = destination / OBSERVATION_DIR
+        destination.mkdir(mode=0o700, exist_ok=False)
     limit = claim_limit(destination, target) if maintain_reserve else None
-    removed = ensure_backup_space(destination, required, prune_if_needed, limit)
+    removed = 0 if observation is not None else ensure_backup_space(destination, required, prune_if_needed, limit)
     folder = destination / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex)
     folder.mkdir(mode=0o700)
     manifest = dict(target_sha=target, started_at=datetime.now(timezone.utc).isoformat(),
@@ -286,10 +317,17 @@ def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve):
         for item in manifest['files']:
             if hashlib.sha256((folder / 'stores' / item['path']).read_bytes()).hexdigest() != item['sha256']:
                 raise ValueError('Backup readback failed.')
+        if observation is not None:
+            manifest['observation'] = observation
         manifest.update(ready=True, pruned_backups=removed, completed_at=datetime.now(timezone.utc).isoformat())
         marker = folder / 'manifest.json'
-        marker.write_text(json.dumps(manifest, indent=2))
-        marker.chmod(0o600)
+        pending = marker if observation is None else folder / '.pending'
+        pending.write_text(json.dumps(manifest, indent=2))
+        pending.chmod(0o600)
+        if observation is not None:
+            captured = sum((folder / 'stores' / entry['path']).stat().st_size for entry in manifest['files'])
+            _comparison_reserve(destination, files, 1, floor=max(required, 2 * captured + 1024 * 1024))
+            pending.replace(marker)
     except Exception:
         # Partial files remain private for diagnostics, without a ready marker.
         raise RuntimeError('Backup incomplete; deployment must stop.') from None

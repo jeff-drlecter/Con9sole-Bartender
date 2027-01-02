@@ -1,5 +1,88 @@
 # Con9sole Bartender Operations
 
+## C9-32 supervised installation candidate
+
+The production workflow in this candidate is unchanged from main at
+`5bf2989`. Merging to main still starts the existing production procedure.
+Do **not** merge to test it. The incumbent Bot handles the final private
+observation. A new receiver cannot approve or change its own installation.
+Use the existing single lock, explicit authorization for the entire pending
+range, exact-head review and CI, fresh checks, backup, recovery and post-release
+verification. An expired or unacknowledged report stops the release.
+
+The proposed split between ordinary CI and signed promotion is an **offline
+fixture** at `tests/fixtures/unenrolled-release.yml.txt`. It cannot run from
+Actions. It would return `ci-only` on a stock runner, so it must not replace
+the working release workflow before independent enrollment, end-to-end
+acceptance and a separate activation decision. There is no runtime fallback
+from a failed admission to a manual or emergency release. The receiver can
+only compare evidence and is disabled without enrollment. This version does
+not guarantee unattended subsequent releases.
+
+### Release authority boundary
+
+The admission client reads only the externally managed public enrollment
+`/etc/con9sole-release/authority.json`. It pins Machine, lock generation and
+separate Ed25519 keys for the range issuer and live lock controller. Do not
+bootstrap it from checkout, a job input, an environment assertion or an
+observation key. A missing installation stays CI-only. Incomplete installations
+fail. A stock hosted runner has no such enrollment. Root ownership alone is
+insufficient if a job can modify it. Independent provisioning and isolation
+from candidate code must be verified before enabling this route.
+
+The only permitted transport is a dedicated Machine Exec channel restricted
+to the exact command `/usr/local/libexec/con9sole-release-readback`. Never
+give it the deployment key or the observation identity. No command, secret,
+external signer, privileged client installation or migration is installed by
+this PR. The protected command must authenticate the exact caller and phase
+independently before using `release_control.respond`. Do not expose that
+handler directly to workflow input. The controller supplies the already-held
+fence and a fresh authoritative policy read on every call. The attestor signs
+only lock responses. The separate issuer binds the release evidence, full
+first-parent range, CI attempt, route and grant. The current supervised checks
+remain mandatory. Never substitute an observation approval for a release grant.
+
+Reconcile the old authority and quiesce all writers before moving the single
+ledger. A live independent monotonic witness outside its restore domain is
+required. Never create a competing lock. The release CLI cannot acquire or
+release one. The last reservation requires a durable uncertain-state readback
+against both the ledger and witness. Lost replies require terminal reconciliation,
+never another seal. Do not restore an earlier lock database on Bot rollback.
+
+### One supervised installation is a condition, not a proven outcome
+
+Keep the installed v2 probe and its human confirmation intact. This image can
+also start a **comparison-only** receiver in the Bot process. No enrollment,
+no listener. In a separately provisioned private Bot directory the exact
+`shadow-only` record binds protocol, installed image, Machine and certificate
+pair. Only the local `shadow.sock` accepts a mutually authenticated session.
+An occupied path is never replaced. A crash leaving that path, missing trust
+or a different workload requires reconciliation. Do not fall back to TCP.
+
+The isolated direct host uses `connect_shadow` and an independently gated
+archive adapter. Only after the first live sample can the adapter correlate
+an online backup to this session and its fresh challenge. The Bot checks the
+returned backup under the fixed data directory, including the plan digest
+and every file checksum. It never writes or prunes a backup. Tagged backups
+cannot request pruning. A single private `.comparison-v1` directory under
+`release_backups` is excluded from normal retention. Creation requires room
+for both copies and the usual free-space target. Count pending SQLite WAL
+bytes and recheck space before publishing a ready marker. Even an empty or incomplete
+directory blocks another comparison. Keep it until independent reconciliation.
+Only the authorised custodian may then remove that exact temporary directory
+after verifying its identity and contents. No automatic cleanup or retry.
+The production backup command is unchanged and cannot
+serve as this adapter. An untagged archive or old success cannot satisfy it.
+
+No host adapter, issuer, lock migration, enrollment, new production permission
+or automatic activation is installed by this change. Before arranging even
+the supervised step, verify the independent authority and sole lock, the full
+pending range and both sides of a supported handoff. Rehearse the subsequent
+authorized release without a human, including failed handoff and rollback.
+After installation require a live comparison and a separately reviewed
+controller before any change to the installed cutover condition. A diagnostic
+success never satisfies that condition. Discard the draft for rollback.
+
 ## Production
 
 - GitHub repository: `jeff-drlecter/Con9sole-Bartender`
@@ -129,12 +212,19 @@ the existing admin channel can offer an acknowledgement. Match the
 candidate prefix and exact run.attempt against the locked release.
 Only the same administrator may click. This confirms an observation,
 not ownership of the external release lock or permission to deploy.
-Do not click for another operator. The 45-second wait is separate from
-the original 300-second pair deadline and neither five-second sample
-is extended. Confirm promptly. At ten seconds from command entry even
-the start of a final sample is too late. Reserve the full five seconds
-for the final transport and validation so the observation is still
-under 15 seconds old at dispatch. Missing, busy, unclear,
+Do not click for another operator. The new receiver waits at most 90 seconds within the
+original 300-second pair. Only the human wait uses non-interactive flyctl SSH
+on the exact machine with a 95-second outer limit. Require clean exit, no
+stderr, a strict JSON envelope and the matching guard receipt. Never fall
+back or retry. Both automated reads still use five-second Machine Exec.
+Offer up to 75 seconds for human review. Withhold or
+retire a page with less than 60 seconds remaining on delivery. The current
+receiver governs first installation, so its old 10-second button cannot be
+extended by a newer runner. A click requests a fresh inventory within four
+seconds. Recheck identity, revision and the attempt before accepting. Start
+the final sample within ten seconds of that new inventory's start, leaving
+the full five seconds for dispatch within the original 15-second freshness
+limit. The earlier displayed count alone can never authorize cutover. Missing, busy, unclear,
 changed or late evidence means stop, never infer consent or retry.
 Routine queries remain private and do not acknowledge a release.
 
@@ -219,6 +309,17 @@ or aiohttp 3.14.5. A disconnect, resync, visibility change, join followed
 by leave, unsupported receiver or missing coverage stops the attempt.
 Neither SSH output nor member details are published. The separate protected
 emergency process below and its manual checks remain unchanged.
+
+Only a parsed update for an already cached human outside voice and stage
+can leave the member revision unchanged. The pinned parser must demonstrate
+unchanged roles, screening, join time, timeout and flags on that guild. Missing parser
+evidence, updates to the Bot, membership changes, and all voice transitions
+still invalidate the observation. During HTTP inventory a fixed local
+`scope_revision` diagnostic distinguishes a changed revision from socket,
+sequence, readiness, guild, identity, intent, pending parser or rate limit
+failures. An older `scope_changed` alone cannot identify the cause.
+No category permits a retry or clearance. The running image supplies this
+reader, so the initial install still has to pass the previous reader.
 
 This cannot see events in transit or cancel an update after dispatch.
 There is still a race from the last observed sample through CLI startup

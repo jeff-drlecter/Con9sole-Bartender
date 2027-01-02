@@ -75,7 +75,8 @@ gate.dispatch(os.environ, {}, None, sys.argv[1:])' "${@:4}"
 REMOTE = r"""
 from pathlib import Path
 import os, sys, shlex
-from core import voice_probe_ipc as ipc
+# Only the actual socket child below needs the IPC module. Importing it
+# in every fake flyctl invocation also starts loading asyncio for status.
 args = sys.argv[1:]
 def record(name):
     with open('trace', 'a') as out:
@@ -88,7 +89,7 @@ if args[:2] == ['deploy', '--image']:
     sys.exit(1 if os.getenv('FAIL_DEPLOY') else 0)
 if args[0] == 'status':
     sys.exit(0)
-if args[:2] == ['ssh','console']:
+if args[:2] == ['ssh','console'] and ('--machine' not in args or '--match-plans' in args[-1]):
     name = 'persisted' if '--match-plans' in args[-1] else 'precheck'
     target = ['--machine', os.environ['MACHINE']] if name == 'persisted' else []
     assert args[2:-1] == ['--app', 'con9sole-bartender', *target, '-C']
@@ -104,8 +105,10 @@ if remote[:2] == ['/bin/sh', '-c']:
     active = encode(dict(image=remote[5], active=os.environ['GITHUB_SHA'])).decode()
     print(json.dumps({'stdout': active + '\nguard-exited-zero\n'}))
     sys.exit(0)
-limit = '50' if remote[8] == 'manual' else '5'
-assert args[:-1] == ['machine','exec','--app','con9sole-bartender','--json','--timeout',limit,os.environ['MACHINE']]
+if remote[8] == 'manual':
+    assert args[:-1] == ['ssh','console','--app','con9sole-bartender','--machine',os.environ['MACHINE'],'--quiet','-C']
+else:
+    assert args[:-1] == ['machine','exec','--app','con9sole-bartender','--json','--timeout','5',os.environ['MACHINE']]
 assert remote[:3] == ['python', '-u', '-c']
 # Run the actual exit wrapper and guard. Only redirect /app and the IPC socket.
 assert "cwd='/app'" in remote[3]
@@ -114,6 +117,10 @@ wrapper = remote[3].replace("cwd='/app'", "cwd='.'")
 bootstrap = Path('socket_fixture.py').read_text()
 wrapper = wrapper.replace('child = subprocess.run(', 'payload = ' + repr(bootstrap) + ' + payload\nchild = subprocess.run(')
 child = subprocess.run([sys.executable, '-u', '-c', wrapper, *remote[4:]], capture_output=True)
+if remote[8] == 'manual':
+    sys.stdout.buffer.write(child.stdout)
+    sys.stderr.buffer.write(child.stderr)
+    sys.exit(child.returncode)
 data = {'stdout': child.stdout.decode()}
 if child.returncode:
     data['exit_code'] = child.returncode
@@ -331,6 +338,21 @@ fi
         self.assertEqual(self.trace().count('deploy'), 1)
         self.assertLess(self.trace().index('persisted'), self.trace().index('after-backup'))
 
+    async def test_final_busy_even_after_successful_click(self):
+        await self.begin()
+        original = self.probe.sample
+        async def occupied(request):
+            if b' after-backup ' in request:
+                self.gateway.guild._voice_states.update(fixture((12, 102))._voice_states)
+                self.gateway.guild._voice_states[12].channel = self.gateway.guild.get_channel(102)
+            return await original(request)
+        self.probe.sample = occupied
+        result = await self.shell()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b'occupied', result.stderr)
+        self.assertEqual(self.trace()[-1], 'after-backup')
+        self.assertNotIn('deploy', self.trace())
+
     async def test_observed_busy_success_is_a_stop(self):
         await self.begin()
         self.gateway.guild._voice_states.update(fixture((12, 102))._voice_states)
@@ -339,8 +361,8 @@ fi
         self.assertEqual(await self.monitor.read_count(), 1)
         result = await self.shell()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(b'occupied', result.stderr)
-        self.assertEqual(self.trace()[-1], 'after-backup')
+        self.assertEqual(self.trace()[-1], 'manual')
+        self.assertNotIn('after-backup', self.trace())
         self.assertNotIn('deploy', self.trace())
 
     async def test_changes_between_checks(self):
@@ -532,6 +554,19 @@ class ResponseTests(unittest.TestCase):
                     gate.check('after-backup', context, 'e'*32, SNAPSHOT)
                 self.assertEqual(invoke.call_count, 1)
                 self.assertEqual(invoke.call_args.kwargs['timeout'], 5)
+
+    def test_manual_ssh_is_bounded_and_never_falls_back(self):
+        for outcome in (subprocess.TimeoutExpired('fixture', 95),
+                        subprocess.CompletedProcess([], 1, b'', b''),
+                        subprocess.CompletedProcess([], 0, b'{}', b'warning'),
+                        subprocess.CompletedProcess([], 0, b'{}', b'')):
+            with patch.object(gate.subprocess, 'run', side_effect=[outcome]) as invoke:
+                with self.assertRaises(gate.Hold):
+                    gate.check('manual', gate.identity(ENV), 'e'*32)
+                self.assertEqual(invoke.call_count, 1)
+                self.assertEqual(invoke.call_args.kwargs['timeout'], 95)
+                self.assertEqual(invoke.call_args.args[0][1:-1], [
+                    'ssh', 'console', '--app', 'con9sole-bartender', '--machine', MACHINE, '--quiet', '-C'])
 
     def test_successful_cli_is_not_a_successful_remote_exit(self):
         def unpack(data):

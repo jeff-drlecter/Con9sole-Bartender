@@ -1,0 +1,420 @@
+name: 🚀 Fly Deploy (Remote Builder Fallback)
+
+on:
+  push:
+    branches: [ main ]   # CI by default. A push alone cannot enter production.
+  workflow_dispatch:
+    inputs:
+      emergency_voice:
+        description: "Emergency voice only (Beta) — requires Jeff's separate approval"
+        type: boolean
+        default: false
+      incident_pr:
+        description: "Emergency only — merged PR number"
+        type: string
+      reviewed_head:
+        description: "Emergency only — reviewed PR head (40 hex)"
+        type: string
+      release_commit:
+        description: "Emergency only — resulting main commit (40 hex)"
+        type: string
+      incident_reason:
+        description: "Emergency only — public reason without personal data"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  # Keep the OIDC workflow reference set unchanged. Tests enforce CI parity.
+  runtime-python:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install --disable-pip-version-check --require-hashes -r requirements.txt
+      - run: python -m pip check
+      - run: timeout 120 python scripts/verify.py all --jobs 2
+
+  validate:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        id: dependencies
+        run: python -m pip install --disable-pip-version-check --require-hashes -r requirements.txt
+
+      - name: Verify Python source, agent configuration and regression suite
+        run: timeout 120 python scripts/verify.py all --jobs 2
+
+      - name: Replay the four-person draft and capture its SDK responses
+        id: replay
+        if: github.event_name == 'pull_request' && !cancelled() && steps.dependencies.outcome == 'success'
+        run: |
+          if [ -z "$(fc-list :lang=zh family)" ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y fonts-noto-cjk
+          fi
+          python scripts/verify.py draft-replay --artifacts-dir "$RUNNER_TEMP/draft-evidence"
+
+      - name: Save draft replay evidence
+        if: github.event_name == 'pull_request' && !cancelled() && steps.replay.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plan-draft-replay
+          path: |
+            ${{ runner.temp }}/draft-evidence/draft-replay-*/trace.json
+            ${{ runner.temp }}/draft-evidence/draft-replay-*/replay.html
+            ${{ runner.temp }}/draft-evidence/draft-replay-*/replay.png
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Audit locked dependencies and verify container security
+        shell: bash
+        run: |
+          # Docker installs its own hash-locked packages. Both checks must succeed.
+          (
+            python -m pip install pip-audit==2.10.0
+            python -m pip_audit -r requirements.txt --progress-spinner off
+          ) &
+          audit_pid=$!
+          mkdir -p migration_private
+          python -c "from pathlib import Path; Path('migration_private/never-package.txt').write_text('build exclusion probe'); Path('.env.security-check').write_text('not a credential')"
+          mkdir -p cogs/__pycache__
+          touch cogs/__pycache__/build-probe.pyc
+          docker build -t bartender-security-test .
+          docker run --rm --entrypoint python bartender-security-test -c "from pathlib import Path; assert not Path('/app/cogs/__pycache__/build-probe.pyc').exists(); assert not Path('/app/migration_private').exists(); assert not Path('/app/.env.security-check').exists()"
+          docker volume create bartender-security-test
+          docker run --rm --user 0 --entrypoint python -v bartender-security-test:/data bartender-security-test -c "from pathlib import Path; Path('/data/existing.txt').write_text('preserve me')"
+          docker run --rm -v bartender-security-test:/data bartender-security-test python scripts/verify_runtime_identity.py --self-test
+          docker volume rm bartender-security-test
+          wait "$audit_pid"
+
+  admission:
+    needs: [runtime-python, validate]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == '1'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      decision: ${{ steps.scope.outputs.decision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The resident planner validates routes via the Discord SDK even on image releases.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --disable-pip-version-check --require-hashes -r requirements.txt
+      - id: scope
+        env:
+          RESIDENT_BEFORE: ${{ github.event.before }}
+          RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
+        run: |
+          decision="$(python -m scripts.release_admission inspect)"
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+
+  # Check first: referencing an environment that does not exist can create it.
+  emergency_policy:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.emergency_voice
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      identity: ${{ steps.policy.outputs.identity }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: policy
+        run: |
+          identity="$(python3 -m scripts.emergency_voice_release policy)"
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+
+  emergency_review:
+    needs: emergency_policy
+    if: needs.emergency_policy.result == 'success' && needs.emergency_policy.outputs.identity != ''
+    environment: emergency-voice
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      REVIEW_ENVIRONMENT_ID: ${{ needs.emergency_policy.outputs.identity }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Jeff's approval before entering production
+        run: python3 -m scripts.emergency_voice_release review
+
+  deploy:
+    needs: [emergency_policy, emergency_review, admission]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && github.ref_protected && github.run_attempt == '1' &&
+        needs.admission.result == 'success' && startsWith(needs.admission.outputs.decision, 'bound-') &&
+        needs.emergency_policy.result == 'skipped' && needs.emergency_review.result == 'skipped') ||
+       (github.event_name == 'workflow_dispatch' && inputs.emergency_voice && needs.admission.result == 'skipped' &&
+        needs.emergency_policy.result == 'success' && needs.emergency_review.result == 'success'))
+    environment: production
+    env:
+      REVIEW_ENVIRONMENT_ID: ${{ needs.emergency_policy.outputs.identity }}
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+
+    concurrency:
+      group: fly-deploy-${{ github.ref }}
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check --require-hashes -r requirements.txt
+
+      - name: Verify Python source, agent configuration and regression suite
+        run: timeout 120 python scripts/verify.py all --jobs 2
+
+      - name: Require a protected, version-bound emergency request or an ordinary release
+        id: request
+        run: |
+          mode="$(python -m scripts.emergency_voice_release request)"
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
+      - name: Independent ordinary release admission / check
+        if: github.event_name == 'push'
+        env:
+          BOUND_SCOPE: ${{ needs.admission.outputs.decision }}
+          RESIDENT_BEFORE: ${{ github.event.before }}
+          RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
+        run: python -m scripts.release_admission check
+
+      - name: Setup Flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # v1
+        with:
+          version: "0.5.7"
+
+      # （可選）顯示 fly.toml 幫助除錯
+      - name: Show fly.toml
+        run: cat fly.toml
+
+      - name: Record and require one existing machine with persistent data
+        id: existing
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: flyctl machine list --app con9sole-bartender --json | python scripts/release_machine.py
+
+      - name: Select image or isolated feature package
+        id: route
+        env:
+          RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
+          RESIDENT_BEFORE: ${{ github.event.before }}
+          MACHINE: ${{ steps.existing.outputs.machine }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
+          MODE: ${{ steps.request.outputs.mode }}
+        run: |
+          route="$(REQUEST="$MODE" python -m scripts.resident_release plan)"
+          case "$route" in
+            image|feature) echo "route=$route" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+
+      - name: Independent ordinary release admission / route
+        if: github.event_name == 'push'
+        env:
+          BOUND_SCOPE: ${{ needs.admission.outputs.decision }}
+          RESIDENT_BEFORE: ${{ github.event.before }}
+          RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
+          MACHINE: ${{ steps.existing.outputs.machine }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
+          RESIDENT_ROUTE: ${{ steps.route.outputs.route }}
+        run: python -m scripts.release_admission route
+
+      - name: Build release image without starting another Bot
+        if: steps.route.outputs.route == 'image'
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          flyctl deploy --build-only --push --remote-only --image-label "git-$GITHUB_SHA" --build-arg "APP_COMMIT=$GITHUB_SHA" || flyctl deploy --build-only --push --local-only --image-label "git-$GITHUB_SHA" --build-arg "APP_COMMIT=$GITHUB_SHA"
+
+      - name: Verify existing news migration before deployment, idle state and runtime
+        env:
+          MACHINE: ${{ steps.existing.outputs.machine }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
+          REQUEST: ${{ steps.request.outputs.mode }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          case "$REQUEST" in
+            ordinary)
+              checks="$(python scripts/preflight_release.py)"
+              ;;
+            emergency)
+              checks="$(python -m scripts.emergency_voice_release preflight)"
+              ;;
+            *) exit 1 ;;
+          esac
+          set -o pipefail
+          flyctl ssh console --app con9sole-bartender -C "$checks" | tee "$RUNNER_TEMP/plan-preflight.log"
+          if [[ "$REQUEST" == ordinary ]]; then
+            python -m scripts.voice_cutover preflight
+          fi
+
+      - name: Independent ordinary release admission / backup
+        if: github.event_name == 'push'
+        env:
+          BOUND_SCOPE: ${{ needs.admission.outputs.decision }}
+          RESIDENT_BEFORE: ${{ github.event.before }}
+          RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
+          MACHINE: ${{ steps.existing.outputs.machine }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
+          RESIDENT_ROUTE: ${{ steps.route.outputs.route }}
+        run: python -m scripts.release_admission backup
+
+      - name: Record current image and verify persistent backup before deployment
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          flyctl status --app con9sole-bartender
+          backup_command="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/backup_runtime.py").read_text()))')"
+          set -o pipefail
+          flyctl ssh console --app con9sole-bartender -C "$backup_command $GITHUB_SHA --prune-if-needed --maintain-reserve" | tee "$RUNNER_TEMP/plan-backup.log"
+
+      - name: Independent ordinary release admission / seal
+        if: github.event_name == 'push'
+        env:
+          BOUND_SCOPE: ${{ needs.admission.outputs.decision }}
+          RESIDENT_BEFORE: ${{ github.event.before }}
+          RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
+          MACHINE: ${{ steps.existing.outputs.machine }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
+          RESIDENT_ROUTE: ${{ steps.route.outputs.route }}
+        run: python -m scripts.release_admission seal
+
+      - name: Deploy to Fly.io
+        id: cutover
+        env:
+          RESIDENT_ROUTE: ${{ steps.route.outputs.route }}
+          RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
+          RESIDENT_BEFORE: ${{ github.event.before }}
+          MACHINE: ${{ steps.existing.outputs.machine }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
+          REQUEST: ${{ steps.request.outputs.mode }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          # Recheck after backup; never retry an uncertain deployment as a build fallback.
+          case "$REQUEST" in
+            ordinary) ;;
+            emergency)
+              preflight_command="$(python -m scripts.emergency_voice_release cutover)"
+              ;;
+            *) exit 1 ;;
+          esac
+          # Require one matching fingerprint from each successful step.
+          snapshot="$(python scripts/preflight_release.py --compare "$RUNNER_TEMP/plan-preflight.log" "$RUNNER_TEMP/plan-backup.log")"
+          if [[ "$RESIDENT_ROUTE" == feature ]]; then
+            # Same one-use final gate. An uncertain reply MUST NOT fall back to a machine update.
+            [[ "$REQUEST" == ordinary ]] || exit 1
+            exec python -m scripts.resident_release apply "$snapshot"
+          fi
+          [[ "$RESIDENT_ROUTE" == image ]] || exit 1
+          if [[ "$REQUEST" == ordinary ]]; then
+            # Recheck persisted state then voice over one fresh SSH session.
+            guard=(python -m scripts.voice_cutover after-backup "$snapshot")
+          else
+            flyctl ssh console --app con9sole-bartender -C "$preflight_command --require-idle --match-plans $snapshot"
+            guard=()
+          fi
+          # Listen across the cutover before the old process disappears from Fly's log buffer.
+          result="$RUNNER_TEMP/deploy-gap-$GITHUB_RUN_ATTEMPT"
+          python scripts/measure_deploy_gap.py "${{ steps.existing.outputs.machine }}" "$GITHUB_SHA" "$(date -u +%FT%T.%NZ)" "$result" >> "$GITHUB_STEP_SUMMARY" &
+          observer=$!
+          finish_measurement() {
+            local deploy_status=$?
+            if ! (echo "$deploy_status" > "$result.tmp" && mv "$result.tmp" "$result"); then
+              kill "$observer" 2>/dev/null || true
+            fi
+            wait "$observer" || echo 'Discord deployment gap unavailable (observer failed).' >> "$GITHUB_STEP_SUMMARY"
+            return "$deploy_status"
+          }
+          trap finish_measurement EXIT
+          if [[ "$REQUEST" == emergency ]]; then
+            echo "- Cutover requested $(date -u +%FT%TZ) for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          "${guard[@]}" flyctl deploy --image "registry.fly.io/con9sole-bartender:git-$GITHUB_SHA" --ha=false --update-only --only-machines "${{ steps.existing.outputs.machine }}" --strategy rolling
+
+      - name: Verify Fly.io machine status
+        env:
+          RESIDENT_ROUTE: ${{ steps.route.outputs.route }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          flyctl machine list --app con9sole-bartender --json | python scripts/release_machine.py
+          if [[ "$RESIDENT_ROUTE" == feature ]]; then
+            CHECKED_IMAGE_SHA="${IMAGE#*:git-}"
+            CHECKED_IMAGE_SHA="${CHECKED_IMAGE_SHA%%@*}"
+          fi
+          # Use the checked-out verifier even if Fly is still running the previous image.
+          scheduled="$(python scripts/preflight_release.py --postcheck "$RUNNER_TEMP/plan-preflight.log" "$RUNNER_TEMP/plan-backup.log")"
+          checks="$(python -c 'import shlex; from pathlib import Path; print("python -c " + shlex.quote(Path("scripts/verify_release.py").read_text()))')"
+          flyctl ssh console --app con9sole-bartender -C "$checks ${CHECKED_IMAGE_SHA:-$GITHUB_SHA} $scheduled"
+
+      - name: Confirm live feature revision separately from installed image
+        if: steps.route.outputs.route == 'feature'
+        env:
+          RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
+          RESIDENT_BEFORE: ${{ github.event.before }}
+          MACHINE: ${{ steps.existing.outputs.machine }}
+          IMAGE: ${{ steps.existing.outputs.rollback_image }}
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: REQUEST=ordinary python -m scripts.resident_release verify
+
+      - name: Report recovery boundary
+        if: failure()
+        env:
+          CUTOVER: ${{ steps.cutover.outcome }}
+          RESIDENT_ROUTE: ${{ steps.route.outputs.route }}
+          PREVIOUS: ${{ steps.existing.outputs.rollback_image }}
+        run: |
+          if [[ "$RESIDENT_ROUTE" == feature ]]; then
+            echo "Check both resident and active revisions. Do not retry or deploy an image automatically." >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$CUTOVER" == "success" || "$CUTOVER" == "failure" ]]; then
+            echo "Check the running commit and Discord readiness before retrying. See docs/OPERATIONS.md." >> "$GITHUB_STEP_SUMMARY"
+            echo "Previous image candidate (verify before rollback): $PREVIOUS" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Stopped before cutover. Resolve the failed gate, then recheck main and activity." >> "$GITHUB_STEP_SUMMARY"
+          fi

@@ -24,7 +24,7 @@ _READ_TIMEOUT = 4.0
 _LIMIT = 384
 PAIR_WINDOW = 300  # seconds across backup, not the freshness bound for either sample
 _MAX_ATTEMPTS = 4096
-MANUAL_WAIT = 45  # human time only, never added to a live sample's five seconds
+MANUAL_WAIT = 90  # human time only, never added to a live sample's five seconds
 MANUAL_FRESH = 15
 # Leave the full final runner budget for transport, validation and dispatch.
 # The two monotonic clocks need not share an epoch.
@@ -94,13 +94,14 @@ class _Manual:
         self.candidate, self.attempt, _, self.revision = key
         self.first = first
         self.opened = monotonic()
+        self.checking = False
         self.answer = asyncio.get_running_loop().create_future()
 
     def valid(self, current):
         now = monotonic()
         return (type(current) is int and current == self.revision
-                and 0 <= now - self.first < PAIR_WINDOW
-                and 0 <= now - self.opened < MANUAL_WAIT)
+                and self.first <= now < self.first + PAIR_WINDOW
+                and self.opened <= now < self.opened + MANUAL_WAIT)
 
 
 class _Probe:
@@ -175,7 +176,7 @@ class _Probe:
                 try:
                     async with asyncio.timeout(MANUAL_WAIT):
                         observed = await item.answer
-                    if (self.closing or not item.valid(self.revision())
+                    if (observed is None or self.closing or not item.valid(self.revision())
                             or not manual_confirm_open(observed, monotonic())):
                         return None
                     self.pair = key, (*previous[1], challenge), previous[2]
