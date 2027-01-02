@@ -337,7 +337,7 @@ new AsyncFunction('require','core',script)(modules,toolkit)
             '/branches/main': dict(name='main', protected=True,
                                    commit=dict(sha='b'*40, parents=[dict(sha='a'*40)])),
             '/pulls/1': dict(number=1, state='closed', merged=True, merge_commit_sha='b'*40,
-                             head=dict(repo=repo, sha='c'*40), base=dict(repo=repo, ref='main')),
+                             head=dict(repo=repo, sha='c'*40), base=dict(repo=repo, ref='main', sha='a'*40)),
             '/actions/runs/555': dict(id=555, workflow_id=310528668, path='.github/workflows/python-checks.yml',
                                       status='completed', conclusion='success', event='pull_request', run_attempt=1,
                                       head_sha='c'*40, repository=repo, head_repository=repo, pull_requests=[]),
@@ -362,6 +362,23 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.provision_approval(fence)
         mandate = authority.read(self.state)
         self.assertEqual(mandate.grant, fence.grant)
+        pr = self.api['/pulls/1']
+        ci = self.api['/actions/runs/555']
+        with patch.dict(ci, pull_requests=[dict(number=1, head=pr['head'], base=pr['base'])]):
+            mandate.live(self.state)
+            for mismatch in (dict(ref='release'), dict(sha='d'*40), dict(repo=dict(id=7))):
+                with patch.dict(ci['pull_requests'][0], base=pr['base'] | mismatch), self.assertRaises(ValueError):
+                    mandate.live(self.state)
+        with patch.dict(pr['base'], sha='d'*40), self.assertRaises(ValueError):
+            mandate.live(self.state)
+        # With two pending merges the tested base is the immediate parent, not the running image.
+        with patch.dict(pr['base'], sha='e'*40), patch.dict(self.api['/branches/main']['commit'],
+                parents=[dict(sha='e'*40)]), patch.dict(self.api, {
+                    '/git/commits/'+'e'*40: dict(sha='e'*40, parents=[dict(sha='a'*40)])}):
+            fields = authority.lock.intent(self.state.release)
+            authority._read_github(fields, ('e'*40, 'b'*40), 1)
+            with self.assertRaises(ValueError):
+                authority._read_github(fields, ('b'*40,), 1)
         for route, key, value in (
                 ('/branches/main', 'protected', False),
                 ('/branches/main', 'commit', dict(sha='b'*40, parents=[dict(sha='d'*40)])),

@@ -35,10 +35,11 @@ def _approved_range(target, running, active, commits):
 def _read_github(fields, commits, ci_attempt):
     """The array on a CI run can be empty. Verify the actual merged PR independently."""
     target = fields['target']
+    base = commits[-2] if len(commits) > 1 else fields['running']
     pr = github._public_json(_API + '/pulls/' + str(fields['pr']))
     _require(pr['number'] == fields['pr'] and pr['merged'] is True and pr['state'] == 'closed'
              and pr['merge_commit_sha'] == target and pr['head']['sha'] == fields['head']
-             and pr['base']['ref'] == 'main')
+             and pr['base']['ref'] == 'main' and pr['base']['sha'] == base)
     ci = github._public_json(_API + '/actions/runs/' + str(fields['ci']))
     for repo in (pr['head']['repo'], pr['base']['repo'], ci['repository'], ci['head_repository']):
         _repo(repo)
@@ -47,9 +48,12 @@ def _read_github(fields, commits, ci_attempt):
              and ci['event'] == 'pull_request' and ci['head_sha'] == fields['head']
              and ci['status'] == 'completed' and ci['conclusion'] == 'success')
     links = ci['pull_requests']
-    _require(type(links) is list and (not links or
-             (len(links) == 1 and links[0]['number'] == fields['pr']
-              and links[0]['head']['sha'] == fields['head'])))
+    _require(type(links) is list and len(links) <= 1)
+    if links:
+        link = links[0]
+        _require(link['number'] == fields['pr'] and link['head']['sha'] == fields['head']
+                 and link['base']['ref'] == 'main' and link['base']['sha'] == base
+                 and link['head']['repo']['id'] == link['base']['repo']['id'] == int(github._ID))
     # Read the mutable main tip last, after checking the immutable ancestry.
     expected = fields['running']
     for sha in commits:
