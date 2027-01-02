@@ -343,9 +343,9 @@ class CommunityOutcomes(commands.Cog):
 
     @app_commands.guilds(discord.Object(id=config.GUILD_ID))
     @app_commands.default_permissions(manage_guild=True)
-    @app_commands.choices(period=[app_commands.Choice(name='香港今天', value='day'),
-                                 app_commands.Choice(name='香港本週（星期一開始）', value='week'),
-                                 app_commands.Choice(name='香港上週', value='previous_week')])
+    @app_commands.choices(period=[app_commands.Choice(name=app_commands.locale_str('香港今天'), value='day'),
+                                 app_commands.Choice(name=app_commands.locale_str('香港本週（星期一開始）'), value='week'),
+                                 app_commands.Choice(name=app_commands.locale_str('香港上週'), value='previous_week')])
     @app_commands.command(name='community_outcomes', description='私人查看約局成效與資料缺漏（管理員）')
     async def report(self, inter: discord.Interaction, period: str = 'week'):
         await inter.response.defer(ephemeral=True, thinking=True)
@@ -375,9 +375,9 @@ class CommunityOutcomes(commands.Cog):
 
     @app_commands.guilds(discord.Object(id=config.GUILD_ID))
     @app_commands.default_permissions(manage_guild=True)
-    @app_commands.choices(origin=[app_commands.Choice(name='全部已知來源',value='all'),
-                                 app_commands.Choice(name='連接約局',value='linked'),
-                                 app_commands.Choice(name='自然語音',value='natural')])
+    @app_commands.choices(origin=[app_commands.Choice(name=app_commands.locale_str('全部已知來源'),value='all'),
+                                 app_commands.Choice(name=app_commands.locale_str('連接約局'),value='linked'),
+                                 app_commands.Choice(name=app_commands.locale_str('自然語音'),value='natural')])
     @app_commands.command(name='observed_returns',description='私人查看首次觀察及 7／28 日再次到場（管理員）')
     async def returns_report(self, inter: discord.Interaction, days: app_commands.Range[int,1,90] = 60, origin: str = 'all'):
         from features.observed_returns import returns, render

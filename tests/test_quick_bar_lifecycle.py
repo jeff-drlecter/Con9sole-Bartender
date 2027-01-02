@@ -58,6 +58,8 @@ async def run():
         bot.http.bulk_upsert_guild_commands.assert_awaited_once()
         guild = discord.Object(config.GUILD_ID)
         assert len(bot.http.bulk_upsert_guild_commands.await_args.kwargs["payload"]) == len(bot.tree.get_commands(guild=guild))
+        from tests.slash_registry import check_picker
+        await check_picker(bot, guild)
         await bot.command_sync.sync(guild=guild)
         bot.http.bulk_upsert_guild_commands.assert_awaited_once()
         assert (await bot.get_cog("Reload")._sync_guild_commands()) == (True, "")
