@@ -127,6 +127,8 @@ class LiveVoice:
         self.bot = bot
         self.guild_id = guild_id
         self.revision = 0
+        # Diagnostic only. No member, room, event payload or wall clock retained.
+        self._last_join = self._last_disconnect = -1
         self.pending = None
         self.full_syncs = 0
         self.gap = "waiting_ready"
@@ -143,10 +145,25 @@ class LiveVoice:
         self._member_pending = False
         self._cosmetic_update = False
 
+    def activation_events(self, since):
+        return self._last_join > since, self._last_disconnect > since
+
     def dispatch(self, event, *args):
         if event == "disconnect":
             self.gap = "disconnect"
             self.invalidate()
+            self._last_disconnect = self.revision
+            return
+        if event == "voice_state_update":
+            # discord.py dispatches this after socket_event_type advanced the
+            # revision. A mute, move, bot or unknown member is not a human join.
+            if len(args) == 3:
+                member, before, after = args
+                if (self.baseline is not None and getattr(member, 'guild', None) is self.baseline
+                        and getattr(member, 'bot', None) is False
+                        and getattr(before, 'channel', False) is None
+                        and getattr(getattr(after, 'channel', None), 'guild', None) is self.baseline):
+                    self._last_join = self.revision
             return
         if event == "member_update" and self._member_pending:
             # The pinned parser dispatches this synchronously only for a

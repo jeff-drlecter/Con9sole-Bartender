@@ -5,6 +5,7 @@ import asyncio
 import errno
 import fcntl
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -109,6 +110,7 @@ class _Probe:
         self.read_count = read_count
         self.revision = revision
         self.projection = projection
+        self.activation_events = None
         self.pair = None
         self._activation = None
         self._pending_activation = None
@@ -149,7 +151,7 @@ class _Probe:
         if receipt is None:
             raise ValueError('missing final voice observation')
         key, first, observed, sampled = receipt
-        candidate, _, _, revision = key
+        candidate, attempt, _, revision = key
 
         def current():
             try:
@@ -164,7 +166,21 @@ class _Probe:
                     and first <= observed <= sampled <= now < first + PAIR_WINDOW
                     and now < sampled + _TIMEOUT and now < observed + MANUAL_FRESH)
 
+        def note_veto(phase):
+            # Already rejected. Diagnostics never run on the success path,
+            # supply release evidence or expose the ticket or a member.
+            try:
+                if self.activation_events is not None:
+                    joined, disconnected = self.activation_events(revision)
+                    logging.getLogger(__name__).warning(
+                        'Resident activation veto target=%s attempt=%s phase=%s joined=%s disconnected=%s',
+                        candidate, attempt, phase, joined is True, disconnected is True)
+            except Exception:
+                pass
+
         if not current():
+            if candidate == target and image == self.running:
+                note_veto('preparation')
             raise ValueError('expired voice observation')
         token = self._pending_activation = object()
 
@@ -173,6 +189,7 @@ class _Probe:
                 raise ValueError('superseded voice observation')
             self._pending_activation = None
             if not current():
+                note_veto('publication')
                 raise ValueError('voice changed before activation')
 
         return commit

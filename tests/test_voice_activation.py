@@ -23,6 +23,7 @@ class Activation(unittest.IsolatedAsyncioTestCase):
         self.probe = ipc._Probe(lambda: compare_inventory(self.monitor), A, 'abc',
                                 self.monitor.current_revision, lambda: projected_count(self.monitor))
         self.cog, self.inter = admin_fixture(self.probe)
+        self.probe.activation_events = self.monitor.activation_events
         self.owner.voice_probe = self.probe
         self.live.client.get_cog = lambda name: self.cog if name == 'CommunityLevels' else None
 
@@ -116,6 +117,62 @@ class Activation(unittest.IsolatedAsyncioTestCase):
     async def join(self):
         self.live.guild._voice_states.update(fixture((12, 101))._voice_states)
         await self.live.event('VOICE_STATE_UPDATE', dict(guild_id=1, user_id=12, channel_id=101))
+
+    async def test_human_join_and_leave_veto_receipt_through_sdk(self):
+        from discord.state import ConnectionState
+        from types import SimpleNamespace
+        async def change():
+            guild = self.live.guild
+            state = SimpleNamespace(user=guild.me, member_cache_flags=guild._state.member_cache_flags,
+                                    _get_guild=self.live.client.get_guild, dispatch=self.monitor.dispatch)
+            self.live.client.ws._discord_parsers['VOICE_STATE_UPDATE'] = (
+                lambda data: ConnectionState.parse_voice_state_update(state, data))
+            for room in (102, None):
+                await self.live.event('VOICE_STATE_UPDATE', dict(
+                    guild_id=1, user_id=13, channel_id=room, session_id='never-log-me'))
+        with self.assertLogs('core.voice_probe_ipc', 'WARNING') as logs:
+            await self.check_veto(change)
+        self.assertEqual([r.getMessage() for r in logs.records], [
+            f'Resident activation veto target={B} attempt=123.2 phase=publication joined=True disconnected=False'])
+
+    async def test_disconnect_before_staging_is_distinct(self):
+        await self.arm()
+        self.monitor.dispatch('disconnect')
+        with self.assertLogs('core.voice_probe_ipc', 'WARNING') as logs:
+            with self.assertRaisesRegex(ValueError, 'expired voice observation'):
+                await self.owner.install(packet(), supervised=True)
+        self.assertEqual(self.owner.active, A)
+        self.assertEqual([r.getMessage() for r in logs.records], [
+            f'Resident activation veto target={B} attempt=123.2 phase=preparation joined=False disconnected=True'])
+
+    async def test_disconnect_receipt_survives_resync(self):
+        async def change():
+            self.monitor.dispatch('disconnect')
+            await self.live.connect()
+        with self.assertLogs('core.voice_probe_ipc', 'WARNING') as logs:
+            await self.check_veto(change)
+        self.assertEqual([r.getMessage() for r in logs.records], [
+            f'Resident activation veto target={B} attempt=123.2 phase=publication joined=False disconnected=True'])
+
+    async def test_other_veto_does_not_reuse_old_events(self):
+        self.monitor.dispatch('disconnect')
+        await self.live.connect()
+        async def change():
+            guild = self.live.guild
+            from types import SimpleNamespace
+            here = SimpleNamespace(channel=guild.get_channel(101))
+            absent = SimpleNamespace(channel=None)
+            for member, before in ((guild.get_member(11), absent), (guild.get_member(12), here),
+                                   (fixture().get_member(12), absent)):
+                self.monitor.dispatch('voice_state_update', member, before, here)
+            self.cog.voice_tick.failed.return_value = True
+        with self.assertLogs('core.voice_probe_ipc', 'WARNING') as logs:
+            await self.check_veto(change)
+        self.assertIn('joined=False disconnected=False', logs.records[0].getMessage())
+
+    async def test_diagnostic_failure_cannot_allow_publication(self):
+        self.probe.activation_events = Mock(side_effect=RuntimeError('fixture'))
+        await self.check_veto(self.join)
 
     async def test_join_during_preparation(self):
         await self.check_veto(self.join)
