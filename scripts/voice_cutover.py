@@ -34,7 +34,12 @@ if child.returncode or child.stderr:
     if b'\n{"covered":false,"humans":null}\n' in child.stdout:
         print('probe-unavailable')
     sys.exit(1)
-sys.stdout.buffer.write(child.stdout + b'guard-exited-zero\n')
+output = child.stdout + b'guard-exited-zero\n'
+if args[2:3] == ['manual']:
+    import json
+    print(json.dumps({'stdout': output.decode('ascii'), 'exit_code': 0}))
+else:
+    sys.stdout.buffer.write(output)
 """
 
 # Sent inline to the existing machine. Use the candidate's persisted check and
@@ -108,6 +113,11 @@ def _command(machine, payload, source, *args, timeout=REPLY_WINDOW):
     remote = shlex.join(['python', '-u', '-c', _EXEC, payload,
                          hashlib.sha256('\0'.join([payload, source, *args]).encode()).hexdigest(),
                          packed, *args])
+    # A human wait can exceed Machine Exec's 60s ceiling. Only this wait
+    # uses the existing non-interactive SSH path, pinned to the same machine.
+    if args[1:2] == ('manual',):
+        return ['flyctl', 'ssh', 'console', '--app', 'con9sole-bartender',
+                '--machine', machine, '--quiet', '-C', remote]
     return ['flyctl', 'machine', 'exec', '--app', 'con9sole-bartender',
             '--json', '--timeout', str(timeout), machine, remote]
 
