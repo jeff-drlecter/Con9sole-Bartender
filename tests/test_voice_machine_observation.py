@@ -15,13 +15,14 @@ from scripts import voice_observation_enrollment as enroll
 from scripts import voice_machine_observation as machine
 from scripts import voice_workload as workload
 from scripts import voice_direct as direct
+from scripts import voice_release_authority as authority
 from test_voice_fence import setup as setup_fence, proposal
 from scripts import voice_workload_link as link
 from scripts import voice_private_transport as transport
 from scripts.voice_observation import Finding
 from test_voice_observation import ObservationFixture
 from test_voice_observation_authority import inputs
-from test_voice_observation_link import public, setup, identity
+from test_voice_observation_link import public, setup, identity, tool
 from test_gateway_reader import fixture
 from test_voice_confirmation import frame
 
@@ -322,27 +323,90 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                     proc.kill()
                     await proc.wait()
 
+    def provision_approval(self, fence):
+        key = self.root2/'isolated-policy-service'
+        tool('/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key)
+        public(self.ctrl.parent/'machine-approver.pub', b' '.join(key.with_suffix('.pub').read_bytes().split()[:2]))
+        path = self.ctrl/'machine-approval.json'
+        public(path, authority._payload(self.state, fence.grant, ('b'*40,), 1))
+        tool('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', key, '-n', authority._PURPOSE, path)
+        key.unlink()
+        public(self.ctrl/'machine-approval.sig', path.with_suffix('.json.sig').read_bytes())
+        repo = self.run_record()['repository']
+        self.api = {
+            '/branches/main': dict(name='main', protected=True,
+                                   commit=dict(sha='b'*40, parents=[dict(sha='a'*40)])),
+            '/pulls/1': dict(number=1, state='closed', merged=True, merge_commit_sha='b'*40,
+                             head=dict(repo=repo, sha='c'*40), base=dict(repo=repo, ref='main')),
+            '/actions/runs/555': dict(id=555, workflow_id=310528668, path='.github/workflows/python-checks.yml',
+                                      status='completed', conclusion='success', event='pull_request', run_attempt=1,
+                                      head_sha='c'*40, repository=repo, head_repository=repo, pull_requests=[]),
+            '/actions/runs/123': self.run_record(),
+        }
+        self.enterContext(patch.object(workload, '_public_json',
+                                       side_effect=lambda url: self.api[url.removeprefix(authority._API)]))
+
+    async def test_direct_missing_mandate_does_not_claim(self):
+        self.configure()
+        self.state = replace(self.state, release=proposal(self.state.release))
+        forbidden = Mock(side_effect=AssertionError)
+        status, finding = await direct.observe(lambda:self.actual, forbidden, forbidden, forbidden,
+                                                lambda:self.state, forbidden)
+        self.assertEqual((status, finding), (machine.Readiness.HOLD, Finding.UNKNOWN))
+        forbidden.assert_not_called()
+
+    def test_approval_requires_signed_exact_history_and_live_ci(self):
+        self.configure()
+        self.state = replace(self.state, release=proposal(self.state.release))
+        fence = setup_fence(self.root2, self.state.release)
+        self.provision_approval(fence)
+        mandate = authority.read(self.state)
+        self.assertEqual(mandate.grant, fence.grant)
+        for route, key, value in (
+                ('/branches/main', 'protected', False),
+                ('/branches/main', 'commit', dict(sha='b'*40, parents=[dict(sha='d'*40)])),
+                ('/pulls/1', 'merge_commit_sha', 'f'*40), ('/pulls/1', 'merged', False),
+                ('/actions/runs/555', 'conclusion', 'cancelled'), ('/actions/runs/555', 'run_attempt', 2),
+                ('/actions/runs/555', 'head_sha', 'd'*40), ('/actions/runs/555', 'workflow_id', 1),
+                ('/actions/runs/555', 'pull_requests', [dict(number=2)])):
+            with patch.dict(self.api[route], {key:value}), self.assertRaises(ValueError):
+                mandate.live(self.state)
+        with self.assertRaises(ValueError):
+            mandate.check(replace(self.state, prerelease='7'*64))
+        public(self.ctrl/'machine-approval.sig', b'withdrawn')
+        with self.assertRaises(ValueError):
+            mandate.check(self.state)
+        with self.assertRaises(subprocess.CalledProcessError):
+            authority.read(self.state)
+        self.assertEqual(fence.authority.read().phase, 'closed')
+
     async def direct_job(self, src, connect, mode):
         path = str(self.root2/'attest.sock')
         self.enterContext(patch.object(direct.bridge, 'ENDPOINT', path))
         self.state = replace(self.state, release=proposal(self.state.release))
         fence = setup_fence(self.root2, self.state.release)
+        self.provision_approval(fence)
         self.assertEqual(fence.authority.read().phase, 'closed')
         self.assertNotIn('holder', self.state.release.lock)
-        if mode == 'direct_revoke':
+        if mode in ('direct_revoke', 'direct_withdraw', 'direct_advanced'):
             observe = machine.observe
 
             async def revoke(*args):
                 result = await observe(*args)
                 self.assertIs(result[1], Finding.EMPTY_OBSERVED)
-                old = fence.authority.read()
-                self.assertTrue(fence.authority.compare_and_swap(old, replace(old, sole_authority=False)))
+                if mode == 'direct_revoke':
+                    old = fence.authority.read()
+                    self.assertTrue(fence.authority.compare_and_swap(old, replace(old, sole_authority=False)))
+                elif mode == 'direct_withdraw':
+                    (self.ctrl/'machine-approval.json').unlink()
+                else:
+                    self.api['/branches/main']['commit']['sha'] = 'f'*40
                 self.withdrawn = True
                 return result
             self.enterContext(patch.object(machine, 'observe', revoke))
         ready = asyncio.Event()
-        def acquire(release):
-            fence.claim(release)
+        def acquire(grant):
+            self.assertEqual(grant, fence.grant)
             return fence
         def listener():
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -370,7 +434,7 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                     try:
                         result = await asyncio.to_thread(direct.bridge.exchange, data.rstrip(b'\n'))
                     except ValueError:
-                        if mode != 'direct_revoke':
+                        if mode not in ('direct_revoke', 'direct_withdraw', 'direct_advanced'):
                             raise
                         break
                     writer.write(result)
@@ -383,7 +447,7 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                 direct.observe(lambda:self.actual, acquire, listener, connect, lambda:self.state, self.coverage),
                 fly()), 12)
         with self.assertRaises(ValueError):
-            acquire(self.state.release)
+            fence.claim(self.state.release)
         return result
 
     async def test_direct_pinned_job_no_mac(self):
@@ -398,6 +462,20 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.assertEqual(stats, [0,1,1,1])
         self.assertIs(result[1], Finding.UNKNOWN)
         self.backup.assert_not_awaited()
+
+    async def test_direct_signed_grant_removed_after_backup(self):
+        result, stats = await self.job('direct_withdraw')
+        self.assertTrue(self.withdrawn)
+        self.assertEqual(stats, [1,1,1,4])
+        self.assertIs(result[1], Finding.UNKNOWN)
+        self.backup.assert_awaited_once()
+
+    async def test_direct_new_main_after_backup(self):
+        result, stats = await self.job('direct_advanced')
+        self.assertTrue(self.withdrawn)
+        self.assertEqual(stats, [1,1,1,4])
+        self.assertIs(result[1], Finding.UNKNOWN)
+        self.backup.assert_awaited_once()
 
     async def test_direct_lost_after_backup(self):
         result, stats = await self.job('direct_drop')

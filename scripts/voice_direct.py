@@ -8,6 +8,7 @@ import stat
 from core.voice_probe_ipc import PAIR_WINDOW
 from scripts import voice_direct_exec as bridge
 from scripts import voice_fence
+from scripts import voice_release_authority as authority
 from scripts import voice_machine_observation as machine
 from scripts import voice_workload_link as link
 from scripts.voice_cutover import REPLY_WINDOW
@@ -44,7 +45,8 @@ async def _relay(listener, stream):
 async def observe(inventory, acquire, listen, connect, operations, coverage):
     """Protected host injects a single authority, Bot IPC and independent observations.
 
-    acquire must claim the migrated authority exclusively. A failed attempt
+    acquire opens the existing migrated authority for the exact verified grant.
+    Only this host may claim it, after both independent checks. A failed attempt
     remains held until independent reconciliation. The job never owns it.
     """
     try:
@@ -59,9 +61,19 @@ async def observe(inventory, acquire, listen, connect, operations, coverage):
             fields = voice_fence.intent(state.release)
             _require((fields['running'], fields['machine'], fields['active']) ==
                      (expected.running, expected.machine, expected.active))
-            fence = await asyncio.to_thread(acquire, state.release)
-            _require(type(fence) is voice_fence.Fence)
-            await asyncio.to_thread(fence.check, state.release)
+            mandate = await asyncio.to_thread(authority.read, state)
+            fence = await asyncio.to_thread(acquire, mandate.grant)
+            _require(type(fence) is voice_fence.Fence and fence.grant == mandate.grant)
+
+            def checked():
+                latest = operations()
+                _require(latest == state and fence.grant == mandate.grant)
+                mandate.check(latest)
+                return latest
+
+            await asyncio.to_thread(checked)
+            _require(await asyncio.to_thread(inventory) == expected)
+            await asyncio.to_thread(fence.claim, state.release)
 
         def current():
             receiver = inventory()
@@ -70,9 +82,10 @@ async def observe(inventory, acquire, listen, connect, operations, coverage):
 
         def before_ack():
             current()
-            latest = operations()
-            machine.require_evidence(latest)
-            _require(latest == state)
+            latest = checked()
+            mandate.live(latest)
+            current()
+            checked()
             fence.check(latest.release)
 
         token = voice_fence.CURRENT.set(fence)
@@ -87,7 +100,7 @@ async def observe(inventory, acquire, listen, connect, operations, coverage):
                 with src, dst:
                     async with asyncio.TaskGroup() as tasks:
                         relay = tasks.create_task(_relay(listener, dst))
-                        result = await link.observe_job(src, current, connect, operations, coverage,
+                        result = await link.observe_job(src, current, connect, checked, coverage,
                                                         before_ack=before_ack)
                         if result[1] is not Finding.EMPTY_OBSERVED:
                             relay.cancel()

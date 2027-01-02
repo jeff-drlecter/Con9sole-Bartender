@@ -1,6 +1,13 @@
 # 私人查房授權與免按鍵演練（未啟用）
 
-同一份 Draft 有兩條隔離演練。新路徑由機器獨立觀察，舊路徑保留 Admin 原本入口。兩者都無權切換映像或套用功能版本。舊發布流程維持原狀。
+本候選只採用 GitHub 直連作為新查房路徑。舊 TCP 實驗只作回歸，無故障回退權。兩者均無權切換映像或套用功能版本。現役 Admin 入口繼續生效。
+
+## 同一份候選及驗收界線
+
+- 以本 PR 最終提交為準。已包含原截止時間修正，不再套用或另發一次。離線發布診斷不屬必要依賴。PR CI 只證明該候選，受保護主線上嘅新 CI 要另有該次 push 嘅實際紀錄。普通合併先做 CI，未核實正式發布授權時停在 `ci-only`。無權把本 Draft 當作可發布版本。詳見 [發布手冊](../docs/OPERATIONS.md)。
+- 直連入口先查現役接收端，再由受保護宿主讀獨立機器政策簽署嘅觀察批准。安裝邊界嘅 `machine-approver.pub` 必須由獨立管理方固定、控制程序不可改寫，必須與觀察簽署身份不同。控制目錄只收 `machine-approval.json` 和 `machine-approval.sig`，唔接受工作輸入、公鑰自報或私人 Admin 收據。未提供簽發、安裝、密鑰或自動建立帳本功能。
+- 驗證固定用途、時限、唯一批准及鎖代次、兩次觀察、執行輪次、已審候選及整段未上線提交。用公開 GitHub API 比對已合併 PR、CI 工作身份及確切執行次數、首父提交和受保護 main。最多八個未上線提交，資料不足、超時、限流、不同版本或舊簽署一律停止。CI 關聯清單為空仍須獨立核對已合併 PR，若有衝突則拒絕。
+- 每次讀回核實簽署材料未變，最後觀察回執前再核 GitHub、現役狀態及原鎖。觀察結果唔會轉成部署批准。生產用獨立政策簽發端、唯一發布鎖及外部見證、GitHub 至 Fly 受限執行、正式發布端讀回及無人首裝都未啟用。未達成前保留原守門及操作程序，勿合併。
 
 ```sh
 PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observation_authority test_voice_observation_link test_voice_machine_observation test_voice_fence
