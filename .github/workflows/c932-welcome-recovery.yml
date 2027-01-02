@@ -1,0 +1,63 @@
+name: C9-32 isolated welcome recovery
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/c932-welcome-recovery.yml
+      - bot.py
+      - features/welcome*.py
+      - tests/test_welcome*.py
+      - tests/welcome_crash.py
+permissions:
+  contents: read
+
+jobs:
+  recovery:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/c932-welcome-recovery' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Exercise the candidate with a loopback-only Discord fixture
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          echo "Candidate $HEAD_SHA"
+          docker build --tag c932-welcome .
+          name="welcome-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          timeout -k 5s 90s docker run --rm --name "$name" --pull never \
+            --network none --cpus 1 --memory 256m --memory-swap 256m \
+            --cgroupns private --pids-limit 48 --user 10001:10001 \
+            --read-only --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=12m,mode=1777 \
+            --mount "type=bind,src=$PWD/tests,dst=/app/tests,readonly" \
+            -e DRINK_DATA_DIR=/tmp --entrypoint python c932-welcome -B -c '
+          from pathlib import Path
+          import os, unittest
+          def check():
+              cg = Path("/sys/fs/cgroup")
+              def value(key):
+                  return int((cg / key).read_text())
+              assert os.getuid() == 10001 and os.listdir("/sys/class/net") == ["lo"]
+              assert value("memory.max") == 256 * 1024**2
+              assert value("memory.swap.max") == value("memory.swap.current") == 0
+              quota, period = map(int, (cg / "cpu.max").read_text().split())
+              assert quota == period > 0
+              events = dict(line.split() for line in (cg / "memory.events").read_text().splitlines())
+              assert all(events[k] == "0" for k in ("high", "max", "oom", "oom_kill"))
+              peak = value("memory.peak") / 1024**2
+              print("WELCOME cpu 1 memory_MiB 256 swap 0 peak_MiB", round(peak, 2), flush=True)
+              assert peak <= 216
+          check()
+          suite = unittest.defaultTestLoader.loadTestsFromNames([
+              "tests.test_welcome_recovery", "tests.test_welcome_reminders",
+              "tests.test_welcome_reminder_card", "tests.test_qa_gateway"])
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          check()
+          assert result.wasSuccessful() and not result.skipped and result.testsRun >= 67'

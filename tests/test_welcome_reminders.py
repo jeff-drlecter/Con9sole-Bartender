@@ -39,6 +39,15 @@ class ReminderTests(IsolatedAsyncioTestCase):
         self.prepare = self.enterContext(patch.object(q, 'prepare_reminder',
                                                       return_value=(self.channel, '<@12>', 'view')))
 
+        # A successful stub must explicitly model a confirmed HTTP trace.
+        # Real response validation is exercised by the loopback SDK tests.
+        from features.welcome_transport import _active
+
+        async def acknowledged(*args, **kwargs):
+            _active.get().confirmed = True
+
+        self.channel.send.side_effect = acknowledged
+
     def rows(self):
         with q.connect_sqlite(self.path) as db:
             return db.execute('SELECT member, message, state FROM welcome_reminder ORDER BY joined').fetchall()
@@ -110,6 +119,17 @@ class ReminderTests(IsolatedAsyncioTestCase):
         await self.cog.reminders.process_next()
         self.assertEqual(self.rows(), [(12, 333, 'skipped')])
         self.channel.send.assert_not_awaited()
+
+    async def test_success_without_trace_is_unconfirmed_and_not_replayed(self):
+        await self.join()
+        self.now += q.DELAY
+        self.channel.send.side_effect = None
+        self.channel.send.return_value = self.sent
+        with self.assertLogs(q.log, level='WARNING'):
+            await self.cog.reminders.process_next()
+        self.assertEqual(self.rows(), [(12, 333, 'needs_review')])
+        self.assertIsNone(await WelcomeLog(self.bot).reminders.process_next())
+        self.channel.send.assert_awaited_once()
 
     async def test_failed_delivery_is_not_replayed(self):
         await self.join()

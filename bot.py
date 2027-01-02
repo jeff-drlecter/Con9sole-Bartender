@@ -18,6 +18,7 @@ from core.live_voice import LiveVoice
 from core.voice_recovery import VoiceRecovery
 from core.storage_paths import DATA_DIR
 from features.welcome_verification import VERIFY_BUTTON
+from features.welcome_transport import reminder_trace
 from features.qa_gateway import QAGateway
 from features.qa_guard import qa_trace
 
@@ -56,7 +57,7 @@ class Bot(commands.Bot):
             command_prefix=commands.when_mentioned_or("/"),
             intents=intents,
             tree_cls=Con9soleCommandTree,
-            http_trace=qa_trace(),
+            http_trace=reminder_trace(qa_trace()),
         )
         self.resident_search = resident
         self.qa = QAGateway(self, DATA_DIR / "qa-bartender")
