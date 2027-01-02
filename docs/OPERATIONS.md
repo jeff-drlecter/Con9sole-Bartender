@@ -220,6 +220,17 @@ by leave, unsupported receiver or missing coverage stops the attempt.
 Neither SSH output nor member details are published. The separate protected
 emergency process below and its manual checks remain unchanged.
 
+Only a parsed update for an already cached human outside voice and stage
+can leave the member revision unchanged. The pinned parser must demonstrate
+unchanged roles, screening, join time, timeout and flags on that guild. Missing parser
+evidence, updates to the Bot, membership changes, and all voice transitions
+still invalidate the observation. During HTTP inventory a fixed local
+`scope_revision` diagnostic distinguishes a changed revision from socket,
+sequence, readiness, guild, identity, intent, pending parser or rate limit
+failures. An older `scope_changed` alone cannot identify the cause.
+No category permits a retry or clearance. The running image supplies this
+reader, so the initial install still has to pass the previous reader.
+
 This cannot see events in transit or cancel an update after dispatch.
 There is still a race from the last observed sample through CLI startup
 and until the new image takes effect. Hold on any disagreement. After

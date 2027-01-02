@@ -40,14 +40,14 @@ class Tip:
     hk: str
 
     def text(self, code: str) -> str:
-        return (self.hk if code == 'hk' else self.neutral).format(bot='@Con9sole｜俱樂部助手')
+        return (self.hk if code == 'hk' else self.neutral).format(bot='@Con9sole')
 
 
 ALL_CONTEXTS = ('drink', 'cheers', 'menu', 'more')
 TIPS = (
     Tip('mention_open', 'mention', ALL_CONTEXTS, ('Menu',),
-        '單獨提及 {bot}，再按「開主選單」。',
-        '單獨 tag {bot}，再撳「開主選單」。'),
+        '單獨提及 {bot}，再按「開啟主選單」。',
+        '單獨 tag {bot}，再撳「開啟主選單」。'),
     Tip('mention_find', 'mention', ALL_CONTEXTS, ('Menu',),
         '找不到功能？單獨提及 {bot} 開啟選單。',
         '搵唔到功能？單獨 tag {bot} 開選單。'),

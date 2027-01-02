@@ -114,8 +114,8 @@ COMMANDS = {
         "管理員：將各遊戲組隊文字頻道移到分類最前；不改權限",
         "Admin: move game chat channels to the top of their categories without changing permissions."),
     "社群入口": ("社群入口", "guide_panel",
-        "管理員：原位更新俱樂部指南的固定功能按鈕",
-        "Admin: update the existing club guide buttons in place."),
+        "管理員：更新俱樂部指南，或在新 AI 助手頻道安裝常駐卡",
+        "Admin: update the club guide or install the permanent card in the new AI assistant channel."),
     "rss_personal_panel": ("情報試用面板", "rss_personal_panel",
         "在 RSS 沙盤張貼個人情報測試入口（管理員）",
         "Admin: post the personal news test panel in the RSS sandbox."),
@@ -282,6 +282,7 @@ COMMANDS = {
 
 # The same option name can refer to a member or a channel.
 PARAMETERS = {
+    ("社群入口", "ai_channel"): ("助手頻道", "ai_channel"),
     ("分享", "功能"): ("功能", "feature"),
     ("分享", "遊戲"): ("遊戲", "game"),
     ("分享", "收起"): ("收起", "withdraw"),
@@ -416,6 +417,7 @@ PARAMETERS = {
 }
 
 PARAMETER_DESCRIPTIONS = {
+    "只限首次安裝 AI 助手卡，請輸入所在頻道 ID。更新指南請留空。": "Enter this channel ID only for the first AI card setup. Leave blank for guide updates.",
     "想打氣嘅對象": "Member to cheer on",
     "頁數，預設第 1 頁": "Page number, 1–50. Defaults to 1.",
     "查看已封存公會（只限管理員）": "Show archived guilds (admins only).",

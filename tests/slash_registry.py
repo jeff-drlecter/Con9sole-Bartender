@@ -86,8 +86,28 @@ async def check_picker(bot, guild):
                         assert not choice.get("name_localizations")
     check(roots)
     assert matched == COMMANDS.keys() and len(matched) == 92
-    assert params == PARAMETERS.keys() and len(params) == 131
+    assert params == PARAMETERS.keys() and len(params) == 132
     assert choices == CHOICES.keys()
+
+    # The guide is still the default. Localized labels must not change the
+    # optional string ID into a channel picker or change the install route.
+    guide = next(item for item in roots if item["name"] == "社群入口")
+    channel, = guide["options"]
+    assert guide["name_localizations"] == labels(("社群入口", "guide_panel"))
+    assert channel["name_localizations"] == labels(("助手頻道", "ai_channel"))
+    assert channel["type"] == 3 and not channel.get("required", False)
+    for value in (None, "123456789012345678"):
+        command, args = bot.tree._get_app_command_options({
+            "name": "社群入口", "guild_id": str(guild.id),
+            "options": [] if value is None else [
+                {"type": 3, "name": "ai_channel", "value": value}
+            ],
+        })
+        assert command.qualified_name == "社群入口"
+        namespace = SimpleNamespace(**{opt["name"]: opt["value"] for opt in args})
+        assert await command._transform_arguments(
+            SimpleNamespace(locale="en-US"), namespace
+        ) == {"ai_channel": value}
 
     # Client labels must never replace canonical dispatch names or the Python key.
     cmd, options = bot.tree._get_app_command_options({

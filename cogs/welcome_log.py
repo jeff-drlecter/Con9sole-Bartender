@@ -98,7 +98,7 @@ class WelcomeLog(commands.Cog):
                     if isinstance(rules_channel, discord.TextChannel)
                     else f"<#{config.RULES_CHANNEL_ID}>"
                 )
-                bot_mention = self.bot.user.mention if self.bot.user else "@Con9sole-Bartender"
+                bot_mention = self.bot.user.mention if self.bot.user else "@Con9sole"
 
                 # Fetch current onboarding roles; the join payload can precede role updates.
                 try:
