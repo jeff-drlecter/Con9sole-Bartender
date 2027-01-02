@@ -58,11 +58,9 @@ def decide(stage, env, approval):
                 'run_current', 'range_authorized'):
         _require(release.gates[key] is True)
     before = env['RESIDENT_BEFORE']
-    _history(fields, before, approval.approved_commits)
     enabled = env['RESIDENT_ENABLED']
-    wire = resident_release.plan(dict(release.runner, RESIDENT_BEFORE=before, RESIDENT_ENABLED=enabled))
-    route = 'feature' if wire is not None else 'image'
-    _require(approval.route == route and (route != 'feature' or fields['active'] == before))
+    route = approval.route
+    _require(route in ('image', 'feature') and (route != 'feature' or fields['active'] == before))
     if stage in ('route', 'backup', 'seal'):
         _require(env['MACHINE'] == fields['machine'] and env['IMAGE'] == fields['image']
                  and env['RESIDENT_ROUTE'] == route)
@@ -74,6 +72,12 @@ def decide(stage, env, approval):
         route=route, enabled=enabled, admin=release.admin_session))
     if stage != 'inspect':
         _require(env['BOUND_SCOPE'] == receipt)
+    # Reject mismatched inputs before starting Git. Valid decisions must
+    # still recompute the full history and route, then re-read the live fence.
+    _history(fields, before, approval.approved_commits)
+    wire = resident_release.plan(dict(release.runner, RESIDENT_BEFORE=before, RESIDENT_ENABLED=enabled))
+    _require(route == ('feature' if wire is not None else 'image'))
+    _require(fence.check(release) == fields)
     if stage == 'seal':
         # No second handoff even if a later step fails or loses its reply.
         # This still requires all existing cutover checks, including the Admin.

@@ -25,11 +25,11 @@ def split(suite):
             groups[index] = unittest.TestSuite(mod for mod in group if mod is not cutover)
             groups[1 - index].addTest(cutover)
             break
-    # Keep one TLS suite on each subprocess-heavy worker. The cutover
-    # worker also runs the job toolkit, so move the process races off it.
+    # The direct GitHub runner now exercises a full TLS exchange and signed
+    # policy per case. Keep that suite away from the long cutover fixtures.
     for index, group in enumerate(groups):
         if any(next(ids(mod), '').startswith('test_voice_cutover.') for mod in group):
-            for target, name in ((index, 'test_voice_machine_observation'),
+            for target, name in ((1 - index, 'test_voice_machine_observation'),
                                  (1 - index, 'test_voice_observation_link'),
                                  (1 - index, 'test_voice_fence'),
                                  (1 - index, 'test_voice_observation_authority')):
