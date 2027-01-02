@@ -144,12 +144,10 @@ class _Session:
         fence = voice_fence.CURRENT.get()
         if fence is None:
             evidence = replace(current.release, lock=readback._held())
+            fields = auth._common(evidence)
         else:
             _require(type(fence) is voice_fence.Fence)
-            evidence = current.release
-            fence.check(evidence)
-        fields = auth._common(evidence)
-        if fence is not None:
+            fields = fence.check(current.release)
             fields.update(fence_generation=fence.grant.generation, fence_epoch=fence.grant.epoch,
                           grant_id=fence.grant.approval)
         _require(self.policy == _policy() and self.root == identity.installation()

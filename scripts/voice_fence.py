@@ -49,9 +49,23 @@ class Grant:
     scope: str
 
 
-def scope(evidence):
-    data = auth._common(evidence)
+def intent(evidence):
+    """Authenticated host request, never an assertion of lock ownership."""
+    gate = evidence.lock
+    _require(type(gate) is dict and set(gate) == {'scope', 'actor', 'missing', 'request'}
+             and gate['scope'] == 'work' and gate['missing'] == [])
+    row = gate['request']
+    _require(type(row) is dict and set(row) == {'claim', 'owner', 'ticket', 'candidate', 'pr'}
+             and gate['actor'] == row['owner'])
+    return auth._binding(evidence, row)
+
+
+def _digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def scope(evidence):
+    return _digest(intent(evidence))
 
 
 class Fence:
@@ -94,8 +108,8 @@ class Fence:
         _text(auth._ID, grant.generation)
         _text(auth._ID, grant.approval)
         _require(type(grant.epoch) is int and grant.epoch > 0)
-        data = auth._common(release)
-        _require(scope(release) == grant.scope)
+        data = intent(release)
+        _require(_digest(data) == grant.scope)
         self._fresh()
         return grant.epoch, data['claim'], grant.approval, data['attempt'], grant.scope
 
@@ -152,6 +166,9 @@ class Fence:
             _require(self._latest(db) == (*row, 'held'))
             self._check(db)
         self._fresh()
+        fields = intent(release)
+        _require(_digest(fields) == self.grant.scope)
+        return fields
 
     def seal(self, release):
         """Freeze ownership for reconciliation. Never grants permission to mutate."""

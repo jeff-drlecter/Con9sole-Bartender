@@ -25,14 +25,16 @@ def split(suite):
             groups[index] = unittest.TestSuite(mod for mod in group if mod is not cutover)
             groups[1 - index].addTest(cutover)
             break
-    # The observer suites start real local processes and TLS sessions.
-    # Keep them off the cutover worker even when case counts look balanced.
-    observers = {'test_voice_machine_observation', 'test_voice_observation_link'}
+    # The direct observation suite now includes two real disconnect waits.
+    # Keep only one of the two TLS suites on each subprocess-heavy worker.
     for index, group in enumerate(groups):
-        modules = [(next(ids(mod), '').partition('.')[0], mod) for mod in group]
-        if any(name == 'test_voice_cutover' for name, _ in modules):
-            groups[index] = unittest.TestSuite(mod for name, mod in modules if name not in observers)
-            groups[1 - index].addTests(mod for name, mod in modules if name in observers)
+        if any(next(ids(mod), '').startswith('test_voice_cutover.') for mod in group):
+            for target, name in ((index, 'test_voice_machine_observation'),
+                                 (1 - index, 'test_voice_observation_link')):
+                for mod in list(groups[1 - target]):
+                    if next(ids(mod), '').startswith(name + '.'):
+                        groups[1 - target] = unittest.TestSuite(m for m in groups[1 - target] if m is not mod)
+                        groups[target].addTest(mod)
             break
     return groups
 

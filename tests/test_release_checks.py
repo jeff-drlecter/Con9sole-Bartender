@@ -51,8 +51,8 @@ class Checks(unittest.TestCase):
             first, second = [list(parallel_checks.ids(g)) for g in parallel_checks.split(suite)]
             self.assertEqual(parallel_checks.validate((expected, first), (expected, second)), len(names))
             heavy = second if 'test_voice_cutover.case' in first else first
-            for name in ('test_voice_observation_link', 'test_voice_machine_observation',
-                         'test_resident_release'):
+            self.assertNotIn('test_voice_machine_observation.case', heavy)
+            for name in ('test_voice_observation_link', 'test_resident_release'):
                 self.assertIn(name + '.case', heavy)
 
     def test_development_map_falls_back_on_shared_or_unmapped_changes(self):

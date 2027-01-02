@@ -15,7 +15,7 @@ from scripts import voice_observation_enrollment as enroll
 from scripts import voice_machine_observation as machine
 from scripts import voice_workload as workload
 from scripts import voice_direct as direct
-from test_voice_fence import setup as setup_fence
+from test_voice_fence import setup as setup_fence, proposal
 from scripts import voice_workload_link as link
 from scripts import voice_private_transport as transport
 from scripts.voice_observation import Finding
@@ -302,7 +302,7 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                     return a
                 self.receiver = None
                 if mode.startswith('direct'):
-                    result = await self.direct_job(src, connect)
+                    result = await self.direct_job(src, connect, mode)
                 elif tcp:
                     result, _ = await asyncio.wait_for(asyncio.gather(
                         transport.controller(src, lambda:self.actual, lambda:self.state, self.coverage),
@@ -321,10 +321,24 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                     proc.kill()
                     await proc.wait()
 
-    async def direct_job(self, src, connect):
+    async def direct_job(self, src, connect, mode):
         path = str(self.root2/'attest.sock')
         self.enterContext(patch.object(direct.bridge, 'ENDPOINT', path))
+        self.state = replace(self.state, release=proposal(self.state.release))
         fence = setup_fence(self.root2, self.state.release)
+        self.assertEqual(fence.authority.read().phase, 'closed')
+        self.assertNotIn('holder', self.state.release.lock)
+        if mode == 'direct_revoke':
+            observe = machine.observe
+
+            async def revoke(*args):
+                result = await observe(*args)
+                self.assertIs(result[1], Finding.EMPTY_OBSERVED)
+                old = fence.authority.read()
+                self.assertTrue(fence.authority.compare_and_swap(old, replace(old, sole_authority=False)))
+                self.withdrawn = True
+                return result
+            self.enterContext(patch.object(machine, 'observe', revoke))
         ready = asyncio.Event()
         def acquire(release):
             fence.claim(release)
@@ -345,7 +359,12 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                     data = await reader.readline()
                     if not data:
                         break
-                    result = await asyncio.to_thread(direct.bridge.exchange, data.rstrip(b'\n'))
+                    try:
+                        result = await asyncio.to_thread(direct.bridge.exchange, data.rstrip(b'\n'))
+                    except ValueError:
+                        if mode != 'direct_revoke':
+                            raise
+                        break
                     writer.write(result)
                     await writer.drain()
             finally:
@@ -374,6 +393,13 @@ new AsyncFunction('require','core',script)(modules,toolkit)
 
     async def test_direct_lost_after_backup(self):
         result, stats = await self.job('direct_drop')
+        self.assertEqual(stats, [1,1,1,4])
+        self.assertIs(result[1], Finding.UNKNOWN)
+        self.backup.assert_awaited_once()
+
+    async def test_direct_revoke_before_last_receipt_fails_both_ends(self):
+        result, stats = await self.job('direct_revoke')
+        self.assertTrue(self.withdrawn)
         self.assertEqual(stats, [1,1,1,4])
         self.assertIs(result[1], Finding.UNKNOWN)
         self.backup.assert_awaited_once()

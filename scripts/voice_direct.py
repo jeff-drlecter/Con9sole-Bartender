@@ -56,7 +56,7 @@ async def observe(inventory, acquire, listen, connect, operations, coverage):
             state = await asyncio.to_thread(operations)
             await asyncio.to_thread(machine.require_evidence, state)
             _require(state.receiver == expected)
-            fields = machine.auth._common(state.release)
+            fields = voice_fence.intent(state.release)
             _require((fields['running'], fields['machine'], fields['active']) ==
                      (expected.running, expected.machine, expected.active))
             fence = await asyncio.to_thread(acquire, state.release)
@@ -67,6 +67,13 @@ async def observe(inventory, acquire, listen, connect, operations, coverage):
             receiver = inventory()
             _require(receiver == expected)
             return receiver
+
+        def before_ack():
+            current()
+            latest = operations()
+            machine.require_evidence(latest)
+            _require(latest == state)
+            fence.check(latest.release)
 
         token = voice_fence.CURRENT.set(fence)
         try:
@@ -80,11 +87,10 @@ async def observe(inventory, acquire, listen, connect, operations, coverage):
                 with src, dst:
                     async with asyncio.TaskGroup() as tasks:
                         relay = tasks.create_task(_relay(listener, dst))
-                        result = await link.observe_job(src, current, connect, operations, coverage)
+                        result = await link.observe_job(src, current, connect, operations, coverage,
+                                                        before_ack=before_ack)
                         if result[1] is not Finding.EMPTY_OBSERVED:
                             relay.cancel()
-                if result[1] is Finding.EMPTY_OBSERVED:
-                    await asyncio.to_thread(fence.check, state.release)
                 return result
         finally:
             voice_fence.CURRENT.reset(token)

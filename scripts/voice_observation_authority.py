@@ -80,7 +80,16 @@ class Evidence:
 
 
 def _common(evidence):
-    env, gate = evidence.runner, evidence.lock
+    gate = evidence.lock
+    row = gate['holder']
+    _require(gate['scope'] == 'work' and gate['state'] == row['phase'] == 'held'
+             and gate['missing'] == [] and gate['actor'] == row['owner'] and gate['latest'] == row)
+    return _binding(evidence, row)
+
+
+def _binding(evidence, row):
+    """Canonical release fields only. Callers must separately establish actual ownership."""
+    env = evidence.runner
     _require(env['GITHUB_REPOSITORY'] == REPO and env['GITHUB_REF'] == 'refs/heads/main'
              and env['GITHUB_REF_PROTECTED'] == 'true' and env['GITHUB_EVENT_NAME'] == 'push'
              and env['GITHUB_WORKFLOW_REF'] == _WORKFLOW
@@ -88,10 +97,7 @@ def _common(evidence):
              and env['REQUEST'] == 'ordinary' and not env.get('CANDIDATE'))
     target, running, machine, attempt = identity(env)
     _require(target != running and machine != '0' * len(machine))
-    row = gate['holder']
-    _require(gate['scope'] == 'work' and gate['state'] == row['phase'] == 'held'
-             and gate['missing'] == [] and gate['actor'] == row['owner'] and gate['latest'] == row
-             and row['candidate'] == evidence.head == evidence.ci_head == evidence.review_head
+    _require(row['candidate'] == evidence.head == evidence.ci_head == evidence.review_head
              and type(row['pr']) is int and row['pr'] > 0
              and type(evidence.ci_run) is int and evidence.ci_run > 0)
     for name in ('merge_tree_matches', 'ci_success', 'review_passed', 'readiness', 'cost', 'rollback'):

@@ -12,7 +12,17 @@ import unittest
 import uuid
 
 from scripts import voice_fence as lock
-from test_voice_observation_authority import inputs
+from test_voice_observation_authority import inputs as original
+
+
+def proposal(release):
+    row = dict(release.lock['holder'])
+    del row['phase']
+    return replace(release, lock=dict(scope='work', actor=row['owner'], missing=[], request=row))
+
+
+def inputs(plan):
+    return proposal(original(plan))
 
 
 class Independent:
@@ -68,7 +78,7 @@ class FenceTests(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.one = inputs('1'*64)
         self.two = inputs('1'*64)
-        self.two.lock['holder']['claim'] = str(uuid.uuid4())
+        self.two.lock['request']['claim'] = str(uuid.uuid4())
         self.two.runner['GITHUB_RUN_ATTEMPT'] = '3'
         self.a = setup(root, self.one)
         self.b = self.next(self.two)
@@ -103,7 +113,7 @@ class FenceTests(unittest.TestCase):
         for change in ('claim','attempt','approval'):
             item = inputs('1'*64)
             if change != 'claim':
-                item.lock['holder']['claim'] = str(uuid.uuid4())
+                item.lock['request']['claim'] = str(uuid.uuid4())
             if change != 'attempt':
                 item.runner['GITHUB_RUN_ATTEMPT'] = '3'
             with self.assertRaises(sqlite3.IntegrityError):
@@ -137,6 +147,8 @@ class FenceTests(unittest.TestCase):
             self.a.claim(self.one)
 
     def test_expiry_scope_and_authority_changes_hold(self):
+        with self.assertRaises(ValueError):
+            self.a.claim(original('1'*64))
         self.a.claim(self.one)
         with self.assertRaises(ValueError):
             self.a.check(self.two)
