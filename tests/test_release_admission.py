@@ -40,7 +40,10 @@ class AdmissionTest(unittest.TestCase):
         return out.getvalue().strip()
 
     def test_no_enrolment_or_job_input_can_release(self):
-        self.assertIsNone(admission._readback())
+        # Even on an enrolled operator machine this fixture must stay offline.
+        absent = self.host.fence.authority.path.parent/'unenrolled'/'authority.json'
+        with patch.object(admission.release_control, '_INSTALL', absent):
+            self.assertIsNone(admission._readback())
         self.assertEqual(self.invoke('inspect', None, APPROVED='1', BOUND_SCOPE='bound-fake'), 'ci-only')
         for stage in ('check', 'route', 'backup', 'seal'):
             self.invoke(stage, None, 1, BOUND_SCOPE='bound-fake')
