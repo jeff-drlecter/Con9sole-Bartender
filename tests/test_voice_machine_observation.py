@@ -554,6 +554,11 @@ new AsyncFunction('require','core',script)(modules,toolkit)
             return sample
 
         def send(request):
+            if mode.endswith('_expired'):
+                with patch.object(auto, 'time', Mock(time=lambda: request.expires,
+                                                     monotonic=lambda: request.checked_mono)):
+                    request.require_fresh()
+            request.require_fresh()
             self.sent.append(request)
             if mode.endswith('_lost'):
                 raise TimeoutError
@@ -583,7 +588,11 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                 self.assertIs(await auto.handoff(host, fence, env), auto.Outcome.STOPPED)
             self.assertEqual(fence.authority.read().phase, 'held')
             self.assertFalse(self.sent or self.tags)
-        result = await auto.handoff(host, fence, env)
+        with patch.object(backup_runtime, 'verified_backup_bytes',
+                          wraps=backup_runtime.verified_backup_bytes) as audit:
+            result = await auto.handoff(host, fence, env)
+        if mode.endswith('_ok'):
+            self.assertEqual(sum(c.args == (self.normal,) for c in audit.call_args_list), 2)
         if fence.authority.read().phase == 'uncertain':
             self.assertIs(await auto.handoff(host, fence, env), auto.Outcome.STOPPED)
         return result
@@ -622,6 +631,26 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.assertEqual(auto._deadline(replace(sample, restored=298, sample=299)), 300)
         with self.assertRaises(ValueError):
             auto._deadline(replace(sample, sample=3+auto.REPLY_WINDOW))
+
+    async def test_automatic_expiry_at_send(self):
+        outcome, _ = await self.job('direct_shadow_auto_expired')
+        self.assertIs(outcome, auto.Outcome.UNCERTAIN)
+        self.assertFalse(self.sent)
+
+    def test_automatic_shorter_identity_or_grant_caps_send(self):
+        window = machine.Window(95, 96, 99, 100, None, 1000, 1001, ())
+        fields = dict(target='a', machine='b', attempt='1.1', plan='c')
+        for identity_exp, grant_exp in ((1001, 1030), (1030, 1001)):
+            fence = Mock(start=95, created=995, grant=Mock(expires=grant_exp))
+            with patch.object(auto, 'time') as clock:
+                clock.monotonic.return_value, clock.time.return_value = 100.25, 1000.25
+                req = auto._request(replace(window, expires=identity_exp), fence, fields, 'image', 'x')
+                self.assertEqual((req.deadline, req.expires), (101, 1001))
+                req.require_fresh()
+                for mono, wall in ((101, 1000.5), (100.5, 1001), (102, 1002), (100.5, 1000)):
+                    clock.monotonic.return_value, clock.time.return_value = mono, wall
+                    with self.assertRaises(ValueError):
+                        req.require_fresh()
 
     async def test_automatic_withdrawn_at_backup(self):
         outcome, _ = await self.job('direct_shadow_auto_withdraw')

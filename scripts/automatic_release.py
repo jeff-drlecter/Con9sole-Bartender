@@ -32,7 +32,7 @@ class Outcome(Enum):
         raise TypeError('Handoff is not deployment evidence')
 
 
-def _manifest(folder, fields):
+def _manifest(folder, fields, *, written=None):
     """Reopen the normal backup, never use the diagnostic copy for rollback."""
     marker = folder / 'manifest.json'
     _require(folder.resolve(strict=True) == folder and not marker.is_symlink())
@@ -42,8 +42,15 @@ def _manifest(folder, fields):
              and data['pruned_backups'] == 0 and 'observation' not in data)
     plan, = [f['sha256'] for f in data['files'] if f['path'] == 'squad_plans.json']
     _require(plan == fields['plan'])
-    backup_runtime.verified_backup_bytes(folder)
-    _require(marker.read_bytes() == raw)
+    if written is not None:
+        # backup() just reopened and hashed every store. Pin its actual return
+        # to the published marker instead of immediately hashing them again.
+        _require(written['reserve_pruned'] == 0 and type(written['reserve_pruned']) is int)
+        expected = {k: v for k, v in written.items() if k not in ('reserve_pruned', 'prune_limit')}
+        _require(release_control._raw(data) == release_control._raw(expected))
+    else:
+        backup_runtime.verified_backup_bytes(folder)
+        _require(marker.read_bytes() == raw)
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -56,6 +63,14 @@ class Request:
     manifest: str
     plan: str
     deadline: float
+    expires: float
+    checked_wall: float
+    checked_mono: float
+
+    def require_fresh(self):
+        """Also called by the protected adapter immediately at the send."""
+        _require(self.checked_wall <= time.time() < self.expires
+                 and self.checked_mono <= time.monotonic() < self.deadline)
 
 
 def _approval():
@@ -105,12 +120,26 @@ def _deadline(window):
                window.restored + MANUAL_FRESH, window.sample + REPLY_WINDOW)
 
 
+def _request(window, fence, fields, route, manifest):
+    # Sample monotonic first. Time spent reading either clock cannot extend
+    # the absolute OIDC expiry or the lifetime of the independent grant.
+    mono, wall = time.monotonic(), time.time()
+    expires = min(window.expires, fence.grant.expires)
+    _require(window.last <= wall < expires and window.sample <= mono)
+    deadline = min(_deadline(window), mono + (expires - wall),
+                   fence.start + (fence.grant.expires - fence.created))
+    _require(mono < deadline)
+    return Request(fields['target'], fields['machine'], fields['attempt'], route,
+                   manifest, fields['plan'], deadline, expires, wall, mono)
+
+
 async def handoff(host, fence, env):
     """One protected controller call. A lost submit reply is never retried.
 
     The trusted host pins the data root. The job cannot supply paths.
     coverage() must track the same challenge and invalidate on *any* intervening voice/scope change.
-    submit() is a synchronous, deadline-enforcing single send, never a queue.
+    submit() must call request.require_fresh() after its last live readback
+    immediately before the synchronous single send. Never enqueue.
     """
     sealing = False
     try:
@@ -143,9 +172,9 @@ async def handoff(host, fence, env):
 
         async def archive(target, challenge):
             _require(not copies and target == fields['target'])
-            normal, _ = await asyncio.to_thread(backup_runtime.backup, host.data, target,
-                                                reserve_comparison=True)
-            manifest = await asyncio.to_thread(_manifest, normal, fields)
+            normal, written = await asyncio.to_thread(
+                backup_runtime.backup, host.data, target, reserve_comparison=True)
+            manifest = await asyncio.to_thread(_manifest, normal, fields, written=written)
             copies.append((normal, manifest))
             operations()
             fence.check(state.release)
@@ -163,11 +192,7 @@ async def handoff(host, fence, env):
         window, = samples
         third = window.third
         (normal, manifest), = copies
-        deadline = _deadline(window)
-
-        def fresh():
-            _require(window.last <= time.time() < window.expires
-                     and window.sample <= time.monotonic() < deadline)
+        request = _request(window, fence, fields, route, manifest)
 
         def boundary():
             _require(host.inventory() == state.receiver and _manifest(normal, fields) == manifest)
@@ -181,10 +206,10 @@ async def handoff(host, fence, env):
             _require(type(latest) is machine.Coverage and latest == third and latest.complete is True
                      and type(latest.humans) is int and latest.humans == 0
                      and latest.challenge is third.challenge)
-            fresh()
+            request.require_fresh()
 
         def seal():
-            fresh()
+            request.require_fresh()
             fence.seal(state.release)
             fence.require_sealed(state.release)
             boundary()
@@ -195,9 +220,7 @@ async def handoff(host, fence, env):
         await asyncio.to_thread(boundary)
         sealing = True
         await asyncio.to_thread(seal)
-        request = Request(fields['target'], fields['machine'], fields['attempt'], route,
-                          manifest, fields['plan'], deadline)
-        fresh()
+        request.require_fresh()
         _require(host.submit(request) is True)
         return Outcome.SUBMITTED
     except Exception:

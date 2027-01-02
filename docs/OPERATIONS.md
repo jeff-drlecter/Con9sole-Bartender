@@ -22,7 +22,9 @@ with production credentials. The job carries observation evidence only.
   coverage before and after sealing. Do not extend any observation window.
 * The protected submit adapter must atomically recheck the current grant,
   pinned image and machine, voice revision, backup and absolute deadline on
-  the same host at the point of dispatch. No enqueue or retry. A sealed fence,
+  the same host. Call `request.require_fresh()` after the final readback at
+  dispatch. Both clocks must still be valid under the earliest voice,
+  identity or grant deadline. No enqueue or retry. A sealed fence,
   cancellation or uncertain result requires independent reconciliation before
   reuse. A submitted request still needs actual runtime, health, continuity
   and rollback checks. Reconcile both backup folders before another attempt.
