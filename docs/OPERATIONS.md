@@ -80,6 +80,24 @@ the job or a restored ledger. The witness stores two single-use receipts per
 epoch. It cannot transfer ownership or create a new lock. Any lost reply
 requires reconciliation even if the command never arrived.
 
+The independent supervisor opens `scripts.release_witness_policy.enrolled_store`
+before serving the authenticated stream. It must use locally enrolled public
+pins, separate read-only copies of the signed observation, release and image
+documents, verified closed ledger history and its own live evidence. No
+controller private key is copied. Keep the approved pre-cutover context
+separate from the current runtime probes. Never source the history, enrollment,
+sealed request, health or recovery readiness from an incoming witness command.
+The witness reconstructs each phase digest. Its record now binds the exact
+policy at claim time. Reject old schemas and missing data, including after
+restart. No automatic upgrade or reinitialization. A lost response must
+not trigger a second send, even on a new process.
+
+Keep supervision alive outside the machine being replaced. A local agent
+on that machine may check the data and voice state, but cannot attest to
+its own successful replacement. A worker on the same restored disk as
+the ledger cannot be its independent witness. The isolated tests do not
+enroll these endpoints or prove availability across a real update.
+
 Activation requires separately verified issuer isolation, authoritative live
 readbacks, migration of the single lock with its independent witness, a
 bounded submit adapter, capacity and supervised acceptance. Do not enable

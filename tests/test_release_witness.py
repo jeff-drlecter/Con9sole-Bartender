@@ -30,7 +30,7 @@ def create(path, initial):
     path.touch(mode=0o600, exist_ok=False)
     with closing(sqlite3.connect(path)) as db:
         db.execute(witness._SCHEMA)
-        db.execute('INSERT INTO highwater VALUES(1, ?, ?, 0)', (wire._raw(asdict(initial)), ''))
+        db.execute('INSERT INTO highwater VALUES(1, ?, ?, 0, ?)', (wire._raw(asdict(initial)), '', '' if not initial.epoch else '7'*64))
         db.commit()
 
 
@@ -45,7 +45,7 @@ def authorize(op, current, after, sent, recovered):
         return (bool(sent) and current.phase == 'uncertain'
                 and sys.argv[4] == ('previous' if recovered else 'candidate'))
     return True
-store = witness.Store(root/'mark.db', sys.argv[3], authorize)
+store = witness.Store(root/'mark.db', sys.argv[3], authorize, policy='7'*64)
 with ctx.wrap_socket(socket.socket(fileno=int(sys.argv[1])), server_side=True) as sock:
     while select.select([sock], [], [], 12)[0]:
         try:
@@ -86,7 +86,7 @@ class WitnessTests(unittest.TestCase):
         self.sealed = replace(self.held, phase='uncertain', digest='2'*64)
         create(self.path, self.old)
         self.allow = True
-        self.store = witness.Store(self.path, self.old.generation, lambda *args: self.allow)
+        self.store = witness.Store(self.path, self.old.generation, lambda *args: self.allow, policy='7'*64)
 
     def advance(self, old, new):
         return self.store.apply('advance', dict(old=asdict(old), new=asdict(new)))
@@ -108,7 +108,7 @@ class WitnessTests(unittest.TestCase):
             self.assertTrue(remote.compare_and_swap(self.old, self.held))
             self.assertTrue(remote.compare_and_swap(self.held, self.sealed))
             remote.consume(self.sealed, '3'*64)
-        store = witness.Store(self.root/'peer/mark.db', self.old.generation, lambda *args: True)
+        store = witness.Store(self.root/'peer/mark.db', self.old.generation, lambda *args: True, policy='7'*64)
         self.assertEqual(store.apply('read', {}), asdict(self.sealed))
         args = dict(old=asdict(self.sealed), release='3'*64)
         for op, request in [('send', args), ('recover', dict(args, release='4'*64))]:
@@ -117,6 +117,17 @@ class WitnessTests(unittest.TestCase):
         self.assertTrue(store.apply('recover', args))
         with self.assertRaises(ValueError):
             store.apply('recover', args)
+
+    def test_reopened_claim_rejects_changed_authorization(self):
+        self.advance(self.old, self.held)
+        other = witness.Store(self.path, self.old.generation, lambda *args: True, policy='8'*64)
+        with self.assertRaises(ValueError):
+            other.apply('advance', dict(old=asdict(self.held), new=asdict(self.sealed)))
+        self.assertEqual(self.store.apply('read', {}), asdict(self.held))
+        self.advance(self.held, self.sealed)
+        with self.assertRaises(ValueError):
+            other.apply('send', dict(old=asdict(self.sealed), release='4'*64))
+        self.assertTrue(self.store.apply('send', dict(old=asdict(self.sealed), release='4'*64)))
 
     def test_wrong_peer_pin_and_disconnect(self):
         with separate_peer(self.root/'peer', self.old) as remote:
@@ -144,3 +155,35 @@ class WitnessTests(unittest.TestCase):
         create(self.path, self.old)
         with self.assertRaises(ValueError):
             self.store.apply('read', {})
+
+
+@contextmanager
+def signed_peer(root, initial, open_store):
+    """A real private TLS stream. Use the enrolled policy and real durable store."""
+    from concurrent.futures import ThreadPoolExecutor
+    root.mkdir(mode=0o700)
+    for name in ('client', 'server'):
+        (root/name).mkdir(mode=0o700)
+        certificate(root/name, name+'.invalid')
+    path = root/'mark.db'
+    create(path, initial)
+    server, remote_pin = tls(root/'server', True)
+    client, pin = tls(root/'client', False)
+    local, remote = socket.socketpair()
+    store = open_store(path)
+
+    def serve():
+        import select
+        with server.wrap_socket(remote, server_side=True) as sock:
+            while select.select([sock], [], [], 12)[0]:
+                try:
+                    witness.serve_one(sock, remote_pin, store)
+                except (ValueError, OSError):
+                    return
+
+    with local, remote, ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(serve)
+        local.settimeout(5)
+        with client.wrap_socket(local, server_hostname='server.invalid') as sock:
+            yield witness.Remote(sock, pin)
+        future.result(timeout=5)

@@ -526,13 +526,14 @@ new AsyncFunction('require','core',script)(modules,toolkit)
 
         release = self.state.release
         controlled = '_pinned_' in mode
-        if controlled:
+        signed = '_signedpeer_' in mode
+        if controlled and not signed:
             from test_release_witness import separate_peer
             terminal = ('candidate' if mode.endswith('_healthy') else
                         'previous' if mode.endswith('_failed') else 'deny')
             fence.authority = self.enterContext(separate_peer(
                 self.root2/'independent', fence.authority.read(), terminal=terminal))
-        else:
+        elif not controlled:
             fence.claim(release)
         env = dict(release.runner, GITHUB_REPOSITORY_ID=workload._ID,
                    GITHUB_REPOSITORY_OWNER_ID=workload._OWNER,
@@ -677,6 +678,27 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                     return replace(self.actual, running='b'*40, active='b'*40)
                 return self.actual
             host.inventory = inventory
+            if signed:
+                from scripts import release_witness_policy as policy
+                from test_release_witness import signed_peer
+                # Independent host facts are fixtures. The command contains only
+                # the hash, never a request, health result, grant or signing key.
+                captured = []
+                build = auto._request
+                def remember(*args):
+                    req = build(*args)
+                    captured.append(replace(req, manifest='8'*64) if mode.endswith('_wrongcopy') else req)
+                    return req
+                self.enterContext(patch.object(auto, '_request', remember))
+                independent = SimpleNamespace(operations=lambda: self.state, machines=host.machines,
+                                              running_image=host.running_image, health=health,
+                                              request=lambda: captured[0], recovery_ready=host.recovery_ready)
+                if mode.endswith('_disagree'):
+                    independent.health = lambda *a: dispatch.Check('b'*40, 'b'*40, (True,)*9, True)
+                def enroll_peer(path):
+                    return policy.enrolled_store(path, independent, env, ())
+                host.witness = fence.authority = self.enterContext(signed_peer(
+                    self.root2/'independent', fence.authority.read(), enroll_peer))
             if mode.endswith('_healthy'):
                 before = host.witness.read()
                 for bad in (dict(RESIDENT_ROUTE='feature'), dict(GITHUB_RUN_ATTEMPT='2'),
@@ -689,6 +711,19 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                 self.assertEqual(host.witness.read(), before)
                 self.assertFalse(self.sent or self.tags)
             result = await dispatch.supervise(host, env)
+            if signed and mode.endswith('_lost'):
+                # The transport changed the simulated machine but lost its
+                # response. Reopen from local facts, never resend or infer success.
+                path = self.root2/'independent'/'mark.db'
+                store = enroll_peer(path)
+                prior = store.apply('read', {})
+                self.assertEqual(prior['phase'], 'uncertain')
+                binding = dispatch.request_digest(captured[0], dispatch.images(auto._approval()))
+                with self.assertRaises(ValueError):
+                    store.apply('send', dict(old=prior, release=binding))
+                with patch.dict(release.gates, approval_current=False), self.assertRaises(ValueError):
+                    enroll_peer(path)
+                self.assertEqual(store.apply('read', {}), prior)
             if result in (dispatch.Result.HEALTHY, dispatch.Result.RECOVERED):
                 self.assertIs(await dispatch.supervise(host, env), dispatch.Result.STOPPED)
             return result
@@ -726,7 +761,7 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.assertIs(outcome, expected)
         self.assertEqual(self.sent, [dispatch._image('b'*40,'2'*64),dispatch._image('a'*40,'1'*64)][:count])
         phase = 'closed' if expected in (dispatch.Result.HEALTHY, dispatch.Result.RECOVERED) else 'uncertain'
-        if case == 'unconfirmed':
+        if case in ('unconfirmed', 'signedpeer_wrongcopy', 'signedpeer_disagree'):
             # Denying terminal evidence closes the channel. Check both durable copies.
             import sqlite3
             from contextlib import closing
@@ -745,6 +780,21 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.assertFalse(hasattr(dispatch, 'run'))
         with self.assertRaises(TypeError):
             await dispatch._run_reserved(object(), {})
+
+    async def test_pinned_signed_witness_success(self):
+        await self.pinned('signedpeer_healthy', dispatch.Result.HEALTHY, 1)
+
+    async def test_pinned_signed_witness_recovery(self):
+        await self.pinned('signedpeer_failed', dispatch.Result.RECOVERED, 2)
+
+    async def test_pinned_signed_witness_disagrees_on_copy(self):
+        await self.pinned('signedpeer_wrongcopy', dispatch.Result.RECONCILE, 0)
+
+    async def test_pinned_signed_witness_restart_on_lost_reply(self):
+        await self.pinned('signedpeer_lost', dispatch.Result.RECONCILE, 1)
+
+    async def test_pinned_signed_witness_disagrees_on_failure(self):
+        await self.pinned('signedpeer_disagree', dispatch.Result.RECONCILE, 1)
 
     async def test_pinned_success(self):
         await self.pinned('healthy', dispatch.Result.HEALTHY, 1)

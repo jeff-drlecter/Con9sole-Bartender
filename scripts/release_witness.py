@@ -21,7 +21,7 @@ _DIGEST = '[0-9a-f]{64}'
 
 _PROTOCOL = 'con9sole-witness/1'
 _SCHEMA = ('CREATE TABLE highwater (single INTEGER PRIMARY KEY CHECK(single=1), '
-           'record BLOB NOT NULL, sent TEXT NOT NULL, recovered INTEGER NOT NULL)')
+           'record BLOB NOT NULL, sent TEXT NOT NULL, recovered INTEGER NOT NULL, policy TEXT NOT NULL)')
 _SECONDS = 1.0
 
 
@@ -47,9 +47,10 @@ def _transition(old, new):
 class Store:
     """Pinned, pre-enrolled witness. Never initialize from the incoming ledger."""
 
-    def __init__(self, path, generation, authorize):
+    def __init__(self, path, generation, authorize, *, policy):
         self.path = path
         self.generation = _text(_ID, generation)
+        self.policy = _text(_DIGEST, policy)
         self.authorize = authorize
         self.identity = self._check()
 
@@ -68,11 +69,18 @@ class Store:
             db.execute('BEGIN IMMEDIATE')
             _require(db.execute('PRAGMA journal_mode').fetchone() == ('delete',)
                      and db.execute('SELECT sql FROM sqlite_master').fetchall() == [(_SCHEMA,)])
-            (single, body, sent, recovered), = db.execute('SELECT * FROM highwater')
+            (single, body, sent, recovered, policy), = db.execute('SELECT * FROM highwater')
             current = _valid(lock.Witness(**wire._parse(body)))
             _require(single == 1 and current.generation == self.generation
                      and recovered in (0, 1) and (not recovered or sent)
                      and type(sent) is str and (not sent or _text(_DIGEST, sent)))
+            # A new process must prove the same approval and image pair before
+            # continuing an unfinished epoch. Never adopt a different signed plan.
+            if current.phase == 'closed':
+                _require((not current.epoch and policy == '' and not sent)
+                         or (current.epoch and _text(_DIGEST, policy)))
+            else:
+                _require(policy == self.policy)
             if op == 'read':
                 _require(args == {})
                 return asdict(current)
@@ -83,7 +91,7 @@ class Store:
                 after = _valid(lock.Witness(**args['new']))
                 _transition(current, after)
                 if after.phase == 'held':
-                    sent, recovered = '', 0
+                    sent, recovered, policy = '', 0, self.policy
             elif op in ('send', 'recover'):
                 _require(current.phase == 'uncertain' and set(args) == {'old', 'release'})
                 binding = _text(_DIGEST, args['release'])
@@ -102,9 +110,9 @@ class Store:
             _require(self.authorize(op, current, after, sent, recovered) is True)
             _require(self.identity == self._check())
             if op != 'terminal':
-                update = db.execute('UPDATE highwater SET record=?, sent=?, recovered=? '
+                update = db.execute('UPDATE highwater SET record=?, sent=?, recovered=?, policy=? '
                                     'WHERE single=1 AND record=?',
-                                    (wire._raw(asdict(after)), sent, recovered, body))
+                                    (wire._raw(asdict(after)), sent, recovered, policy, body))
                 _require(update.rowcount == 1)
             db.commit()
             _require(self.identity == self._check())

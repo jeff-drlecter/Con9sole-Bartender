@@ -56,6 +56,10 @@ def images(material):
     return value
 
 
+def request_digest(request, plan):
+    return hashlib.sha256(wire._raw(dict(request=asdict(request), images=plan))).hexdigest()
+
+
 def _image(sha, digest):
     return _REGISTRY + _text('[a-f0-9]{40}', sha) + '@sha256:' + _text('[a-f0-9]{64}', digest)
 
@@ -146,7 +150,7 @@ async def _run_reserved(host, env, *, original, policy, pinned):
         previous = _image(request.previous, plan['previous'])
         candidate = _image(request.target, plan['target'])
         _require(request.previous_image in (previous, previous.split('@')[0]))
-        binding = hashlib.sha256(wire._raw(dict(request=asdict(request), images=plan))).hexdigest()
+        binding = request_digest(request, plan)
         sealed = fence.authority.read()
         _require(sealed.phase == 'uncertain' and sealed.epoch == fence.grant.epoch)
 
