@@ -1,6 +1,39 @@
 # Con9sole Bartender Operations
 
-## C9-32 supervised installation candidate
+## C9-32 unattended handoff candidate (inactive)
+
+The installed workflow still requires the supervised procedure below.
+`scripts.automatic_release.handoff` has no CLI, deployed caller or default
+submitter. It runs on an independently protected controller with a verified
+local checkout and pinned data root. Never execute it from the target checkout
+with production credentials. The job carries observation evidence only.
+
+* Require the existing independently witnessed, already held fence. The
+  release issuer must separately sign the canonical `_policy` payload under
+  `con9sole.release.automatic.v1` in the controller observation directory
+  (`automatic-release.json` and `automatic-release.sig`). Bind the observation
+  mandate, exact grant, approved history, CI attempt, route, feature switch
+  and both prior receipts. No emergency, rerun, Admin receipt substitution
+  or fallback. Removing either mandate stops further admission.
+* Check capacity for a normal rollback copy, a tagged comparison and the next
+  release reserve before writing. Never prune here. Verify the normal copy
+  separately and require a fresh complete independent observation after
+  backup. Recheck persisted idle state, plan digest, policy and continuous
+  coverage before and after sealing. Do not extend any observation window.
+* The protected submit adapter must atomically recheck the current grant,
+  pinned image and machine, voice revision, backup and absolute deadline on
+  the same host at the point of dispatch. No enqueue or retry. A sealed fence,
+  cancellation or uncertain result requires independent reconciliation before
+  reuse. A submitted request still needs actual runtime, health, continuity
+  and rollback checks. Reconcile both backup folders before another attempt.
+
+Activation requires separately verified issuer isolation, authoritative live
+readbacks, migration of the single lock with its independent witness, a
+bounded submit adapter, capacity and supervised acceptance. Do not enable
+without all of them. Until activation revert this isolated change to withdraw
+it. The current workflow and all recovery procedures remain unchanged.
+
+## C9-32 installed supervised path (#452)
 
 The production workflow in this candidate is unchanged from main at
 `5bf2989`. Merging to main still starts the existing production procedure.

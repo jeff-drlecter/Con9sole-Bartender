@@ -53,6 +53,18 @@ class AdmissionTest(unittest.TestCase):
         self.invoke('seal', self.host, 1)
         self.invoke('inspect', self.host, 1)
 
+    def test_automatic_route_uses_the_same_full_history(self):
+        from scripts import automatic_release as auto
+        fields = dict(target=self.repo.target, running=self.repo.base, active=self.repo.base)
+        self.assertEqual(auto._route(self.env, fields, (self.repo.target,)), 'feature')
+        (self.repo.root/'source.py').write_text('# image change')
+        target = self.repo.commit()
+        self.bind((self.repo.target, target), 'image', self.repo.base, self.repo.target)
+        fields['target'] = target
+        with self.assertRaises(ValueError):
+            auto._route(self.env, fields, (target,))
+        self.assertEqual(auto._route(self.env, fields, (self.repo.target, target)), 'image')
+
     def test_hot_route_only_once(self):
         self.exercise()
 

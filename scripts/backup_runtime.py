@@ -174,7 +174,10 @@ def ensure_backup_space(destination, required, prune, limit):
     return removed
 
 
-def backup(root, target, *, environ=None, prune_if_needed=False, maintain_reserve=False, observation=None):
+def backup(root, target, *, environ=None, prune_if_needed=False, maintain_reserve=False, observation=None,
+           reserve_comparison=False):
+    if reserve_comparison and (observation is not None or prune_if_needed or maintain_reserve):
+        raise ValueError('Paired archives cannot prune or reuse a comparison.')
     if observation is not None and (not re.fullmatch('[0-9a-f]{64}', observation)
                                     or prune_if_needed or maintain_reserve):
         raise ValueError('Invalid observation backup scope.')
@@ -184,7 +187,7 @@ def backup(root, target, *, environ=None, prune_if_needed=False, maintain_reserv
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, observation)
+        return _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, observation, reserve_comparison)
     finally:
         os.close(directory)
 
@@ -230,7 +233,8 @@ def _comparison_reserve(destination, files, copies, *, floor=0):
     return budget
 
 
-def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, observation=None):
+def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, observation=None,
+                   reserve_comparison=False):
     env = os.environ if environ is None else environ
     if not re.fullmatch(r'[0-9a-f]{40}', target):
         raise ValueError('A full target commit SHA is required.')
@@ -267,6 +271,12 @@ def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, obs
     if not files:
         raise ValueError('Runtime is empty; refusing an empty backup.')
     required = 2 * sum(p.stat().st_size for p in files) + 1024 * 1024
+    if reserve_comparison:
+        # Check the normal copy, tagged comparison and next release reserve
+        # before creating either copy. The comparison checks again while copying.
+        if (destination / OBSERVATION_DIR).exists() or (destination / OBSERVATION_DIR).is_symlink():
+            raise ValueError('Previous comparison needs reconciliation.')
+        _comparison_reserve(destination, files, 3, floor=required)
     if observation is not None:
         # Do not mint a release restore point or consume normal retention.
         # Reserve room for the next full backup *and* the normal free-space

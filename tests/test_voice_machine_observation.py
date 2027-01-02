@@ -16,6 +16,7 @@ from scripts import voice_observation_enrollment as enroll
 from scripts import voice_machine_observation as machine
 from scripts import voice_workload as workload
 from scripts import voice_direct as direct
+from scripts import automatic_release as auto
 from scripts import voice_release_authority as authority
 from test_voice_fence import setup as setup_fence, proposal
 from scripts import voice_workload_link as link
@@ -174,6 +175,10 @@ class MachineTests(ObservationFixture):
         # Run the reusable job's actual script. Substitute only the toolkit,
         # fixture enrollment and a connected socket pair. No listener or DNS.
         self.configure()
+        if mode.startswith('direct_shadow_auto'):
+            self.state.release.runner['GITHUB_RUN_ATTEMPT'] = '1'
+            self.state.release.gates.update(approval_current=True, range_authorized=True,
+                                            single_machine=True, production_protected=True)
         first = self.run_record()
         last = dict(first, status='completed') if mode == 'ended' else first
         self.run_read = self.enterContext(patch.object(workload, '_public_json', side_effect=[first,last]))
@@ -280,6 +285,8 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         else:
             src, dst = socket.socketpair()
         claims = self.claims('unbound')
+        if mode.startswith('direct_shadow_auto'):
+            claims['run_attempt'] = '1'
         if mode == 'wrong_attempt':
             claims['run_attempt'] = '9'
         with src, dst:
@@ -405,6 +412,8 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.state = replace(self.state, release=proposal(self.state.release))
         fence = setup_fence(self.root2, self.state.release)
         self.provision_approval(fence)
+        if mode.startswith('direct_shadow_auto'):
+            self.api['/actions/runs/123']['run_attempt'] = 1
         self.assertEqual(fence.authority.read().phase, 'closed')
         self.assertNotIn('holder', self.state.release.lock)
         if mode in ('direct_revoke', 'direct_withdraw', 'direct_advanced'):
@@ -490,12 +499,149 @@ new AsyncFunction('require','core',script)(modules,toolkit)
 
         with patch.object(machine.readback, 'lock_status', side_effect=AssertionError('Mac lock')):
             result, _ = await asyncio.wait_for(asyncio.gather(
+                self.automatic(listener, fence, mode) if mode.startswith('direct_shadow_auto') else
                 direct.observe(lambda:self.actual, acquire, listener, connect, lambda:self.state, self.coverage,
                                archive=archive),
                 fly()), 12)
         with self.assertRaises(ValueError):
             fence.claim(self.state.release)
         return result
+
+    async def automatic(self, listener, fence, mode):
+        """Isolated host. The caller, receiver, normal backup and ledger are real.
+        The public API, pinned source inventory, hardware witness and send are fixtures.
+        """
+        from scripts import backup_runtime
+        from types import SimpleNamespace
+
+        release = self.state.release
+        fence.claim(release)
+        env = dict(release.runner, GITHUB_REPOSITORY_ID=workload._ID,
+                   GITHUB_REPOSITORY_OWNER_ID=workload._OWNER,
+                   RESIDENT_ROUTE='image', RESIDENT_BEFORE='a'*40, RESIDENT_ENABLED='1')
+        key = self.root2/'release-issuer'
+        def fresh(name):
+            tool('/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', name)
+            return ' '.join(name.with_suffix('.pub').read_text().split()[:2])
+        trust = auto.release_control.Trust('abc', fence.grant.generation, fresh(key), fresh(self.root2/'lock'))
+        self.enterContext(patch.object(auto.release_control, '_enrollment', return_value=trust))
+        payload = self.ctrl/'automatic-release.json'
+        public(payload, auto._policy(self.state, fence.grant, authority._material()[1], 'image', 'a'*40, '1'))
+        tool('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', key, '-n', auto._PURPOSE, payload)
+        key.unlink()
+        public(self.ctrl/'automatic-release.sig', payload.with_suffix('.json.sig').read_bytes())
+        self.enterContext(patch.object(auto.release_admission, '_history'))
+        self.enterContext(patch.object(auto.resident_release, 'plan', return_value=None))
+
+        write = backup_runtime.backup
+        def archive(*args, **options):
+            folder, manifest = write(*args, **options)
+            if options.get('observation'):
+                self.tags.append(options['observation'])
+                if mode.endswith('_withdraw'):
+                    payload.unlink()
+                if mode.endswith('_backup'):
+                    (self.normal/'stores'/'squad_plans.json').write_bytes(b'{}')
+            else:
+                self.normal = folder
+            return folder, manifest
+        self.enterContext(patch.object(backup_runtime, 'backup', archive))
+
+        def coverage(scope, challenge):
+            sample = self.coverage(scope, challenge)
+            if mode.endswith('_active') and fence.authority.read().phase == 'uncertain':
+                return replace(sample, humans=1)
+            return sample
+
+        def send(request):
+            self.sent.append(request)
+            if mode.endswith('_lost'):
+                raise TimeoutError
+            return True
+        if mode.endswith('_plan'):
+            original = auto.voice_fence.Fence.seal
+            def changed(instance, release):
+                original(instance, release)
+                path = self.root/'squad_plans.json'
+                path.write_bytes(path.read_bytes()+b' ')
+            self.enterContext(patch.object(auto.voice_fence.Fence, 'seal', changed))
+        self.sent = []
+        host = SimpleNamespace(operations=lambda:self.state, inventory=lambda:self.actual, listen=listener,
+                               coverage=coverage, data=self.root, app=self.root, submit=send)
+        self.fence = fence
+        if mode.endswith('_ok'):
+            # All of these must fail before opening a listener or taking a second claim.
+            for extra in (dict(RESIDENT_ROUTE='feature'), dict(GITHUB_RUN_ATTEMPT='2'),
+                          dict(GITHUB_SHA='f'*40), dict(REQUEST='emergency')):
+                self.assertIs(await auto.handoff(host, fence, dict(env, **extra)), auto.Outcome.STOPPED)
+            for name in ('approval_current', 'production_protected', 'range_authorized', 'single_machine',
+                         'independent_coverage', 'cost', 'rollback', 'review_passed'):
+                release.gates[name] = False
+                self.assertIs(await auto.handoff(host, fence, env), auto.Outcome.STOPPED)
+                release.gates[name] = True
+            with patch.object(auto, '_approval', return_value=(trust, *authority._material()[1:])):
+                self.assertIs(await auto.handoff(host, fence, env), auto.Outcome.STOPPED)
+            self.assertEqual(fence.authority.read().phase, 'held')
+            self.assertFalse(self.sent or self.tags)
+        result = await auto.handoff(host, fence, env)
+        if fence.authority.read().phase == 'uncertain':
+            self.assertIs(await auto.handoff(host, fence, env), auto.Outcome.STOPPED)
+        return result
+
+    async def test_automatic_exact_release(self):
+        outcome, stats = await self.job('direct_shadow_auto_ok')
+        self.assertIs(outcome, auto.Outcome.SUBMITTED)
+        self.assertEqual(stats, [1,0,1,4])
+        request, = self.sent
+        self.assertEqual((request.attempt, request.target, request.route, request.manifest),
+                         ('123.1', 'b'*40, 'image', auto.hashlib.sha256((self.normal/'manifest.json').read_bytes()).hexdigest()))
+        self.assertEqual(self.fence.authority.read().phase, 'uncertain')
+        self.assertIsNone(self.probe.confirmed)
+        self.report.assert_not_awaited()
+        self.assertEqual(len(self.tags), 1)
+        self.assertEqual(self.live.fetch.await_count, 2)
+
+    async def test_automatic_lost_reply_not_retried(self):
+        outcome, _ = await self.job('direct_shadow_auto_lost')
+        self.assertIs(outcome, auto.Outcome.UNCERTAIN)
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_automatic_late_occupancy_stops(self):
+        outcome, _ = await self.job('direct_shadow_auto_active')
+        self.assertIs(outcome, auto.Outcome.UNCERTAIN)
+        self.assertFalse(self.sent)
+
+    async def test_automatic_plan_changes_after_seal(self):
+        outcome, _ = await self.job('direct_shadow_auto_plan')
+        self.assertIs(outcome, auto.Outcome.UNCERTAIN)
+        self.assertFalse(self.sent)
+
+    def test_automatic_preserves_original_deadline(self):
+        sample = machine.Window(0, 1, 3, 4, None, 4, 99, ())
+        self.assertEqual(auto._deadline(sample), 4 + auto.REPLY_WINDOW)
+        self.assertEqual(auto._deadline(replace(sample, restored=298, sample=299)), 300)
+        with self.assertRaises(ValueError):
+            auto._deadline(replace(sample, sample=3+auto.REPLY_WINDOW))
+
+    async def test_automatic_withdrawn_at_backup(self):
+        outcome, _ = await self.job('direct_shadow_auto_withdraw')
+        self.assertIs(outcome, auto.Outcome.STOPPED)
+        self.assertFalse(self.sent)
+        self.assertEqual(self.fence.authority.read().phase, 'held')
+
+    def test_automatic_budget_before_writing(self):
+        from scripts import backup_runtime
+        with patch.object(backup_runtime, 'checked_usage', return_value=Mock(total=10**8, free=17_000_000)):
+            with self.assertRaisesRegex(ValueError, 'reserve'):
+                backup_runtime.backup(self.root, 'b'*40, environ={}, reserve_comparison=True)
+            self.assertFalse(list((self.root/'release_backups').iterdir()))
+            with self.assertRaises(ValueError):
+                backup_runtime.backup(self.root, 'b'*40, reserve_comparison=True, prune_if_needed=True)
+
+    async def test_automatic_corrupt_normal_backup(self):
+        outcome, _ = await self.job('direct_shadow_auto_backup')
+        self.assertIs(outcome, auto.Outcome.STOPPED)
+        self.assertFalse(self.sent)
 
     async def start_shadow(self):
         from core import voice_shadow

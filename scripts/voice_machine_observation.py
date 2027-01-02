@@ -73,7 +73,7 @@ def preflight(receiver):
         return Readiness.HOLD
 
 
-async def observe(inventory, connect, operations, request_identity, coverage, *, archive=None):
+async def observe(inventory, connect, operations, request_identity, coverage, *, archive=None, observed=None):
     """Protected host entry. Inventory comes from the running image, never the target."""
     try:
         async with asyncio.timeout(REPLY_WINDOW):
@@ -88,7 +88,7 @@ async def observe(inventory, connect, operations, request_identity, coverage, *,
             _require(record.receiver == receiver)
             return record
         # _stream takes ownership, including when peer authentication fails.
-        result = await control(sock, bound, request_identity, coverage, archive=archive)
+        result = await control(sock, bound, request_identity, coverage, archive=archive, observed=observed)
         return status, result
     except Exception:
         return Readiness.HOLD, Finding.UNKNOWN
@@ -112,6 +112,18 @@ class Coverage:
     receipt: str
     complete: bool
     humans: int
+
+
+@dataclass(frozen=True)
+class Window:
+    began: float
+    first: float
+    restored: float
+    sample: float
+    third: Coverage
+    last: float
+    expires: float
+    policy: tuple
 
 
 def require_evidence(current):
@@ -190,7 +202,7 @@ def _correlation(fields, nonce, challenge):
     return hashlib.sha256(json.dumps(values, separators=(',', ':')).encode('ascii')).hexdigest()
 
 
-async def control(sock, operations, request_identity, coverage, *, archive=None):
+async def control(sock, operations, request_identity, coverage, *, archive=None, observed=None):
     """No Admin interaction. Fail closed on stale or incomplete cross-process evidence."""
     try:
         async with _stream(sock, False) as (reader, writer, channel):
@@ -253,6 +265,11 @@ async def control(sock, operations, request_identity, coverage, *, archive=None)
                 now = time.monotonic()
                 _require(sample <= now < sample + REPLY_WINDOW and now < restored + MANUAL_FRESH
                          and now < first + PAIR_WINDOW)
+                if observed is not None:
+                    # Host-local evidence only. Never sent to the job or accepted
+                    # as an approval. Preserve the original deadlines across ACK.
+                    observed(Window(session.started, first, restored, sample, third,
+                                    session.last, session.expires, tuple(sorted(session.policy.items()))))
                 return Finding.EMPTY_OBSERVED
     except Exception:
         return Finding.UNKNOWN
