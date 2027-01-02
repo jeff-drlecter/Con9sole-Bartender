@@ -4,7 +4,8 @@
 
 The installed workflow still requires the supervised procedure below.
 `scripts.release_dispatch.supervise` is the protected host entry for a
-single image release. It invokes `run` and `scripts.automatic_release.handoff`.
+single image release. It passes the required reservation, policy and image plan to
+`_run_reserved` and invokes `scripts.automatic_release.handoff`.
 These have no CLI, deployed caller or default transport. They run on an independently protected controller with a verified
 local checkout and pinned data root. Never execute it from the target checkout
 with production credentials. The job carries observation evidence only.

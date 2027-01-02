@@ -117,7 +117,7 @@ async def supervise(host, env):
     # From this point even a failing call may have advanced the independent high-water mark.
     try:
         await asyncio.to_thread(fence.claim, release)
-        result = await run(host, env, reservation=(fence, material, plan))
+        result = await _run_reserved(host, env, original=fence, policy=material, pinned=plan)
         if result not in (Result.HEALTHY, Result.RECOVERED):
             return Result.RECONCILE
         # The peer must independently authorize terminal evidence and the closed
@@ -134,17 +134,15 @@ async def supervise(host, env):
         return Result.RECONCILE
 
 
-async def run(host, env, *, reservation=None):
+async def _run_reserved(host, env, *, original, policy, pinned):
     """One authenticated, image-only call. Keep the fence sealed for reconciliation."""
     prepared = []
 
     def dispatch(request, approved, fence, release, final):
         _require(not prepared and request.route == 'image' and approved == material)
-        if reservation is not None:
-            original, policy, pinned = reservation
-            _require(fence.authority is original.authority is host.witness
-                     and fence.identity == original.identity and fence.grant == original.grant
-                     and policy == approved and pinned == plan)
+        _require(fence.authority is original.authority is host.witness
+                 and fence.identity == original.identity and fence.grant == original.grant
+                 and policy == approved and pinned == plan)
         previous = _image(request.previous, plan['previous'])
         candidate = _image(request.target, plan['target'])
         _require(request.previous_image in (previous, previous.split('@')[0]))
@@ -184,8 +182,7 @@ async def run(host, env, *, reservation=None):
         _require(type(host.witness) is release_witness.Remote and env['RESIDENT_ROUTE'] == 'image')
         material = auto._approval()
         plan = images(material)
-        if reservation is not None:
-            _require(reservation[1:] == (material, plan) and reservation[0].authority is host.witness)
+        _require(original.authority is host.witness and policy == material and pinned == plan)
     except Exception:
         return Result.STOPPED
     result = await auto.handoff(host, env, dispatch=dispatch)
@@ -207,11 +204,10 @@ async def run(host, env, *, reservation=None):
             def rotation_guard():
                 active()
                 live(candidate)
-                if reservation is not None:
-                    current = host.inventory()
-                    _require(type(current) is auto.machine.Receiver and current.healthy is True
-                             and (current.machine, current.running, current.active)
-                             == (request.machine, request.target, request.target))
+                current = host.inventory()
+                _require(type(current) is auto.machine.Receiver and current.healthy is True
+                         and (current.machine, current.running, current.active)
+                         == (request.machine, request.target, request.target))
             rotation_guard()
             backup_runtime.rotate_retained(host.data, request.target, request.manifest, rotation_guard)
             rotation_guard()

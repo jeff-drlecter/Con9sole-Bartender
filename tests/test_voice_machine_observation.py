@@ -741,6 +741,11 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.assertIsNone(self.probe.confirmed)
         self.report.assert_not_awaited()
 
+    async def test_pinned_no_unreserved_entry(self):
+        self.assertFalse(hasattr(dispatch, 'run'))
+        with self.assertRaises(TypeError):
+            await dispatch._run_reserved(object(), {})
+
     async def test_pinned_success(self):
         await self.pinned('healthy', dispatch.Result.HEALTHY, 1)
 
