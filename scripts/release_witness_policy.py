@@ -79,9 +79,9 @@ def enrolled_store(path, host, env, previous):
                  and record['rollback_image'] in (expected, expected.split('@')[0])
                  and host.running_image(fields['machine']) == expected)
 
-    def health(image, running, active):
+    def health(image, running, active, binding):
         inventory(image)
-        check = host.health(fields['machine'], image)
+        check = host.health(fields['machine'], image, binding)
         _require(type(check) is dispatch.Check)
         result = check.validate(running, active)
         inventory(image)
@@ -108,15 +108,15 @@ def enrolled_store(path, host, env, previous):
                 _require(not recovered)
                 inventory(old)
             elif op == 'recover':
-                _require(recovered and not health(new, fields['target'], fields['target']))
+                _require(recovered and not health(new, fields['target'], fields['target'], sent))
                 _require(host.recovery_ready(req, new, old) is True)
                 inventory(new)
             else:
                 _require(op in ('terminal', 'advance'))
                 if recovered:
-                    _require(health(old, fields['running'], fields['active']))
+                    _require(health(old, fields['running'], fields['active'], sent))
                 else:
-                    _require(health(new, fields['target'], fields['target']))
+                    _require(health(new, fields['target'], fields['target'], sent))
         current()
         if op == 'send':
             # Controller monotonic timestamps are meaningless on this host.

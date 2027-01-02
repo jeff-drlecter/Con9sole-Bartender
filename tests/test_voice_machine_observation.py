@@ -666,7 +666,8 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                 if mode.endswith('_lost'):
                     raise TimeoutError
                 return True
-            def health(machine, image):
+            def health(machine, image, binding):
+                self.assertRegex(binding, r"^[0-9a-f]{64}$")
                 sha = ('a' if image == old else 'b') * 40
                 passed = image == old or mode.endswith(('_healthy', '_unconfirmed', '_drift'))
                 return dispatch.Check(sha, sha, (True,)*8+(passed,), True)

@@ -4,6 +4,7 @@ Never print member IDs, event contents, attendance/XP totals or private statisti
 No store initialization, Bot login, messages, role edits or policy writes.
 Each SQLite read has its own snapshot; not a global cross-store transaction.
 """
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -26,7 +27,7 @@ def read_db(path, queries):
         return [db.execute(sql, args).fetchall() for sql, args in queries]
 
 
-def verify(root, environ, *, clock=time.time):
+def verify(root, environ, *, clock=time.time, heartbeat=None):
     result = dict(configuration={k: environ.get(k, 'unset') for k in ENV_KEYS})
     result['notification_preference_exp']='disabled by code; historical XP retained'
     # Only explicit stored policy; absence is not silently reported as the default.
@@ -70,6 +71,8 @@ def verify(root, environ, *, clock=time.time):
             result['coparticipation']='previous schema; unavailable'
         if has_runs:
             stamp = next(snapshots)[0][0]
+            if heartbeat is not None:
+                heartbeat((stamp, checked_at))
             result['outcome_observer']='recent' if stamp and 0 <= checked_at-stamp < 120 else 'not yet observed / unavailable'
         else:
             result['outcome_observer']='previous schema; no coverage heartbeat'

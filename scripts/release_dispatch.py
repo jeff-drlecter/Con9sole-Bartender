@@ -198,7 +198,7 @@ async def _run_reserved(host, env, *, original, policy, pinned):
         (request, active, live, sealed, binding, previous, candidate), = prepared
         def check(image, running, feature):
             live(image)
-            report = host.health(request.machine, image)
+            report = host.health(request.machine, image, binding)
             _require(type(report) is Check)
             passed = report.validate(running, feature)
             live(image)

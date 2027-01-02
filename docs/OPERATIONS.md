@@ -70,6 +70,22 @@ witness and read back the closed epoch before reporting success. Treat
 any uncertain claim, submission, recovery or close as requiring reconciliation.
 Never infer release of the lock from an exception or an expired grant.
 
+For each controller and witness, prepare independent post-boot readbacks
+with `scripts.release_health.prepare` on the verified runtime side before
+requesting a verdict. Supply the sealed request, immutable signed image plan,
+grant expiry and independently read process start, process instance, image,
+volume and active SHA. Authenticate the result over the protected readback
+channel and bind it to that request digest. Never expose the Bot environment
+or raw check output to the controller or witness. The adapter alone provides
+no transport or authority. Keep slow checks outside the one-second witness
+exchange. Eight successful subprocesses and a fresh ninth inspection are
+required. The entire batch expires within 30 seconds or the current grant,
+whichever comes first. A known post-start observer heartbeat aged at least
+120 seconds is a negative only while the original plan, process and schemas
+still match. Missing or pre-start samples, clock drift, errors and partial
+checks cannot authorize recovery. Prepare new evidence after recovery.
+The installed supervised verifier continues to stop on the first error.
+
 Keep the witness on a separate protected host outside the ledger restore
 domain. Its supervisor supplies an exclusive mutually authenticated TLS 1.3
 stream, independent peer pins and a pre-enrolled high-water record. Serve

@@ -22,7 +22,7 @@ CHECKS = (
 )
 
 
-def check_scheduled(expected):
+def check_scheduled(expected, *, quiet=False):
     if expected == "none":
         return
     if not re.fullmatch(r"[a-f0-9]{64}", expected):
@@ -43,7 +43,8 @@ def check_scheduled(expected):
             load(path, book, time.time(), margin=0)
         except (OSError, ValueError, KeyError, TypeError, OverflowError):
             raise SystemExit('Private position reconciliation required') from None
-    print("Scheduled plan book matches verified backup", flush=True)
+    if not quiet:
+        print("Scheduled plan book matches verified backup", flush=True)
 
 
 def main(expected, scheduled):
