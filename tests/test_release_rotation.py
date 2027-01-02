@@ -117,3 +117,23 @@ class Rotation(unittest.TestCase):
         with self.assertRaises(ValueError):
             backup.rotate_verified(self.dest, self.old[-1], 3, guard=guard)
         self.assertEqual(sum(not p.exists() for p in self.old),1)
+
+    def drift(self, index, limit=3):
+        original = backup.shutil.rmtree
+        def mutate(path):
+            original(path)
+            item = self.old[index]/'stores/state.json'
+            item.write_bytes(b'{"latest": 7}')
+        mutate.avoids_symlink_attacks = original.avoids_symlink_attacks
+        with patch.object(backup.shutil, 'rmtree', mutate), self.assertRaisesRegex(ValueError, 'changed|reconcile'):
+            backup.rotate_verified(self.dest, self.old[-1], limit)
+        self.assertEqual([i for i,p in enumerate(self.old) if not p.exists()], [3])
+
+    def test_critical_store_drift_stops_next_removal(self):
+        self.drift(0)
+
+    def test_later_store_drift_stops_next_removal(self):
+        self.drift(7)
+
+    def test_last_removal_requires_final_inventory(self):
+        self.drift(0, 1)

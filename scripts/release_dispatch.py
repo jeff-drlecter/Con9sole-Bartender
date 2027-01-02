@@ -95,13 +95,17 @@ async def run(host, env):
         active()
         live(previous)
         host.witness.consume(sealed, binding)
-        active()
-        live(previous)
-        final()
-        request.require_fresh()
+
+        def can_send():
+            request.require_fresh()
+            live(previous)
+            active()
+            final()
+            request.require_fresh()
+
         # Transport must enforce the same deadline at the last synchronous
         # boundary, verify the pinned source version, and never retry.
-        _replace(host, request, previous, candidate, request.require_fresh)
+        _replace(host, request, previous, candidate, can_send)
         prepared.append((request, active, live, sealed, binding, previous, candidate))
         return True
 

@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 import uuid
 
 
@@ -184,6 +185,28 @@ MAJOR_RECOVERY = (
 HKT = timezone(timedelta(hours=8))
 
 
+def _tree(folder):
+    """Pin every retained file, including files beside an unchanged marker."""
+    digest = hashlib.sha256()
+    device = folder.parent.stat().st_dev
+
+    def visit(path):
+        info = path.lstat()
+        directory = stat.S_ISDIR(info.st_mode)
+        if (info.st_dev != device or (directory and path.is_mount())
+                or not (directory or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1))):
+            raise ValueError('Unexpected entry in rotation.')
+        digest.update(repr((path.parts, info.st_dev, info.st_ino, info.st_ctime_ns,
+                            info.st_mtime_ns, info.st_size, info.st_mode,
+                            info.st_nlink, info.st_blocks)).encode())
+        if directory:
+            for child in sorted(path.iterdir()):
+                visit(child)
+
+    visit(folder)
+    return digest.digest()
+
+
 def weekly_plan(destination, newest, now, limit):
     """Pinned restore points plus five newest and one per populated HK week."""
     if (type(limit) is not int or not 0 <= limit <= FIRST_LIMIT or now.tzinfo is None
@@ -226,7 +249,7 @@ def weekly_plan(destination, newest, now, limit):
             if target in major:
                 raise ValueError('Ambiguous recovery point.')
             major[target] = folder
-        pins[folder] = (folder.stat().st_ino, hashlib.sha256(raw).digest())
+        pins[folder] = (_tree(folder), hashlib.sha256(raw).digest())
     keep = set(ready[-5:]).union(weekly.values(), major.values())
     if set(major) != set(MAJOR_RECOVERY) or len(MAJOR_RECOVERY) > 3:
         # A new or incomplete volume cannot prove which historical points exist.
@@ -240,6 +263,7 @@ def rotate_verified(destination, newest, limit, *, guard=None):
     targets, expected = weekly_plan(destination, newest, now, limit)
     if not targets:
         return 0
+    claims = _tree(destination / POLICY_DIR)
     for path in expected:
         verified_backup_bytes(path)
     for i, path in enumerate(targets):
@@ -249,11 +273,11 @@ def rotate_verified(destination, newest, limit, *, guard=None):
             guard()
         verified_backup_bytes(path)
         remaining, live = weekly_plan(destination, newest, now, limit - i)
-        if live != expected or remaining != targets[i:]:
+        if live != expected or remaining != targets[i:] or _tree(destination / POLICY_DIR) != claims:
             raise ValueError('Backup selection changed.')
         shutil.rmtree(path)
         del expected[path]
-    if weekly_plan(destination, newest, now, 0)[1] != expected:
+    if weekly_plan(destination, newest, now, 0)[1] != expected or _tree(destination / POLICY_DIR) != claims:
         raise ValueError('Cannot reconcile rotation.')
     return len(targets)
 

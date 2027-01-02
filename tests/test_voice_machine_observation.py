@@ -647,6 +647,14 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                 self.assertEqual(command, ('flyctl','deploy','--image',after,'--ha=false','--update-only',
                                            '--only-machines','abc','--strategy','rolling','--app','con9sole-bartender'))
                 self.assertEqual((volume,before), ('vol_fixture',host.running_image('abc')))
+                if mode.endswith('_late_voice'):
+                    self.coverage.side_effect = lambda scope,c: machine.Coverage(c,scope,'3'*64,True,1)
+                if mode.endswith('_late_revoke'):
+                    (self.ctrl/'release-images.sig').unlink()
+                if mode.endswith('_late_agent'):
+                    stop()
+                if mode.endswith('_late_archive'):
+                    (self.normal/'stores'/'squad_plans.json').write_bytes(b'{}')
                 ready()
                 self.sent.append(after)
                 self.machines[0]['config']['image'] = after
@@ -700,6 +708,18 @@ new AsyncFunction('require','core',script)(modules,toolkit)
 
     async def test_pinned_success(self):
         await self.pinned('healthy', dispatch.Result.HEALTHY, 1)
+
+    async def test_pinned_voice_changes_in_transport(self):
+        await self.pinned('late_voice', dispatch.Result.RECONCILE, 0)
+
+    async def test_pinned_revoke_in_transport(self):
+        await self.pinned('late_revoke', dispatch.Result.RECONCILE, 0)
+
+    async def test_pinned_agent_gone_in_transport(self):
+        await self.pinned('late_agent', dispatch.Result.RECONCILE, 0)
+
+    async def test_pinned_backup_drift_in_transport(self):
+        await self.pinned('late_archive', dispatch.Result.RECONCILE, 0)
 
     async def test_pinned_recovery(self):
         await self.pinned('failed', dispatch.Result.RECOVERED, 2)
