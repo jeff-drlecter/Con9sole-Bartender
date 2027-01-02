@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       emergency_voice:
-        description: "Emergency voice only (Beta) — requires Jeff's separate approval"
+        description: "P0 Emergency (Beta) — requires Jeff's run-specific P0 VOICE approval"
         type: boolean
         default: false
       incident_pr:
@@ -182,10 +182,7 @@ jobs:
         run: |
           # Recheck after backup; never retry an uncertain deployment as a build fallback.
           case "$REQUEST" in
-            ordinary) ;;
-            emergency)
-              preflight_command="$(python -m scripts.emergency_voice_release cutover)"
-              ;;
+            ordinary|emergency) ;;
             *) exit 1 ;;
           esac
           # Require one matching fingerprint from each successful step.
@@ -200,8 +197,7 @@ jobs:
             # Recheck persisted state then voice over one fresh SSH session.
             guard=(python -m scripts.voice_cutover after-backup "$snapshot")
           else
-            flyctl ssh console --app con9sole-bartender -C "$preflight_command --require-idle --match-plans $snapshot"
-            guard=()
+            guard=(python -m scripts.emergency_voice_release cutover "$snapshot")
           fi
           # Listen across the cutover before the old process disappears from Fly's log buffer.
           result="$RUNNER_TEMP/deploy-gap-$GITHUB_RUN_ATTEMPT"
@@ -216,9 +212,6 @@ jobs:
             return "$deploy_status"
           }
           trap finish_measurement EXIT
-          if [[ "$REQUEST" == emergency ]]; then
-            echo "- Cutover requested $(date -u +%FT%TZ) for $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-          fi
           "${guard[@]}" flyctl deploy --image "registry.fly.io/con9sole-bartender:git-$GITHUB_SHA" --ha=false --update-only --only-machines "${{ steps.existing.outputs.machine }}" --strategy rolling
 
       - name: Verify Fly.io machine status

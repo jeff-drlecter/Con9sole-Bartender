@@ -444,6 +444,14 @@ No storage migration is involved.
 
 ### Emergency voice release (Beta, manual only)
 
+**P0 Emergency.** Only Jeff can designate a single incident as P0. Record the
+PR, scope, release owner and reason in its existing work item. Give it the
+next available slot on the shared release lock. Never preempt the holder,
+clear a lock, bundle an unrelated change or infer approval from queue position.
+An incident designation cannot change a historical workflow. Do not dispatch
+an older run with missing PR evidence, an unresolved confirmation failure or
+an unknown cutover. Preserve the ordinary idle installation requirement.
+
 Normal main pushes and ordinary manual runs skip both emergency jobs. Keep
 `production` and its existing protection unchanged. Adding a required reviewer to
 that shared environment would pause ordinary releases too.
@@ -460,10 +468,24 @@ the same environment ID, approval and version before using Fly, during preflight
 and immediately before cutover. Never configure the gate by running the workflow.
 Do not rely on this path until independently verified in GitHub.
 
-The first installation must use an ordinary idle release. Both emergency reads
+The first installation, including the combined voice and booking policy, must
+use an ordinary idle release. Ship `scripts/emergency_scheduled.version` with
+the inspector. Never create it on a running machine. An older workflow or a
+rerun of an older commit cannot use the new rules. Both emergency reads
 require the running image to provide the in-memory plan validator. The checks
-never open a writable plan store or trigger its migration. Missing CI links to
-the PR or a different tested base also hold the run.
+never open a writable plan store or trigger its migration.
+
+Both Python jobs must verify the PR merge ref, checked-out commit and ordered
+parents before running project code. Each must report one successful
+`PR checkout v1 <PR> <tested-merge-SHA>` step on the same successful run.
+The verifier reads the tested commit from GitHub and checks its parents
+against the actual previous main and reviewed head, and its tree against
+the release. If the run explicitly returns an empty `pull_requests` list,
+the head commit must also identify exactly one merged PR matching that
+repository, number, base, head and resulting main. Missing fields, conflicting
+links, unavailable commits or legacy jobs without those steps stop the run.
+Never backfill CI evidence from logs. Keep the workflow and verifier together
+on rollback and use ordinary release gates if the evidence is unavailable.
 
 1. Obtain Jeff's incident-specific permission for a single PR and exact reviewed head.
    Record 06 acceptance, successful required jobs, live voice check, absence of other
@@ -478,14 +500,16 @@ the PR or a different tested base also hold the run.
    `emergency_voice` and enter the PR number, full reviewed head, full resulting
    main SHA and a public non-sensitive reason (5–160 letters, digits, spaces or
    simple punctuation). Jeff must approve that run's `emergency-voice` review with
-   the exact comment `VOICE <run-id> <number> <head> <main> <reason>` using single spaces.
+   the exact comment `P0 VOICE <run-id> <number> <head> <main> <reason>` using single spaces.
    No prior comment, rerun, checkbox or chat approval substitutes for the
    [run review history](https://docs.github.com/en/rest/actions/workflow-runs#get-the-review-history-for-a-workflow-run).
    Public read-only GitHub API failures, rate limits and ambiguous responses hold the run.
 4. Check the UTC audit lines before backup and before cutover. Both live reads
-   must validate the old runtime and the persisted session records. Only verified
-   active voice changes to a warning. No active plan qualifies, even an untouched
-   instant card. Active or unsettled invite links, pending voice cleanup and room
+   must validate the old runtime, both installed policy markers, the persisted
+   session records and a fresh, complete, occupied Gateway result, even without
+   bookings. If everyone leaves, stop and use the ordinary process. Only verified
+   active voice changes to a warning. For concurrent bookings apply the checks
+   below. Active or unsettled invite links, pending voice cleanup and room
    updates also block. Delivery, runtime, migration, backup restore, plan fingerprints,
    single machine, post-deploy SHA and health gates still apply.
 5. Record run ID, reason, versions, requested cutover and the observed shutdown
@@ -495,6 +519,50 @@ the PR or a different tested base also hold the run.
    missed intervals against the existing ledger with duplicate protection and an
    audit trail. Never infer points, replay notices or auto-award. Restore the
    workflow and matching scripts together if reverting this policy.
+
+#### Scheduled bookings during an approved voice emergency
+
+Keep the release lock and private Admin observations before release and at
+cutover. Record the occupied call and the presence of recoverable bookings in
+the incident decision without posting member data. Stop on unknown or conflicting
+evidence. Ordinary releases still require idle voice and private confirmation.
+
+- Before backup and at cutover, require the running image's durable v3 reader
+  and emergency scheduling marker. Every active card must be a scheduled
+  booking passing the full restart policy, including its time margin, delivery
+  history, roster, consent and any FC choice receipts. Instant cards, mixed
+  books, ongoing assembly operations and live plans hold the release.
+- Require verified persisted voice and an independent, fully covered, occupied
+  Gateway observation from that machine for the approved attempt. Re-read
+  readiness after the observation. Reserve five extra seconds outside the
+  booking and FC choice margins. The runner requires a unique matching receipt
+  and less than five seconds from SSH launch through validation and audit to
+  the final dispatch check. A final check alone does not prove deployment. This extra
+  veto cannot authorise deployment or guarantee a stable roster after dispatch.
+- Match the complete plan digest across preflight, verified backup, final
+  inspection and the post-release read after the nine health checks. Check the
+  original cards and controls, notification receipts and voice recovery. Keep
+  the original volume and compatible rollback image. On discrepancy hold and
+  reconcile without overwriting newer records or replaying EXP or notifications.
+  Revert the marker and associated scripts together in an ordinary idle window.
+
+#### Room controls after a restart
+
+- Confirm the same room, owner, name, limit, game binding and original room
+  message after the health checks. Use the persistent 房控選單 on that message.
+  Do not repost it or mention the owner again. Hold further releases if a room
+  or binding cannot be verified. Reconcile current state before considering a
+  compatible rollback. Do not recreate rooms from a stale backup.
+- For a game room owner's private panel issued by this version, the first
+  click after restart within ten minutes redraws the original private message
+  from the current room. Select the intended action again. Never replay a
+  deletion, rename, grant or recruitment on recovery. Recovery requires the
+  original interaction user, current room ownership, membership, game access
+  and ready Gateway. No interaction tokens or messages are saved.
+- Earlier random button IDs, dismissed or expired private messages, open
+  modals and grant confirmations cannot be rebound. Reopen from the room
+  message. For a booking use the original 名單／房控 button. A restored room
+  entry does not attest to an old private panel or a live Discord client.
 
 ### Retiring the legacy weekly activity reminder
 

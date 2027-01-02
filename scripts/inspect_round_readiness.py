@@ -94,6 +94,29 @@ def installed_scheduled_policy(app_root):
             and policy.read_bytes() == b'durable-plan-v3\n')
 
 
+def emergency_schedule_installed(app_root):
+    # The image being replaced must already support the combined check.
+    scripts = (Path.cwd() if app_root is None else Path(app_root)) / 'scripts'
+    marker = scripts / 'emergency_scheduled.version'
+    return (not scripts.is_symlink() and not marker.is_symlink() and marker.is_file()
+            and marker.read_bytes() == b'emergency-scheduled-v1\n')
+
+
+def verify_emergency_occupancy(previous, context):
+    """Extra veto for P0 releases. A live count alone never permits cutover."""
+    import subprocess
+    candidate, machine, attempt = context
+    try:
+        probe = subprocess.run(
+            [sys.executable, '-m', 'core.voice_probe_ipc', '--phase', 'compare',
+             '--candidate', candidate, '--running', previous, '--machine', machine,
+             '--attempt', attempt], capture_output=True, timeout=5, check=True)
+    except subprocess.SubprocessError:
+        raise ValueError('Emergency voice evidence unavailable') from None
+    if not re.fullmatch(rb'\{"covered":true,"humans":[1-9][0-9]{0,18}\}\r?\n?', probe.stdout):
+        raise ValueError('Emergency voice evidence unavailable')
+
+
 def has_picker(plan, now):
     # The roster cannot establish that private, memory-only choices are empty.
     from features.plan_positions import eligible
@@ -322,14 +345,21 @@ def inspect(root, environ=None, *, app_root=None, snapshot=False, emergency=Fals
                 raise ValueError('Private positions need reconciliation')
             from features.plan_position_store import load
             try:
-                load(path('squad_plans.json'), book, now, margin=SCHEDULED_MARGIN)
+                load(path('squad_plans.json'), book, now, margin=SCHEDULED_MARGIN + (5 if emergency else 0))
             except (OSError, ValueError, TypeError, KeyError, OverflowError):
                 raise ValueError('Private positions need reconciliation') from None
         eligible = (book.get('schema') == 2 and bool(current) and not picker
                     and all(quiet_instant(k, p, now) for k, p in current))
-        scheduled = (not emergency and bool(current) and not eligible
-                     and not memory_only_possible and installed
-                     and scheduled_snapshot(book, current, now))
+        if emergency:
+            evidence['emergency_schedule_installed'] = emergency_schedule_installed(app_root)
+        scheduled = (bool(current) and not eligible and not memory_only_possible and installed
+                     and (not emergency or (evidence['emergency_schedule_installed']
+                          and all(p.get('instant') is False and p.get('origin') == 'scheduled'
+                                  for _, p in current)))
+                     and scheduled_snapshot(book, current, now)
+                     # Reserve the entire runner round trip without relaxing
+                     # any lower bound (e.g. an assembly already being due).
+                     and (not emergency or scheduled_snapshot(book, current, now + 5)))
         if scheduled:
             check_voice_records(cards)
         evidence.update(resumable_scheduled=scheduled, plan_snapshot=hashlib.sha256(payload).hexdigest(),
@@ -373,11 +403,19 @@ def require_idle(result, *, preserve_instant=False, emergency=False):
         raise ValueError('Missing emergency evidence')
     voice = 'persisted_active_voice_sessions_present'
     verified_active = emergency and result.get(voice) is True
-    resumable = (not emergency and preserve_instant and result.get('active_plans_present') is True
+    durable = (result.get('plan_policy_installed') is True and result.get('resumable_scheduled') is True)
+    resumable = (preserve_instant and result.get('active_plans_present') is True
                  and result.get('plan_memory_only_possible') is False
-                 and (result.get('resumable_instant_only') is True
-                      or (result.get('plan_policy_installed') is True
-                          and result.get('resumable_scheduled') is True)))
+                 and (durable or result.get('resumable_instant_only') is True))
+    if emergency:
+        if (not verified_active or result.get('emergency_occupied') is not True
+                or result.get('emergency_schedule_installed') is not True
+                or result.get('plan_policy_installed') is not True):
+            raise ValueError('P0 requires installed recovery and both persisted and live occupied voice')
+        resumable = (resumable and durable and verified_active
+                     and result.get('resumable_instant_only') is False)
+        if result.get('resumable_scheduled') is True and not resumable:
+            raise ValueError('Incomplete emergency schedule evidence')
     blocked = [key for key in flags if result.get(key) is not False
                and not (key == voice and verified_active)
                and not (key == 'active_plans_present' and resumable)]
@@ -398,6 +436,17 @@ def require_idle(result, *, preserve_instant=False, emergency=False):
         print('WARNING: approved emergency release with persisted active voice. Review shutdown/ready evidence.')
 
 
+def confirm_emergency_schedule(root, result, previous, context):
+    # IPC takes time. Recheck the complete book, eligibility horizon, persisted
+    # sessions and outstanding deliveries after it, within the same five seconds.
+    started = time.monotonic()
+    verify_emergency_occupancy(previous, context)
+    fresh = inspect(root, snapshot=True, emergency=True)
+    if fresh != result or not 0 <= time.monotonic() - started < 5:
+        raise ValueError('Stale emergency schedule evidence')
+    return dict(fresh, emergency_occupied=True)
+
+
 if __name__=='__main__':
     # Direct script execution must see the same installed readers as python -c.
     if '__file__' in globals() and Path(__file__).resolve().parent.name == 'scripts':
@@ -416,18 +465,25 @@ if __name__=='__main__':
         if emergency and (not (recording or matching) or not re.fullmatch('[a-f0-9]{40}', previous)
                           or os.environ.get('APP_COMMIT') != previous):
             raise ValueError('Unexpected deployed base')
-        result=inspect(os.getenv('DRINK_DATA_DIR') or '/data', snapshot=recording or matching or report,
-                       emergency=emergency)
+        root = os.getenv('DRINK_DATA_DIR') or '/data'
+        result=inspect(root, snapshot=recording or matching or report, emergency=emergency)
         if matching and result['plan_snapshot'] != args[2]:
             raise SystemExit('Plan book changed after preflight. Deployment held.')
+        if emergency and result['persisted_active_voice_sessions_present']:
+            result = confirm_emergency_schedule(root, result, previous, globals().get('_verified_emergency_probe'))
     except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,AttributeError,ImportError):
         raise SystemExit('Readiness inspection unavailable; deployment remains unverified') from None
     if report:
         result.pop('plan_snapshot')
-    print(json.dumps(result,ensure_ascii=False))
+    if not (emergency and matching):
+        print(json.dumps(result,ensure_ascii=False))
     if '--require-idle' in sys.argv:
         try:
             require_idle(result, preserve_instant=recording or matching, emergency=emergency)
+            if emergency and matching:
+                digest = result['plan_snapshot']
+                print('emergency_checked=' + ':'.join((*globals()['_verified_emergency_probe'], digest,
+                      digest if result['resumable_scheduled'] else 'none')))
             if recording:
                 print('checked_plans=' + result['plan_snapshot'])
                 print('scheduled_check=' + (result['plan_snapshot'] if result['resumable_scheduled'] else 'none'))

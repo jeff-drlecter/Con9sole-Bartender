@@ -37,6 +37,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: PR checkout v1 ${{ github.event.pull_request.number }} ${{ github.sha }}
+        if: github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF" == "refs/pull/$PR_NUMBER/merge" ]] || exit 1
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
+          parents="$(git cat-file -p HEAD | sed -n '/^$/q; s/^parent //p')"
+          [[ "$parents" == "$BASE_SHA"$'\n'"$HEAD_SHA" ]] || exit 1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
@@ -55,6 +67,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: PR checkout v1 ${{ github.event.pull_request.number }} ${{ github.sha }}
+        if: github.event_name == 'pull_request'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF" == "refs/pull/$PR_NUMBER/merge" ]] || exit 1
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
+          parents="$(git cat-file -p HEAD | sed -n '/^$/q; s/^parent //p')"
+          [[ "$parents" == "$BASE_SHA"$'\n'"$HEAD_SHA" ]] || exit 1
 
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

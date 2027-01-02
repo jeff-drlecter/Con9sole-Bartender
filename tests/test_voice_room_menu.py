@@ -1,10 +1,12 @@
 """Exercise new-room joins, the room chat post and its private control callback offline."""
 import asyncio
+from datetime import timedelta
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
+from discord.ui.view import ViewStore
 
 import test_central_voice as sdk
 from cogs.tempvc import TempVC, RoomMenuEntry, TempVCControlView
@@ -299,6 +301,104 @@ class RoomMenuTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 await replacement.cog_unload()
             self.assertTrue(handler.is_finished())
+        self.send.assert_awaited_once()
+
+    async def restart_panel(self):
+        room = await self.open_hub()
+        await self.transition(room.id)
+        first = self.click(room)
+        await RoomMenuEntry(self.cog).open_menu.callback(first)
+        panel = first.response.send_message.await_args.kwargs["view"]
+        # No in-memory owners, bindings, original view or webhook carried over.
+        utils.TEMP_VC_CHATS.clear()
+        utils.TEMP_VC_IDS.clear()
+        store = ViewStore(self.state)
+        self.bot.add_dynamic_items.side_effect = store.add_dynamic_items
+        self.bot.remove_dynamic_items.side_effect = store.remove_dynamic_items
+        self.bot.add_view.side_effect = store.add_view
+        self.bot.is_ready.return_value = True
+        self.cog = TempVC(self.bot)
+        self.bot.get_cog.side_effect = lambda name: self.cog if name == "TempVC" else None
+        with patch.object(self.cog, "_start_after_ready", new_callable=AsyncMock):
+            await self.cog.cog_load()
+        self.addAsyncCleanup(self.cog.cog_unload)
+        await utils.bootstrap_track_temp_vcs(self.guild, name_prefixes=[])
+        self.cog._bootstrapped = True
+        return room, panel, store
+
+    def panel_click(self, room, panel, uid=7, age=40):
+        i = self.click(room, uid)
+        i.client = self.bot
+        i.response.edit_message = AsyncMock()
+        i.response.send_modal = AsyncMock()
+        i.created_at = discord.utils.utcnow()
+        i.message.created_at = i.created_at - timedelta(seconds=age)
+        i.message.interaction_metadata = NS(user=self.user)
+        i.message.flags = NS(ephemeral=True, components_v2=False)
+        i.message.id = 901
+        i.message.components = [discord.components.ActionRow(row) for row in panel.to_components()]
+        i.data = {}
+        return i
+
+    async def press(self, store, button, interaction):
+        tasks = []
+        with patch.object(store, 'add_task', side_effect=tasks.append):
+            store.dispatch_view(2, button.custom_id, interaction)
+        self.assertTrue(tasks)
+        await asyncio.gather(*tasks)
+
+    async def test_cold_restart_redraws_same_private_message_without_replaying_delete(self):
+        room, panel, store = await self.restart_panel()
+        room.name, room.user_limit = '最新房名', 11
+        click = self.panel_click(room, panel)
+        with patch.object(self.cog, 'delete_temp_vc_from_control', new_callable=AsyncMock) as delete:
+            await self.press(store, panel.delete_button, click)
+            delete.assert_not_awaited()
+        click.response.edit_message.assert_awaited_once()
+        click.response.send_message.assert_not_awaited()
+        reply = click.response.edit_message.await_args.kwargs
+        self.assertIn('最新房名', reply['content'])
+        self.assertIn('11', reply['content'])
+        self.assertEqual(reply['allowed_mentions'].to_dict(), {'parse': []})
+        fresh = reply['view']
+        self.assertEqual(fresh.channel_id, room.id)
+        self.assertEqual(tempvc_storage.creator_id(room.id), self.user.id)
+        self.assertNotEqual(fresh.delete_button.custom_id, panel.delete_button.custom_id)
+        self.assertTrue(all(len(b.custom_id) <= 100 for b in fresh.children if b.custom_id))
+        store.add_view(fresh, message_id=click.message.id)
+        live = self.panel_click(room, fresh)
+        await self.press(store, fresh.rename_button, live)
+        live.response.send_modal.assert_awaited_once()
+        live.response.edit_message.assert_not_awaited()
+        live.response.send_message.assert_not_awaited()
+        fresh.stop()
+        self.send.assert_awaited_once()
+
+    async def test_restart_recovery_denies_expired_wrong_or_unverified_panel(self):
+        room, panel, store = await self.restart_panel()
+        for case in ('expired', 'other', 'metadata', 'foreign', 'public', 'offline', 'revoked', 'left'):
+            with self.subTest(case=case):
+                i = self.panel_click(room, panel, uid=8 if case == 'other' else 7,
+                                     age=600 if case == 'expired' else 20)
+                if case == 'metadata':
+                    i.message.interaction_metadata = None
+                if case == 'foreign':
+                    i.message.author = self.guild.get_member(8)
+                if case == 'public':
+                    i.message.flags.ephemeral = False
+                if case == 'revoked':
+                    self.user._roles.remove(sdk.A.role_id)
+                if case == 'left':
+                    self.user._roles.add(sdk.A.role_id)
+                    await self.transition(None)
+                self.cog._gateway_offline = case == 'offline'
+                await self.press(store, panel.rename_button, i)
+                i.response.edit_message.assert_not_awaited()
+                i.response.send_modal.assert_not_awaited()
+                if case in ('foreign', 'public'):
+                    i.response.send_message.assert_not_awaited()
+                else:
+                    self.assertTrue(i.response.send_message.await_args.kwargs['ephemeral'])
         self.send.assert_awaited_once()
 
     async def test_restored_rooms_never_rearm_and_deleted_rooms_clear_pending(self):
