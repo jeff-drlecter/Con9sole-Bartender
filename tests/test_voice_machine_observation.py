@@ -528,8 +528,12 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         controlled = '_pinned_' in mode
         if controlled:
             from test_release_witness import separate_peer
-            fence.authority = self.enterContext(separate_peer(self.root2/'independent', fence.authority.read()))
-        fence.claim(release)
+            terminal = ('candidate' if mode.endswith('_healthy') else
+                        'previous' if mode.endswith('_failed') else 'deny')
+            fence.authority = self.enterContext(separate_peer(
+                self.root2/'independent', fence.authority.read(), terminal=terminal))
+        else:
+            fence.claim(release)
         env = dict(release.runner, GITHUB_REPOSITORY_ID=workload._ID,
                    GITHUB_REPOSITORY_OWNER_ID=workload._OWNER,
                    RESIDENT_ROUTE='image', RESIDENT_BEFORE='a'*40, RESIDENT_ENABLED='1', PERSISTENT_VOLUME='vol_fixture')
@@ -663,12 +667,31 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                 return True
             def health(machine, image):
                 sha = ('a' if image == old else 'b') * 40
-                passed = image == old or mode.endswith('_healthy')
+                passed = image == old or mode.endswith(('_healthy', '_unconfirmed', '_drift'))
                 return dispatch.Check(sha, sha, (True,)*8+(passed,), True)
             host.health = health
             host.launch_once = swap
             host.recovery_ready = lambda *args: not mode.endswith('_occupied')
-            return await dispatch.run(host, env)
+            def inventory():
+                if self.sent and self.sent[-1] == new and not mode.endswith('_drift'):
+                    return replace(self.actual, running='b'*40, active='b'*40)
+                return self.actual
+            host.inventory = inventory
+            if mode.endswith('_healthy'):
+                before = host.witness.read()
+                for bad in (dict(RESIDENT_ROUTE='feature'), dict(GITHUB_RUN_ATTEMPT='2'),
+                            dict(PERSISTENT_VOLUME='other')):
+                    self.assertIs(await dispatch.supervise(host, dict(env, **bad)), dispatch.Result.STOPPED)
+                with patch.dict(self.api['/actions/runs/555'], conclusion='failure'):
+                    self.assertIs(await dispatch.supervise(host, env), dispatch.Result.STOPPED)
+                with patch.dict(release.gates, cost=False):
+                    self.assertIs(await dispatch.supervise(host, env), dispatch.Result.STOPPED)
+                self.assertEqual(host.witness.read(), before)
+                self.assertFalse(self.sent or self.tags)
+            result = await dispatch.supervise(host, env)
+            if result in (dispatch.Result.HEALTHY, dispatch.Result.RECOVERED):
+                self.assertIs(await dispatch.supervise(host, env), dispatch.Result.STOPPED)
+            return result
 
         if mode.endswith('_ok'):
             # All of these must fail before opening a listener or taking a second claim.
@@ -702,12 +725,30 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         outcome, _ = await self.job('direct_shadow_auto_pinned_'+case)
         self.assertIs(outcome, expected)
         self.assertEqual(self.sent, [dispatch._image('b'*40,'2'*64),dispatch._image('a'*40,'1'*64)][:count])
-        self.assertEqual(self.fence.authority.read().phase, 'uncertain')
+        phase = 'closed' if expected in (dispatch.Result.HEALTHY, dispatch.Result.RECOVERED) else 'uncertain'
+        if case == 'unconfirmed':
+            # Denying terminal evidence closes the channel. Check both durable copies.
+            import sqlite3
+            from contextlib import closing
+            with self.fence._transaction() as db:
+                self.assertEqual(self.fence._latest(db)[-1], phase)
+            peer = self.root2/'independent'/'mark.db'
+            with closing(sqlite3.connect(peer.as_uri()+'?mode=ro', uri=True)) as db:
+                body, = db.execute('SELECT record FROM highwater').fetchone()
+                self.assertEqual(json.loads(body)['phase'], phase)
+        else:
+            self.assertEqual(self.fence.authority.read().phase, phase)
         self.assertIsNone(self.probe.confirmed)
         self.report.assert_not_awaited()
 
     async def test_pinned_success(self):
         await self.pinned('healthy', dispatch.Result.HEALTHY, 1)
+
+    async def test_pinned_healthy_without_independent_terminal_receipt(self):
+        await self.pinned('unconfirmed', dispatch.Result.RECONCILE, 1)
+
+    async def test_pinned_runtime_drift_at_close(self):
+        await self.pinned('drift', dispatch.Result.RECONCILE, 1)
 
     async def test_pinned_voice_changes_in_transport(self):
         await self.pinned('late_voice', dispatch.Result.RECONCILE, 0)

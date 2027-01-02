@@ -3,14 +3,18 @@
 ## C9-32 unattended handoff candidate (inactive)
 
 The installed workflow still requires the supervised procedure below.
-`scripts.release_dispatch.run` invokes `scripts.automatic_release.handoff`
-for the image route. Neither has a CLI, deployed caller or default
-transport. They run on an independently protected controller with a verified
+`scripts.release_dispatch.supervise` is the protected host entry for a
+single image release. It invokes `run` and `scripts.automatic_release.handoff`.
+These have no CLI, deployed caller or default transport. They run on an independently protected controller with a verified
 local checkout and pinned data root. Never execute it from the target checkout
 with production credentials. The job carries observation evidence only.
 
-* Require the existing independently witnessed, already held fence. The
-  release issuer must separately sign the canonical `_policy` payload under
+* First migrate the existing sole ledger under an authorized maintenance
+  window. Do not run separate legacy and new locks. Before claiming, verify
+  the signed mandates, GitHub history and run, existing image and volume,
+  controller identity, current gates and the next epoch against a closed
+  ledger and independent witness. The inner handoff requires that same
+  reservation. Never adopt someone else's claim. The release issuer must separately sign the canonical `_policy` payload under
   `con9sole.release.automatic.v1` in the controller observation directory
   (`automatic-release.json` and `automatic-release.sig`). Bind the observation
   mandate, exact grant, approved history, CI attempt, route, feature switch
@@ -20,7 +24,7 @@ with production credentials. The job carries observation evidence only.
   fresh nonce for each phase under `con9sole.release.automatic.lock.v1`.
   Match the policy and reservation while held and again when sealed
   (uncertain), including the exact archive digest at sealing. Never issue a
-  new reservation or accept a cached signature in the handoff.
+  second reservation or accept a cached signature in the handoff.
   Use a separately provisioned, single-identity controller agent at
   `lock-attestor.sock` in the protected controller directory. The controller
   reconstructs the receipt from the signed mandates, a fresh ledger read,
@@ -60,6 +64,10 @@ Only confirmed failure with fresh independent recovery checks, including
 voice, active work, data compatibility and budget, can use the separately
 approved previous digest. Unknown results require reconciliation. Verify
 the original version pair after recovery. Never restore old application data.
+Only close after the terminal result is independently authorized by the
+witness and read back the closed epoch before reporting success. Treat
+any uncertain claim, submission, recovery or close as requiring reconciliation.
+Never infer release of the lock from an exception or an expired grant.
 
 Keep the witness on a separate protected host outside the ledger restore
 domain. Its supervisor supplies an exclusive mutually authenticated TLS 1.3

@@ -40,7 +40,12 @@ sys.path.insert(0, 'tests')
 from test_release_witness import tls, socket, Path, witness
 root = Path(sys.argv[2])
 ctx, pin = tls(root/'server', True)
-store = witness.Store(root/'mark.db', sys.argv[3], lambda op, *args: op != 'terminal')
+def authorize(op, current, after, sent, recovered):
+    if op == 'terminal' or after.phase == 'closed':
+        return (bool(sent) and current.phase == 'uncertain'
+                and sys.argv[4] == ('previous' if recovered else 'candidate'))
+    return True
+store = witness.Store(root/'mark.db', sys.argv[3], authorize)
 with ctx.wrap_socket(socket.socket(fileno=int(sys.argv[1])), server_side=True) as sock:
     while select.select([sock], [], [], 12)[0]:
         try:
@@ -51,7 +56,7 @@ with ctx.wrap_socket(socket.socket(fileno=int(sys.argv[1])), server_side=True) a
 
 
 @contextmanager
-def separate_peer(root, initial):
+def separate_peer(root, initial, *, terminal='deny'):
     root.mkdir(mode=0o700)
     for name in ('client','server'):
         (root/name).mkdir(mode=0o700)
@@ -60,7 +65,7 @@ def separate_peer(root, initial):
     ctx, pin = tls(root/'client', False)
     local, other = socket.socketpair()
     with other, local, subprocess.Popen(
-            [sys.executable, '-B', '-c', _CHILD, str(other.fileno()), str(root), initial.generation],
+            [sys.executable, '-B', '-c', _CHILD, str(other.fileno()), str(root), initial.generation, terminal],
             stdin=subprocess.DEVNULL, pass_fds=(other.fileno(),), env={'LC_ALL':'C'}) as proc:
         other.close()
         local.settimeout(5)

@@ -3,6 +3,7 @@
 Only a separately enrolled supervisor may supply the independent live probes
 and bounded Machine update transport. A successful send is not a healthy run.
 """
+import asyncio
 from dataclasses import dataclass, asdict
 from enum import Enum
 import hashlib
@@ -68,12 +69,82 @@ def _replace(host, request, before, after, last):
     _require(host.launch_once(command, request.volume, before, last) is True)
 
 
-async def run(host, env):
+def _prepare(host, env):
+    """Validate every external grant before spending an epoch on the migrated ledger."""
+    witness = host.witness
+    _require(type(witness) is release_witness.Remote and env['RESIDENT_ROUTE'] == 'image')
+    material = auto._approval()
+    trust, raw, signature = material
+    _require(type(trust) is wire.Trust)
+    trust.validate()
+    _verify_signature(trust.issuer, auto._PURPOSE, raw, signature)
+    plan = images(material)
+    state = host.operations()
+    mandate = auto.authority.read(state)
+    _require(len({trust.issuer, trust.controller, identity.installation().public_key,
+                  mandate.material[0]}) == 4)
+    fence = auto._held(raw, witness)
+    _require(fence.grant == mandate.grant)
+    fields = auto._current(state, fence, env, material, mandate.material)
+    _require(auto._route(env, fields, mandate.commits) == 'image')
+    wire.github.current_run(dict(fields, verifier=auto.machine._policy()['verifier']))
+    _require(release_machine.validate(host.machines()) == dict(machine=fields['machine'],
+             persistent_volume=env['PERSISTENT_VOLUME'], rollback_image=fields['image']))
+    previous = _image(fields['running'], plan['previous'])
+    _require(fields['image'] in (previous, previous.split('@')[0])
+             and host.running_image(fields['machine']) == previous)
+    _require(host.inventory() == state.receiver and (state.receiver.machine, state.receiver.running,
+             state.receiver.active) == (fields['machine'], fields['running'], fields['active']))
+    auto._agent(trust)
+    with fence._transaction() as db:
+        prior = fence._check(db)
+        _require(prior.phase == 'closed' and prior.epoch + 1 == fence.grant.epoch)
+    latest = host.operations()
+    mandate.check(latest)
+    _require(host.witness is witness and images(material) == plan
+             and auto._current(latest, fence, env, material, mandate.material) == fields)
+    return fence, latest.release, material, plan
+
+
+async def supervise(host, env):
+    """Protected host only. Never adopt a held reservation or retry an uncertain transition."""
+    try:
+        env = dict(env)
+        fence, release, material, plan = await asyncio.to_thread(_prepare, host, env)
+    except Exception:
+        return Result.STOPPED
+
+    # From this point even a failing call may have advanced the independent high-water mark.
+    try:
+        await asyncio.to_thread(fence.claim, release)
+        result = await run(host, env, reservation=(fence, material, plan))
+        if result not in (Result.HEALTHY, Result.RECOVERED):
+            return Result.RECONCILE
+        # The peer must independently authorize terminal evidence and the closed
+        # transition. A local health result alone cannot release the reservation.
+        _require(host.witness is fence.authority and auto._approval() == material
+                 and images(material) == plan)
+        fence.require_sealed(release)
+        fence.reconcile()
+        with fence._transaction() as db:
+            receipt = fence._check(db)
+            _require(receipt.epoch == fence.grant.epoch and receipt.phase == 'closed')
+        return result
+    except Exception:
+        return Result.RECONCILE
+
+
+async def run(host, env, *, reservation=None):
     """One authenticated, image-only call. Keep the fence sealed for reconciliation."""
     prepared = []
 
     def dispatch(request, approved, fence, release, final):
         _require(not prepared and request.route == 'image' and approved == material)
+        if reservation is not None:
+            original, policy, pinned = reservation
+            _require(fence.authority is original.authority is host.witness
+                     and fence.identity == original.identity and fence.grant == original.grant
+                     and policy == approved and pinned == plan)
         previous = _image(request.previous, plan['previous'])
         candidate = _image(request.target, plan['target'])
         _require(request.previous_image in (previous, previous.split('@')[0]))
@@ -113,6 +184,8 @@ async def run(host, env):
         _require(type(host.witness) is release_witness.Remote and env['RESIDENT_ROUTE'] == 'image')
         material = auto._approval()
         plan = images(material)
+        if reservation is not None:
+            _require(reservation[1:] == (material, plan) and reservation[0].authority is host.witness)
     except Exception:
         return Result.STOPPED
     result = await auto.handoff(host, env, dispatch=dispatch)
@@ -134,7 +207,14 @@ async def run(host, env):
             def rotation_guard():
                 active()
                 live(candidate)
+                if reservation is not None:
+                    current = host.inventory()
+                    _require(type(current) is auto.machine.Receiver and current.healthy is True
+                             and (current.machine, current.running, current.active)
+                             == (request.machine, request.target, request.target))
+            rotation_guard()
             backup_runtime.rotate_retained(host.data, request.target, request.manifest, rotation_guard)
+            rotation_guard()
             return Result.HEALTHY
         _require(plan['recover'] is True)
 
