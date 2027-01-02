@@ -22,8 +22,10 @@ _APP = Path('/app')
 def _archive(ctx, challenge, tag, name):
     # The authenticated controller may supply one basename, never a path.
     _require(type(name) is str and backup_runtime.BACKUP_NAME.fullmatch(name))
-    folder = _DATA / 'release_backups' / name
+    folder = _DATA / 'release_backups' / backup_runtime.OBSERVATION_DIR / name
     _require(folder.resolve(strict=True) == folder)
+    _private(folder.parent, stat.S_ISDIR)
+    _require(not folder.parent.is_mount() and list(folder.parent.iterdir()) == [folder])
     _private(folder, stat.S_ISDIR)
     marker = folder / 'manifest.json'
     _private(marker, stat.S_ISREG)

@@ -38,7 +38,13 @@ archive adapter. Only after the first live sample can the adapter correlate
 an online backup to this session and its fresh challenge. The Bot checks the
 returned backup under the fixed data directory, including the plan digest
 and every file checksum. It never writes or prunes a backup. Tagged backups
-cannot request pruning. The production backup command is unchanged and cannot
+cannot request pruning. A single private `.comparison-v1` directory under
+`release_backups` is excluded from normal retention. Creation requires room
+for both copies and the usual free-space target. Even an empty or incomplete
+directory blocks another comparison. Keep it until independent reconciliation.
+Only the authorised custodian may then remove that exact temporary directory
+after verifying its identity and contents. No automatic cleanup or retry.
+The production backup command is unchanged and cannot
 serve as this adapter. An untagged archive or old success cannot satisfy it.
 
 No host adapter, issuer, lock migration, enrollment, new production permission

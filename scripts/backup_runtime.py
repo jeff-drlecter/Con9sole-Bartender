@@ -25,6 +25,7 @@ MIN_READY_BACKUPS = 3
 FIRST_LIMIT = 8
 NORMAL_LIMIT = 3
 POLICY_DIR = '.retention-v1'
+OBSERVATION_DIR = '.comparison-v1'
 BACKUP_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}')
 
 
@@ -246,6 +247,15 @@ def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, obs
     if not files:
         raise ValueError('Runtime is empty; refusing an empty backup.')
     required = 2 * sum(p.stat().st_size for p in files) + 1024 * 1024
+    if observation is not None:
+        # Do not mint a release restore point or consume normal retention.
+        # Reserve room for the next full backup *and* the normal free-space
+        # target. No retries over an unreconciled or partial shadow copy.
+        usage = checked_usage(destination)
+        if usage.free < 2 * required + (usage.total * 15 + 99) // 100:
+            raise ValueError('Observation would consume the release reserve.')
+        destination = destination / OBSERVATION_DIR
+        destination.mkdir(mode=0o700, exist_ok=False)
     limit = claim_limit(destination, target) if maintain_reserve else None
     removed = ensure_backup_space(destination, required, prune_if_needed, limit)
     folder = destination / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex)

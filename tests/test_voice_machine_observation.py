@@ -464,6 +464,8 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         archive = None
         if mode.startswith('direct_shadow'):
             from scripts import backup_runtime
+            self.enterContext(patch.object(backup_runtime, 'checked_usage',
+                                           return_value=Mock(total=10**8, free=80_000_000)))
             await self.start_shadow()
             connect = direct.connect_shadow
 
@@ -540,6 +542,28 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         with self.assertRaisesRegex(ValueError, 'Invalid observation backup scope'):
             backup_runtime.backup(self.root, 'b'*40, environ={}, observation='a'*64, prune_if_needed=True)
         self.assertFalse((self.root/'release_backups').exists())
+
+    def test_shadow_copy_cannot_displace_a_protected_backup(self):
+        from scripts import backup_runtime as writer
+        dest = self.root/'release_backups'
+        for c in 'abc':
+            writer.backup(self.root, c*40, environ={})
+        before = writer.completed_backups(dest)
+        self.assertEqual(len(before), 3)
+        old_limit = writer.next_limit(dest)
+        self.enterContext(patch.object(writer, 'checked_usage', return_value=Mock(total=10**8, free=80_000_000)))
+        with patch.object(writer, 'checked_usage', return_value=Mock(total=10**8, free=15_000_000)):
+            with self.assertRaisesRegex(ValueError, 'reserve'):
+                writer.backup(self.root, 'd'*40, environ={}, observation='a'*64)
+        copy, _ = writer.backup(self.root, 'd'*40, environ={}, observation='a'*64)
+        self.assertEqual(copy.parent, dest/writer.OBSERVATION_DIR)
+        with self.assertRaises(FileExistsError):
+            writer.backup(self.root, 'e'*40, environ={}, observation='b'*64)
+        after = writer.completed_backups(dest)
+        self.assertEqual(before, after)
+        self.assertEqual(writer.next_limit(dest), old_limit)
+        self.assertEqual(writer.checked_candidates(after, 0, 1, old_limit, mandatory=False), ([], 0))
+        self.assertTrue(all(writer.verified_backup_bytes(path) > 0 for path in before))
 
     async def shadow_hold(self, mode):
         (_, finding), calls = await self.job('direct_shadow_' + mode)
