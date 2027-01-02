@@ -148,6 +148,24 @@ class WitnessTests(unittest.TestCase):
                 remote.after_update(self.sealed, '3'*64)
             self.assertEqual(called, [])
 
+    def test_lost_ack_is_scoped_to_stream_and_receipt_survives(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
+        self.advance(self.old, self.held)
+        self.advance(self.held, self.sealed)
+        pin = 'a'*64
+        self.store.client_pin = pin
+        args = dict(old=asdict(self.sealed), release='3'*64)
+        with patch.object(witness, '_connect', return_value=nullcontext(Mock())), \
+             patch.object(witness, '_peer'), \
+             patch.object(witness, '_receive', return_value=dict(op='send', args=args, nonce='1'*32)), \
+             patch.object(witness, '_send', side_effect=BrokenPipeError) as send:
+            self.assertIsNone(witness.serve_channel(None, self.store, dict(supervisor=pin)))
+            send.assert_called_once()
+        with self.assertRaises(ValueError):
+            self.store.apply('send', args)
+        self.assertEqual(self.store.apply('read', {}), asdict(self.sealed))
+
     def test_process_loss_reopen_and_replays(self):
         with separate_peer(self.root/'peer', self.old) as remote:
             self.assertTrue(remote.compare_and_swap(self.old, self.held))
@@ -227,8 +245,9 @@ def signed_peer(root, initial, open_store, connects):
     def serve(remote, store):
         with remote:
             try:
-                witness.serve_channel(remote, store, plan)
-            except (ValueError, OSError):
+                if witness.serve_channel(remote, store, plan) is not None:
+                    raise AssertionError('A closed stream cannot attest a release')
+            except ValueError:
                 return
 
     def directory(server):

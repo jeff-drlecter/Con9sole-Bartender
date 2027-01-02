@@ -139,7 +139,8 @@ def _receive(sock, deadline):
         while len(buf) < n:
             sock.settimeout(deadline - time.monotonic())
             piece = sock.recv(n-len(buf))
-            _require(piece)
+            if not piece:
+                raise ConnectionAbortedError('witness stream ended')
             buf.extend(piece)
         return bytes(buf)
     size = int.from_bytes(exact(2), 'big')
@@ -282,7 +283,14 @@ def connect_controller(dial, plan):
 def serve_channel(raw, store, plan):
     """Serve a pre-enrolled witness on one authenticated stream until closed."""
     _require(plan['supervisor'] == store.client_pin)
-    with _connect(raw, plan, True) as sock:
-        import select
-        while sock.pending() or select.select([sock], [], [], 300)[0]:
-            serve_one(sock, plan['supervisor'], store)
+    import select
+    # This function owns one channel, never the supervisor. Closing a
+    # connection carries no acknowledgement or authorization to retry.
+    try:
+        with _connect(raw, plan, True) as sock:
+            while sock.pending() or select.select([sock], [], [], 300)[0]:
+                serve_one(sock, plan['supervisor'], store)
+    except (ConnectionError, ssl.SSLError, TimeoutError):
+        # The durable store may already have committed before a failed write.
+        # Do not change it, reply again, or infer a terminal release result.
+        return None
