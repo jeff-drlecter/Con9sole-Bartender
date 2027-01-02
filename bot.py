@@ -179,12 +179,17 @@ class Bot(commands.Bot):
         if os.getenv("FLY_APP_NAME") == "con9sole-bartender" and self._voice_probe is None:
             try:
                 from core.voice_probe_ipc import start_probe
+                from features.voice_confirmation import compare_inventory, projected_count
                 monitor = LiveVoice(self, config.GUILD_ID)
                 self._voice_probe = await start_probe(
-                    monitor.read_count, revision=monitor.current_revision, running=os.environ["APP_COMMIT"],
+                    lambda: compare_inventory(monitor), revision=monitor.current_revision,
+                    projection=lambda: projected_count(monitor),
+                    running=os.environ["APP_COMMIT"],
                     machine=os.environ["FLY_MACHINE_ID"], guild_id=config.GUILD_ID,
                 )
                 self._voice_monitor = monitor
+                if self.resident_search is not None:
+                    self.resident_search.voice_probe = self._voice_probe
             except Exception:
                 log.warning("Voice comparison unavailable")
             if self._voice_monitor is not None:
