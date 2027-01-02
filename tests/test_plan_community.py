@@ -34,8 +34,10 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         self.room.id, self.room.guild = 300, self.guild
         self.temp = N(room_for_plan=AsyncMock(return_value=self.room), set_community_name=AsyncMock(return_value=True))
         self.directory = Directory(folder / 'directory.json', config.GUILD_ID)
+        # A short ID can also occur in a legitimate Discord timestamp such as <t:1798765080:F>.
+        self.pic_id = 987654321012345678
         self.team = self.directory.save('team-a', create=True, name='Entry Level', game='FC',
-                                        pic_id=98765, notes='PIC note', status='open')
+                                        pic_id=self.pic_id, notes='PIC note', status='open')
         self.modules = {'TempVC': self.temp, 'SquadCards': N(state={'settings': {'routes': {'40': 200}}}),
                         'CommunityDirectory': N(directory=self.directory)}
         bot = N(user=N(id=9), get_cog=self.modules.get, get_channel=lambda ident: {300: self.room, 200: self.channel}.get(ident))
@@ -114,7 +116,7 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
                 await draft.publish.callback(self.click())
                 posted = self.channel.send.await_args.kwargs
                 self.assertIn('Entry Level', str(posted['embed'].to_dict()))
-                self.assertNotIn('98765', str(posted['embed'].to_dict()))
+                self.assertNotIn(str(self.pic_id), str(posted['embed'].to_dict()))
                 self.assertNotIn('PIC note', str(posted['embed'].to_dict()))
                 self.assertTrue(any(b.label == '查看公會' for b in posted['view'].children))
                 self.assertEqual(posted['allowed_mentions'].to_dict(), {'parse': []})
@@ -337,7 +339,7 @@ class PlanCommunityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog.book.get(p['id'])['community_key'], 'team-a')
         self.temp.set_community_name.assert_awaited_with(self.room, 'Entry Level', owner_id=42,
                                                        source=f"plan:{p['id']}", mode='Clubs 球會')
-        self.directory.save('team-b', create=True, name='另一公會', game='FC', pic_id=98765, notes='', status='open')
+        self.directory.save('team-b', create=True, name='另一公會', game='FC', pic_id=self.pic_id, notes='', status='open')
         admin = self.staff(admin=True)
         self.guild.fetch_member.return_value = admin
         panel, selected, _ = await self.staff_picker(p, admin)
