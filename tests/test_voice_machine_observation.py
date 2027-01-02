@@ -543,24 +543,38 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.enterContext(patch.object(auto.release_admission, '_history'))
         self.enterContext(patch.object(auto.resident_release, 'plan', return_value=None))
 
+        # Disposable, dedicated controller agent. The real adapter sees only
+        # a public pin and a socket. The observation agent stays separate.
+        agent = self.ctrl/'lock-attestor.sock'
+        with self.assertRaises(FileNotFoundError):
+            auto._agent(trust)
+        proc = subprocess.Popen(['/usr/bin/ssh-agent', '-D', '-P', '', '-a', agent, '-t', '60'],
+                                env={'LC_ALL':'C'}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, umask=0o077)
+        def stop():
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=3)
+        self.addCleanup(stop)
+        for _ in range(150):
+            if agent.is_socket() or proc.poll() is not None:
+                break
+            await asyncio.sleep(.01)
+        self.assertTrue(agent.is_socket())
         lock_key = self.root2/'lock'
+        tool('/usr/bin/ssh-add','-q',lock_key,agent=agent)
+        lock_key.unlink()
+        with self.assertRaises(ValueError):
+            auto._agent(replace(trust,controller=trust.issuer))
         proofs = []
-
-        def attest(nonce, phase):
-            witness = fence.authority.read()
-            self.assertEqual(witness.phase, phase)
-            if phase == 'uncertain' and mode.endswith('_replay'):
+        original_attest = auto._attest
+        def attest(*args):
+            if proofs and mode.endswith('_replay'):
                 return proofs[0]
-            digest = None
-            if phase == 'uncertain':
-                normal, = backup_runtime.completed_backups(self.root/'release_backups')
-                digest = auto.hashlib.sha256((normal/'manifest.json').read_bytes()).hexdigest()
-            raw = auto.transfer_payload(nonce, witness, payload.read_bytes(), digest)
-            proof = subprocess.run(['/usr/bin/ssh-keygen','-Y','sign','-f',lock_key,'-n',auto._TRANSFER],
-                input=raw, capture_output=True, check=True, timeout=2,
-                env={'LC_ALL':'C','SSH_ASKPASS_REQUIRE':'never'}).stdout
+            proof = original_attest(*args)
             proofs.append(proof)
             return proof
+        self.enterContext(patch.object(auto, '_attest', side_effect=attest))
 
         write = backup_runtime.backup
         def archive(*args, **options):
@@ -576,6 +590,8 @@ new AsyncFunction('require','core',script)(modules,toolkit)
             if mode.endswith('_collision'):
                 self.normal.mkdir()
                 (self.normal/'keep').write_bytes(b'prior')
+            if mode.endswith('_unplug'):
+                stop()
             return folder, manifest
         self.enterContext(patch.object(backup_runtime, 'backup', archive))
 
@@ -607,7 +623,7 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                                mounts=[dict(path='/data', volume='vol_fixture')]))]
         host = SimpleNamespace(operations=lambda:self.state, inventory=lambda:self.actual, listen=listener,
                                coverage=coverage, data=self.root, app=self.root, submit=send,
-                               witness=fence.authority, attest=attest, machines=lambda:self.machines)
+                               witness=fence.authority, machines=lambda:self.machines)
         self.fence = fence
         if mode.endswith('_ok'):
             # All of these must fail before opening a listener or taking a second claim.
@@ -629,7 +645,7 @@ new AsyncFunction('require','core',script)(modules,toolkit)
             result = await auto.handoff(host, env)
         if mode.endswith('_ok'):
             self.assertEqual(len(proofs), 2)
-            self.assertEqual(sum(c.args == (self.normal,) for c in audit.call_args_list), 1)
+            self.assertEqual(sum(c.args == (self.normal,) for c in audit.call_args_list), 2)
             self.assertFalse(self.staged.parent.exists())
             self.assertEqual((self.normal/'stores'/'squad_plans.json').stat().st_ino, self.inode)
             self.assertEqual(backup_runtime.completed_backups(self.normal.parent), [self.normal])
@@ -697,6 +713,14 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.assertIs(outcome, auto.Outcome.UNCERTAIN)
         self.assertFalse(self.sent)
         self.assertEqual(self.fence.authority.read().phase, 'uncertain')
+
+    async def test_automatic_revoked_controller_never_submits(self):
+        outcome, _ = await self.job('direct_shadow_auto_unplug')
+        self.assertIs(outcome, auto.Outcome.STOPPED)
+        self.assertFalse(self.sent)
+        self.assertEqual(self.fence.authority.read().phase, 'held')
+        self.assertTrue(self.staged.is_dir())
+        self.assertFalse(self.normal.exists())
 
     async def test_automatic_never_overwrites_a_backup(self):
         outcome, _ = await self.job('direct_shadow_auto_collision')

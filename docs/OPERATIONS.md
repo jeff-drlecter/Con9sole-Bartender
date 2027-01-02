@@ -20,6 +20,15 @@ with production credentials. The job carries observation evidence only.
   Match the policy and reservation while held and again when sealed
   (uncertain), including the exact archive digest at sealing. Never issue a
   new reservation or accept a cached signature in the handoff.
+  Use a separately provisioned, single-identity controller agent at
+  `lock-attestor.sock` in the protected controller directory. The controller
+  reconstructs the receipt from the signed mandates, a fresh ledger read,
+  the external witness and, after sealing, the retained archive. It uses
+  the pinned controller public key only. The observation socket cannot
+  substitute for the controller, and no inherited agent is consulted.
+  Keep the agent inaccessible to checkout code, the Bot and the job.
+  If the agent disappears or changes, halt and reconcile the original
+  reservation. Never provision a replacement from the workflow.
 * Reserve space for one verified archive plus the next release and the
   existing free-space floor. Never prune here. The receiver independently
   checks the fresh challenge-tagged comparison. After acknowledgement,

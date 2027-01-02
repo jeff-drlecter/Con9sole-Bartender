@@ -13,6 +13,8 @@ import json
 import os
 import secrets
 import stat
+import subprocess
+import tempfile
 from pathlib import Path
 import time
 
@@ -207,15 +209,71 @@ def _held(raw, witness):
     return voice_fence.Fence(identity._folder(False) / 'authority.db', grant, witness)
 
 
-def _receipt(host, fence, release, material, *, manifest=None):
-    """Require the enrolled controller to attest the same live reservation.
+def _agent(trust):
+    """The protected host is provisioned out of band. Never use the user's agent."""
+    root = identity._folder(False)
+    path = root / 'lock-attestor.sock'
+    pin = _private(path, stat.S_ISSOCK)
+    _require(pin != _private(root / 'signer.sock', stat.S_ISSOCK))
+    env = {'SSH_AUTH_SOCK': str(path), 'SSH_ASKPASS_REQUIRE': 'never', 'LC_ALL': 'C'}
+    keys = subprocess.run(['/usr/bin/ssh-add', '-L'], env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=1,
+                          start_new_session=True, check=True).stdout.decode('ascii').splitlines()
+    _require(len(keys) == 1 and ' '.join(keys[0].split()[:2]) == trust.controller
+             and _private(path, stat.S_ISSOCK) == pin)
+    return pin, env
 
-    The protected attestor reads the sole ledger and external witness
-    independently. Its interface accepts a nonce and phase, never bytes
-    chosen by the workflow for signing.
-    """
+
+def _attest(host, env, nonce, snapshot, agent_pin):
+    """Reconstruct the receipt locally. No job-supplied signing bytes or key path."""
+    material = _approval()
+    trust, raw, signature = material
+    trust.validate()
+    _verify_signature(trust.issuer, _PURPOSE, raw, signature)
+    observation = authority._material()
+    _require(len({trust.controller, trust.issuer, identity.installation().public_key, observation[0]}) == 4)
+    _verify_signature(observation[0], authority._PURPOSE, observation[1], observation[2])
+    fence = _held(raw, host.witness)
+
+    def read():
+        state = host.operations()
+        fields = _current(state, fence, env, material, observation)
+        if snapshot is None:
+            fence.check(state.release)
+        else:
+            fence.require_sealed(state.release)
+        with fence._transaction() as db:
+            live = fence._check(db)
+        _require(live.epoch == fence.grant.epoch and
+                 live.phase == ('held' if snapshot is None else 'uncertain'))
+        return fields, live
+
+    fields, live = read()
+    manifest = None
+    if snapshot is not None:
+        _require(type(snapshot) is Archive and backup_runtime.BACKUP_NAME.fullmatch(snapshot.folder.name))
+        retained = host.data / 'release_backups' / snapshot.folder.name
+        _require(_private(retained, stat.S_ISDIR) == snapshot.folder_id)
+        manifest = _manifest(retained, fields, snapshot.tag)
+        _require(manifest == snapshot.digest)
+    payload = transfer_payload(nonce, live, raw, manifest)
+    current_pin, clean = _agent(trust)
+    _require(current_pin == agent_pin and read() == (fields, live))
+    with tempfile.TemporaryDirectory(dir=identity._folder(False)) as directory:
+        public = Path(directory) / 'controller.pub'
+        public.write_text(trust.controller + '\n', encoding='ascii')
+        proof = subprocess.run(['/usr/bin/ssh-keygen', '-Y', 'sign', '-f', str(public), '-n', _TRANSFER],
+                               input=payload, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               env=clean, start_new_session=True, check=True, timeout=2).stdout
+    _require(_agent(trust)[0] == agent_pin and read() == (fields, live))
+    return proof
+
+
+def _receipt(host, env, fence, release, material, agent_pin, *, snapshot=None):
+    """Verify the independent controller read against this handoff's own state."""
     trust, raw, _ = material
     start = time.monotonic()
+    manifest = None if snapshot is None else snapshot.digest
     phase = 'held' if manifest is None else 'uncertain'
     nonce = secrets.token_hex(16)
 
@@ -231,7 +289,7 @@ def _receipt(host, fence, release, material, *, manifest=None):
         return live
 
     current = verify()
-    proof = host.attest(nonce, phase)
+    proof = _attest(host, env, nonce, snapshot, agent_pin)
     payload = transfer_payload(nonce, current, raw, manifest)
     _verify_signature(trust.controller, _TRANSFER, payload, proof)
     _require(verify() == current and start <= time.monotonic() < start + REPLY_WINDOW)
@@ -273,7 +331,8 @@ async def handoff(host, env):
             before = await asyncio.to_thread(host.machines)
             _require(release_machine.validate(before) == dict(machine=fields['machine'],
                      persistent_volume=volume, rollback_image=fields['image']))
-            await asyncio.to_thread(_receipt, host, fence, state.release, material)
+            agent_pin, _ = await asyncio.to_thread(_agent, trust)
+            await asyncio.to_thread(_receipt, host, env, fence, state.release, material, agent_pin)
             # voice_direct independently verifies this exact observation mandate,
             # including GitHub history and CI, before accepting the workload.
             commits = tuple(release_control._parse(observation[1])['commits'])
@@ -328,6 +387,7 @@ async def handoff(host, env):
             request.require_fresh()
 
         def retain():
+            _require(_agent(trust)[0] == agent_pin)
             boundary()
             fence.check(state.release)
             return snapshot.retain(host.data, fields)
@@ -335,11 +395,12 @@ async def handoff(host, env):
         def seal():
             request.require_fresh()
             fence.seal(state.release)
-            _receipt(host, fence, state.release, material, manifest=snapshot.digest)
+            _receipt(host, env, fence, state.release, material, agent_pin, snapshot=snapshot)
             _require(_private(normal, stat.S_ISDIR) == snapshot.folder_id
                      and _manifest(normal, fields, snapshot.tag) == snapshot.digest)
             boundary()
             fence.require_sealed(state.release)
+            _require(_agent(trust)[0] == agent_pin)
 
         # No work is queued past the deadline. Reconcile even if sealing fails
         # partway through the persistent ledger / independent witness update.
