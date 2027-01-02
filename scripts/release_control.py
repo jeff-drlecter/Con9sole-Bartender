@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import secrets
 import stat
+import sys
 import time
 import urllib.request
 
@@ -28,7 +29,9 @@ _COMMAND = ['/usr/local/libexec/con9sole-release-readback']
 _WINDOW = 5
 _LIMIT = 32768
 _KEY = r'ssh-ed25519 [A-Za-z0-9+/]{68}'
-_INSTALL = Path('/etc/con9sole-release/authority.json')
+# macOS exposes /etc via a system symlink. Pin the physical path at
+# import without following a configurable link or accepting a second root.
+_INSTALL = (Path('/private/etc') if sys.platform == 'darwin' else Path('/etc')) / 'con9sole-release/authority.json'
 
 
 def _raw(obj):

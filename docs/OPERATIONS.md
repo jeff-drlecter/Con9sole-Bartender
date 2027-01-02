@@ -164,7 +164,9 @@ not guarantee unattended subsequent releases.
 ### Release authority boundary
 
 The admission client reads only the externally managed public enrollment
-`/etc/con9sole-release/authority.json`. It pins Machine, lock generation and
+`/etc/con9sole-release/authority.json` on Linux or the canonical
+`/private/etc/con9sole-release/authority.json` on macOS. Never follow a
+link to a different enrollment or substitute a repository file. It pins Machine, lock generation and
 separate Ed25519 keys for the range issuer and live lock controller. Do not
 bootstrap it from checkout, a job input, an environment assertion or an
 observation key. A missing installation stays CI-only. Incomplete installations
