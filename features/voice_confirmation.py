@@ -43,8 +43,8 @@ class _Confirmation(discord.ui.View):
         super().__init__(timeout=_CLICK_WINDOW)
         self.cog, self.owner, self.probe, self.item = cog, owner, probe, item
         self.observed = requested
-        self.deadline = min(requested + _CLICK_WINDOW, item.opened + MANUAL_WAIT - 5,
-                            item.first + PAIR_WINDOW - 10)
+        self.deadline = min(requested + _CLICK_WINDOW, item.opened + MANUAL_WAIT - 8,
+                            item.first + PAIR_WINDOW - 14)
         self.delivered = False
         self._expiry = None
 
@@ -68,12 +68,15 @@ class _Confirmation(discord.ui.View):
             # A missing/expired private message must not cause a resend.
             _log.warning('Private confirmation display update unavailable')
 
-    def current(self, inter):
-        now = monotonic()
+    def _scope(self, inter):
         return (inter.user.id == self.owner and _eligible(self.cog, inter)
                 and self.cog.bot._voice_probe is self.probe
                 and self.probe.pending_manual() is self.item
-                and self.item.opened <= self.observed <= now < self.deadline
+                and self.item.opened <= self.observed)
+
+    def current(self, inter):
+        now = monotonic()
+        return (self._scope(inter) and self.observed <= now < self.deadline
                 and (self.delivered or (self.deadline - now >= _MIN_VISIBLE
                                         and manual_confirm_open(self.observed, now))))
 
@@ -89,13 +92,17 @@ class _Confirmation(discord.ui.View):
     async def confirm(self, inter, button):
         # Acknowledge the component before satisfying the waiter. Revalidate
         # after this await so a delayed response cannot revive an old attempt.
+        clicked = monotonic()
+        timely = self.delivered and self.observed <= clicked < self.deadline and self._scope(inter)
         try:
-            await inter.response.defer(ephemeral=True, thinking=True)
+            async with asyncio.timeout(3):
+                await inter.response.defer(ephemeral=True, thinking=True)
         except (discord.HTTPException, OSError, TimeoutError):
             _log.warning('Private confirmation acknowledgement unavailable')
             return
         accepted = False
-        if self.delivered and self.current(inter) and not self.item.checking:
+        if (timely and clicked <= monotonic() < clicked + 3
+                and self._scope(inter) and not self.item.checking):
             # Claim before awaiting. Other private pages for this attempt
             # cannot start another inventory or revive a failed observation.
             self.item.checking = True
@@ -105,7 +112,7 @@ class _Confirmation(discord.ui.View):
                     count = await self.probe.read_count()
                 accepted = (type(count) is int and count == 0
                             and started <= monotonic() < started + _CHECK_BUDGET
-                            and self.current(inter)
+                            and self._scope(inter)
                             and self.probe.confirm_manual(self.item, started))
             except Exception:
                 _log.warning('Private confirmation recheck unavailable')

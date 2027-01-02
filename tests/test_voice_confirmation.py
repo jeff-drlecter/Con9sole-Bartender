@@ -316,3 +316,33 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
             await view.children[0].callback(self.inter)
         self.assertFalse(self.wait.done())
         self.assertEqual(self.probe.read_count.await_count, 1)
+
+    async def test_full_click_window_excludes_ack_and_fresh_recheck(self):
+        await self.arm()
+        with (patch.object(ipc, 'monotonic', return_value=ipc.monotonic()) as clock,
+              patch('features.voice_confirmation.monotonic', clock),
+              patch('cogs.community_levels.time', monotonic=clock)):
+            message = self.inter.followup.send.return_value
+
+            async def deliver(*args, **kwargs):
+                if 'view' in kwargs:
+                    clock.return_value = kwargs['view'].deadline - 60.5
+                return message
+
+            async def acknowledge(**kwargs):
+                clock.return_value += 1.6
+
+            async def fresh():
+                clock.return_value += 2
+                return 0
+
+            self.inter.followup.send.side_effect = deliver
+            view = await report(self.cog, self.inter)
+            clock.return_value += 59
+            self.inter.response.defer.side_effect = acknowledge
+            self.probe.read_count.side_effect = fresh
+            await view.children[0].callback(self.inter)
+            self.assertGreater(clock.return_value, view.deadline)
+            self.assertEqual(await self.wait, 0)
+            self.assertEqual(self.probe.confirmed, clock.return_value - 2)
+            self.assertEqual(await self.probe.sample(frame('after-backup', 'f')), 0)
