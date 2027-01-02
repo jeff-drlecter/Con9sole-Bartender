@@ -1103,7 +1103,9 @@ class CommunityLevels(commands.Cog):
             lines.append('使用 /levels voice_check 的 page 選擇其他頁。')
         if confirmation is not None and confirmation.current(inter):
             lines.append(confirmation.prompt)
-            private['view'] = confirmation
+            message = await inter.followup.send('\n'.join(lines), view=confirmation, wait=True, **private)
+            confirmation.track(message)
+            return
         await inter.followup.send('\n'.join(lines), **private)
 
     @levels.command(name='rank',description='查看等級、升級進度及 XP 來源')

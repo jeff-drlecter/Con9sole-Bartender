@@ -1,5 +1,6 @@
 """Exercise the private command and actual component with synthetic interactions."""
 import asyncio
+import math
 from types import SimpleNamespace as NS
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -67,6 +68,67 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.probe.sample(frame('after-backup', 'f')), 0)
         self.assertIsNone(await self.probe.sample(frame('after-backup', 'f')))
         self.assertEqual(self.probe.read_count.await_count, 2)
+        await asyncio.wait_for(view._expiry, 1)
+        self.assertTrue(view.children[0].disabled)
+        self.inter.followup.send.return_value.edit.assert_awaited_once()
+
+    async def test_delayed_delivery_disables_only_original_without_accepting(self):
+        await self.arm()
+        message = self.inter.followup.send.return_value
+        with patch('features.voice_confirmation.monotonic', wraps=ipc.monotonic) as clock:
+            async def late(*args, **kwargs):
+                self.assertTrue(kwargs['wait'])
+                self.assertIn(':R>', args[0])
+                clock.return_value = kwargs['view'].observed + ipc.MANUAL_CONFIRM
+                return message
+            self.inter.followup.send.side_effect = late
+            view = await report(self.cog, self.inter)
+            await asyncio.wait_for(view._expiry, 1)
+            self.assertTrue(view.children[0].disabled)
+            self.assertFalse(view.current(self.inter))
+            message.edit.assert_awaited_once()
+            self.assertIs(message.edit.call_args.kwargs['view'], view)
+            self.assertIn('已失效', view.children[0].label)
+            self.assertFalse(message.edit.call_args.kwargs['allowed_mentions'].to_dict()['parse'])
+            self.assertEqual(self.inter.followup.send.await_count, 1)
+            self.assertFalse(self.wait.done())
+            self.assertFalse(self.probe.manual.answer.done())
+
+    async def test_cancelled_report_edit_error_never_resends(self):
+        await self.arm()
+        message = self.inter.followup.send.return_value
+        message.edit.side_effect = OSError('synthetic disconnect')
+        view = await report(self.cog, self.inter)
+        self.wait.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.wait
+        with self.assertLogs('features.voice_confirmation', level='WARNING'):
+            await asyncio.wait_for(view._expiry, 1)
+        self.assertTrue(view.children[0].disabled)
+        message.edit.assert_awaited_once()
+        self.assertEqual(self.inter.followup.send.await_count, 1)
+        self.assertIsNone(await self.probe.sample(frame('after-backup', 'f')))
+
+    async def test_private_display_deadline_is_earliest_live_limit(self):
+        await self.arm()
+        item = self.probe.pending_manual()
+        item.opened = ipc.monotonic() - ipc.MANUAL_WAIT + 4
+        item.first = ipc.monotonic() - ipc.PAIR_WINDOW + 2
+        view = await report(self.cog, self.inter)
+        self.assertEqual(view.deadline, item.first + ipc.PAIR_WINDOW)
+        self.assertFalse(self.wait.done())
+
+    async def test_lost_click_acknowledgement_does_not_confirm_or_resend(self):
+        await self.arm()
+        view = await report(self.cog, self.inter)
+        self.inter.response.defer.side_effect = TimeoutError('synthetic disconnect')
+        with self.assertLogs('features.voice_confirmation', level='WARNING') as logs:
+            await view.children[0].callback(self.inter)
+        self.assertIn('acknowledgement unavailable', logs.output[0])
+        self.assertNotIn('synthetic disconnect', logs.output[0])
+        self.assertFalse(self.wait.done())
+        self.assertFalse(self.probe.manual.answer.done())
+        self.assertEqual(self.inter.followup.send.await_count, 1)
 
     async def test_wrong_scope_and_no_confirmation_on_report_alone(self):
         await self.arm()
@@ -187,3 +249,29 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(ipc, 'monotonic', return_value=view.observed + 10):
             self.assertIsNone(await self.probe.sample(frame('after-backup', 'f')))
         self.assertEqual(self.probe.read_count.await_count, 1)
+
+    async def test_fractional_confirmation_deadline(self):
+        # Subtracting these timestamps rounds the elapsed time below ten.
+        observed = 23.3
+        deadline = observed + 10
+        before = math.nextafter(deadline, -math.inf)
+        after = math.nextafter(deadline, math.inf)
+        for start, expected in ((before, 0), (deadline, None), (after, None)):
+            with (self.subTest(start=start),
+                  patch.object(ipc, 'monotonic', return_value=observed) as clock,
+                  patch('cogs.community_levels.time', monotonic=clock),
+                  patch('features.voice_confirmation.monotonic', clock)):
+                probe = ipc._Probe(AsyncMock(return_value=0), 'a'*40, 'abc', lambda: 1)
+                cog, inter = admin_fixture(probe)
+                self.assertEqual(await probe.sample(frame('preflight', 'd')), 0)
+                wait = asyncio.create_task(probe.sample(frame('manual', 'e')))
+                self.addCleanup(wait.cancel)
+                await asyncio.sleep(0)
+                view = await report(cog, inter)
+                self.assertEqual(view.observed, observed)
+                await view.children[0].callback(inter)
+                self.assertEqual(await asyncio.wait_for(wait, 2), 0)
+                clock.return_value = start
+                self.assertEqual(await probe.sample(frame('after-backup', 'f')), expected)
+                self.assertIsNone(await probe.sample(frame('after-backup', '1')))
+                self.assertEqual(probe.read_count.await_count, 2 if expected == 0 else 1)

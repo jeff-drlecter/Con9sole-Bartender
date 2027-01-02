@@ -40,6 +40,23 @@ class Checks(unittest.TestCase):
         self.assertIn('test_voice_cutover.case', second)
         self.assertIn('test_resident_release.case', first)
 
+        for names in (
+            ['test_voice_cutover', 'test_other', 'test_voice_observation_link',
+             'test_resident_release', 'test_voice_machine_observation',
+             'test_voice_fence', 'test_voice_observation_authority'],
+            ['test_resident_release', 'test_voice_machine_observation', 'test_voice_cutover',
+             'test_voice_observation_link', 'test_other',
+             'test_voice_observation_authority', 'test_voice_fence'],
+        ):
+            suite = unittest.TestSuite(module(name) for name in names)
+            expected = list(parallel_checks.ids(suite))
+            first, second = [list(parallel_checks.ids(g)) for g in parallel_checks.split(suite)]
+            self.assertEqual(parallel_checks.validate((expected, first), (expected, second)), len(names))
+            heavy = second if 'test_voice_cutover.case' in first else first
+            for name in ('test_voice_machine_observation', 'test_voice_observation_link', 'test_resident_release',
+                         'test_voice_fence', 'test_voice_observation_authority'):
+                self.assertIn(name + '.case', heavy)
+
     def test_development_map_falls_back_on_shared_or_unmapped_changes(self):
         index = verify.module_index()
         known = ["cogs/bot_health.py", "tests/test_resource_health.py"]

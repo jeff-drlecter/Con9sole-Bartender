@@ -1,0 +1,150 @@
+name: Private workload observation (Beta)
+
+# No push, dispatch, pull_request or production environment. Only a separately
+# approved caller may reference the reviewed commit of this reusable job.
+on: workflow_call
+
+permissions: {}
+
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      id-token: write
+    steps:
+      - name: Check the caller before requesting an identity
+        env:
+          CALLER: ${{ github.workflow_ref }}
+          CALLER_SHA: ${{ github.workflow_sha }}
+          BRANCH_PROTECTED: ${{ github.ref_protected }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+        shell: bash
+        run: |
+          set -eu
+          test "$GITHUB_REPOSITORY" = jeff-drlecter/Con9sole-Bartender
+          test "$REPOSITORY_ID" = 1057886080
+          test "$OWNER_ID" = 232558228
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/main
+          test "$BRANCH_PROTECTED" = true
+          test "$CALLER" = jeff-drlecter/Con9sole-Bartender/.github/workflows/fly-deploy.yml@refs/heads/main
+          test "$CALLER_SHA" = "$GITHUB_SHA"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "${RUNNER_DEBUG:-0}" = 0
+
+      - name: Bind one GitHub identity to one private observation
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          OBSERVER_PUBLIC_PROFILE: ${{ vars.C9_OBSERVER_PUBLIC_PROFILE }}
+        with:
+          retries: 0
+          script: |
+            // Enrollment is a separate reviewed change. Only a digest of the
+            // approved private route and public certificate belongs here.
+            const profileDigest = null;
+            const tls = require('node:tls');
+            const {createHash, X509Certificate} = require('node:crypto');
+            const {Duplex} = require('node:stream');
+            const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+            let conn, wire;
+            const cancel = new AbortController();
+            try {
+              const text = process.env.OBSERVER_PUBLIC_PROFILE;
+              if (core.isDebug() || !text || text.length > 8192 || hash(text) !== profileDigest)
+                throw Error();
+              const {machine, certificate} = JSON.parse(text);
+              // Dedicated, command-scoped Machine exec credential. Deliberately
+              // not mounted in this Draft. Never inherit the deploy token.
+              const access = process.env.C9_OBSERVE_EXEC;
+              if (!access || typeof machine !== 'string' || !/^[a-f0-9]{1,32}$/.test(machine) || /^0+$/.test(machine))
+                throw Error();
+              const pin = hash(new X509Certificate(certificate).raw);
+              const alpn = 'con9sole-workload-1';
+              const url = 'https://api.machines.dev/v1/apps/con9sole-bartender/machines/' + machine + '/exec';
+              let seq = 0;
+              async function exchange(chunk) {
+                const n = seq++;
+                const stdin = n + ':' + chunk.toString('base64');
+                if (n >= 4 || stdin.length > 32768 || !chunk.length) throw Error();
+                const timeout = n === 2 ? 300 : 5;
+                const command = ['/usr/local/bin/python','-I','/app/scripts/voice_direct_exec.py'];
+                const reply = await globalThis.fetch(url, {
+                  method:'POST', redirect:'error', headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},
+                  signal:AbortSignal.any([cancel.signal, AbortSignal.timeout(timeout*1000)]),
+                  body:JSON.stringify({command, stdin, timeout})
+                });
+                if (reply.status !== 200 || reply.redirected) throw Error();
+                let size = 0, parts = [];
+                for await (const part of reply.body) {
+                  if ((size += part.length) > 65536) throw Error();
+                  parts.push(part);
+                }
+                const r = JSON.parse(Buffer.concat(parts).toString('utf8'));
+                if (r.exit_code !== 0 || ('exit_signal' in r && r.exit_signal !== 0) ||
+                    ('stderr' in r && r.stderr !== '') || typeof r.stdout !== 'string' ||
+                    r.stdout.length > 32768 || !r.stdout.startsWith(n+':')) throw Error();
+                const data = Buffer.from(r.stdout.slice(2),'base64');
+                if (!data.length || n+':'+data.toString('base64') !== r.stdout) throw Error();
+                wire.push(data);
+              }
+              wire = new Duplex({
+                read(){},
+                write(chunk, encoding, done) {
+                  exchange(chunk).then(() => done(), () => done(Error('exchange unavailable')));
+                }
+              });
+              wire.on('error', () => conn?.destroy(Error('transport unavailable')));
+              conn = tls.connect({
+                socket:wire, servername:'workload.con9sole.invalid',
+                ca:certificate, minVersion:'TLSv1.3', maxVersion:'TLSv1.3',
+                ALPNProtocols:[alpn], rejectUnauthorized:true
+              });
+              conn.on('error', () => conn.destroy());
+              // A close without error must settle the promise too. A pending
+              // promise alone does not keep a Node action alive.
+              conn.setTimeout(5000, () => conn.destroy(Error('timeout')));
+              await new Promise((resolve, reject) => {
+                const stop = () => reject(Error('handshake unavailable'));
+                const timer = setTimeout(() => { stop(); conn.destroy(); }, 5000);
+                conn.once('error', stop);
+                conn.once('close', () => { clearTimeout(timer); stop(); });
+                conn.once('secureConnect', () => { clearTimeout(timer); resolve(); });
+              });
+              if (!conn.authorized || conn.isSessionReused() || conn.alpnProtocol !== alpn ||
+                  hash(conn.getPeerCertificate().raw) !== pin) throw Error();
+              const chunks = conn.iterator({destroyOnReturn:false});
+              async function read(n) {
+                const data = [];
+                while (n > 0) {
+                  const {done, value} = await chunks.next();
+                  if (done || value.length > n) throw Error();
+                  data.push(value);
+                  n -= value.length;
+                }
+                return Buffer.concat(data);
+              }
+              const challenge = await read(32);
+              const aud = 'urn:con9sole:voice-observation:v1:' + challenge.toString('hex');
+              const assertion = await core.getIDToken(aud);
+              if (conn.destroyed || typeof assertion !== 'string' ||
+                  !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(assertion) ||
+                  assertion.length > 16384) throw Error();
+              const header = Buffer.alloc(2);
+              header.writeUInt16BE(assertion.length);
+              conn.setTimeout(300000);
+              conn.write(Buffer.concat([header, Buffer.from(assertion, 'ascii')]));
+              // Prove this session is still connected after backup. This
+              // echo never acknowledges a release or requests another ID.
+              const live = await read(32);
+              conn.write(live);
+              const receipt = Buffer.from('observation-only\n');
+              if (!(await read(receipt.length)).equals(receipt)) throw Error();
+            } catch {
+              core.setFailed('Private observation unavailable');
+            } finally {
+              cancel.abort();
+              if (conn) conn.destroy();
+              if (wire) wire.destroy();
+            }
