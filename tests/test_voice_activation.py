@@ -118,15 +118,36 @@ class Activation(unittest.IsolatedAsyncioTestCase):
         self.live.guild._voice_states.update(fixture((12, 101))._voice_states)
         await self.live.event('VOICE_STATE_UPDATE', dict(guild_id=1, user_id=12, channel_id=101))
 
-    async def test_human_join_and_leave_veto_receipt_through_sdk(self):
+    def attach_voice_parser(self):
         from discord.state import ConnectionState
         from types import SimpleNamespace
+        guild = self.live.guild
+        state = SimpleNamespace(user=guild.me, member_cache_flags=guild._state.member_cache_flags,
+                                _get_guild=self.live.client.get_guild, dispatch=self.monitor.dispatch)
+        self.live.client.ws._discord_parsers['VOICE_STATE_UPDATE'] = (
+            lambda data: ConnectionState.parse_voice_state_update(state, data))
+
+    async def test_inconsistent_sdk_events_are_not_join_evidence(self):
+        import discord
+        guild = self.live.guild
+        self.attach_voice_parser()
+        text = discord.TextChannel(state=guild._state, guild=guild,
+                                   data=dict(id=104, name='fixture', type=0, position=0))
+        guild._channels[text.id] = text
         async def change():
-            guild = self.live.guild
-            state = SimpleNamespace(user=guild.me, member_cache_flags=guild._state.member_cache_flags,
-                                    _get_guild=self.live.client.get_guild, dispatch=self.monitor.dispatch)
-            self.live.client.ws._discord_parsers['VOICE_STATE_UPDATE'] = (
-                lambda data: ConnectionState.parse_voice_state_update(state, data))
+            await self.live.event('VOICE_STATE_UPDATE', dict(
+                guild_id=1, user_id=13, channel_id=104, session_id='fixture'))
+            await self.live.event('VOICE_STATE_UPDATE', dict(
+                guild_id=1, user_id=999, channel_id=102, session_id='fixture',
+                member=dict(user=dict(id=14, username='fixture', discriminator='0',
+                                      avatar=None, bot=False), roles=[], flags=0)))
+        with self.assertLogs('core.voice_probe_ipc', 'WARNING') as logs:
+            await self.check_veto(change)
+        self.assertIn('joined=False disconnected=False', logs.records[0].getMessage())
+
+    async def test_human_join_and_leave_veto_receipt_through_sdk(self):
+        async def change():
+            self.attach_voice_parser()
             for room in (102, None):
                 await self.live.event('VOICE_STATE_UPDATE', dict(
                     guild_id=1, user_id=13, channel_id=room, session_id='never-log-me'))

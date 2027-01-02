@@ -159,10 +159,14 @@ class LiveVoice:
             # revision. A mute, move, bot or unknown member is not a human join.
             if len(args) == 3:
                 member, before, after = args
-                if (self.baseline is not None and getattr(member, 'guild', None) is self.baseline
+                room = getattr(after, 'channel', None)
+                if (self.baseline is not None and isinstance(member, discord.Member)
+                        and member.guild is self.baseline and self.baseline.get_member(member.id) is member
                         and getattr(member, 'bot', None) is False
                         and getattr(before, 'channel', False) is None
-                        and getattr(getattr(after, 'channel', None), 'guild', None) is self.baseline):
+                        and isinstance(room, (discord.VoiceChannel, discord.StageChannel))
+                        and room.guild is self.baseline and self.baseline.get_channel(room.id) is room
+                        and self.baseline._voice_states.get(member.id) is after):
                     self._last_join = self.revision
             return
         if event == "member_update" and self._member_pending:
