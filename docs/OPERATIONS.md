@@ -1,5 +1,28 @@
 # Con9sole Bartender Operations
 
+## C9-32 isolated candidate only — do not install
+
+The installed release procedure below still governs production. The candidate keeps the
+protected main push identity for the resident feature planner and for #452. It runs both
+Python checks outside production. A green push alone finishes without Fly setup, preflight
+or backup. Ordinary manual dispatch and reruns cannot promote a build. Only the existing
+separately reviewed emergency dispatch retains its original route.
+
+The ordinary admission CLI currently returns `ci-only`. There is no enrolled release
+authority. Never merge this draft as an operational release mechanism. A future trusted
+host must independently verify the complete ordered change set since the installed image,
+including pending merges, the effective feature revision, current main, the exact run,
+the operator's approval and the existing exclusive claim. It must refresh those readbacks
+on each call without trusting runner inputs. A job output only detects drift.
+
+The offline fixture checks both routes. The last check reserves the handoff once and
+leaves it uncertain until independent terminal reconciliation. It cannot authorize
+cutover. Keep live freshness and revocation checks through mutation, the Admin's final
+confirmation, backup readback, health checks and rollback. Failure or expiry stops work.
+Never retry an uncertain handoff or clear its lock. No later dispatch identity, live
+adapter, automatic first install or new permission is included. Discard this isolated
+commit to return to the prior draft without changing the running Bot.
+
 ## Production
 
 - GitHub repository: `jeff-drlecter/Con9sole-Bartender`

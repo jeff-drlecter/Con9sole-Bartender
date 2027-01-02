@@ -293,7 +293,7 @@ class EmergencyVoice(unittest.TestCase):
         self.assertIn('environment: emergency-voice', gates)
         self.assertIn('needs: emergency_policy', gates)
         self.assertIn('emergency_voice_release review', gates)
-        self.assertIn('needs: [emergency_policy, emergency_review]', deploy)
+        self.assertIn('needs: [emergency_policy, emergency_review, admission]', deploy)
         self.assertIn("needs.emergency_policy.result == 'skipped' && needs.emergency_review.result == 'skipped'", deploy)
         self.assertIn("needs.emergency_policy.result == 'success' && needs.emergency_review.result == 'success'", deploy)
         self.assertNotIn('environment: emergency-voice', deploy)
