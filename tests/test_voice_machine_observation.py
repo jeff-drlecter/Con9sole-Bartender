@@ -1,6 +1,5 @@
 """Isolated machine identity exercises. No GitHub token request or deploy command."""
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -175,7 +174,7 @@ class MachineTests(ObservationFixture):
     async def job(self, mode):
         # Run the reusable job's actual script. Substitute only the toolkit,
         # fixture enrollment and a connected socket pair. No listener or DNS.
-        self.configure()
+        self.configure(workload_leaf=True)
         if mode.startswith('direct_shadow_auto'):
             self.state.release.runner['GITHUB_RUN_ATTEMPT'] = '1'
             self.state.release.gates.update(approval_current=True, range_authorized=True,
@@ -183,7 +182,6 @@ class MachineTests(ObservationFixture):
         first = self.run_record()
         last = dict(first, status='completed') if mode == 'ended' else first
         self.run_read = self.enterContext(patch.object(workload, '_public_json', side_effect=[first,last]))
-        enroll.provision_tls(False, workload=True)
         profile, digest = link.direct_registration('abc')
         source = self.workflow()
         if mode != 'unenrolled':
@@ -1288,15 +1286,34 @@ const channel = {
         self.coverage = Mock(side_effect=lambda scope, challenge:
                              machine.Coverage(challenge, scope, '3'*64, True, 0))
 
-    def configure(self):
-        # Simulate two hosts. Each writes only its own temporary directory.
-        # Both fresh certificates must exist before either peer can be pinned.
-        with ThreadPoolExecutor(max_workers=2) as hosts:
-            client, bot = hosts.map(enroll.provision_tls, (False, True))
-            first = hosts.submit(enroll.enroll_peer, False, (self.bot/'local.crt').read_bytes(), bot)
-            second = hosts.submit(enroll.enroll_peer, True, (self.ctrl/'local.crt').read_bytes(), client)
-            first.result()
-            second.result()
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # One disposable pair of enrolled hosts for this suite. Only the
+        # synthetic TLS material is reusable, never a signer or a receipt.
+        base = Path(cls.enterClassContext(tempfile.TemporaryDirectory(dir='/tmp'))).resolve()
+        cls.client_tls, cls.server_tls = base/'client', base/'server'
+        cls.client_tls.mkdir(0o700)
+        cls.server_tls.mkdir(0o700)
+        with patch.object(identity, '_CONTROLLER', cls.client_tls), patch.object(identity, '_BOT', cls.server_tls):
+            client = enroll.provision_tls(False)
+            bot = enroll.provision_tls(True)
+            enroll.enroll_peer(False, (cls.server_tls/'local.crt').read_bytes(), bot)
+            enroll.enroll_peer(True, (cls.client_tls/'local.crt').read_bytes(), client)
+            enroll.provision_tls(False, workload=True)
+            cls.client_pins, cls.server_pins = identity.pins(False), identity.pins(True)
+
+    def configure(self, *, workload_leaf=False):
+        # Each case can revoke or replace its own leaves without affecting
+        # the next. Never copy a directory, socket, counter or approval.
+        for source, target in ((self.client_tls, self.ctrl), (self.server_tls, self.bot)):
+            names = ('local.crt', 'peer.crt', 'local.key')
+            if workload_leaf and source == self.client_tls:
+                names += ('workload.crt', 'workload.key')
+            for name in names:
+                setup._create(target/name, (source/name).read_bytes())
+        self.assertEqual(identity.pins(False), self.client_pins)
+        self.assertEqual(identity.pins(True), self.server_pins)
         self.enterContext(enroll.signing_session())
 
     def claims(self, audience):
