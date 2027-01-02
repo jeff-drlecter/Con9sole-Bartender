@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import ipaddress
 import json
+import secrets
 import ssl
 import stat
 import time
@@ -18,12 +19,16 @@ from scripts.voice_workload import audience
 _ALPN = 'con9sole-workload-1'
 
 
-def registration(address):
-    """Return public enrollment material only. Never write files or configure GitHub."""
-    from scripts.voice_observation_enrollment import _cert
+def private_address(address):
     ip = ipaddress.IPv4Address(address)
     _require(str(ip) == address and any(ip in ipaddress.ip_network(net)
              for net in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
+
+
+def registration(address):
+    """Return public enrollment material only. Never write files or configure GitHub."""
+    from scripts.voice_observation_enrollment import _cert
+    private_address(address)
     leaf = identity._folder(False)/'workload.crt'
     pin = _cert(leaf, True, workload=True)
     certificate = identity._public(leaf)
@@ -88,6 +93,19 @@ class _Exchange:
         _require(self.conn.selected_alpn_protocol() == _ALPN
                  and identity._pin(ssl.PEM_cert_to_DER_cert(identity._public(root/'workload.crt'))) == self.pin)
 
+    def live(self):
+        # A local TLS state check or buffered send cannot establish that the
+        # job still has the connection after a long backup. Require a fresh
+        # echo on that stream, within the existing final observation budget.
+        _require(self.used)
+        self.current()
+        deadline = time.monotonic() + REPLY_WINDOW
+        nonce = secrets.token_bytes(32)
+        self.conn.settimeout(REPLY_WINDOW)
+        self.conn.sendall(nonce)
+        _require(_read(self.conn, len(nonce), deadline) == nonce and time.monotonic() < deadline)
+        self.current()
+
     def request(self, scope):
         # Only send the domain-separated digest. No raw ledger data or Bot identity.
         _require(not self.used)
@@ -140,6 +158,7 @@ async def observe_job(sock, inventory, connect, operations, coverage):
                     if previous is not None:
                         _require(previous is challenge)
                         workload.current_run(job.fields)
+                        job.live()
                     previous = challenge
                     return coverage(scope, challenge)
 

@@ -6,6 +6,15 @@
 PYTHONPATH=tests python -B -m unittest test_voice_observation test_voice_observation_authority test_voice_observation_link test_voice_machine_observation
 ```
 
+## 私人 TCP 交接（Beta，未安裝）
+
+用 `scripts.voice_private_transport` 接收已由受保護宿主開好、專供單次連線嘅非阻塞 TCP 監聽 socket。模組唔會自行監聽、開防火牆、轉發埠、建立 VPN、接觸部署密鑰或執行發布。每次只接受一條指定來源連線，隨即關閉監聽。逾時、來源不符或未知即終止，唔改用其他地址。
+
+- 控制端 `controller` 先由可信運行盤點核對接收端、實際映像及機器。舊 v2 會喺接受連線之前停止。控制端同 Bot 嘅受保護身份目錄各自保管 `private-route.json`，由各端獨立核實。共同欄位為 `machine`、`source`（控制端私網 IPv6）、`receiver`（單一指定機器 IPv6）及 `port`（該接收端既有非特權埠）。地址只接受規範格式嘅 fdaa::/16。唔用 DNS、共用負載平衡地址或任務輸入作路由。機器識別、版本、mTLS、權限及原有核對仍須全部匹配。
+- 只有控制端另加 `ingress` 同 `runner`，分別係原有工作身份通道嘅接收同來源私網 IPv4。前者要同已核實公開設定嘅 443 端點一致，後者要由私網管理方獨立固定。Bot `receiver` 只接受指定來源同本機指定埠。正常運作要先證明兩段私網、授權、隔離同零額外費用。單靠 [GitHub OIDC](https://docs.github.com/en/actions/how-tos/manage-runners/github-hosted-runners/connect-to-a-private-network/connect-with-oidc) 無法提供私網連線。[Fly 私網](https://docs.fly.io/networking/private-networking) 亦唔表示外部控制端已獲授權進入。
+- 備份後至最終讀回期間，GitHub 工作要喺同一 TLS 連線答返新挑戰，再驗獨立查房同原有狀態。沿用原來期限，冇延長、冇第二次申領身份、冇切換權。更換呢個訊息格式後，兩端要使用同一已審核協議同重新固定工作 SHA。回退時先停用呼叫端及撤銷路由，保留使用紀錄。
+- 驗收以 127.0.0.1 同 ::1 臨時埠替代私網地址，走實際 TCP、TLS、工作腳本及合成身份。另驗正式地址規則、撤銷、斷線同 v2 阻擋。未註冊正式地址，未驗 GitHub 至 Mac、Mac 至 Fly 實際網絡、正式身份或切換。呢個工具只做觀察。
+
 ## 無人值守查房（Beta）
 
 1. 受保護主程式先用真實運行版本、機器、生效版本、協議及健康狀態執行 `voice_machine_observation.preflight`，放喺認領鎖、發起部署及備份之前。唔讀候選版當現役。舊 v2 回傳 `supervised_first_install_required`。不明、未獲信任或錯版本回傳 `missing_or_unverified_receiver`。兩者都要停。`observe` 連線前再次做同一檢查。

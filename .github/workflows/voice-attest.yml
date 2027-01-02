@@ -97,6 +97,10 @@ jobs:
               header.writeUInt16BE(assertion.length);
               conn.setTimeout(300000);
               conn.write(Buffer.concat([header, Buffer.from(assertion, 'ascii')]));
+              // Prove this session is still connected after backup. This
+              // echo never acknowledges a release or requests another ID.
+              const live = await read(32);
+              conn.write(live);
               const receipt = Buffer.from('observation-only\n');
               if (!(await read(receipt.length)).equals(receipt)) throw Error();
             } catch {

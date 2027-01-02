@@ -15,6 +15,7 @@ from scripts import voice_observation_enrollment as enroll
 from scripts import voice_machine_observation as machine
 from scripts import voice_workload as workload
 from scripts import voice_workload_link as link
+from scripts import voice_private_transport as transport
 from scripts.voice_observation import Finding
 from test_voice_observation import ObservationFixture
 from test_voice_observation_authority import inputs
@@ -98,6 +99,72 @@ class MachineTests(ObservationFixture):
                 with self.assertRaises(ValueError):
                     workload.current_run(fields)
 
+    def test_private_route_is_local_policy_only(self):
+        base = dict(source='fdaa:1::1', receiver='fdaa:1::2', port=8443, machine='abc')
+        for server, folder in ((True, self.bot), (False, self.ctrl)):
+            data = base if server else dict(base, ingress='10.0.0.1', runner='10.0.0.2')
+            path = folder/'private-route.json'
+            public(path, json.dumps(data).encode())
+            self.assertEqual(transport._load(server), transport.Route(**data))
+            for change in (dict(source='::1'), dict(receiver='fdaa:1::1'), dict(receiver='fdaa:1::2%eth0'),
+                           dict(receiver='::ffff:10.0.0.1'), dict(port=0), dict(port=True),
+                           dict(ingress='0.0.0.0'), dict(runner='127.0.0.1'), dict(runner='10.0.0.1'),
+                           dict(machine=''), dict(extra='public')):
+                public(path, json.dumps(dict(data, **change)).encode())
+                with self.assertRaises(ValueError):
+                    transport._load(server)
+
+    def listener(self, ipv6=False):
+        sock = self.enterContext(socket.socket(socket.AF_INET6 if ipv6 else socket.AF_INET))
+        sock.bind(('::1' if ipv6 else '127.0.0.1', 0))
+        sock.setblocking(False)
+        sock.listen(1)
+        return sock
+
+    async def test_legacy_closes_inherited_listener_before_accept(self):
+        old = replace(self.actual, protocol='v2')
+        forbidden = Mock(side_effect=AssertionError)
+        listener = self.listener()
+        with patch.object(transport, '_load', forbidden):
+            result = await transport.controller(listener, lambda:old, forbidden, forbidden)
+        self.assertEqual(result, (machine.Readiness.LEGACY, Finding.UNKNOWN))
+        self.assertEqual(listener.fileno(), -1)
+        forbidden.assert_not_called()
+
+    async def test_private_route_rejects_unexpected_source_and_port(self):
+        listener = self.listener()
+        ip, port = listener.getsockname()
+        with self.assertRaises(ValueError):
+            await transport._accept(listener, socket.AF_INET, ip, 0, ip)
+        with socket.create_connection((ip, port), timeout=1):
+            with self.assertRaises(ValueError):
+                await transport._accept(listener, socket.AF_INET, ip, port, '10.0.0.2')
+        self.assertEqual(listener.fileno(), -1)
+
+    async def test_private_tcp_handoff(self):
+        self.assertEqual(await self.job('tcp'),
+                         ((machine.Readiness.COMPATIBLE, Finding.EMPTY_OBSERVED), [1,0,1]))
+        self.assertEqual(self.live.fetch.await_count, 2)
+        self.backup.assert_awaited_once()
+        self.report.assert_not_awaited()
+        self.assertIsNone(self.probe.confirmed)
+
+    async def test_private_tcp_issuer_revocation_at_backup(self):
+        self.assertEqual(await self.job('tcp_issuer'),
+                         ((machine.Readiness.COMPATIBLE, Finding.UNKNOWN), [1,1,1]))
+        self.assertEqual(self.live.fetch.await_count, 1)
+
+    async def test_private_tcp_receiver_revocation_at_backup(self):
+        self.assertEqual(await self.job('tcp_receiver'),
+                         ((machine.Readiness.COMPATIBLE, Finding.UNKNOWN), [1,1,1]))
+        self.assertEqual(self.live.fetch.await_count, 1)
+
+    async def test_private_tcp_disconnect_after_identity(self):
+        self.assertEqual(await self.job('tcp_drop'),
+                         ((machine.Readiness.COMPATIBLE, Finding.UNKNOWN), [1,1,1]))
+        self.backup.assert_awaited_once()
+        self.assertIsNone(self.probe.confirmed)
+
     async def job(self, mode):
         # Run the reusable job's actual script. Substitute only the toolkit,
         # fixture enrollment and a connected socket pair. No listener or DNS.
@@ -129,7 +196,7 @@ const {profile, body, script, fd, mode} = JSON.parse(require('node:fs').readFile
 process.env.OBSERVER_PUBLIC_PROFILE = profile;
 // Pre-admission failures must never reach the issuer. Don't allocate a
 // signing identity in those tests.
-const issuing = ['match','ended','revoked','wrong_attempt'].includes(mode);
+const issuing = mode.startsWith('tcp') || ['match','ended','revoked','wrong_attempt'].includes(mode);
 const {privateKey, publicKey} = issuing ? crypto.generateKeyPairSync('rsa', {modulusLength:2048}) : {};
 const kid = 'lab-test';
 const key = issuing ? {...publicKey.export({format:'jwk'}),kid,alg:'RS256',use:'sig'} : {};
@@ -149,6 +216,15 @@ function modules(name) {
   if (name !== 'node:tls') return require(name);
   return {connect(opts) {
     bridges++;
+    if (mode.startsWith('tcp')) {
+      if (opts.host !== '10.0.0.1' || opts.port !== 443) throw Error();
+      const client = library.connect({...opts, host:'127.0.0.1', port:fd});
+      if (mode === 'tcp_drop') {
+        const send = client.write.bind(client);
+        client.write = chunk => send(chunk, () => client.end());
+      }
+      return client;
+    }
     const stream = library.connect({...opts, socket:new net.Socket({fd,readable:true,writable:true})});
     if (mode === 'timeout') setImmediate(()=>stream.emit('timeout'));
     if (mode === 'closed') setImmediate(()=>stream.destroy());
@@ -160,16 +236,33 @@ new AsyncFunction('require','core',script)(modules,toolkit)
  .then(()=>process.stdout.write(JSON.stringify([calls,failed,bridges])))
  .catch(()=>{process.exitCode=1;});
 """
-        src, dst = socket.socketpair()
+        tcp = mode.startswith('tcp')
+        if tcp:
+            src, dst = self.listener(), self.listener(ipv6=True)
+            # Only substitute loopback addresses and ephemeral ports. Both
+            # TCP connections, TLS handshakes and trust files remain real.
+            route = transport.Route('abc', '::1', '::1', dst.getsockname()[1], '127.0.0.1', '127.0.0.1')
+            self.enterContext(patch.object(transport, '_JOB_PORT', src.getsockname()[1]))
+            routes = {False:route, True:replace(route, ingress='', runner='')}
+            self.enterContext(patch.object(transport, '_load', side_effect=routes.__getitem__))
+            if mode in ('tcp_issuer','tcp_receiver'):
+                async def withdraw(*args):
+                    receipt = await self.copy(*args)
+                    del routes[mode == 'tcp_receiver']
+                    return receipt
+                self.backup.side_effect = withdraw
+        else:
+            src, dst = socket.socketpair()
         claims = self.claims('unbound')
         if mode == 'wrong_attempt':
             claims['run_attempt'] = '9'
         with src, dst:
-            fd = dst.fileno()
+            fd = src.getsockname()[1] if tcp else dst.fileno()
             proc = await asyncio.create_subprocess_exec(
-                str(self.node), '-e', harness, pass_fds=(fd,), env={'LC_ALL':'C'},
+                str(self.node), '-e', harness, pass_fds=() if tcp else (fd,), env={'LC_ALL':'C'},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            dst.close()
+            if not tcp:
+                dst.close()
             try:
                 proc.stdin.write(json.dumps(dict(profile=profile, body=claims, script=js, fd=fd, mode=mode)).encode())
                 await proc.stdin.drain()
@@ -186,8 +279,15 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                         b, self.live.monitor, lambda: self.actual, self.inspect, self.backup))
                     return a
                 self.receiver = None
-                result = await asyncio.wait_for(link.observe_job(src, lambda:self.actual, connect,
-                                                lambda:self.state, self.coverage),12)
+                if tcp:
+                    result, _ = await asyncio.wait_for(asyncio.gather(
+                        transport.controller(src, lambda:self.actual, lambda:self.state, self.coverage),
+                        transport.receiver(dst, self.live.monitor, lambda:self.actual, self.inspect, self.backup)
+                    ), 12)
+                    self.assertEqual((src.fileno(), dst.fileno()), (-1,-1))
+                else:
+                    result = await asyncio.wait_for(link.observe_job(src, lambda:self.actual, connect,
+                                                    lambda:self.state, self.coverage),12)
                 if self.receiver is not None:
                     await asyncio.wait_for(self.receiver,5)
                 self.assertEqual(await asyncio.wait_for(proc.wait(),5), 0)
