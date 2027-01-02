@@ -565,6 +565,26 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.assertEqual(writer.checked_candidates(after, 0, 1, old_limit, mandatory=False), ([], 0))
         self.assertTrue(all(writer.verified_backup_bytes(path) > 0 for path in before))
 
+    def test_comparison_accounts_for_wal_and_space_loss_before_publish(self):
+        from scripts import backup_runtime as writer
+        self.assertEqual(self.db.execute('PRAGMA journal_mode=WAL').fetchone(), ('wal',))
+        self.db.execute('PRAGMA wal_autocheckpoint=0')
+        self.db.execute('CREATE TABLE payload AS SELECT zeroblob(3000000) AS value')
+        self.db.commit()
+        self.assertGreater((self.root/'community_stats.sqlite3-wal').stat().st_size, 3_000_000)
+        dest = self.root/'release_backups'/writer.OBSERVATION_DIR
+        low = Mock(total=100_000_000, free=17_113_584)
+        with patch.object(writer, 'checked_usage', return_value=low):
+            with self.assertRaisesRegex(ValueError, 'reserve'):
+                writer.backup(self.root, 'd'*40, environ={}, observation='a'*64)
+        self.assertFalse(dest.exists())
+        with patch.object(writer, 'checked_usage', side_effect=[Mock(total=100_000_000, free=80_000_000), low]):
+            with self.assertRaisesRegex(RuntimeError, 'incomplete'):
+                writer.backup(self.root, 'd'*40, environ={}, observation='a'*64)
+        self.assertTrue(dest.is_dir())
+        self.assertEqual(writer.completed_backups(dest), [])
+        self.assertEqual(len(list(dest.glob('*/.pending'))), 1)
+
     async def shadow_hold(self, mode):
         (_, finding), calls = await self.job('direct_shadow_' + mode)
         self.assertIs(finding, Finding.UNKNOWN)

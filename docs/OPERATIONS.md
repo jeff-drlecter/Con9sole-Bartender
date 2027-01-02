@@ -40,7 +40,8 @@ returned backup under the fixed data directory, including the plan digest
 and every file checksum. It never writes or prunes a backup. Tagged backups
 cannot request pruning. A single private `.comparison-v1` directory under
 `release_backups` is excluded from normal retention. Creation requires room
-for both copies and the usual free-space target. Even an empty or incomplete
+for both copies and the usual free-space target. Count pending SQLite WAL
+bytes and recheck space before publishing a ready marker. Even an empty or incomplete
 directory blocks another comparison. Keep it until independent reconciliation.
 Only the authorised custodian may then remove that exact temporary directory
 after verifying its identity and contents. No automatic cleanup or retry.
