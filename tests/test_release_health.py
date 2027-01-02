@@ -28,7 +28,7 @@ class Health(unittest.TestCase):
                 CREATE TABLE outcome_coplay (id);
                 CREATE TABLE outcome_meta (key, stamp);
                 INSERT INTO outcome_meta VALUES ('coplay_since', 1);
-                CREATE TABLE outcome_observer_runs (last_success);
+                CREATE TABLE outcome_observer_runs (run TEXT PRIMARY KEY, started REAL, last_success REAL, failures INTEGER NOT NULL);
             """)
         self.beat(self.now - 1)
         self.images = dict(target='2'*64, previous='1'*64, policy='3'*64, recover=True)
@@ -36,7 +36,7 @@ class Health(unittest.TestCase):
                              hashlib.sha256(self.file.read_bytes()).hexdigest(),
                              5, self.now-177, self.now-180, 2, 'a'*40, 'c'*40, 'prior', 'vol_test')
         self.boot = h.Boot('abc', 'vol_test', h._image('b'*40, '2'*64),
-                           'b'*40, 'b'*40, 'first', self.now-150)
+                           'b'*40, 'b'*40, 'first', self.now-150, 'a'*32)
         self.binding = h.request_digest(self.req, self.images)
         self.enterContext(patch.dict(os.environ, APP_COMMIT=self.boot.running,
                                      DRINK_DATA_DIR=str(self.root), RSS_DIGEST_CONFIG=str(self.root/'missing')))
@@ -45,7 +45,7 @@ class Health(unittest.TestCase):
     def beat(self, stamp):
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute('DELETE FROM outcome_observer_runs')
-            db.execute('INSERT INTO outcome_observer_runs VALUES (?)', (stamp,))
+            db.execute('INSERT INTO outcome_observer_runs VALUES (?,?,?,0)', ('a'*32,self.now-140,stamp))
 
     def prepare(self):
         return h.prepare(lambda: self.boot, self.boot, self.req, self.images, int(self.now+60))
@@ -72,6 +72,35 @@ class Health(unittest.TestCase):
             self.assertIs(call.kwargs['check'], True)
             self.assertLessEqual(call.kwargs['timeout'], 30)
             self.assertEqual(call.kwargs['stdout'], subprocess.DEVNULL)
+
+    def test_reconnect_discards_both_recent_and_stale_previous_samples(self):
+        for age in (10, 130):
+            self.beat(self.now-age)
+            before = self.prepare()
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute('INSERT INTO outcome_observer_runs VALUES (?,?,NULL,1)', ('b'*32,self.now-5))
+            with self.assertRaises(ValueError):
+                self.read(before)
+            self.boot = replace(self.boot, observer='b'*32)
+            after = self.prepare()
+            with self.assertRaises(ValueError):
+                self.read(after)
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute('UPDATE outcome_observer_runs SET last_success=? WHERE run=?', (self.now,'b'*32))
+            self.assertTrue(self.read(after))
+            with closing(sqlite3.connect(self.db)) as db, db:
+                db.execute('INSERT INTO outcome_observer_runs VALUES (?,?,?,0)', ('c'*32,self.now-5,self.now))
+            with self.assertRaises(ValueError):
+                self.read(after)
+            self.boot = replace(self.boot, observer='a'*32)
+
+    def test_unrecorded_disconnect_invalidates_prepared_reader(self):
+        before = self.prepare()
+        self.boot = replace(self.boot, observer='b'*32)
+        with self.assertRaises(ValueError):
+            self.read(before)
+        with self.assertRaises(ValueError):
+            self.read(self.prepare())
 
     def test_recovery_checks_previous_dual_version(self):
         self.boot = replace(self.boot, image=h._image('a'*40, '1'*64), running='a'*40, active='c'*40)

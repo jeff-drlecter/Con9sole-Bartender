@@ -74,7 +74,9 @@ For each controller and witness, prepare independent post-boot readbacks
 with `scripts.release_health.prepare` on the verified runtime side before
 requesting a verdict. Supply the sealed request, immutable signed image plan,
 grant expiry and independently read process start, process instance, image,
-volume and active SHA. Authenticate the result over the protected readback
+volume, live Bot observer run ID and active SHA. A reconnect invalidates
+the prepared reader even if the new heartbeat was never persisted. Require
+the unique newest run to match the live observer. Authenticate the result over the protected readback
 channel and bind it to that request digest. Never expose the Bot environment
 or raw check output to the controller or witness. The adapter alone provides
 no transport or authority. Keep slow checks outside the one-second witness

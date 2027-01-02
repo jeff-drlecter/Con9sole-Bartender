@@ -21,7 +21,7 @@ ENV_KEYS = ('STORE_NEWS_PUBLIC', 'RSS_PERSONAL_PUBLIC', 'RSS_CATEGORY_DELIVERY',
 def read_db(path, queries):
     if not path.is_file():
         return None
-    with sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True) as db:
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro', uri=True)) as db:
         if db.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
             raise ValueError('Runtime database integrity check failed')
         return [db.execute(sql, args).fetchall() for sql, args in queries]
@@ -60,7 +60,13 @@ def verify(root, environ, *, clock=time.time, heartbeat=None):
         if has_coplay:
             queries.append(("SELECT stamp FROM outcome_meta WHERE key='coplay_since'", ()))
         if has_runs:
-            queries.append(('SELECT MAX(last_success) FROM outcome_observer_runs', ()))
+            if heartbeat is None:
+                queries.append(('SELECT MAX(last_success) FROM outcome_observer_runs', ()))
+            else:
+                # A disconnected observer starts a new run with no successful
+                # sample. An older run must never speak for the live one.
+                queries.append(('SELECT run, started, last_success FROM outcome_observer_runs '
+                                'ORDER BY started DESC LIMIT 2', ()))
         snapshots = iter(read_db(outcomes, queries) if queries else ())
         checked_at = clock()
         if has_coplay:
@@ -70,9 +76,14 @@ def verify(root, environ, *, clock=time.time, heartbeat=None):
         else:
             result['coparticipation']='previous schema; unavailable'
         if has_runs:
-            stamp = next(snapshots)[0][0]
-            if heartbeat is not None:
-                heartbeat((stamp, checked_at))
+            runs = next(snapshots)
+            if heartbeat is None:
+                stamp = runs[0][0]
+            else:
+                if not runs or (len(runs) > 1 and runs[0][1] == runs[1][1]):
+                    raise ValueError('Observer run ambiguous')
+                heartbeat((*runs[0], checked_at))
+                stamp = runs[0][2]
             result['outcome_observer']='recent' if stamp and 0 <= checked_at-stamp < 120 else 'not yet observed / unavailable'
         else:
             result['outcome_observer']='previous schema; no coverage heartbeat'

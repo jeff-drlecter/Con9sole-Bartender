@@ -29,6 +29,7 @@ class Boot:
     active: str
     instance: str
     started: float
+    observer: str
 
 
 def _probe(name, remaining):
@@ -51,6 +52,7 @@ def prepare(current, boot, request, images, expires):
     _text('vol_[a-z0-9]+', boot.volume)
     _text('[a-zA-Z0-9_-]{1,128}', boot.instance)
     _text(_SHA, boot.active)
+    _text('[0-9a-f]{32}', boot.observer)
     _require(type(request) is Request and request.route == 'image'
              and (boot.volume, boot.machine) == (request.volume, request.machine)
              and request.checked_wall < boot.started <= wall)
@@ -92,11 +94,12 @@ def prepare(current, boot, request, images, expires):
         beats = []
         state = community.verify(root, os.environ, heartbeat=beats.append)
         _require(state.get('coparticipation', '').startswith('same pair'))
-        (stamp, checked), = beats
+        (observer, began, stamp, checked), = beats
         # Only a real, observed heartbeat from this boot can support a
         # verdict. No row, previous boot, corrupt DB or future time = hold.
-        _require(type(stamp) in (float, int) and math.isfinite(stamp)
-                 and boot.started < stamp <= checked and wall <= checked <= time.time())
+        _require(observer == boot.observer and type(began) in (int, float)
+                 and type(stamp) in (float, int) and math.isfinite(stamp)
+                 and boot.started < began <= stamp <= checked and wall <= checked <= time.time())
         _require(state.get('outcome_observer') in ('recent', 'not yet observed / unavailable'))
         passed = state['outcome_observer'] == 'recent'
         _require(passed == (checked - stamp < 120))
