@@ -1,13 +1,13 @@
 """Read-only routing before production, with one final reservation for reconciliation.
 
-The production source is deliberately absent. A workflow output correlates
-checks, never grants authority. No lock creation, release or automatic retry.
+Without independent enrollment the job remains CI-only. A workflow output
+correlates checks, never grants authority. No lock creation, release or retry.
 """
 from dataclasses import asdict, dataclass
 import os
 import sys
 
-from scripts import resident_release, voice_fence, voice_workload
+from scripts import release_control, resident_release, voice_fence, voice_workload
 from scripts.voice_observation_authority import Evidence, _require
 
 
@@ -15,16 +15,17 @@ from scripts.voice_observation_authority import Evidence, _require
 class Approval:
     """From a trusted host only. The full first-parent range must be approved."""
     evidence: Evidence
-    fence: voice_fence.Fence
+    fence: voice_fence.Fence | release_control.RemoteFence
     current_main: str
     approved_commits: tuple[str, ...]
     route: str
 
 
-def _readback():
-    # No production adapter enrolled. Never accept a caller-selected source,
-    # a flag, an Actions input or an observation as the release approval.
-    return None
+def _readback(stage='inspect', env=None):
+    fence = release_control.read(stage, os.environ if env is None else env)
+    if fence is None:
+        return None
+    return Approval(fence.release, fence, fence.context['target'], fence.commits, fence.route)
 
 
 def _history(fields, before, approved):
@@ -69,7 +70,8 @@ def decide(stage, env, approval):
     _require(fence.check(release) == fields)
     receipt = 'bound-' + voice_fence._digest(dict(
         grant=asdict(fence.grant), commits=approval.approved_commits, before=before,
-        route=route, enabled=enabled, admin=release.admin_session))
+        route=route, enabled=enabled, admin=release.admin_session,
+        mandate=fence.digest if isinstance(fence, release_control.RemoteFence) else None))
     if stage != 'inspect':
         _require(env['BOUND_SCOPE'] == receipt)
     # Reject mismatched inputs before starting Git. Valid decisions must
@@ -88,7 +90,7 @@ def decide(stage, env, approval):
 def main(args, env):
     try:
         stage, = args
-        result = decide(stage, env, _readback())
+        result = decide(stage, env, _readback(stage, env))
     except Exception:
         print('Release admission unavailable', file=sys.stderr)
         return 1

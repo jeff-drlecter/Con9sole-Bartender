@@ -8,9 +8,9 @@ Python checks outside production. A green push alone finishes without Fly setup,
 or backup. Ordinary manual dispatch and reruns cannot promote a build. Only the existing
 separately reviewed emergency dispatch retains its original route.
 
-The ordinary admission CLI currently returns `ci-only`. There is no enrolled release
-authority. Never merge this draft as an operational release mechanism. A future trusted
-host must independently verify the complete ordered change set since the installed image,
+The ordinary admission CLI returns `ci-only` on an unenrolled runner. There is no
+production enrollment. Never merge this draft as an operational release mechanism.
+The trusted controller must independently verify the complete ordered change set since the installed image,
 including pending merges, the effective feature revision, current main, the exact run,
 the operator's approval and the existing exclusive claim. It must refresh those readbacks
 on each call without trusting runner inputs. A job output only detects drift.
@@ -22,6 +22,36 @@ confirmation, backup readback, health checks and rollback. Failure or expiry sto
 Never retry an uncertain handoff or clear its lock. No later dispatch identity, live
 adapter, automatic first install or new permission is included. Discard this isolated
 commit to return to the prior draft without changing the running Bot.
+
+### Release authority boundary
+
+The admission client reads only the externally managed public enrollment
+`/etc/con9sole-release/authority.json`. It pins Machine, lock generation and
+separate Ed25519 keys for the range issuer and live lock controller. Do not
+bootstrap it from checkout, a job input, an environment assertion or an
+observation key. A missing installation stays CI-only. Incomplete installations
+fail. A stock hosted runner has no such enrollment. Root ownership alone is
+insufficient if a job can modify it. Independent provisioning and isolation
+from candidate code must be verified before enabling this route.
+
+The only permitted transport is a dedicated Machine Exec channel restricted
+to the exact command `/usr/local/libexec/con9sole-release-readback`. Never
+give it the deployment key or the observation identity. No command, secret,
+external signer, privileged client installation or migration is installed by
+this PR. The protected command must authenticate the exact caller and phase
+independently before using `release_control.respond`. Do not expose that
+handler directly to workflow input. The controller supplies the already-held
+fence and a fresh authoritative policy read on every call. The attestor signs
+only lock responses. The separate issuer binds the release evidence, full
+first-parent range, CI attempt, route and grant. The current supervised checks
+remain mandatory. Never substitute an observation approval for a release grant.
+
+Reconcile the old authority and quiesce all writers before moving the single
+ledger. A live independent monotonic witness outside its restore domain is
+required. Never create a competing lock. The release CLI cannot acquire or
+release one. The last reservation requires a durable uncertain-state readback
+against both the ledger and witness. Lost replies require terminal reconciliation,
+never another seal. Do not restore an earlier lock database on Bot rollback.
 
 ### One supervised installation is a condition, not a proven outcome
 

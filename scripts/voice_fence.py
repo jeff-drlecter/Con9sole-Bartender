@@ -181,6 +181,14 @@ class Fence:
             self._advance(db, before)
         self._fresh()
 
+    def require_sealed(self, release):
+        """Read back the irreversible reservation, never accept an unlocked row."""
+        row = self._grant(release)
+        with self._transaction() as db:
+            _require(self._latest(db) == (*row, 'uncertain'))
+            self._check(db)
+        self._fresh()
+
     def reconcile(self):
         """Protected host independently checks actual terminal evidence, even after expiry."""
         with self._transaction(True) as db:
