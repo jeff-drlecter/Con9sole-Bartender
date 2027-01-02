@@ -13,7 +13,7 @@ from scripts import release_witness, voice_observation_identity as identity
 from scripts.voice_observation_authority import _require, _text, _verify_signature
 from scripts.voice_observation_readback import _read
 
-_PURPOSE = 'con9sole.release.images.v1'
+_PURPOSE = 'con9sole.release.images.v2'
 _REGISTRY = 'registry.fly.io/con9sole-bartender:git-'
 
 
@@ -41,6 +41,20 @@ class Check:
         return all(self.results)
 
 
+def image_document(trust, approver, policy, *, target, previous, recover, witness, supervisor):
+    """Public input to an independent issuer. No private key or signing operation."""
+    trust.validate()
+    _text(wire._KEY, approver)
+    _require(approver not in (trust.issuer, trust.controller) and type(recover) is bool
+             and previous != target and witness != supervisor)
+    for digest in (target, previous, witness, supervisor):
+        _text('[a-f0-9]{64}', digest)
+    authorities = hashlib.sha256(wire._raw(dict(trust=asdict(trust), approver=approver))).hexdigest()
+    return wire._raw(dict(policy=hashlib.sha256(policy).hexdigest(), authorities=authorities,
+                          target=target, previous=previous, recover=recover,
+                          witness=witness, supervisor=supervisor))
+
+
 def images(material):
     trust, policy, _ = material
     trust.validate()
@@ -48,11 +62,9 @@ def images(material):
     payload = _read(root/'release-images.json', 4096)
     _verify_signature(trust.issuer, _PURPOSE, payload, _read(root/'release-images.sig', 1024))
     value = wire._parse(payload)
-    _require(set(value) == {'policy','target','previous','recover'}
-             and value['policy'] == hashlib.sha256(policy).hexdigest()
-             and type(value['recover']) is bool and value['previous'] != value['target'])
-    for key in ('previous','target'):
-        _text('[a-f0-9]{64}', value[key])
+    approver = identity._public(root.parent/'machine-approver.pub')
+    _require(payload == image_document(trust, approver, policy, **{
+        k: value[k] for k in ('target','previous','recover','witness','supervisor')}))
     return value
 
 
@@ -83,6 +95,7 @@ def _prepare(host, env):
     trust.validate()
     _verify_signature(trust.issuer, auto._PURPOSE, raw, signature)
     plan = images(material)
+    witness.require_channel(plan)
     state = host.operations()
     mandate = auto.authority.read(state)
     _require(len({trust.issuer, trust.controller, identity.installation().public_key,
@@ -196,6 +209,13 @@ async def _run_reserved(host, env, *, original, policy, pinned):
         return Result.RECONCILE
     try:
         (request, active, live, sealed, binding, previous, candidate), = prepared
+        def readback(image, *, recovery=False):
+            live(image)
+            _require(host.witness is original.authority and host.witness.pin == plan['witness'])
+            host.witness.after_update(sealed, binding, recovery=recovery)
+            active()
+            live(image)
+
         def check(image, running, feature):
             live(image)
             report = host.health(request.machine, image, binding)
@@ -204,6 +224,7 @@ async def _run_reserved(host, env, *, original, policy, pinned):
             live(image)
             return passed
 
+        readback(candidate)
         if check(candidate, request.target, request.target):
             def rotation_guard():
                 active()
@@ -230,6 +251,7 @@ async def _run_reserved(host, env, *, original, policy, pinned):
         can_restore()
         host.witness.consume(sealed, binding, recovery=True)
         _replace(host, request, candidate, previous, can_restore)
+        readback(previous, recovery=True)
         _require(check(previous, request.previous, request.previous_active))
         receiver = host.inventory()
         _require(type(receiver) is auto.machine.Receiver and receiver.healthy is True

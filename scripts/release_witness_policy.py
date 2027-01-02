@@ -107,6 +107,8 @@ def enrolled_store(path, host, env, previous):
             if op == 'send':
                 _require(not recovered)
                 inventory(old)
+            elif op == 'readback':
+                inventory(old if recovered else new)
             elif op == 'recover':
                 _require(recovered and not health(new, fields['target'], fields['target'], sent))
                 _require(host.recovery_ready(req, new, old) is True)
@@ -124,4 +126,4 @@ def enrolled_store(path, host, env, previous):
         return True
 
     current()
-    return witness.Store(path, trust.generation, authorize, policy=policy)
+    return witness.Store(path, trust.generation, authorize, policy=policy, client_pin=plan['supervisor'])

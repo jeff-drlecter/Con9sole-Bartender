@@ -548,9 +548,11 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         public(payload, auto._policy(self.state, fence.grant, authority._material()[1], 'image', 'a'*40, '1', 'vol_fixture'))
         tool('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', key, '-n', auto._PURPOSE, payload)
         if controlled:
+            from test_release_witness import peer_pins
+            pins = peer_pins(self.root2/'independent', create_keys=signed)
             images = self.ctrl/'release-images.json'
-            public(images, auto.release_control._raw(dict(policy=auto.hashlib.sha256(payload.read_bytes()).hexdigest(),
-                   previous='1'*64, target='2'*64, recover=not mode.endswith('_denied'))))
+            public(images, dispatch.image_document(trust, authority._material()[0], payload.read_bytes(),
+                   previous='1'*64, target='2'*64, recover=not mode.endswith('_denied'), **pins))
             tool('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', key, '-n', dispatch._PURPOSE, images)
             public(self.ctrl/'release-images.sig', images.with_suffix('.json.sig').read_bytes())
         key.unlink()
@@ -665,6 +667,10 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                 self.machines[0]['config']['image'] = after
                 if mode.endswith('_lost'):
                     raise TimeoutError
+                if mode.endswith('_different_peer'):
+                    # Wrong certificate only after the acknowledged launch.
+                    root = self.root2/'independent'
+                    (root/'client'/'peer.crt').write_bytes((root/'client'/'local.crt').read_bytes())
                 return True
             def health(machine, image, binding):
                 self.assertRegex(binding, r"^[0-9a-f]{64}$")
@@ -698,8 +704,9 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                     independent.health = lambda *a: dispatch.Check('b'*40, 'b'*40, (True,)*9, True)
                 def enroll_peer(path):
                     return policy.enrolled_store(path, independent, env, ())
+                self.connections = []
                 host.witness = fence.authority = self.enterContext(signed_peer(
-                    self.root2/'independent', fence.authority.read(), enroll_peer))
+                    self.root2/'independent', fence.authority.read(), enroll_peer, self.connections))
             if mode.endswith('_healthy'):
                 before = host.witness.read()
                 for bad in (dict(RESIDENT_ROUTE='feature'), dict(GITHUB_RUN_ATTEMPT='2'),
@@ -762,7 +769,7 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         self.assertIs(outcome, expected)
         self.assertEqual(self.sent, [dispatch._image('b'*40,'2'*64),dispatch._image('a'*40,'1'*64)][:count])
         phase = 'closed' if expected in (dispatch.Result.HEALTHY, dispatch.Result.RECOVERED) else 'uncertain'
-        if case in ('unconfirmed', 'signedpeer_wrongcopy', 'signedpeer_disagree'):
+        if case in ('unconfirmed', 'signedpeer_wrongcopy', 'signedpeer_disagree', 'signedpeer_different_peer'):
             # Denying terminal evidence closes the channel. Check both durable copies.
             import sqlite3
             from contextlib import closing
@@ -784,15 +791,22 @@ new AsyncFunction('require','core',script)(modules,toolkit)
 
     async def test_pinned_signed_witness_success(self):
         await self.pinned('signedpeer_healthy', dispatch.Result.HEALTHY, 1)
+        self.assertEqual(len(self.connections), 2)
 
     async def test_pinned_signed_witness_recovery(self):
         await self.pinned('signedpeer_failed', dispatch.Result.RECOVERED, 2)
+        self.assertEqual(len(self.connections), 3)
 
     async def test_pinned_signed_witness_disagrees_on_copy(self):
         await self.pinned('signedpeer_wrongcopy', dispatch.Result.RECONCILE, 0)
 
     async def test_pinned_signed_witness_restart_on_lost_reply(self):
         await self.pinned('signedpeer_lost', dispatch.Result.RECONCILE, 1)
+        self.assertEqual(len(self.connections), 1)
+
+    async def test_pinned_signed_witness_changed_peer_after_update(self):
+        await self.pinned('signedpeer_different_peer', dispatch.Result.RECONCILE, 1)
+        self.assertEqual(len(self.connections), 2)
 
     async def test_pinned_signed_witness_disagrees_on_failure(self):
         await self.pinned('signedpeer_disagree', dispatch.Result.RECONCILE, 1)

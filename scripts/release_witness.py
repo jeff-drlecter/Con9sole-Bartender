@@ -15,6 +15,7 @@ from threading import Lock
 import time
 
 from scripts import release_control as wire, voice_fence as lock
+from scripts import voice_observation_identity as identity
 from scripts.voice_observation_authority import _ID, _private, _require, _text
 
 _DIGEST = '[0-9a-f]{64}'
@@ -47,7 +48,8 @@ def _transition(old, new):
 class Store:
     """Pinned, pre-enrolled witness. Never initialize from the incoming ledger."""
 
-    def __init__(self, path, generation, authorize, *, policy):
+    def __init__(self, path, generation, authorize, *, policy, client_pin=None):
+        self.client_pin = client_pin if client_pin is None else _text(_DIGEST, client_pin)
         self.path = path
         self.generation = _text(_ID, generation)
         self.policy = _text(_DIGEST, policy)
@@ -101,6 +103,11 @@ class Store:
                 else:
                     _require(sent == binding and not recovered)
                     recovered = 1
+            elif op == 'readback':
+                # No state transition and no way to learn a missing receipt.
+                _require(current.phase == 'uncertain' and set(args) == {'old','release','recovery'}
+                         and type(args['recovery']) is bool and args['recovery'] is bool(recovered)
+                         and sent == _text(_DIGEST, args['release']))
             elif op == 'terminal':
                 _require(set(args) == {'old'} and current.phase != 'closed')
             else:
@@ -109,7 +116,7 @@ class Store:
             # assertion, even over TLS, cannot authorize a write or closure.
             _require(self.authorize(op, current, after, sent, recovered) is True)
             _require(self.identity == self._check())
-            if op != 'terminal':
+            if op not in ('terminal', 'readback'):
                 update = db.execute('UPDATE highwater SET record=?, sent=?, recovered=?, policy=? '
                                     'WHERE single=1 AND record=?',
                                     (wire._raw(asdict(after)), sent, recovered, policy, body))
@@ -149,6 +156,7 @@ def _send(sock, obj, deadline):
 
 def serve_one(sock, pin, store):
     """One request on a dedicated link. Close the link on any error."""
+    _require(store.client_pin is None or pin == store.client_pin)
     _peer(sock, pin, True)
     deadline = time.monotonic() + _SECONDS
     req = _receive(sock, deadline)
@@ -159,13 +167,27 @@ def serve_one(sock, pin, store):
 
 
 class Remote:
-    def __init__(self, sock, pin):
+    def __init__(self, sock, pin, *, reconnect=None):
         _peer(sock, pin, False)
         self.sock, self.pin, self.busy = sock, pin, Lock()
+        self._reconnect, self._pending, self._failed = reconnect, None, False
 
-    def _call(self, op, **args):
+    def _call(self, op, *, _switch=False, **args):
         _require(self.busy.acquire(blocking=False))
         try:
+            _require(not self._failed)
+            if op in ('send', 'recover'):
+                _require(self._pending is None)
+            if _switch:
+                # Only the same live supervisor, after the corresponding
+                # consume ACK and a confirmed replacement. Never retry an RPC.
+                _require(op == 'readback' and self._pending == args)
+                self._pending = None
+                _require(callable(self._reconnect))
+                old = self.sock
+                old.close()
+                self.sock = self._reconnect()
+                _require(self.sock is not old)
             _peer(self.sock, self.pin, False)
             nonce = secrets.token_hex(16)
             deadline = time.monotonic() + _SECONDS
@@ -173,12 +195,23 @@ class Remote:
             response = _receive(self.sock, deadline)
             _require(set(response) == {'nonce','result'} and response['nonce'] == nonce
                      and time.monotonic() < deadline)
+            if op in ('send', 'recover'):
+                _require(response['result'] is True)
+                self._pending = dict(args, recovery=op == 'recover')
+            if _switch:
+                _require(response['result'] is True)
             return response['result']
         except BaseException:
+            self._failed = True
             self.sock.close()
             raise
         finally:
             self.busy.release()
+
+    def require_channel(self, plan):
+        _require(not self._failed and callable(self._reconnect)
+                 and self.pin == plan['witness'] and self._pending is None)
+        _peer(self.sock, self.pin, False)
 
     def read(self):
         return _valid(lock.Witness(**self._call('read')))
@@ -192,3 +225,64 @@ class Remote:
     def consume(self, before, binding, *, recovery=False):
         _require(self._call('recover' if recovery else 'send',
                             old=asdict(before), release=binding) is True)
+
+    def after_update(self, before, binding, *, recovery=False):
+        self._call('readback', _switch=True, old=asdict(before), release=binding, recovery=recovery)
+
+
+def _channel_root(server):
+    return identity._folder(False) / 'witness'
+
+
+def _connect(raw, plan, server):
+    """One fresh TLS session on a supervisor-provided private stream, no listener."""
+    root = _channel_root(server)
+    _require(root.resolve(strict=True) == root)
+    _private(root, stat.S_ISDIR)
+    own, peer = ('witness', 'supervisor') if server else ('supervisor', 'witness')
+    _require(plan[own] != plan[peer])
+
+    def certificate(filename, role):
+        pem = identity._public(root/filename)
+        _require(hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest() == plan[role])
+        return pem
+
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER if server else ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.options |= ssl.OP_NO_TICKET
+    if server:
+        ctx.num_tickets = 0
+    ctx.set_alpn_protocols([_PROTOCOL])
+    ctx.load_verify_locations(cadata=certificate('peer.crt', peer))
+    certificate('local.crt', own)
+    _private(root/'local.key', stat.S_ISREG)
+    ctx.load_cert_chain(root/'local.crt', root/'local.key', password=lambda: b'')
+    raw.settimeout(_SECONDS)
+    sock = ctx.wrap_socket(raw, server_side=server,
+                           server_hostname=None if server else 'witness.con9sole.invalid')
+    try:
+        _peer(sock, plan[peer], server)
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def connect_controller(dial, plan):
+    """Use only an independently provisioned dialer and the verified v2 plan."""
+    pins = dict(plan)
+
+    def connect():
+        with dial() as raw:
+            return _connect(raw, pins, False)
+    return Remote(connect(), pins['witness'], reconnect=connect)
+
+
+def serve_channel(raw, store, plan):
+    """Serve a pre-enrolled witness on one authenticated stream until closed."""
+    _require(plan['supervisor'] == store.client_pin)
+    with _connect(raw, plan, True) as sock:
+        import select
+        while sock.pending() or select.select([sock], [], [], 300)[0]:
+            serve_one(sock, plan['supervisor'], store)

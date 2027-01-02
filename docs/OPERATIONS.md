@@ -55,8 +55,13 @@ with production credentials. The job carries observation evidence only.
 
 The controller requires a separate canonical `release-images.json` and
 `release-images.sig` signed by the pinned issuer for
-`con9sole.release.images.v1`. The record binds the exact automatic policy
-digest, both immutable image digests and an explicit recovery decision.
+`con9sole.release.images.v2`. Build canonical bytes with
+`release_dispatch.image_document` on the independently managed issuer.
+Verify the approved scope before signing. Bind the exact automatic policy
+digest, both immutable image digests, explicit recovery decision, public
+trust configuration, machine approver and distinct DER SHA-256 fingerprints
+of the witness and supervisor certificates. Old or incomplete plans fail.
+This helper cannot sign or enroll identities.
 Only a trusted supervisor may supply independent image, live readiness and
 terminal health evidence. Bind the single update-only operation to the
 source digest, persistent volume and machine at the send. No build or retry.
@@ -97,6 +102,21 @@ Reject missing or stale grants. Do not reconstruct the record from the Bot,
 the job or a restored ledger. The witness stores two single-use receipts per
 epoch. It cannot transfer ownership or create a new lock. Any lost reply
 requires reconciliation even if the command never arrived.
+
+Provision a separate private `witness` directory under each protected
+observation root, with its own local.crt, local.key and peer.crt. The server
+name is witness.con9sole.invalid. Only the TLS library loads local keys.
+The independently managed transport provides an already-connected private
+stream to `release_witness.serve_channel` and a fixed private dialer to
+`release_witness.connect_controller`. Neither endpoint opens a listener,
+chooses an address from a job, or installs any credentials. Both sides must
+verify the signed plan independently. Use a fresh session after a confirmed
+update and again after confirmed recovery. Before evaluating health the
+original supervisor must match its in-memory ACK to the witness's durable
+sealed epoch, exact send digest and recovery bit. The witness rechecks local
+authorization and current machine, image and volume without writing. This
+is not reconnection on error. Never redial after an ambiguous send or lost
+readback, reuse a previous session, or adopt a different process's claim.
 
 The independent supervisor opens `scripts.release_witness_policy.enrolled_store`
 before serving the authenticated stream. It must use locally enrolled public

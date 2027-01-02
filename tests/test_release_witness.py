@@ -63,18 +63,26 @@ def separate_peer(root, initial, *, terminal='deny'):
         certificate(root/name, name+'.invalid')
     create(root/'mark.db', initial)
     ctx, pin = tls(root/'client', False)
-    local, other = socket.socketpair()
-    with other, local, subprocess.Popen(
-            [sys.executable, '-B', '-c', _CHILD, str(other.fileno()), str(root), initial.generation, terminal],
-            stdin=subprocess.DEVNULL, pass_fds=(other.fileno(),), env={'LC_ALL':'C'}) as proc:
-        other.close()
-        local.settimeout(5)
-        with ctx.wrap_socket(local, server_hostname='server.invalid') as sock:
-            try:
-                yield witness.Remote(sock, pin)
-            finally:
-                sock.close()
-                proc.wait(timeout=5)
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        processes = []
+        def connect():
+            if processes:
+                processes[-1].wait(timeout=5)
+            local, other = socket.socketpair()
+            with local, other:
+                processes.append(stack.enter_context(subprocess.Popen(
+                    [sys.executable, '-B', '-c', _CHILD, str(other.fileno()), str(root), initial.generation, terminal],
+                    stdin=subprocess.DEVNULL, pass_fds=(other.fileno(),), env={'LC_ALL':'C'})))
+                other.close()
+                local.settimeout(5)
+                return ctx.wrap_socket(local, server_hostname='server.invalid')
+        peer = witness.Remote(connect(), pin, reconnect=connect)
+        try:
+            yield peer
+        finally:
+            peer.sock.close()
+            processes[-1].wait(timeout=5)
 
 
 class WitnessTests(unittest.TestCase):
@@ -102,6 +110,43 @@ class WitnessTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.advance(self.held, self.sealed)
         self.assertEqual(self.store.apply('read', {}), asdict(self.held))
+
+    def test_readback_checks_the_exact_post_update_phase_without_rewriting(self):
+        self.advance(self.old, self.held)
+        self.advance(self.held, self.sealed)
+        args = dict(old=asdict(self.sealed), release='3'*64)
+        read = dict(args, recovery=False)
+        with self.assertRaises(ValueError):
+            self.store.apply('readback', read)
+        self.store.apply('send', args)
+        before = self.path.read_bytes()
+        self.assertTrue(self.store.apply('readback', read))
+        for changed in (dict(release='2'*64), dict(recovery=True), dict(recovery=0),
+                        dict(old=asdict(self.held)), dict(extra='wrong')):
+            with self.assertRaises(ValueError):
+                self.store.apply('readback', dict(read, **changed))
+        self.allow = False
+        with self.assertRaises(ValueError):
+            self.store.apply('readback', read)
+        self.assertEqual(before, self.path.read_bytes())
+        self.allow = True
+        self.store.apply('recover', args)
+        with self.assertRaises(ValueError):
+            self.store.apply('readback', read)
+        self.assertTrue(self.store.apply('readback', dict(read, recovery=True)))
+
+    def test_new_transport_cannot_adopt_an_ack_and_failed_calls_never_redial(self):
+        with separate_peer(self.root/'peer', self.old) as remote:
+            remote.compare_and_swap(self.old, self.held)
+            remote.compare_and_swap(self.held, self.sealed)
+            remote.consume(self.sealed, '3'*64)
+            called = []
+            remote._reconnect = lambda: called.append(True)
+            with self.assertRaises(ValueError):
+                remote.after_update(self.sealed, '4'*64)
+            with self.assertRaises(ValueError):
+                remote.after_update(self.sealed, '3'*64)
+            self.assertEqual(called, [])
 
     def test_process_loss_reopen_and_replays(self):
         with separate_peer(self.root/'peer', self.old) as remote:
@@ -157,33 +202,51 @@ class WitnessTests(unittest.TestCase):
             self.store.apply('read', {})
 
 
+def peer_pins(root, *, create_keys=False):
+    if create_keys:
+        root.mkdir(mode=0o700)
+        for name in ('client', 'server'):
+            (root/name).mkdir(mode=0o700)
+            certificate(root/name, 'witness.con9sole.invalid' if name == 'server' else 'client.invalid')
+        for a,b in (('client','server'),('server','client')):
+            pub = root/a/'peer.crt'
+            pub.write_bytes((root/b/'local.crt').read_bytes())
+            pub.chmod(0o600)
+    return dict(witness=tls(root/'client', False)[1], supervisor=tls(root/'server', True)[1])
+
+
 @contextmanager
-def signed_peer(root, initial, open_store):
-    """A real private TLS stream. Use the enrolled policy and real durable store."""
+def signed_peer(root, initial, open_store, connects):
+    """Replace the service and socket after every confirmed image change."""
     from concurrent.futures import ThreadPoolExecutor
-    root.mkdir(mode=0o700)
-    for name in ('client', 'server'):
-        (root/name).mkdir(mode=0o700)
-        certificate(root/name, name+'.invalid')
+    from unittest.mock import patch
     path = root/'mark.db'
     create(path, initial)
-    server, remote_pin = tls(root/'server', True)
-    client, pin = tls(root/'client', False)
-    local, remote = socket.socketpair()
-    store = open_store(path)
+    plan = peer_pins(root)
 
-    def serve():
-        import select
-        with server.wrap_socket(remote, server_side=True) as sock:
-            while select.select([sock], [], [], 12)[0]:
-                try:
-                    witness.serve_one(sock, remote_pin, store)
-                except (ValueError, OSError):
-                    return
+    def serve(remote, store):
+        with remote:
+            try:
+                witness.serve_channel(remote, store, plan)
+            except (ValueError, OSError):
+                return
 
-    with local, remote, ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(serve)
-        local.settimeout(5)
-        with client.wrap_socket(local, server_hostname='server.invalid') as sock:
-            yield witness.Remote(sock, pin)
-        future.result(timeout=5)
+    def directory(server):
+        return root/('server' if server else 'client')
+
+    with patch.object(witness, '_channel_root', directory), ThreadPoolExecutor(max_workers=1) as pool:
+        futures = []
+        def connect():
+            if futures:
+                futures[-1].result(timeout=5)
+            store = open_store(path)
+            connects.append(store.identity)
+            local, remote = socket.socketpair()
+            futures.append(pool.submit(serve, remote, store))
+            return local
+        peer = witness.connect_controller(connect, plan)
+        try:
+            yield peer
+        finally:
+            peer.sock.close()
+            futures[-1].result(timeout=5)
