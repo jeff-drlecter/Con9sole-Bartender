@@ -61,7 +61,7 @@ class _Confirmation(discord.ui.View):
         self.stop()
         button = self.children[0]
         button.disabled = True
-        button.label = '本輪核對已結束' if done and not self.item.answer.cancelled() else '已失效，未作確認'
+        button.label = '本輪核對已結束' if done and not self.item.answer.cancelled() else '本輪按鈕已失效，請以發布結果為準'
         try:
             await message.edit(view=self, allowed_mentions=discord.AllowedMentions.none())
         except (discord.HTTPException, OSError, TimeoutError):

@@ -88,7 +88,7 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(view.current(self.inter))
             message.edit.assert_awaited_once()
             self.assertIs(message.edit.call_args.kwargs['view'], view)
-            self.assertIn('已失效', view.children[0].label)
+            self.assertEqual(view.children[0].label, '本輪按鈕已失效，請以發布結果為準')
             self.assertFalse(message.edit.call_args.kwargs['allowed_mentions'].to_dict()['parse'])
             self.assertEqual(self.inter.followup.send.await_count, 1)
             self.assertFalse(self.wait.done())
