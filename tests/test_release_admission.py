@@ -101,7 +101,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(ci.replace(condition, '').rstrip().endswith(checks))
         entry, production = tail.split('\n  deploy:\n')
         self.assertIn('needs: [runtime-python, validate]', entry)
-        self.assertIn('python3 -m scripts.release_admission inspect', entry)
+        admission_job = entry.split('\n  emergency_policy:')[0]
+        setup = ['fetch-depth: 0', 'persist-credentials: false',
+                 'actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0',
+                 'python-version: "3.11"',
+                 'python -m pip install --disable-pip-version-check --require-hashes -r requirements.txt',
+                 'python -m scripts.release_admission inspect']
+        order = [admission_job.index(item) for item in setup]
+        self.assertEqual(order, sorted(order))
         self.assertIn("github.ref_protected && github.run_attempt == '1'", entry)
         self.assertIn("needs.admission.result == 'success' && startsWith(needs.admission.outputs.decision, 'bound-')",
                       production)

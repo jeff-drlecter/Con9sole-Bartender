@@ -127,12 +127,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # The resident planner validates routes via the Discord SDK even on image releases.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --disable-pip-version-check --require-hashes -r requirements.txt
       - id: scope
         env:
           RESIDENT_BEFORE: ${{ github.event.before }}
           RESIDENT_ENABLED: ${{ vars.RESIDENT_SEARCH }}
         run: |
-          decision="$(python3 -m scripts.release_admission inspect)"
+          decision="$(python -m scripts.release_admission inspect)"
           echo "decision=$decision" >> "$GITHUB_OUTPUT"
 
   # Check first: referencing an environment that does not exist can create it.
