@@ -2,6 +2,9 @@
 import asyncio
 from dataclasses import replace
 import json
+import hashlib
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import shutil
 import socket
@@ -548,9 +551,23 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         if controlled:
             from test_release_witness import peer_pins
             pins = peer_pins(self.root2/'independent', create_keys=signed)
+            store = self.ctrl.parent/'store'
+            store.mkdir(mode=0o700)
+            legacy = store/'release.sqlite3'
+            legacy.touch(mode=0o600)
+            row = ('first', 'actor', 'ticket', 1, 'a'*40, 'time', 'closed', None,
+                   'done', 'deployed', '1', 'a'*40, 'a'*40, 'a'*40)
+            retired = 'retired:' + trust.generation
+            with closing(sqlite3.connect(legacy)) as db:
+                db.execute('CREATE TABLE identity(scope TEXT PRIMARY KEY)')
+                db.execute('INSERT INTO identity VALUES (?)', (retired,))
+                db.execute('CREATE TABLE claims (' + ','.join('c'+str(i) for i in range(14)) + ')')
+                db.execute('INSERT INTO claims VALUES (' + ','.join('?'*14) + ')', row)
+                db.commit()
+            digest = hashlib.sha256(json.dumps([row], separators=(',', ':')).encode()).hexdigest()
             images = self.ctrl/'release-images.json'
             public(images, dispatch.image_document(trust, authority._material()[0], payload.read_bytes(),
-                   previous='1'*64, target='2'*64, recover=not mode.endswith('_denied'), **pins))
+                   previous='1'*64, target='2'*64, legacy=digest, recover=not mode.endswith('_denied'), **pins))
             tool('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', key, '-n', dispatch._PURPOSE, images)
             public(self.ctrl/'release-images.sig', images.with_suffix('.json.sig').read_bytes())
         key.unlink()
@@ -707,6 +724,16 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                     self.root2/'independent', fence.authority.read(), enroll_peer, self.connections))
             if mode.endswith('_healthy'):
                 before = host.witness.read()
+                with closing(sqlite3.connect(legacy)) as db:
+                    for scope, phase, ticket in [('work', 'closed', 'ticket'),
+                            ('retired:' + '0'*32, 'closed', 'ticket'),
+                            (retired, 'held', 'ticket'), (retired, 'uncertain', 'ticket'),
+                            (retired, 'closed', 'changed'), (retired, 'closed', 'ticket')]:
+                        db.execute('UPDATE identity SET scope=?', (scope,))
+                        db.execute('UPDATE claims SET c6=?, c2=?', (phase, ticket))
+                        db.commit()
+                        if (scope, phase, ticket) != (retired, 'closed', 'ticket'):
+                            self.assertIs(await dispatch.supervise(host, env), dispatch.Result.STOPPED)
                 for bad in (dict(RESIDENT_ROUTE='feature'), dict(GITHUB_RUN_ATTEMPT='2'),
                             dict(PERSISTENT_VOLUME='other')):
                     self.assertIs(await dispatch.supervise(host, dict(env, **bad)), dispatch.Result.STOPPED)

@@ -9,11 +9,11 @@ from enum import Enum
 import hashlib
 
 from scripts import automatic_release as auto, backup_runtime, release_control as wire, release_machine
-from scripts import release_witness, voice_observation_identity as identity
+from scripts import release_continuity, release_witness, voice_observation_identity as identity
 from scripts.voice_observation_authority import _require, _text, _verify_signature
 from scripts.voice_observation_readback import _read
 
-_PURPOSE = 'con9sole.release.images.v2'
+_PURPOSE = 'con9sole.release.images.v3'
 _REGISTRY = 'registry.fly.io/con9sole-bartender:git-'
 
 
@@ -41,18 +41,18 @@ class Check:
         return all(self.results)
 
 
-def image_document(trust, approver, policy, *, target, previous, recover, witness, supervisor):
+def image_document(trust, approver, policy, *, target, previous, recover, witness, supervisor, legacy):
     """Public input to an independent issuer. No private key or signing operation."""
     trust.validate()
     _text(wire._KEY, approver)
     _require(approver not in (trust.issuer, trust.controller) and type(recover) is bool
              and previous != target and witness != supervisor)
-    for digest in (target, previous, witness, supervisor):
+    for digest in (target, previous, witness, supervisor, legacy):
         _text('[a-f0-9]{64}', digest)
     authorities = hashlib.sha256(wire._raw(dict(trust=asdict(trust), approver=approver))).hexdigest()
     return wire._raw(dict(policy=hashlib.sha256(policy).hexdigest(), authorities=authorities,
                           target=target, previous=previous, recover=recover,
-                          witness=witness, supervisor=supervisor))
+                          witness=witness, supervisor=supervisor, legacy=legacy))
 
 
 def images(material):
@@ -64,7 +64,7 @@ def images(material):
     value = wire._parse(payload)
     approver = identity._public(root.parent/'machine-approver.pub')
     _require(payload == image_document(trust, approver, policy, **{
-        k: value[k] for k in ('target','previous','recover','witness','supervisor')}))
+        k: value[k] for k in ('target','previous','recover','witness','supervisor','legacy')}))
     return value
 
 
@@ -95,6 +95,7 @@ def _prepare(host, env):
     trust.validate()
     _verify_signature(trust.issuer, auto._PURPOSE, raw, signature)
     plan = images(material)
+    release_continuity.verify(trust, plan)
     witness.require_channel(plan)
     state = host.operations()
     mandate = auto.authority.read(state)
@@ -133,6 +134,7 @@ async def supervise(host, env):
 
     # From this point even a failing call may have advanced the independent high-water mark.
     try:
+        await asyncio.to_thread(release_continuity.verify, material[0], plan)
         await asyncio.to_thread(fence.claim, release)
         result = await _run_reserved(host, env, original=fence, policy=material, pinned=plan)
         if result not in (Result.HEALTHY, Result.RECOVERED):
@@ -142,6 +144,7 @@ async def supervise(host, env):
         _require(host.witness is fence.authority and auto._approval() == material
                  and images(material) == plan)
         fence.require_sealed(release)
+        release_continuity.verify(material[0], plan)
         fence.reconcile()
         with fence._transaction() as db:
             receipt = fence._check(db)
@@ -174,6 +177,7 @@ async def _run_reserved(host, env, *, original, policy, pinned):
                      and host.running_image(request.machine) == expected)
 
         def active():
+            release_continuity.verify(material[0], plan)
             _require(auto._approval() == approved and images(approved) == plan)
             fence.require_sealed(release)
             _require(host.witness.read() == sealed)
