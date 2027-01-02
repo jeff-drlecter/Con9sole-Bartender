@@ -68,6 +68,67 @@ class ConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.probe.sample(frame('after-backup', 'f')), 0)
         self.assertIsNone(await self.probe.sample(frame('after-backup', 'f')))
         self.assertEqual(self.probe.read_count.await_count, 2)
+        await asyncio.wait_for(view._expiry, 1)
+        self.assertTrue(view.children[0].disabled)
+        self.inter.followup.send.return_value.edit.assert_awaited_once()
+
+    async def test_delayed_delivery_disables_only_original_without_accepting(self):
+        await self.arm()
+        message = self.inter.followup.send.return_value
+        with patch('features.voice_confirmation.monotonic', wraps=ipc.monotonic) as clock:
+            async def late(*args, **kwargs):
+                self.assertTrue(kwargs['wait'])
+                self.assertIn(':R>', args[0])
+                clock.return_value = kwargs['view'].observed + ipc.MANUAL_CONFIRM
+                return message
+            self.inter.followup.send.side_effect = late
+            view = await report(self.cog, self.inter)
+            await asyncio.wait_for(view._expiry, 1)
+            self.assertTrue(view.children[0].disabled)
+            self.assertFalse(view.current(self.inter))
+            message.edit.assert_awaited_once()
+            self.assertIs(message.edit.call_args.kwargs['view'], view)
+            self.assertIn('已失效', view.children[0].label)
+            self.assertFalse(message.edit.call_args.kwargs['allowed_mentions'].to_dict()['parse'])
+            self.assertEqual(self.inter.followup.send.await_count, 1)
+            self.assertFalse(self.wait.done())
+            self.assertFalse(self.probe.manual.answer.done())
+
+    async def test_cancelled_report_edit_error_never_resends(self):
+        await self.arm()
+        message = self.inter.followup.send.return_value
+        message.edit.side_effect = OSError('synthetic disconnect')
+        view = await report(self.cog, self.inter)
+        self.wait.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.wait
+        with self.assertLogs('features.voice_confirmation', level='WARNING'):
+            await asyncio.wait_for(view._expiry, 1)
+        self.assertTrue(view.children[0].disabled)
+        message.edit.assert_awaited_once()
+        self.assertEqual(self.inter.followup.send.await_count, 1)
+        self.assertIsNone(await self.probe.sample(frame('after-backup', 'f')))
+
+    async def test_private_display_deadline_is_earliest_live_limit(self):
+        await self.arm()
+        item = self.probe.pending_manual()
+        item.opened = ipc.monotonic() - ipc.MANUAL_WAIT + 4
+        item.first = ipc.monotonic() - ipc.PAIR_WINDOW + 2
+        view = await report(self.cog, self.inter)
+        self.assertEqual(view.deadline, item.first + ipc.PAIR_WINDOW)
+        self.assertFalse(self.wait.done())
+
+    async def test_lost_click_acknowledgement_does_not_confirm_or_resend(self):
+        await self.arm()
+        view = await report(self.cog, self.inter)
+        self.inter.response.defer.side_effect = TimeoutError('synthetic disconnect')
+        with self.assertLogs('features.voice_confirmation', level='WARNING') as logs:
+            await view.children[0].callback(self.inter)
+        self.assertIn('acknowledgement unavailable', logs.output[0])
+        self.assertNotIn('synthetic disconnect', logs.output[0])
+        self.assertFalse(self.wait.done())
+        self.assertFalse(self.probe.manual.answer.done())
+        self.assertEqual(self.inter.followup.send.await_count, 1)
 
     async def test_wrong_scope_and_no_confirmation_on_report_alone(self):
         await self.arm()

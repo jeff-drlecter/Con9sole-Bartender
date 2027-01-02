@@ -1,27 +1,23 @@
 # Con9sole Bartender Operations
 
-## C9-32 isolated candidate only — do not install
+## C9-32 supervised installation candidate
 
-The installed release procedure below still governs production. The candidate keeps the
-protected main push identity for the resident feature planner and for #452. It runs both
-Python checks outside production. A green push alone finishes without Fly setup, preflight
-or backup. Ordinary manual dispatch and reruns cannot promote a build. Only the existing
-separately reviewed emergency dispatch retains its original route.
+The production workflow in this candidate is unchanged from main at
+`5bf2989`. Merging to main still starts the existing production procedure.
+Do **not** merge to test it. The incumbent Bot handles the final private
+observation. A new receiver cannot approve or change its own installation.
+Use the existing single lock, explicit authorization for the entire pending
+range, exact-head review and CI, fresh checks, backup, recovery and post-release
+verification. An expired or unacknowledged report stops the release.
 
-The ordinary admission CLI returns `ci-only` on an unenrolled runner. There is no
-production enrollment. Never merge this draft as an operational release mechanism.
-The trusted controller must independently verify the complete ordered change set since the installed image,
-including pending merges, the effective feature revision, current main, the exact run,
-the operator's approval and the existing exclusive claim. It must refresh those readbacks
-on each call without trusting runner inputs. A job output only detects drift.
-
-The offline fixture checks both routes. The last check reserves the handoff once and
-leaves it uncertain until independent terminal reconciliation. It cannot authorize
-cutover. Keep live freshness and revocation checks through mutation, the Admin's final
-confirmation, backup readback, health checks and rollback. Failure or expiry stops work.
-Never retry an uncertain handoff or clear its lock. No later dispatch identity, live
-adapter, automatic first install or new permission is included. Discard this isolated
-commit to return to the prior draft without changing the running Bot.
+The proposed split between ordinary CI and signed promotion is an **offline
+fixture** at `tests/fixtures/unenrolled-release.yml.txt`. It cannot run from
+Actions. It would return `ci-only` on a stock runner, so it must not replace
+the working release workflow before independent enrollment, end-to-end
+acceptance and a separate activation decision. There is no runtime fallback
+from a failed admission to a manual or emergency release. The receiver can
+only compare evidence and is disabled without enrollment. This version does
+not guarantee unattended subsequent releases.
 
 ### Release authority boundary
 

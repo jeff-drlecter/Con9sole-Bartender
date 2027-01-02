@@ -1,11 +1,14 @@
 """A private acknowledgement of an empty report. No release controls here."""
-from time import monotonic
+import asyncio
+import logging
+from time import monotonic, time
 
 import discord
 
-from core.voice_probe_ipc import MANUAL_CONFIRM, _GUILD, _Probe, manual_confirm_open
+from core.voice_probe_ipc import MANUAL_CONFIRM, MANUAL_WAIT, PAIR_WINDOW, _GUILD, _Probe, manual_confirm_open
 
 _ADMIN_CHANNEL = 1425054477597016084
+_log = logging.getLogger(__name__)
 
 
 def _eligible(cog, inter):
@@ -37,6 +40,26 @@ class _Confirmation(discord.ui.View):
         super().__init__(timeout=MANUAL_CONFIRM)
         self.cog, self.owner, self.probe, self.item = cog, owner, probe, item
         self.observed = requested
+        self.deadline = min(requested + MANUAL_CONFIRM, item.opened + MANUAL_WAIT, item.first + PAIR_WINDOW)
+        self._expiry = None
+
+    def track(self, message):
+        # SDK timeouts start at delivery and can reset on interaction. The
+        # decision clock started earlier, before the command's first await.
+        self._expiry = asyncio.create_task(self._retire(message))
+
+    async def _retire(self, message):
+        # Waiting for a UI update must never claim, cancel or extend the probe.
+        done, _ = await asyncio.wait({self.item.answer}, timeout=max(0, self.deadline - monotonic()))
+        self.stop()
+        button = self.children[0]
+        button.disabled = True
+        button.label = '本輪核對已結束' if done and not self.item.answer.cancelled() else '已失效，未作確認'
+        try:
+            await message.edit(view=self, allowed_mentions=discord.AllowedMentions.none())
+        except (discord.HTTPException, OSError, TimeoutError):
+            # A missing/expired private message must not cause a resend.
+            _log.warning('Private confirmation display update unavailable')
 
     def current(self, inter):
         return (inter.user.id == self.owner and _eligible(self.cog, inter)
@@ -46,15 +69,21 @@ class _Confirmation(discord.ui.View):
 
     @property
     def prompt(self):
+        cutoff = int(time() + max(0, self.deadline - monotonic()))
         return (f'發布核對 (Beta) · {self.item.candidate[:12]} · {self.item.attempt}\n'
-                f'只限本輪發布人核對版本、執行編號及空房結果後，於 {MANUAL_CONFIRM} 秒內確認。'
-                '確認後仍須通過自動檢查。')
+                f'確認限時由查房開始計，最長 {MANUAL_CONFIRM} 秒，截止 <t:{cutoff}:T>（<t:{cutoff}:R>）。\n'
+                '只限本輪發布人核對版本、執行編號及空房結果後按下方按鈕。'
+                '逾時失效，確認後仍須通過自動檢查。')
 
     @discord.ui.button(label='已核對本輪空房', style=discord.ButtonStyle.secondary)
     async def confirm(self, inter, button):
         # Acknowledge the component before satisfying the waiter. Revalidate
         # after this await so a delayed response cannot revive an old attempt.
-        await inter.response.defer(ephemeral=True, thinking=True)
+        try:
+            await inter.response.defer(ephemeral=True, thinking=True)
+        except (discord.HTTPException, OSError, TimeoutError):
+            _log.warning('Private confirmation acknowledgement unavailable')
+            return
         accepted = (self.current(inter)
                     and self.probe.confirm_manual(self.item, self.observed))
         if accepted:

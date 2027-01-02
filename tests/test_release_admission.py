@@ -91,10 +91,23 @@ class AdmissionTest(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_supervised_install_uses_the_existing_ordinary_path(self):
+        workflow = (Path(__file__).resolve().parents[1]/'.github/workflows/fly-deploy.yml').read_text()
+        self.assertNotIn('release_admission', workflow)
+        self.assertNotIn('voice-attest.yml', workflow)
+        self.assertIn('needs: [emergency_policy, emergency_review]', workflow)
+        deploy = workflow.split('\n  deploy:\n')[1]
+        steps = ['environment: production', 'concurrency:', 'scripts/verify.py all --jobs 2',
+                 'scripts.emergency_voice_release request', 'scripts.voice_cutover preflight',
+                 'backup_runtime.py', 'scripts/preflight_release.py --compare',
+                 'scripts.voice_cutover after-backup', 'Verify Fly.io machine status']
+        offsets = [deploy.index(step) for step in steps]
+        self.assertEqual(offsets, sorted(offsets))
+
     def test_full_ci_outside_production_and_separate_emergency(self):
         folder = Path(__file__).resolve().parents[1]/'.github/workflows'
         checks = (folder/'python-checks.yml').read_text().split('\njobs:\n')[1].rstrip()
-        workflow = (folder/'fly-deploy.yml').read_text()
+        workflow = (Path(__file__).parent/'fixtures/unenrolled-release.yml.txt').read_text()
         ci, tail = workflow.split('\n  admission:\n')
         condition = "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n"
         self.assertEqual(ci.count(condition), 2)
