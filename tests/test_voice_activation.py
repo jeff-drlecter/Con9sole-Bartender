@@ -10,7 +10,7 @@ from test_voice_confirmation import admin_fixture, frame, report
 from test_resident_release import A, B, C, packet
 from core import voice_probe_ipc as ipc
 from features import resident_search as resident
-from features.voice_confirmation import compare_inventory
+from features.voice_confirmation import compare_inventory, projected_count
 
 
 class Activation(unittest.IsolatedAsyncioTestCase):
@@ -21,7 +21,7 @@ class Activation(unittest.IsolatedAsyncioTestCase):
         self.owner = resident.ResidentSearch(A)
         self.addAsyncCleanup(self.owner.close)
         self.probe = ipc._Probe(lambda: compare_inventory(self.monitor), A, 'abc',
-                                self.monitor.current_revision)
+                                self.monitor.current_revision, lambda: projected_count(self.monitor))
         self.cog, self.inter = admin_fixture(self.probe)
         self.owner.voice_probe = self.probe
         self.live.client.get_cog = lambda name: self.cog if name == 'CommunityLevels' else None
@@ -125,6 +125,16 @@ class Activation(unittest.IsolatedAsyncioTestCase):
             await self.join()
             self.live.guild._voice_states.clear()
             await self.live.event('VOICE_STATE_UPDATE', dict(guild_id=1, user_id=12, channel_id=None))
+        await self.check_veto(change)
+
+    async def test_tick_failure_before_publication(self):
+        async def change():
+            self.cog.voice_tick.failed.return_value = True
+        await self.check_veto(change)
+
+    async def test_unknown_projection_before_publication(self):
+        async def change():
+            self.live.client.get_cog = lambda _: None
         await self.check_veto(change)
 
     async def test_disconnect_during_preparation(self):

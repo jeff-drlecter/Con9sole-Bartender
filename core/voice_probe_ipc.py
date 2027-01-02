@@ -105,9 +105,10 @@ class _Manual:
 
 
 class _Probe:
-    def __init__(self, read_count, running, machine, revision=None):
+    def __init__(self, read_count, running, machine, revision=None, projection=None):
         self.read_count = read_count
         self.revision = revision
+        self.projection = projection
         self.pair = None
         self._activation = None
         self._pending_activation = None
@@ -151,9 +152,14 @@ class _Probe:
         candidate, _, _, revision = key
 
         def current():
-            rev = self.revision()
+            try:
+                count = self.projection() if self.projection else None
+                rev = self.revision()
+            except Exception:
+                return False
             now = monotonic()
-            return (not self.closing and not self.sampling and self.running == image
+            return (type(count) is int and count == 0 and not self.closing
+                    and not self.sampling and self.running == image
                     and candidate == target and type(rev) is int and rev == revision
                     and first <= observed <= sampled <= now < first + PAIR_WINDOW
                     and now < sampled + _TIMEOUT and now < observed + MANUAL_FRESH)
@@ -292,13 +298,13 @@ class _Probe:
             self.lock = None
 
 
-async def start_probe(read_count, *, running: str, machine: str, guild_id: int, revision=None):
+async def start_probe(read_count, *, running: str, machine: str, guild_id: int, revision=None, projection=None):
     """Start in the bot loop. The caller must await close() on shutdown."""
     _check_runtime(running, machine, guild_id)
     if os.geteuid() != _UID or not hasattr(socket, 'SO_PEERCRED'):
         raise PermissionError('Unsupported probe identity')
     _PATH.parent.mkdir(mode=0o700, exist_ok=True)
-    probe = _Probe(read_count, running, machine, revision)
+    probe = _Probe(read_count, running, machine, revision, projection)
     # Keep the private directory locked until all users of this endpoint close.
     probe.lock = os.open(_PATH.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
     try:

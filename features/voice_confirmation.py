@@ -23,6 +23,15 @@ async def compare_inventory(monitor):
     count = await monitor.read_count()
     if type(count) is not int or count < 0:
         return None
+    if projected_count(monitor) != count:
+        _log.warning('Voice comparison disagreed or unavailable')
+        return None
+    _log.info('Voice comparison matched: %s', 'occupied' if count else 'empty')
+    return count
+
+
+def projected_count(monitor):
+    """Synchronous local check, including immediately before resident publication."""
     try:
         from cogs.community_levels import _voice_rooms
         guild = monitor.baseline
@@ -34,14 +43,10 @@ async def compare_inventory(monitor):
                            for room in guild.voice_channels + guild.stage_channels)):
             return None
         rooms = _voice_rooms(guild, guild.me)
-        if rooms is None or sum(len(members) for _, members in rooms) != count:
-            _log.warning('Voice comparison disagreed')
-            return None
+        return None if rooms is None else sum(len(members) for _, members in rooms)
     except Exception:
         _log.warning('Voice comparison unavailable')
         return None
-    _log.info('Voice comparison matched: %s', 'occupied' if count else 'empty')
-    return count
 
 
 def _eligible(cog, inter):

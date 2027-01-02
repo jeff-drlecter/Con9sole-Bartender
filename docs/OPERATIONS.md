@@ -210,7 +210,8 @@ local observation once for the matching image and target. It checks the
 same Gateway revision, pending frames and original deadlines again after
 worker preparation under the publication lock. A veto discards the staged
 worker and leaves the active version alone. Inspect the actual active SHA
-after any uncertain reply. Do not automatically retry.
+after any uncertain reply. Staging spends the target even if later vetoed.
+Reconcile before preparing a new candidate. Do not automatically retry.
 
 Before retiring the interaction, collect real comparisons including occupied
 stages and natural reconnects and independently verify revocation up to the
