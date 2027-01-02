@@ -14,6 +14,36 @@ _MIN_VISIBLE = 60
 _CHECK_BUDGET = 4
 
 
+async def compare_inventory(monitor):
+    """Compare the normal inventory with the private report projection.
+
+    Runs without an interaction. No extra HTTP or Gateway request, no
+    confirmation receipt. Both projections can share a cache blind spot.
+    """
+    count = await monitor.read_count()
+    if type(count) is not int or count < 0:
+        return None
+    try:
+        from cogs.community_levels import _voice_rooms
+        guild = monitor.baseline
+        cog = monitor.bot.get_cog('CommunityLevels')
+        if (not guild or monitor.bot.get_guild(monitor.guild_id) is not guild
+                or not cog or not cog.gateway_confirmed or cog.cfg.get('mode') != 'active'
+                or not cog.voice_tick.is_running() or cog.voice_tick.failed()
+                or not all(room.permissions_for(guild.me).view_channel
+                           for room in guild.voice_channels + guild.stage_channels)):
+            return None
+        rooms = _voice_rooms(guild, guild.me)
+        if rooms is None or sum(len(members) for _, members in rooms) != count:
+            _log.warning('Voice comparison disagreed')
+            return None
+    except Exception:
+        _log.warning('Voice comparison unavailable')
+        return None
+    _log.info('Voice comparison matched: %s', 'occupied' if count else 'empty')
+    return count
+
+
 def _eligible(cog, inter):
     if (inter.guild_id != _GUILD or inter.channel_id != _ADMIN_CHANNEL
             or not inter.guild or cog.bot.get_guild(_GUILD) is not inter.guild

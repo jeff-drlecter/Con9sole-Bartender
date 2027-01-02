@@ -777,6 +777,7 @@ const channel = {
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
+        self.live.client.get_cog = lambda name: self.cog if name == 'CommunityLevels' else None
         self.root2 = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/tmp'))).resolve()
         self.ctrl = self.root2/'issuer'
         self.bot = self.root2/'receiver'
@@ -908,6 +909,30 @@ const channel = {
         self.assertEqual(await self.exchange(slow), [Finding.UNKNOWN]*2)
         self.live.fetch.assert_not_awaited()
         self.backup.assert_not_awaited()
+
+    async def test_join_during_unattended_backup(self):
+        self.configure()
+        async def changed(*args):
+            receipt = await self.copy(*args)
+            await self.live.event('VOICE_STATE_UPDATE', dict(guild_id=1, user_id=13, channel_id=102))
+            return receipt
+        self.backup.side_effect = changed
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.backup.assert_awaited_once()
+        self.report.assert_not_awaited()
+        self.assertIsNone(self.probe.confirmed)
+
+    async def test_disconnect_during_unattended_backup(self):
+        self.configure()
+        async def changed(*args):
+            receipt = await self.copy(*args)
+            self.live.monitor.dispatch('disconnect')
+            return receipt
+        self.backup.side_effect = changed
+        self.assertEqual(await self.exchange(), [Finding.UNKNOWN]*2)
+        self.backup.assert_awaited_once()
+        self.report.assert_not_awaited()
+        self.assertIsNone(self.probe.confirmed)
 
     async def test_busy_stage(self):
         self.configure()

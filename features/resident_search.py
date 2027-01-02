@@ -123,6 +123,7 @@ class ResidentSearch:
         self.seen = set()
         self.closed = False
         self.watchers = set()
+        self.voice_probe = None
 
     @classmethod
     def installed(cls):
@@ -150,7 +151,7 @@ class ResidentSearch:
         async with self.pipe:
             self._drop(version)
 
-    async def install(self, obj):
+    async def install(self, obj, *, supervised=False):
         async with self.admin:
             target = obj['target']
             if (self.closed or obj['image'] != self.image or obj['before'] != self.active
@@ -162,6 +163,11 @@ class ResidentSearch:
             changes = sum(previous_modes[k] != modes[k] for k in MODES)
             if changes + (previous_aliases != obj['aliases']) != 1:
                 raise ValueError('expected one changed feature')
+            check = None
+            if supervised or self.voice_probe is not None:
+                if self.voice_probe is None:
+                    raise ValueError('voice receiver unavailable')
+                check = self.voice_probe.stage_feature(self.image, target)
             self.seen.add(target)
             if self.capacity:
                 self.capacity()
@@ -173,6 +179,9 @@ class ResidentSearch:
                     if (self.closed or obj['before'] != self.active or version.process.returncode is not None
                             or (self.worker and self.worker.returncode is not None)):
                         raise ValueError('stale activation')
+                    # Last reversible point. No await between the veto and publication.
+                    if check is not None:
+                        check()
                     obsolete = self.previous
                     self.current, self.previous = version, self.current
                     watch = asyncio.create_task(self._watch(version))
@@ -224,7 +233,7 @@ class ResidentSearch:
                     return
                 if raw != b'status\n':
                     obj = unpack(raw, envelope=True)
-                    await self.install(obj)
+                    await self.install(obj, supervised=production)
                 await self.resolve('')
                 if self.closed:
                     return

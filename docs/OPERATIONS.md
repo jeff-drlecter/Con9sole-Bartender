@@ -196,6 +196,29 @@ restores the passive reader with no persistent data changes.
    No automatic clearance is enabled. To roll back, restore the previous
    approved image and matching inspection workflow under normal safeguards.
 
+### Automatic comparison and resident activation veto
+
+For ordinary releases the Bot also evaluates the private report's room
+projection as the Bot, without sending a message. Compare its empty/occupied
+log with the actual Admin report on the same attempt. Missing coverage,
+an unhealthy voice task or disagreement produces no usable count. Both
+views can share a Gateway blind spot. Neither logs nor the unattended
+comparison receiver authorise a release or supply a human acknowledgement.
+
+After a supervised final empty check, the resident receiver consumes its
+local observation once for the matching image and target. It checks the
+same Gateway revision, pending frames and original deadlines again after
+worker preparation under the publication lock. A veto discards the staged
+worker and leaves the active version alone. Inspect the actual active SHA
+after any uncertain reply. Do not automatically retry.
+
+Before retiring the interaction, collect real comparisons including occupied
+stages and natural reconnects and independently verify revocation up to the
+point of effect. A locally queued event can stop resident publication.
+Events still in transit and an image update already submitted to Fly are
+outside this guarantee. Retain the existing supervised workflow and the
+previous matched image for rollback.
+
 ### Private final observation (Beta) — mandatory for ordinary cutovers
 
 Install only in two separately authorised releases. The receiver alone

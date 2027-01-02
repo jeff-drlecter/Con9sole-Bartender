@@ -109,6 +109,8 @@ class _Probe:
         self.read_count = read_count
         self.revision = revision
         self.pair = None
+        self._activation = None
+        self._pending_activation = None
         self.manual = None
         self.confirmed = None
         self.attempts = set()
@@ -135,6 +137,40 @@ class _Probe:
         item.answer.set_result(observed)
         return True
 
+    def stage_feature(self, image, target):
+        """Consume a supervised final observation once, before preparing a worker.
+
+        This local veto cannot satisfy an IPC request or confirm a release.
+        The closure is usable only in this process, in the same event loop.
+        """
+        receipt, self._activation = self._activation, None
+        self._pending_activation = None
+        if receipt is None:
+            raise ValueError('missing final voice observation')
+        key, first, observed, sampled = receipt
+        candidate, _, _, revision = key
+
+        def current():
+            rev = self.revision()
+            now = monotonic()
+            return (not self.closing and not self.sampling and self.running == image
+                    and candidate == target and type(rev) is int and rev == revision
+                    and first <= observed <= sampled <= now < first + PAIR_WINDOW
+                    and now < sampled + _TIMEOUT and now < observed + MANUAL_FRESH)
+
+        if not current():
+            raise ValueError('expired voice observation')
+        token = self._pending_activation = object()
+
+        def commit():
+            if self._pending_activation is not token:
+                raise ValueError('superseded voice observation')
+            self._pending_activation = None
+            if not current():
+                raise ValueError('voice changed before activation')
+
+        return commit
+
     async def sample(self, request):
         fields = request.decode('ascii').split(' ')
         if fields[0] == 'v1':
@@ -147,6 +183,7 @@ class _Probe:
         if (self.revision is None or self.sampling or request != pair_request(
                 phase, candidate, self.running, self.machine, attempt, ticket, challenge)):
             return None
+        self._activation = self._pending_activation = None
         # A new runner directory is not proof of a new attempt. Keep every
         # preflight for this probe's lifetime, even across intervening runs.
         # Never evict an earlier attempt to make room for a new one.
@@ -198,6 +235,8 @@ class _Probe:
                 return None
             if phase == 'after-backup' and confirmed is not None and not 0 <= monotonic() - confirmed < MANUAL_FRESH:
                 return None
+            if phase == 'after-backup' and type(count) is int and count == 0:
+                self._activation = key, previous[2], confirmed, started
             return count
         finally:
             self.sampling = False

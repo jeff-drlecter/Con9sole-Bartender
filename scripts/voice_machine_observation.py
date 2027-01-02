@@ -316,7 +316,8 @@ async def receive(sock, monitor, runtime, inspect, backup, *, read_archive=None)
                     async with asyncio.timeout(REPLY_WINDOW):
                         await boundary(index)
                         await inventory()
-                        count = await monitor.read_count()
+                        from features.voice_confirmation import compare_inventory
+                        count = await compare_inventory(monitor)
                         check()
                         _require(type(count) is int and count >= 0)
                         if count:
