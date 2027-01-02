@@ -99,8 +99,10 @@ class LinkTests(ObservationFixture):
         self.dbfile = self.ctrl/'use.sqlite3'
         self.evidence = inputs(self.inspect()['plan_snapshot'])
         self.gate = root/'gate.py'
+        # The real command is still spawned on every read. Avoid importing
+        # pathlib in each short-lived fixture process. Never cache the reply.
         public(self.gate, b"import sys\nassert sys.argv[1:] == ['status']\n"
-               b"from pathlib import Path\nprint(Path(__file__).with_suffix('.json').read_text())\n")
+               b"with open(__file__[:-3]+'.json','rb') as f: sys.stdout.buffer.write(f.read())\n")
         public(root/'gate.json', json.dumps(self.evidence.lock).encode())
         self.sign_approval()
         self.local = lambda: (self.admin, 'd'*32, 'a'*40)

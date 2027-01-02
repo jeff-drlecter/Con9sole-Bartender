@@ -40,7 +40,10 @@ class AdmissionTest(unittest.TestCase):
         return out.getvalue().strip()
 
     def test_no_enrolment_or_job_input_can_release(self):
-        self.assertIsNone(admission._readback())
+        # Even on an enrolled operator machine this fixture must stay offline.
+        absent = self.host.fence.authority.path.parent/'unenrolled'/'authority.json'
+        with patch.object(admission.release_control, '_INSTALL', absent):
+            self.assertIsNone(admission._readback())
         self.assertEqual(self.invoke('inspect', None, APPROVED='1', BOUND_SCOPE='bound-fake'), 'ci-only')
         for stage in ('check', 'route', 'backup', 'seal'):
             self.invoke(stage, None, 1, BOUND_SCOPE='bound-fake')
@@ -52,6 +55,18 @@ class AdmissionTest(unittest.TestCase):
             self.assertEqual(self.invoke(stage, self.host), '')
         self.invoke('seal', self.host, 1)
         self.invoke('inspect', self.host, 1)
+
+    def test_automatic_route_uses_the_same_full_history(self):
+        from scripts import automatic_release as auto
+        fields = dict(target=self.repo.target, running=self.repo.base, active=self.repo.base)
+        self.assertEqual(auto._route(self.env, fields, (self.repo.target,)), 'feature')
+        (self.repo.root/'source.py').write_text('# image change')
+        target = self.repo.commit()
+        self.bind((self.repo.target, target), 'image', self.repo.base, self.repo.target)
+        fields['target'] = target
+        with self.assertRaises(ValueError):
+            auto._route(self.env, fields, (target,))
+        self.assertEqual(auto._route(self.env, fields, (self.repo.target, target)), 'image')
 
     def test_hot_route_only_once(self):
         self.exercise()

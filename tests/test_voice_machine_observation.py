@@ -2,6 +2,9 @@
 import asyncio
 from dataclasses import replace
 import json
+import hashlib
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 import shutil
 import socket
@@ -16,6 +19,7 @@ from scripts import voice_observation_enrollment as enroll
 from scripts import voice_machine_observation as machine
 from scripts import voice_workload as workload
 from scripts import voice_direct as direct
+from scripts import automatic_release as auto, release_dispatch as dispatch
 from scripts import voice_release_authority as authority
 from test_voice_fence import setup as setup_fence, proposal
 from scripts import voice_workload_link as link
@@ -173,11 +177,14 @@ class MachineTests(ObservationFixture):
     async def job(self, mode):
         # Run the reusable job's actual script. Substitute only the toolkit,
         # fixture enrollment and a connected socket pair. No listener or DNS.
-        self.configure()
+        self.configure(workload_leaf=True)
+        if mode.startswith('direct_shadow_auto'):
+            self.state.release.runner['GITHUB_RUN_ATTEMPT'] = '1'
+            self.state.release.gates.update(approval_current=True, range_authorized=True,
+                                            single_machine=True, production_protected=True)
         first = self.run_record()
         last = dict(first, status='completed') if mode == 'ended' else first
         self.run_read = self.enterContext(patch.object(workload, '_public_json', side_effect=[first,last]))
-        enroll.provision_tls(False, workload=True)
         profile, digest = link.direct_registration('abc')
         source = self.workflow()
         if mode != 'unenrolled':
@@ -196,26 +203,30 @@ class MachineTests(ObservationFixture):
             self.backup.side_effect = revoke
         js = textwrap.dedent(source.split('script: |\n',1)[1])
         harness = """
-const crypto = require('node:crypto'), net = require('node:net'), library = require('node:tls');
-const {profile, body, script, fd, mode} = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+const net = require('node:net'), library = require('node:tls');
+const {profile, body, script, fd, mode, signer} = JSON.parse(require('node:fs').readFileSync(0,'utf8'));
 process.env.OBSERVER_PUBLIC_PROFILE = profile;
 if (mode !== 'no_exec') process.env.C9_OBSERVE_EXEC = 'fixture';
-// Pre-admission failures must never reach the issuer. Don't allocate a
-// signing identity in those tests.
-const issuing = mode.startsWith('direct') || mode.startsWith('tcp') || ['match','ended','revoked','wrong_attempt'].includes(mode);
-const {privateKey, publicKey} = issuing ? crypto.generateKeyPairSync('rsa', {modulusLength:2048}) : {};
-const kid = 'lab-test';
-const key = issuing ? {...publicKey.export({format:'jwk'}),kid,alg:'RS256',use:'sig'} : {};
-process.stdout.write(JSON.stringify(key)+'\\n');
-const encode = x => Buffer.from(JSON.stringify(x)).toString('base64url');
 let calls=0, failed=0, bridges=0;
 const toolkit = {
   isDebug: () => false,
   setFailed: () => failed++,
   async getIDToken(aud) {
     calls++;
-    const input = encode({kid,alg:'RS256',typ:'JWT'})+'.'+encode({...body,aud});
-    return input+'.'+crypto.sign('RSA-SHA256', Buffer.from(input),privateKey).toString('base64url');
+    if (signer == null || calls !== 1) throw Error();
+    // Sign each fresh challenge with the suite's disposable issuer.
+    // No private key leaves the issuer process.
+    const peer = new net.Socket({fd:signer,readable:true,writable:true});
+    const lines = require('node:readline').createInterface({input:peer});
+    try {
+      const reply = require('node:events').once(lines, 'line');
+      peer.write(JSON.stringify([[{}, {...body,aud}]])+'\\n');
+      const [, [token]] = JSON.parse((await reply)[0]);
+      return token;
+    } finally {
+      lines.close();
+      peer.destroy();
+    }
   }
 };
 let round = 0, port;
@@ -280,20 +291,26 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         else:
             src, dst = socket.socketpair()
         claims = self.claims('unbound')
+        if mode.startswith('direct_shadow_auto'):
+            claims['run_attempt'] = '1'
         if mode == 'wrong_attempt':
             claims['run_attempt'] = '9'
         with src, dst:
             fd = src.getsockname()[1] if tcp else dst.fileno()
+            signer = None
+            if tcp or mode.startswith('direct') or mode in ('match','ended','revoked','wrong_attempt'):
+                self.sign([])  # Obtain the public fixture key before starting the exchange.
+                signer = self.issuer(self.node).fileno()
+            handles = (() if tcp else (fd,)) + (() if signer is None else (signer,))
             proc = await asyncio.create_subprocess_exec(
-                str(self.node), '-e', harness, pass_fds=() if tcp else (fd,), env={'LC_ALL':'C'},
+                str(self.node), '-e', harness, pass_fds=handles, env={'LC_ALL':'C'},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             if not tcp:
                 dst.close()
             try:
-                proc.stdin.write(json.dumps(dict(profile=profile, body=claims, script=js, fd=fd, mode=mode)).encode())
+                proc.stdin.write(json.dumps(dict(profile=profile, body=claims, script=js, fd=fd, mode=mode, signer=signer)).encode())
                 await proc.stdin.drain()
                 proc.stdin.close()
-                self.keys[:] = [json.loads(await asyncio.wait_for(proc.stdout.readline(),5))]
                 if mode in ('timeout','closed'):
                     # Keep our side open without a handshake. A clean exit
                     # without a settled script would produce no result here.
@@ -403,8 +420,11 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         path = str(self.root2/'attest.sock')
         self.enterContext(patch.object(direct.bridge, 'ENDPOINT', path))
         self.state = replace(self.state, release=proposal(self.state.release))
-        fence = setup_fence(self.root2, self.state.release)
+        fence = setup_fence(self.ctrl if mode.startswith('direct_shadow_auto') else self.root2,
+                            self.state.release)
         self.provision_approval(fence)
+        if mode.startswith('direct_shadow_auto'):
+            self.api['/actions/runs/123']['run_attempt'] = 1
         self.assertEqual(fence.authority.read().phase, 'closed')
         self.assertNotIn('holder', self.state.release.lock)
         if mode in ('direct_revoke', 'direct_withdraw', 'direct_advanced'):
@@ -490,12 +510,502 @@ new AsyncFunction('require','core',script)(modules,toolkit)
 
         with patch.object(machine.readback, 'lock_status', side_effect=AssertionError('Mac lock')):
             result, _ = await asyncio.wait_for(asyncio.gather(
+                self.automatic(listener, fence, mode) if mode.startswith('direct_shadow_auto') else
                 direct.observe(lambda:self.actual, acquire, listener, connect, lambda:self.state, self.coverage,
                                archive=archive),
                 fly()), 12)
         with self.assertRaises(ValueError):
             fence.claim(self.state.release)
         return result
+
+    async def automatic(self, listener, fence, mode):
+        """Isolated host. The caller, receiver, normal backup and ledger are real.
+        The public API, pinned source inventory, hardware witness and send are fixtures.
+        """
+        from scripts import backup_runtime
+        from types import SimpleNamespace
+
+        release = self.state.release
+        controlled = '_pinned_' in mode
+        signed = '_signedpeer_' in mode
+        if controlled and not signed:
+            from test_release_witness import separate_peer
+            terminal = ('candidate' if mode.endswith('_healthy') else
+                        'previous' if mode.endswith('_failed') else 'deny')
+            fence.authority = self.enterContext(separate_peer(
+                self.root2/'independent', fence.authority.read(), terminal=terminal))
+        elif not controlled:
+            fence.claim(release)
+        env = dict(release.runner, GITHUB_REPOSITORY_ID=workload._ID,
+                   GITHUB_REPOSITORY_OWNER_ID=workload._OWNER,
+                   RESIDENT_ROUTE='image', RESIDENT_BEFORE='a'*40, RESIDENT_ENABLED='1', PERSISTENT_VOLUME='vol_fixture')
+        key = self.root2/'release-issuer'
+        def fresh(name):
+            tool('/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', name)
+            return ' '.join(name.with_suffix('.pub').read_text().split()[:2])
+        trust = auto.release_control.Trust('abc', fence.grant.generation, fresh(key), fresh(self.root2/'lock'))
+        self.enterContext(patch.object(auto.release_control, '_enrollment', return_value=trust))
+        payload = self.ctrl/'automatic-release.json'
+        public(payload, auto._policy(self.state, fence.grant, authority._material()[1], 'image', 'a'*40, '1', 'vol_fixture'))
+        tool('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', key, '-n', auto._PURPOSE, payload)
+        if controlled:
+            from test_release_witness import peer_pins
+            pins = peer_pins(self.root2/'independent', create_keys=signed)
+            store = self.ctrl.parent/'store'
+            store.mkdir(mode=0o700)
+            legacy = store/'release.sqlite3'
+            legacy.touch(mode=0o600)
+            row = ('first', 'actor', 'ticket', 1, 'a'*40, 'time', 'closed', None,
+                   'done', 'deployed', '1', 'a'*40, 'a'*40, 'a'*40)
+            retired = 'retired:' + trust.generation
+            with closing(sqlite3.connect(legacy)) as db:
+                db.execute('CREATE TABLE identity(scope TEXT PRIMARY KEY)')
+                db.execute('INSERT INTO identity VALUES (?)', (retired,))
+                db.execute('CREATE TABLE claims (' + ','.join('c'+str(i) for i in range(14)) + ')')
+                db.execute('INSERT INTO claims VALUES (' + ','.join('?'*14) + ')', row)
+                db.commit()
+            digest = hashlib.sha256(json.dumps([row], separators=(',', ':')).encode()).hexdigest()
+            images = self.ctrl/'release-images.json'
+            public(images, dispatch.image_document(trust, authority._material()[0], payload.read_bytes(),
+                   previous='1'*64, target='2'*64, legacy=digest, recover=not mode.endswith('_denied'), **pins))
+            tool('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', key, '-n', dispatch._PURPOSE, images)
+            public(self.ctrl/'release-images.sig', images.with_suffix('.json.sig').read_bytes())
+        key.unlink()
+        public(self.ctrl/'automatic-release.sig', payload.with_suffix('.json.sig').read_bytes())
+        self.enterContext(patch.object(auto.release_admission, '_history'))
+        self.enterContext(patch.object(auto.resident_release, 'plan', return_value=None))
+
+        # Disposable, dedicated controller agent. The real adapter sees only
+        # a public pin and a socket. The observation agent stays separate.
+        agent = self.ctrl/'lock-attestor.sock'
+        with self.assertRaises(FileNotFoundError):
+            auto._agent(trust)
+        proc = subprocess.Popen(['/usr/bin/ssh-agent', '-D', '-P', '', '-a', agent, '-t', '60'],
+                                env={'LC_ALL':'C'}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, umask=0o077)
+        def stop():
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=3)
+        self.addCleanup(stop)
+        for _ in range(150):
+            if agent.is_socket() or proc.poll() is not None:
+                break
+            await asyncio.sleep(.01)
+        self.assertTrue(agent.is_socket())
+        lock_key = self.root2/'lock'
+        tool('/usr/bin/ssh-add','-q',lock_key,agent=agent)
+        lock_key.unlink()
+        with self.assertRaises(ValueError):
+            auto._agent(replace(trust,controller=trust.issuer))
+        proofs = []
+        original_attest = auto._attest
+        def attest(*args):
+            if proofs and mode.endswith('_replay'):
+                return proofs[0]
+            proof = original_attest(*args)
+            proofs.append(proof)
+            return proof
+        self.enterContext(patch.object(auto, '_attest', side_effect=attest))
+
+        write = backup_runtime.backup
+        def archive(*args, **options):
+            folder, manifest = write(*args, **options)
+            self.tags.append(options['observation'])
+            self.staged = folder
+            self.normal = folder.parent.parent / folder.name
+            self.inode = (folder/'stores'/'squad_plans.json').stat().st_ino
+            if mode.endswith('_withdraw'):
+                payload.unlink()
+            if mode.endswith('_backup'):
+                (folder/'stores'/'squad_plans.json').write_bytes(b'{}')
+            if mode.endswith('_collision'):
+                self.normal.mkdir()
+                (self.normal/'keep').write_bytes(b'prior')
+            if mode.endswith('_unplug'):
+                stop()
+            return folder, manifest
+        self.enterContext(patch.object(backup_runtime, 'backup', archive))
+
+        def coverage(scope, challenge):
+            sample = self.coverage(scope, challenge)
+            if mode.endswith('_active') and fence.authority.read().phase == 'uncertain':
+                return replace(sample, humans=1)
+            return sample
+
+        def send(request):
+            if mode.endswith('_expired'):
+                with patch.object(auto, 'time', Mock(time=lambda: request.expires,
+                                                     monotonic=lambda: request.checked_mono)):
+                    request.require_fresh()
+            request.require_fresh()
+            self.sent.append(request)
+            if mode.endswith('_lost'):
+                raise TimeoutError
+            return True
+        if mode.endswith('_plan'):
+            original = auto.voice_fence.Fence.seal
+            def changed(instance, release):
+                original(instance, release)
+                path = self.root/'squad_plans.json'
+                path.write_bytes(path.read_bytes()+b' ')
+            self.enterContext(patch.object(auto.voice_fence.Fence, 'seal', changed))
+        self.sent = []
+        self.machines = [dict(id='abc', state='started', config=dict(image=env['IMAGE'],
+                               mounts=[dict(path='/data', volume='vol_fixture')]))]
+        host = SimpleNamespace(operations=lambda:self.state, inventory=lambda:self.actual, listen=listener,
+                               coverage=coverage, data=self.root, app=self.root, submit=send,
+                               witness=fence.authority, machines=lambda:self.machines)
+        self.fence = fence
+        def stub(request, *args):
+            return send(request)
+
+        if controlled:
+            old = dispatch._image('a'*40, '1'*64)
+            new = dispatch._image('b'*40, '2'*64)
+            host.running_image = lambda machine: self.sent[-1] if self.sent else old
+            def swap(command, volume, before, ready):
+                after = command[3]
+                self.assertEqual(command, ('flyctl','deploy','--image',after,'--ha=false','--update-only',
+                                           '--only-machines','abc','--strategy','rolling','--app','con9sole-bartender'))
+                self.assertEqual((volume,before), ('vol_fixture',host.running_image('abc')))
+                if mode.endswith('_late_voice'):
+                    self.coverage.side_effect = lambda scope,c: machine.Coverage(c,scope,'3'*64,True,1)
+                if mode.endswith('_late_revoke'):
+                    (self.ctrl/'release-images.sig').unlink()
+                if mode.endswith('_late_agent'):
+                    stop()
+                if mode.endswith('_late_archive'):
+                    (self.normal/'stores'/'squad_plans.json').write_bytes(b'{}')
+                ready()
+                self.sent.append(after)
+                self.machines[0]['config']['image'] = after
+                if mode.endswith('_lost'):
+                    raise TimeoutError
+                if mode.endswith('_different_peer'):
+                    # Wrong certificate only after the acknowledged launch.
+                    root = self.root2/'independent'
+                    (root/'client'/'peer.crt').write_bytes((root/'client'/'local.crt').read_bytes())
+                return True
+            def health(machine, image, binding):
+                self.assertRegex(binding, r"^[0-9a-f]{64}$")
+                sha = ('a' if image == old else 'b') * 40
+                passed = image == old or mode.endswith(('_healthy', '_unconfirmed', '_drift'))
+                return dispatch.Check(sha, sha, (True,)*8+(passed,), True)
+            host.health = health
+            host.launch_once = swap
+            host.recovery_ready = lambda *args: not mode.endswith('_occupied')
+            def inventory():
+                if self.sent and self.sent[-1] == new and not mode.endswith('_drift'):
+                    return replace(self.actual, running='b'*40, active='b'*40)
+                return self.actual
+            host.inventory = inventory
+            if signed:
+                from scripts import release_witness_policy as policy
+                from test_release_witness import signed_peer
+                # Independent host facts are fixtures. The command contains only
+                # the hash, never a request, health result, grant or signing key.
+                captured = []
+                build = auto._request
+                def remember(*args):
+                    req = build(*args)
+                    captured.append(replace(req, manifest='8'*64) if mode.endswith('_wrongcopy') else req)
+                    return req
+                self.enterContext(patch.object(auto, '_request', remember))
+                independent = SimpleNamespace(operations=lambda: self.state, machines=host.machines,
+                                              running_image=host.running_image, health=health,
+                                              request=lambda: captured[0], recovery_ready=host.recovery_ready)
+                if mode.endswith('_disagree'):
+                    independent.health = lambda *a: dispatch.Check('b'*40, 'b'*40, (True,)*9, True)
+                def enroll_peer(path):
+                    return policy.enrolled_store(path, independent, env, ())
+                self.connections = []
+                host.witness = fence.authority = self.enterContext(signed_peer(
+                    self.root2/'independent', fence.authority.read(), enroll_peer, self.connections))
+            if mode.endswith('_healthy'):
+                before = host.witness.read()
+                with closing(sqlite3.connect(legacy)) as db:
+                    for scope, phase, ticket in [('work', 'closed', 'ticket'),
+                            ('retired:' + '0'*32, 'closed', 'ticket'),
+                            (retired, 'held', 'ticket'), (retired, 'uncertain', 'ticket'),
+                            (retired, 'closed', 'changed'), (retired, 'closed', 'ticket')]:
+                        db.execute('UPDATE identity SET scope=?', (scope,))
+                        db.execute('UPDATE claims SET c6=?, c2=?', (phase, ticket))
+                        db.commit()
+                        if (scope, phase, ticket) != (retired, 'closed', 'ticket'):
+                            self.assertIs(await dispatch.supervise(host, env), dispatch.Result.STOPPED)
+                for bad in (dict(RESIDENT_ROUTE='feature'), dict(GITHUB_RUN_ATTEMPT='2'),
+                            dict(PERSISTENT_VOLUME='other')):
+                    self.assertIs(await dispatch.supervise(host, dict(env, **bad)), dispatch.Result.STOPPED)
+                with patch.dict(self.api['/actions/runs/555'], conclusion='failure'):
+                    self.assertIs(await dispatch.supervise(host, env), dispatch.Result.STOPPED)
+                with patch.dict(release.gates, cost=False):
+                    self.assertIs(await dispatch.supervise(host, env), dispatch.Result.STOPPED)
+                self.assertEqual(host.witness.read(), before)
+                self.assertFalse(self.sent or self.tags)
+            result = await dispatch.supervise(host, env)
+            if signed and mode.endswith('_lost'):
+                # The transport changed the simulated machine but lost its
+                # response. Reopen from local facts, never resend or infer success.
+                path = self.root2/'independent'/'mark.db'
+                store = enroll_peer(path)
+                prior = store.apply('read', {})
+                self.assertEqual(prior['phase'], 'uncertain')
+                binding = dispatch.request_digest(captured[0], dispatch.images(auto._approval()))
+                with self.assertRaises(ValueError):
+                    store.apply('send', dict(old=prior, release=binding))
+                with patch.dict(release.gates, approval_current=False), self.assertRaises(ValueError):
+                    enroll_peer(path)
+                self.assertEqual(store.apply('read', {}), prior)
+            if result in (dispatch.Result.HEALTHY, dispatch.Result.RECOVERED):
+                self.assertIs(await dispatch.supervise(host, env), dispatch.Result.STOPPED)
+            return result
+
+        if mode.endswith('_ok'):
+            # All of these must fail before opening a listener or taking a second claim.
+            for extra in (dict(RESIDENT_ROUTE='feature'), dict(GITHUB_RUN_ATTEMPT='2'),
+                          dict(GITHUB_SHA='f'*40), dict(REQUEST='emergency'), dict(PERSISTENT_VOLUME='other'),
+                          dict(GITHUB_EVENT_NAME='workflow_dispatch', REQUEST='emergency')):
+                self.assertIs(await auto.handoff(host, dict(env, **extra), dispatch=stub), auto.Outcome.STOPPED)
+            for name in ('approval_current', 'production_protected', 'range_authorized', 'single_machine',
+                         'independent_coverage', 'cost', 'rollback', 'review_passed'):
+                release.gates[name] = False
+                self.assertIs(await auto.handoff(host, env, dispatch=stub), auto.Outcome.STOPPED)
+                release.gates[name] = True
+            with patch.object(auto, '_approval', return_value=(trust, *authority._material()[1:])):
+                self.assertIs(await auto.handoff(host, env, dispatch=stub), auto.Outcome.STOPPED)
+            self.assertEqual(fence.authority.read().phase, 'held')
+            self.assertFalse(self.sent or self.tags)
+        with patch.object(backup_runtime, 'verified_backup_bytes',
+                          wraps=backup_runtime.verified_backup_bytes) as audit:
+            result = await auto.handoff(host, env, dispatch=stub)
+        if mode.endswith('_ok'):
+            self.assertEqual(len(proofs), 2)
+            self.assertEqual(sum(c.args == (self.normal,) for c in audit.call_args_list), 2)
+            self.assertFalse(self.staged.parent.exists())
+            self.assertEqual((self.normal/'stores'/'squad_plans.json').stat().st_ino, self.inode)
+            self.assertEqual(backup_runtime.completed_backups(self.normal.parent), [self.normal])
+        if fence.authority.read().phase == 'uncertain':
+            self.assertIs(await auto.handoff(host, env, dispatch=stub), auto.Outcome.STOPPED)
+        return result
+
+    async def pinned(self, case, expected, count):
+        outcome, _ = await self.job('direct_shadow_auto_pinned_'+case)
+        self.assertIs(outcome, expected)
+        self.assertEqual(self.sent, [dispatch._image('b'*40,'2'*64),dispatch._image('a'*40,'1'*64)][:count])
+        phase = 'closed' if expected in (dispatch.Result.HEALTHY, dispatch.Result.RECOVERED) else 'uncertain'
+        if case in ('unconfirmed', 'signedpeer_wrongcopy', 'signedpeer_disagree', 'signedpeer_different_peer'):
+            # Denying terminal evidence closes the channel. Check both durable copies.
+            import sqlite3
+            from contextlib import closing
+            with self.fence._transaction() as db:
+                self.assertEqual(self.fence._latest(db)[-1], phase)
+            peer = self.root2/'independent'/'mark.db'
+            with closing(sqlite3.connect(peer.as_uri()+'?mode=ro', uri=True)) as db:
+                body, = db.execute('SELECT record FROM highwater').fetchone()
+                self.assertEqual(json.loads(body)['phase'], phase)
+        else:
+            self.assertEqual(self.fence.authority.read().phase, phase)
+        self.assertIsNone(self.probe.confirmed)
+        self.report.assert_not_awaited()
+
+    async def test_pinned_no_unreserved_entry(self):
+        self.assertFalse(hasattr(dispatch, 'run'))
+        with self.assertRaises(TypeError):
+            await dispatch._run_reserved(object(), {})
+
+    async def test_pinned_signed_witness_success(self):
+        await self.pinned('signedpeer_healthy', dispatch.Result.HEALTHY, 1)
+        self.assertEqual(len(self.connections), 2)
+
+    async def test_pinned_signed_witness_recovery(self):
+        await self.pinned('signedpeer_failed', dispatch.Result.RECOVERED, 2)
+        self.assertEqual(len(self.connections), 3)
+
+    async def test_pinned_signed_witness_disagrees_on_copy(self):
+        await self.pinned('signedpeer_wrongcopy', dispatch.Result.RECONCILE, 0)
+
+    async def test_pinned_signed_witness_restart_on_lost_reply(self):
+        await self.pinned('signedpeer_lost', dispatch.Result.RECONCILE, 1)
+        self.assertEqual(len(self.connections), 1)
+
+    async def test_pinned_signed_witness_changed_peer_after_update(self):
+        await self.pinned('signedpeer_different_peer', dispatch.Result.RECONCILE, 1)
+        self.assertEqual(len(self.connections), 2)
+
+    async def test_pinned_signed_witness_disagrees_on_failure(self):
+        await self.pinned('signedpeer_disagree', dispatch.Result.RECONCILE, 1)
+
+    async def test_pinned_success(self):
+        await self.pinned('healthy', dispatch.Result.HEALTHY, 1)
+
+    async def test_pinned_healthy_without_independent_terminal_receipt(self):
+        await self.pinned('unconfirmed', dispatch.Result.RECONCILE, 1)
+
+    async def test_pinned_runtime_drift_at_close(self):
+        await self.pinned('drift', dispatch.Result.RECONCILE, 1)
+
+    async def test_pinned_voice_changes_in_transport(self):
+        await self.pinned('late_voice', dispatch.Result.RECONCILE, 0)
+
+    async def test_pinned_revoke_in_transport(self):
+        await self.pinned('late_revoke', dispatch.Result.RECONCILE, 0)
+
+    async def test_pinned_agent_gone_in_transport(self):
+        await self.pinned('late_agent', dispatch.Result.RECONCILE, 0)
+
+    async def test_pinned_backup_drift_in_transport(self):
+        await self.pinned('late_archive', dispatch.Result.RECONCILE, 0)
+
+    async def test_pinned_recovery(self):
+        await self.pinned('failed', dispatch.Result.RECOVERED, 2)
+
+    async def test_pinned_lost_result(self):
+        await self.pinned('lost', dispatch.Result.RECONCILE, 1)
+
+    async def test_pinned_recovery_denied(self):
+        await self.pinned('denied', dispatch.Result.RECONCILE, 1)
+
+    async def test_pinned_recovery_occupancy(self):
+        await self.pinned('occupied', dispatch.Result.RECONCILE, 1)
+
+    async def test_automatic_exact_release(self):
+        outcome, stats = await self.job('direct_shadow_auto_ok')
+        self.assertIs(outcome, auto.Outcome.SUBMITTED)
+        self.assertEqual(stats, [1,0,1,4])
+        request, = self.sent
+        self.assertEqual((request.attempt, request.target, request.route, request.manifest),
+                         ('123.1', 'b'*40, 'image', auto.hashlib.sha256((self.normal/'manifest.json').read_bytes()).hexdigest()))
+        self.assertEqual(self.fence.authority.read().phase, 'uncertain')
+        self.assertIsNone(self.probe.confirmed)
+        self.report.assert_not_awaited()
+        self.assertEqual(len(self.tags), 1)
+        self.assertEqual(self.live.fetch.await_count, 2)
+
+    async def test_automatic_image_failure_and_separate_code_rollback(self):
+        # A failed synthetic candidate commits live state before exiting.
+        # Reopen with the previous reader, never rewind the database.
+        import sys
+        import sqlite3
+        from contextlib import closing
+        self.db.execute('CREATE TABLE credits (event TEXT PRIMARY KEY, exp INTEGER, notified INTEGER)')
+        self.db.commit()
+        outcome, _ = await self.job('direct_shadow_auto_failure')
+        self.assertIs(outcome, auto.Outcome.SUBMITTED)
+        request, = self.sent
+        path = 'community_stats.sqlite3'
+        failed = subprocess.run([sys.executable, '-I', '-B', '-c',
+            'import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); '
+            'db.execute("INSERT INTO credits VALUES (?,?,?)", ("event", 5, 1)); '
+            'db.commit(); db.close(); sys.exit(7)', str(self.root/path)],
+            env={'LC_ALL':'C'}, timeout=5)
+        self.assertEqual(failed.returncode, 7)
+        with self.assertRaises(ValueError):
+            request.verify_previous(self.machines, replace(self.actual, running=request.target))
+        with self.assertRaises(ValueError):
+            request.verify_previous(self.machines * 2, self.actual)
+        with patch.dict(self.machines[0]['config']['mounts'][0], volume='other'), self.assertRaises(ValueError):
+            request.verify_previous(self.machines, self.actual)
+        # Simulated host rollback evidence, no Fly API or authority to retry.
+        request.verify_previous(self.machines, self.actual)
+        with closing(sqlite3.connect((self.normal/'stores'/path).as_uri()+'?mode=ro&immutable=1', uri=True)) as copy:
+            self.assertEqual(copy.execute('PRAGMA integrity_check').fetchall(), [('ok',)])
+            self.assertEqual(copy.execute('SELECT * FROM credits').fetchall(), [])
+        with closing(sqlite3.connect(self.root/path)) as current:
+            self.assertEqual(current.execute('INSERT OR IGNORE INTO credits VALUES (?,?,?)',
+                                             ('event', 5, 1)).rowcount, 0)
+            self.assertEqual(current.execute('SELECT * FROM credits').fetchall(), [('event', 5, 1)])
+        self.assertEqual(self.fence.authority.read().phase, 'uncertain')
+        with self.assertRaises(ValueError):
+            self.fence.reconcile()
+        self.fence.authority.terminal = True
+        self.fence.reconcile()
+        self.assertEqual(self.fence.authority.read().phase, 'closed')
+        with self.assertRaises(ValueError):
+            self.fence.claim(self.state.release)
+
+    async def test_automatic_replayed_lock_attestation(self):
+        outcome, _ = await self.job('direct_shadow_auto_replay')
+        self.assertIs(outcome, auto.Outcome.UNCERTAIN)
+        self.assertFalse(self.sent)
+        self.assertEqual(self.fence.authority.read().phase, 'uncertain')
+
+    async def test_automatic_revoked_controller_never_submits(self):
+        outcome, _ = await self.job('direct_shadow_auto_unplug')
+        self.assertIs(outcome, auto.Outcome.STOPPED)
+        self.assertFalse(self.sent)
+        self.assertEqual(self.fence.authority.read().phase, 'held')
+        self.assertTrue(self.staged.is_dir())
+        self.assertFalse(self.normal.exists())
+
+    async def test_automatic_never_overwrites_a_backup(self):
+        outcome, _ = await self.job('direct_shadow_auto_collision')
+        self.assertIs(outcome, auto.Outcome.STOPPED)
+        self.assertEqual((self.normal/'keep').read_bytes(), b'prior')
+        self.assertTrue(self.staged.is_dir())
+        self.assertFalse(self.sent)
+
+    async def test_automatic_lost_reply_not_retried(self):
+        outcome, _ = await self.job('direct_shadow_auto_lost')
+        self.assertIs(outcome, auto.Outcome.UNCERTAIN)
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_automatic_late_occupancy_stops(self):
+        outcome, _ = await self.job('direct_shadow_auto_active')
+        self.assertIs(outcome, auto.Outcome.UNCERTAIN)
+        self.assertFalse(self.sent)
+
+    async def test_automatic_plan_changes_after_seal(self):
+        outcome, _ = await self.job('direct_shadow_auto_plan')
+        self.assertIs(outcome, auto.Outcome.UNCERTAIN)
+        self.assertFalse(self.sent)
+
+    def test_automatic_preserves_original_deadline(self):
+        sample = machine.Window(0, 1, 3, 4, None, 4, 99, ())
+        self.assertEqual(auto._deadline(sample), 4 + auto.REPLY_WINDOW)
+        self.assertEqual(auto._deadline(replace(sample, restored=298, sample=299)), 300)
+        with self.assertRaises(ValueError):
+            auto._deadline(replace(sample, sample=3+auto.REPLY_WINDOW))
+
+    async def test_automatic_expiry_at_send(self):
+        outcome, _ = await self.job('direct_shadow_auto_expired')
+        self.assertIs(outcome, auto.Outcome.UNCERTAIN)
+        self.assertFalse(self.sent)
+
+    def test_automatic_shorter_identity_or_grant_caps_send(self):
+        window = machine.Window(95, 96, 99, 100, None, 1000, 1001, ())
+        fields = dict(target='a', machine='b', attempt='1.1', plan='c', running='d', active='d', image='e')
+        for identity_exp, grant_exp in ((1001, 1030), (1030, 1001)):
+            fence = Mock(start=95, created=995, grant=Mock(expires=grant_exp))
+            with patch.object(auto, 'time') as clock:
+                clock.monotonic.return_value, clock.time.return_value = 100.25, 1000.25
+                req = auto._request(replace(window, expires=identity_exp), fence, fields, 'image', 'x', 'vol')
+                self.assertEqual((req.deadline, req.expires), (101, 1001))
+                req.require_fresh()
+                for mono, wall in ((101, 1000.5), (100.5, 1001), (102, 1002), (100.5, 1000)):
+                    clock.monotonic.return_value, clock.time.return_value = mono, wall
+                    with self.assertRaises(ValueError):
+                        req.require_fresh()
+
+    async def test_automatic_withdrawn_at_backup(self):
+        outcome, _ = await self.job('direct_shadow_auto_withdraw')
+        self.assertIs(outcome, auto.Outcome.STOPPED)
+        self.assertFalse(self.sent)
+        self.assertEqual(self.fence.authority.read().phase, 'held')
+
+    def test_automatic_budget_before_writing(self):
+        from scripts import backup_runtime
+        with patch.object(backup_runtime, 'checked_usage', return_value=Mock(total=10**8, free=17_000_000)):
+            with self.assertRaisesRegex(ValueError, 'reserve'):
+                backup_runtime.backup(self.root, 'b'*40, environ={}, observation='a'*64)
+            self.assertFalse(list((self.root/'release_backups').iterdir()))
+            with self.assertRaises(ValueError):
+                backup_runtime.backup(self.root, 'b'*40, observation='a'*64, prune_if_needed=True)
+
+    async def test_automatic_corrupt_normal_backup(self):
+        outcome, _ = await self.job('direct_shadow_auto_backup')
+        self.assertIs(outcome, auto.Outcome.STOPPED)
+        self.assertFalse(self.sent)
 
     async def start_shadow(self):
         from core import voice_shadow
@@ -803,11 +1313,34 @@ const channel = {
         self.coverage = Mock(side_effect=lambda scope, challenge:
                              machine.Coverage(challenge, scope, '3'*64, True, 0))
 
-    def configure(self):
-        client = enroll.provision_tls(False)
-        bot = enroll.provision_tls(True)
-        enroll.enroll_peer(False, (self.bot/'local.crt').read_bytes(), bot)
-        enroll.enroll_peer(True, (self.ctrl/'local.crt').read_bytes(), client)
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        # One disposable pair of enrolled hosts for this suite. Only the
+        # synthetic TLS material is reusable, never a signer or a receipt.
+        base = Path(cls.enterClassContext(tempfile.TemporaryDirectory(dir='/tmp'))).resolve()
+        cls.client_tls, cls.server_tls = base/'client', base/'server'
+        cls.client_tls.mkdir(0o700)
+        cls.server_tls.mkdir(0o700)
+        with patch.object(identity, '_CONTROLLER', cls.client_tls), patch.object(identity, '_BOT', cls.server_tls):
+            client = enroll.provision_tls(False)
+            bot = enroll.provision_tls(True)
+            enroll.enroll_peer(False, (cls.server_tls/'local.crt').read_bytes(), bot)
+            enroll.enroll_peer(True, (cls.client_tls/'local.crt').read_bytes(), client)
+            enroll.provision_tls(False, workload=True)
+            cls.client_pins, cls.server_pins = identity.pins(False), identity.pins(True)
+
+    def configure(self, *, workload_leaf=False):
+        # Each case can revoke or replace its own leaves without affecting
+        # the next. Never copy a directory, socket, counter or approval.
+        for source, target in ((self.client_tls, self.ctrl), (self.server_tls, self.bot)):
+            names = ('local.crt', 'peer.crt', 'local.key')
+            if workload_leaf and source == self.client_tls:
+                names += ('workload.crt', 'workload.key')
+            for name in names:
+                setup._create(target/name, (source/name).read_bytes())
+        self.assertEqual(identity.pins(False), self.client_pins)
+        self.assertEqual(identity.pins(True), self.server_pins)
         self.enterContext(enroll.signing_session())
 
     def claims(self, audience):

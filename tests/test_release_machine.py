@@ -4,6 +4,15 @@ from scripts.release_machine import validate
 
 
 class ReleaseMachine(unittest.TestCase):
+    def test_only_complete_git_tags_can_include_an_image_digest(self):
+        name = 'registry.fly.io/con9sole-bartender:git-' + 'a'*40 + '@sha256:'
+        self.machine['config']['image'] = name + 'b'*64
+        self.assertEqual(validate([self.machine])['rollback_image'], name + 'b'*64)
+        for bad in (name + 'b'*63, name + 'b'*65, name + 'g'*64, name + 'b'*64 + '@other'):
+            self.machine['config']['image'] = bad
+            with self.assertRaises(ValueError):
+                validate([self.machine])
+
     def setUp(self):
         self.machine = {'id':'9080d6d9a9d168','state':'started','config':{
             'image':'registry.fly.io/con9sole-bartender:deployment-example',

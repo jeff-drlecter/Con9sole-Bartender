@@ -55,7 +55,8 @@ async def _relay(listener, stream):
                     await loop.sock_sendall(peer, frame)
 
 
-async def observe(inventory, acquire, listen, connect, operations, coverage, *, archive=None):
+async def observe(inventory, acquire, listen, connect, operations, coverage, *, archive=None,
+                  held=None, observed=None):
     """Protected host injects a single authority, Bot IPC and independent observations.
 
     acquire opens the existing migrated authority for the exact verified grant.
@@ -75,7 +76,10 @@ async def observe(inventory, acquire, listen, connect, operations, coverage, *, 
             _require((fields['running'], fields['machine'], fields['active']) ==
                      (expected.running, expected.machine, expected.active))
             mandate = await asyncio.to_thread(authority.read, state)
-            fence = await asyncio.to_thread(acquire, mandate.grant)
+            # A protected release controller can already own the exact claim.
+            # Never reacquire it or fall back from a failed read to a new claim.
+            _require((held is None) != (acquire is None))
+            fence = held if held is not None else await asyncio.to_thread(acquire, mandate.grant)
             _require(type(fence) is voice_fence.Fence and fence.grant == mandate.grant)
 
             def checked():
@@ -86,7 +90,7 @@ async def observe(inventory, acquire, listen, connect, operations, coverage, *, 
 
             await asyncio.to_thread(checked)
             _require(await asyncio.to_thread(inventory) == expected)
-            await asyncio.to_thread(fence.claim, state.release)
+            await asyncio.to_thread(fence.check if held is not None else fence.claim, state.release)
 
         def current():
             receiver = inventory()
@@ -114,7 +118,8 @@ async def observe(inventory, acquire, listen, connect, operations, coverage, *, 
                     async with asyncio.TaskGroup() as tasks:
                         relay = tasks.create_task(_relay(listener, dst))
                         result = await link.observe_job(src, current, connect, checked, coverage,
-                                                        before_ack=before_ack, archive=archive)
+                                                        before_ack=before_ack, archive=archive,
+                                                        observed=observed)
                         if result[1] is not Finding.EMPTY_OBSERVED:
                             relay.cancel()
                 return result

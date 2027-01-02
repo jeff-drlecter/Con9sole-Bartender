@@ -64,8 +64,7 @@ g.run(os.environ, sys.argv[1:])' "${@:3}"
 """
 
 REMOTE = r"""
-from pathlib import Path
-import os, sys, shlex
+import os, sys
 # Only the actual socket child below needs the IPC module. Importing it
 # in every fake flyctl invocation also starts loading asyncio for status.
 args = sys.argv[1:]
@@ -78,14 +77,13 @@ if args[:2] == ['deploy', '--image']:
     assert args[2].endswith('git-' + os.environ['GITHUB_SHA'])
     assert args[6] == os.environ['MACHINE']
     sys.exit(1 if os.getenv('FAIL_DEPLOY') else 0)
-if args[0] == 'status':
-    sys.exit(0)
 if args[:2] == ['ssh','console'] and '--machine' not in args:
     assert args[2:5] == ['--app', 'con9sole-bartender', '-C']
     name = 'persisted' if '--match-plans' in args[-1] else 'precheck'
     record(name)
     sys.exit(1 if name == 'persisted' and os.getenv('BUSY') else 0)
-import json, subprocess
+import json, shlex, subprocess
+from pathlib import Path
 remote = shlex.split(args[-1])
 if remote[:2] == ['/bin/sh', '-c']:
     from features.resident_package import encode
@@ -180,7 +178,9 @@ class CutoverTests(unittest.IsolatedAsyncioTestCase):
         (self.root / 'fake.py').write_text(REMOTE)
         (self.root / 'socket_fixture.py').write_text(SOCKET_FIXTURE)
         fly = self.root / 'flyctl'
-        fly.write_text('#!/bin/sh\nexec python -B fake.py "$@"\n')
+        # A status probe has no output or side effect in the fake Fly CLI.
+        # Keep all machine operations, including the actual guard, intact.
+        fly.write_text('#!/bin/sh\nif [ "$1" = status ]; then exit 0; fi\nexec python -B fake.py "$@"\n')
         fly.chmod(0o700)
         self.enterContext(patch.object(ipc, '_PATH', self.root / 'voice' / 'probe.sock'))
         self.enterContext(patch.object(ipc, '_UID', os.geteuid()))

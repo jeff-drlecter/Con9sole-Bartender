@@ -1,6 +1,161 @@
 # Con9sole Bartender Operations
 
-## C9-32 supervised installation candidate
+## C9-32 unattended handoff candidate (inactive)
+
+The installed workflow still requires the supervised procedure below.
+`scripts.release_dispatch.supervise` is the protected host entry for a
+single image release. It passes the required reservation, policy and image plan to
+`_run_reserved` and invokes `scripts.automatic_release.handoff`.
+These have no CLI, deployed caller or default transport. They run on an independently protected controller with a verified
+local checkout and pinned data root. Never execute it from the target checkout
+with production credentials. The job carries observation evidence only.
+
+* First migrate the existing sole ledger under an authorized maintenance
+  window. Do not run separate legacy and new locks. Before claiming, verify
+  the signed mandates, GitHub history and run, existing image and volume,
+  controller identity, current gates and the next epoch against a closed
+  ledger and independent witness. The inner handoff requires that same
+  reservation. Never adopt someone else's claim. The release issuer must separately sign the canonical `_policy` payload under
+  `con9sole.release.automatic.v1` in the controller observation directory
+  (`automatic-release.json` and `automatic-release.sig`). Bind the observation
+  mandate, exact grant, approved history, CI attempt, route, feature switch
+  and both prior receipts. No emergency, rerun, Admin receipt substitution
+  or fallback. Removing either mandate stops further admission.
+* The controller reads the sole ledger and independent witness and signs a
+  fresh nonce for each phase under `con9sole.release.automatic.lock.v1`.
+  Match the policy and reservation while held and again when sealed
+  (uncertain), including the exact archive digest at sealing. Never issue a
+  second reservation or accept a cached signature in the handoff.
+  Use a separately provisioned, single-identity controller agent at
+  `lock-attestor.sock` in the protected controller directory. The controller
+  reconstructs the receipt from the signed mandates, a fresh ledger read,
+  the external witness and, after sealing, the retained archive. It uses
+  the pinned controller public key only. The observation socket cannot
+  substitute for the controller, and no inherited agent is consulted.
+  Keep the agent inaccessible to checkout code, the Bot and the job.
+  If the agent disappears or changes, halt and reconcile the original
+  reservation. Never provision a replacement from the workflow.
+* Reserve space for one verified archive plus the next release and the
+  existing free-space floor. Never prune here. The receiver independently
+  checks the fresh challenge-tagged comparison. After acknowledgement,
+  retain that same directory as the rollback copy under the writer lock.
+  Stop on leftovers, collisions or changed identity. Reconcile interrupted
+  moves manually. Recheck persisted idle state, plan digest, policy and
+  continuous coverage before and after sealing. Do not extend any window.
+* The protected submit adapter must atomically recheck the current grant,
+  pinned image and machine, voice revision, backup and absolute deadline on
+  the same host. Call `request.require_fresh()` after the final readback at
+  dispatch. Both clocks must still be valid under the earliest voice,
+  identity or grant deadline. No enqueue or retry. A sealed fence,
+  cancellation or uncertain result requires independent reconciliation before
+  reuse. A submitted request still needs actual runtime, health, continuity
+  and rollback checks. For a separately authorized code rollback verify
+  the previous image, machine, volume and active version pair. Preserve
+  subsequent writes and delivery receipts. Never rewind data automatically.
+
+The controller requires a separate canonical `release-images.json` and
+`release-images.sig` signed by the pinned issuer for
+`con9sole.release.images.v3`. Build canonical bytes with
+`release_dispatch.image_document` on the independently managed issuer.
+Verify the approved scope before signing. On the original controller, freeze
+all operators and reconcile every claim before retiring the old gate. The
+independent issuer must pin the ordered, closed history (SHA-256 of the
+compact JSON array of all original rows in rowid order, ASCII escaped, no
+trailing newline) as `legacy`. An authorized offline custodian must verify
+that history under an exclusive transaction and retire the old identity to
+`retired:<generation>` in place. Verify old clients refuse acquisition. Keep
+the file in its original protected location and prohibit rollback of that
+store. An idle status, copied history or restored snapshot is insufficient.
+The controller rechecks retirement before claiming, dispatching, recovering
+and closing. The controller and independent witness must both verify v3.
+No runtime path performs retirement, creates a ledger or re-enables the old
+writer. If cutover is interrupted, hold both sides for reconciliation.
+ Bind the exact automatic policy
+digest, both immutable image digests, explicit recovery decision, public
+trust configuration, machine approver and distinct DER SHA-256 fingerprints
+of the witness and supervisor certificates. Old or incomplete plans fail.
+This helper cannot sign or enroll identities.
+Only a trusted supervisor may supply independent image, live readiness and
+terminal health evidence. Bind the single update-only operation to the
+source digest, persistent volume and machine at the send. No build or retry.
+Nine known results for the exact running and active revision are required.
+Only confirmed failure with fresh independent recovery checks, including
+voice, active work, data compatibility and budget, can use the separately
+approved previous digest. Unknown results require reconciliation. Verify
+the original version pair after recovery. Never restore old application data.
+Only close after the terminal result is independently authorized by the
+witness and read back the closed epoch before reporting success. Treat
+any uncertain claim, submission, recovery or close as requiring reconciliation.
+Never infer release of the lock from an exception or an expired grant.
+
+For each controller and witness, prepare independent post-boot readbacks
+with `scripts.release_health.prepare` on the verified runtime side before
+requesting a verdict. Supply the sealed request, immutable signed image plan,
+grant expiry and independently read process start, process instance, image,
+volume, live Bot observer run ID and active SHA. A reconnect invalidates
+the prepared reader even if the new heartbeat was never persisted. Require
+the unique newest run to match the live observer. Authenticate the result over the protected readback
+channel and bind it to that request digest. Never expose the Bot environment
+or raw check output to the controller or witness. The adapter alone provides
+no transport or authority. Keep slow checks outside the one-second witness
+exchange. Eight successful subprocesses and a fresh ninth inspection are
+required. The entire batch expires within 30 seconds or the current grant,
+whichever comes first. A known post-start observer heartbeat aged at least
+120 seconds is a negative only while the original plan, process and schemas
+still match. Missing or pre-start samples, clock drift, errors and partial
+checks cannot authorize recovery. Prepare new evidence after recovery.
+The installed supervised verifier continues to stop on the first error.
+
+Keep the witness on a separate protected host outside the ledger restore
+domain. Its supervisor supplies an exclusive mutually authenticated TLS 1.3
+stream, independent peer pins and a pre-enrolled high-water record. Serve
+one request when readable and close on error. An independent local policy
+must authorize each exact transition, send, recovery and terminal close.
+Reject missing or stale grants. Do not reconstruct the record from the Bot,
+the job or a restored ledger. The witness stores two single-use receipts per
+epoch. It cannot transfer ownership or create a new lock. Any lost reply
+requires reconciliation even if the command never arrived.
+
+Provision a separate private `witness` directory under each protected
+observation root, with its own local.crt, local.key and peer.crt. The server
+name is witness.con9sole.invalid. Only the TLS library loads local keys.
+The independently managed transport provides an already-connected private
+stream to `release_witness.serve_channel` and a fixed private dialer to
+`release_witness.connect_controller`. Neither endpoint opens a listener,
+chooses an address from a job, or installs any credentials. Both sides must
+verify the signed plan independently. Use a fresh session after a confirmed
+update and again after confirmed recovery. Before evaluating health the
+original supervisor must match its in-memory ACK to the witness's durable
+sealed epoch, exact send digest and recovery bit. The witness rechecks local
+authorization and current machine, image and volume without writing. This
+is not reconnection on error. Never redial after an ambiguous send or lost
+readback, reuse a previous session, or adopt a different process's claim.
+
+The independent supervisor opens `scripts.release_witness_policy.enrolled_store`
+before serving the authenticated stream. It must use locally enrolled public
+pins, separate read-only copies of the signed observation, release and image
+documents, verified closed ledger history and its own live evidence. No
+controller private key is copied. Keep the approved pre-cutover context
+separate from the current runtime probes. Never source the history, enrollment,
+sealed request, health or recovery readiness from an incoming witness command.
+The witness reconstructs each phase digest. Its record now binds the exact
+policy at claim time. Reject old schemas and missing data, including after
+restart. No automatic upgrade or reinitialization. A lost response must
+not trigger a second send, even on a new process.
+
+Keep supervision alive outside the machine being replaced. A local agent
+on that machine may check the data and voice state, but cannot attest to
+its own successful replacement. A worker on the same restored disk as
+the ledger cannot be its independent witness. The isolated tests do not
+enroll these endpoints or prove availability across a real update.
+
+Activation requires separately verified issuer isolation, authoritative live
+readbacks, migration of the single lock with its independent witness, a
+bounded submit adapter, capacity and supervised acceptance. Do not enable
+without all of them. Until activation revert this isolated change to withdraw
+it. The current workflow and all recovery procedures remain unchanged.
+
+## C9-32 installed supervised path (#452)
 
 The production workflow in this candidate is unchanged from main at
 `5bf2989`. Merging to main still starts the existing production procedure.
@@ -22,7 +177,9 @@ not guarantee unattended subsequent releases.
 ### Release authority boundary
 
 The admission client reads only the externally managed public enrollment
-`/etc/con9sole-release/authority.json`. It pins Machine, lock generation and
+`/etc/con9sole-release/authority.json` on Linux or the canonical
+`/private/etc/con9sole-release/authority.json` on macOS. Never follow a
+link to a different enrollment or substitute a repository file. It pins Machine, lock generation and
 separate Ed25519 keys for the range issuer and live lock controller. Do not
 bootstrap it from checkout, a job input, an environment assertion or an
 observation key. A missing installation stays CI-only. Incomplete installations
@@ -595,11 +752,27 @@ forward fix under the usual release checks. Do not restore an older receipt stor
 - `/data/game_announcements.json`: newly created games awaiting a manual Update Publisher post.
 - `*.corrupt.<timestamp>`: preserved malformed JSON awaiting manual inspection.
 
-The deployment backup uses `--prune-if-needed --maintain-reserve` after the idle check. When free space falls below twice the size of eligible live files plus 1 MiB, it checks the three newest completed release backups against their manifests and protects them. It verifies older completed backups oldest first and removes only as many as needed. Live stores and incomplete backups are excluded. A failed integrity check or insufficient reclaimable space stops the release before restart. The workflow logs each removed backup ID and the new backup's restore check. Running without flags preserves all backups. The standalone `--prune-if-needed` option retains its original minimum-space behavior.
+The deployment command uses `--prune-if-needed --maintain-reserve` after
+the idle check. The reviewed candidate requires enough space before writing.
+It rotates only after successful in-memory restore and readback. The protected
+image route rotates its retained copy separately after verified health. Both
+paths share the original per-target allowance under the writer lock. Running
+without flags never rotates. Never use the older standalone pressure-only
+mode to maintain an enrolled volume.
+
+Keep the latest five complete copies and the last complete copy in each
+Monday-based Hong Kong week intersecting the trailing calendar month,
+including partial weeks. Count overlaps once. Protect up to three reviewed
+major recovery targets pinned in the writer. A missing pin prevents deletion.
+Duplicate pins, clock reversals, partial copies or inventory changes stop the
+operation. Verify the entire inventory before removing the oldest eligible
+copies. Refresh pins only through review. No periodic job or extra storage.
 
 With both options, each release shares one removal allowance across the minimum-space check and the reserve pass. First use allows up to eight verified backups total. Subsequent releases allow up to three. Under the backup lock, a claim in `release_backups/.retention-v1/<target SHA>` consumes that release's allowance before pruning. An interrupted or repeated target gets no further deletions. Keep this directory across rollbacks. If the mandatory check cannot succeed within the allowance, the deployment stops.
 
-After restore and readback, if less than 10% is available, protect the new backup and the three newest previous copies. Verify older candidates oldest first and stop at 15% free or the remaining allowance, whichever comes first. The target is best effort. Review `space_pruned`, `reserve_pruned`, `pruned_backups` (total), `restore_check`, `free_bytes` and `total_bytes` in the workflow. Never rerun the workflow just to free space. If capacity stays low, investigate growth before the next release.
+The legacy pressure-only estimator does not model weekly selection. Review
+`space_pruned`, `reserve_pruned`, `pruned_backups` (total), `restore_check`,
+`free_bytes` and `total_bytes`. Never rerun a workflow to free space.
 
 Never delete or replace a `/data` file without first making a backup. SQLite is the correct store for event history and statistics at the current single-machine scale; a network database is unnecessary unless multiple writers or substantially higher traffic are introduced.
 
