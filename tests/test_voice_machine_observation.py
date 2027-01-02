@@ -30,17 +30,18 @@ from test_voice_confirmation import frame
 
 # Private test key stays inside an isolated process. Sign synthetic claims only.
 _LAB = """
-const c = require('node:crypto'), fs = require('node:fs');
-const rows = JSON.parse(fs.readFileSync(0, 'ascii'));
+const c = require('node:crypto');
 const {privateKey, publicKey} = c.generateKeyPairSync('rsa', {modulusLength:2048});
 const kid = 'local-fixture';
 const jwk = {...publicKey.export({format:'jwk'}),use:'sig',alg:'RS256',kid};
 const enc = x => Buffer.from(JSON.stringify(x)).toString('base64url');
-const tokens = rows.map(([head, body])=>{
- const s = enc({kid,alg:'RS256',typ:'JWT',...head})+'.'+enc(body);
- return s+'.'+c.sign('RSA-SHA256',Buffer.from(s),privateKey).toString('base64url');
+require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+ const tokens = JSON.parse(line).map(([head, body])=>{
+  const s = enc({kid,alg:'RS256',typ:'JWT',...head})+'.'+enc(body);
+  return s+'.'+c.sign('RSA-SHA256',Buffer.from(s),privateKey).toString('base64url');
+ });
+ process.stdout.write(JSON.stringify([jwk,tokens])+'\\n');
 });
-process.stdout.write(JSON.stringify([jwk,tokens]));
 """
 
 
@@ -822,10 +823,29 @@ const channel = {
                     workflow_sha='b'*40, job_workflow_ref=repo+'/.github/workflows/voice-attest.yml@'+'d'*40,
                     job_workflow_sha='d'*40)
 
+    @classmethod
+    def issuer(cls, node):
+        # One disposable issuer per suite. Every challenge still gets a
+        # fresh signature. No key material on disk or listener on a port.
+        if not hasattr(cls, '_issuer'):
+            client, child = socket.socketpair()
+            cls.addClassCleanup(client.close)
+            with child:
+                proc = subprocess.Popen([node, '-e', _LAB], env={'LC_ALL': 'C'},
+                                        stdin=child, stdout=child)
+            cls.addClassCleanup(proc.wait, timeout=5)
+            cls.addClassCleanup(proc.kill)
+            client.settimeout(6)
+            cls._issuer = client
+            cls.addClassCleanup(delattr, cls, '_issuer')
+        return cls._issuer
+
     def sign(self, rows):
-        data = subprocess.check_output([self.node, '-e', _LAB], env={'LC_ALL': 'C'},
-                                       input=json.dumps(rows).encode(), timeout=6)
-        key, tokens = json.loads(data)
+        channel = self.issuer(self.node)
+        channel.sendall(json.dumps(rows).encode() + b'\n')
+        with channel.makefile('rb') as reply:
+            key, tokens = json.loads(reply.readline(1024 * 1024))
+        self.assertEqual(len(tokens), len(rows))
         self.keys[:] = [key]
         return [value.encode() for value in tokens]
 

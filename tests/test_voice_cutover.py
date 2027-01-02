@@ -66,7 +66,8 @@ g.run(os.environ, sys.argv[1:])' "${@:3}"
 REMOTE = r"""
 from pathlib import Path
 import os, sys, shlex
-from core import voice_probe_ipc as ipc
+# Only the actual socket child below needs the IPC module. Importing it
+# in every fake flyctl invocation also starts loading asyncio for status.
 args = sys.argv[1:]
 def record(name):
     with open('trace', 'a') as out:
