@@ -150,6 +150,24 @@ The existing emergency procedure can refuse a release when it requires the
 installed image to equal the merge's first parent. Keep that veto. Reconcile
 the image through ordinary approved maintenance before relying on it again.
 
+### Read back a natural voice veto
+
+For an already authorised resident change, match the Bot's `Resident activation veto`
+line to the exact target commit and Actions run.attempt. `preparation` means
+the final observation was rejected before staging. `publication` means a
+worker was staged but the last check rejected publication. Only the latter
+tests the final publication boundary. Independently verify the failed job,
+unchanged image and previous active revision, and normal health. Do not
+retry the change to obtain evidence.
+
+The two flags record observed events since the final empty revision, even
+after a leave or resync. They do not establish the sole cause. A join is
+the SDK's observed transition from no room to a room for a human in the
+configured guild. Unknown members, missed events and gaps can leave flags
+false. Missing diagnostics are inconclusive. Never count a routine comparison,
+an in-flight frame or a Fly image replacement as a resident veto. No line
+can approve a release. Retain manual checks and never induce a live incident.
+
 ### Runtime memory
 
 The image includes a fixed numeric lookup script. It uses only POSIX shell

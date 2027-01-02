@@ -189,6 +189,7 @@ class Bot(commands.Bot):
                 )
                 self._voice_monitor = monitor
                 if self.resident_search is not None:
+                    self._voice_probe.activation_events = monitor.activation_events
                     self.resident_search.voice_probe = self._voice_probe
             except Exception:
                 log.warning("Voice comparison unavailable")
