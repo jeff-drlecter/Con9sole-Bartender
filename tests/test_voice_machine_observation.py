@@ -17,7 +17,7 @@ from scripts import voice_observation_enrollment as enroll
 from scripts import voice_machine_observation as machine
 from scripts import voice_workload as workload
 from scripts import voice_direct as direct
-from scripts import automatic_release as auto
+from scripts import automatic_release as auto, release_dispatch as dispatch
 from scripts import voice_release_authority as authority
 from test_voice_fence import setup as setup_fence, proposal
 from scripts import voice_workload_link as link
@@ -525,6 +525,10 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         from types import SimpleNamespace
 
         release = self.state.release
+        controlled = '_pinned_' in mode
+        if controlled:
+            from test_release_witness import separate_peer
+            fence.authority = self.enterContext(separate_peer(self.root2/'independent', fence.authority.read()))
         fence.claim(release)
         env = dict(release.runner, GITHUB_REPOSITORY_ID=workload._ID,
                    GITHUB_REPOSITORY_OWNER_ID=workload._OWNER,
@@ -538,6 +542,12 @@ new AsyncFunction('require','core',script)(modules,toolkit)
         payload = self.ctrl/'automatic-release.json'
         public(payload, auto._policy(self.state, fence.grant, authority._material()[1], 'image', 'a'*40, '1', 'vol_fixture'))
         tool('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', key, '-n', auto._PURPOSE, payload)
+        if controlled:
+            images = self.ctrl/'release-images.json'
+            public(images, auto.release_control._raw(dict(policy=auto.hashlib.sha256(payload.read_bytes()).hexdigest(),
+                   previous='1'*64, target='2'*64, recover=not mode.endswith('_denied'))))
+            tool('/usr/bin/ssh-keygen', '-Y', 'sign', '-f', key, '-n', dispatch._PURPOSE, images)
+            public(self.ctrl/'release-images.sig', images.with_suffix('.json.sig').read_bytes())
         key.unlink()
         public(self.ctrl/'automatic-release.sig', payload.with_suffix('.json.sig').read_bytes())
         self.enterContext(patch.object(auto.release_admission, '_history'))
@@ -625,24 +635,51 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                                coverage=coverage, data=self.root, app=self.root, submit=send,
                                witness=fence.authority, machines=lambda:self.machines)
         self.fence = fence
+        def stub(request, *args):
+            return send(request)
+
+        if controlled:
+            old = dispatch._image('a'*40, '1'*64)
+            new = dispatch._image('b'*40, '2'*64)
+            host.running_image = lambda machine: self.sent[-1] if self.sent else old
+            def swap(command, volume, before, ready):
+                after = command[3]
+                self.assertEqual(command, ('flyctl','deploy','--image',after,'--ha=false','--update-only',
+                                           '--only-machines','abc','--strategy','rolling','--app','con9sole-bartender'))
+                self.assertEqual((volume,before), ('vol_fixture',host.running_image('abc')))
+                ready()
+                self.sent.append(after)
+                self.machines[0]['config']['image'] = after
+                if mode.endswith('_lost'):
+                    raise TimeoutError
+                return True
+            def health(machine, image):
+                sha = ('a' if image == old else 'b') * 40
+                passed = image == old or mode.endswith('_healthy')
+                return dispatch.Check(sha, sha, (True,)*8+(passed,), True)
+            host.health = health
+            host.launch_once = swap
+            host.recovery_ready = lambda *args: not mode.endswith('_occupied')
+            return await dispatch.run(host, env)
+
         if mode.endswith('_ok'):
             # All of these must fail before opening a listener or taking a second claim.
             for extra in (dict(RESIDENT_ROUTE='feature'), dict(GITHUB_RUN_ATTEMPT='2'),
                           dict(GITHUB_SHA='f'*40), dict(REQUEST='emergency'), dict(PERSISTENT_VOLUME='other'),
                           dict(GITHUB_EVENT_NAME='workflow_dispatch', REQUEST='emergency')):
-                self.assertIs(await auto.handoff(host, dict(env, **extra)), auto.Outcome.STOPPED)
+                self.assertIs(await auto.handoff(host, dict(env, **extra), dispatch=stub), auto.Outcome.STOPPED)
             for name in ('approval_current', 'production_protected', 'range_authorized', 'single_machine',
                          'independent_coverage', 'cost', 'rollback', 'review_passed'):
                 release.gates[name] = False
-                self.assertIs(await auto.handoff(host, env), auto.Outcome.STOPPED)
+                self.assertIs(await auto.handoff(host, env, dispatch=stub), auto.Outcome.STOPPED)
                 release.gates[name] = True
             with patch.object(auto, '_approval', return_value=(trust, *authority._material()[1:])):
-                self.assertIs(await auto.handoff(host, env), auto.Outcome.STOPPED)
+                self.assertIs(await auto.handoff(host, env, dispatch=stub), auto.Outcome.STOPPED)
             self.assertEqual(fence.authority.read().phase, 'held')
             self.assertFalse(self.sent or self.tags)
         with patch.object(backup_runtime, 'verified_backup_bytes',
                           wraps=backup_runtime.verified_backup_bytes) as audit:
-            result = await auto.handoff(host, env)
+            result = await auto.handoff(host, env, dispatch=stub)
         if mode.endswith('_ok'):
             self.assertEqual(len(proofs), 2)
             self.assertEqual(sum(c.args == (self.normal,) for c in audit.call_args_list), 2)
@@ -650,8 +687,31 @@ new AsyncFunction('require','core',script)(modules,toolkit)
             self.assertEqual((self.normal/'stores'/'squad_plans.json').stat().st_ino, self.inode)
             self.assertEqual(backup_runtime.completed_backups(self.normal.parent), [self.normal])
         if fence.authority.read().phase == 'uncertain':
-            self.assertIs(await auto.handoff(host, env), auto.Outcome.STOPPED)
+            self.assertIs(await auto.handoff(host, env, dispatch=stub), auto.Outcome.STOPPED)
         return result
+
+    async def pinned(self, case, expected, count):
+        outcome, _ = await self.job('direct_shadow_auto_pinned_'+case)
+        self.assertIs(outcome, expected)
+        self.assertEqual(self.sent, [dispatch._image('b'*40,'2'*64),dispatch._image('a'*40,'1'*64)][:count])
+        self.assertEqual(self.fence.authority.read().phase, 'uncertain')
+        self.assertIsNone(self.probe.confirmed)
+        self.report.assert_not_awaited()
+
+    async def test_pinned_success(self):
+        await self.pinned('healthy', dispatch.Result.HEALTHY, 1)
+
+    async def test_pinned_recovery(self):
+        await self.pinned('failed', dispatch.Result.RECOVERED, 2)
+
+    async def test_pinned_lost_result(self):
+        await self.pinned('lost', dispatch.Result.RECONCILE, 1)
+
+    async def test_pinned_recovery_denied(self):
+        await self.pinned('denied', dispatch.Result.RECONCILE, 1)
+
+    async def test_pinned_recovery_occupancy(self):
+        await self.pinned('occupied', dispatch.Result.RECONCILE, 1)
 
     async def test_automatic_exact_release(self):
         outcome, stats = await self.job('direct_shadow_auto_ok')

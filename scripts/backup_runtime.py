@@ -4,7 +4,8 @@ JSON stores use atomic replacement; SQLite uses the backup API, including WAL.
 Each copied store is reopened and checked before a ready manifest is published.
 Do not restore old notification/XP databases on code rollback.
 """
-from datetime import datetime, timezone
+from calendar import monthrange
+from datetime import datetime, timedelta, timezone
 from contextlib import closing
 import fcntl
 import hashlib
@@ -174,7 +175,117 @@ def ensure_backup_space(destination, required, prune, limit):
     return removed
 
 
-def backup(root, target, *, environ=None, prune_if_needed=False, maintain_reserve=False, observation=None):
+# Exact release targets. Never select by PR order, relative position or user input.
+MAJOR_RECOVERY = (
+    'd1cf8c1bef0d05fdcf8e47dd0dd26c249f773fb3',
+    '9973df27eea3550e7fd2108496888d981c4cc012',
+    '0891db4f1996802e678ed49b94817096fb70cab6',
+)
+HKT = timezone(timedelta(hours=8))
+
+
+def weekly_plan(destination, newest, now, limit):
+    """Pinned restore points plus five newest and one per populated HK week."""
+    if (type(limit) is not int or not 0 <= limit <= FIRST_LIMIT or now.tzinfo is None
+            or destination.resolve(strict=True) != destination or destination.is_mount()):
+        raise ValueError('Invalid rotation budget or time.')
+    now = now.astimezone(HKT)
+    month = now.month - 1 or 12
+    year = now.year - int(month == 12)
+    since = now.replace(year=year, month=month, day=min(now.day, monthrange(year, month)[1]))
+    ready = completed_backups(destination)
+    if (set(destination.iterdir()) - set(ready) - {destination / POLICY_DIR}
+            or not ready or newest != ready[-1]):
+        raise ValueError('Unreconciled backup inventory.')
+    weekly, major, pins = {}, {}, {}
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError('Duplicate backup metadata.')
+        return dict(pairs)
+    previous = None
+    for folder in ready:
+        marker = folder / 'manifest.json'
+        if marker.is_symlink() or marker.stat().st_nlink != 1:
+            raise ValueError('Untrusted marker.')
+        raw = marker.read_bytes()
+        header = json.loads(raw, object_pairs_hook=unique)
+        stamp = datetime.fromisoformat(header['completed_at'])
+        started = datetime.fromisoformat(header['started_at'])
+        if (header['ready'] is not True or stamp.tzinfo is None or started.tzinfo is None
+                or not started <= stamp <= now
+                or not 0 <= (started - datetime.strptime(folder.name[:16], '%Y%m%dT%H%M%SZ')
+                             .replace(tzinfo=timezone.utc)).total_seconds() < 2
+                or (previous is not None and stamp <= previous)):
+            raise ValueError('Unordered or invalid completion.')
+        previous = stamp
+        if stamp >= since:
+            day = stamp.astimezone(HKT).date()
+            weekly[day - timedelta(days=day.weekday())] = folder
+        target = header['target_sha']
+        if target in MAJOR_RECOVERY:
+            if target in major:
+                raise ValueError('Ambiguous recovery point.')
+            major[target] = folder
+        pins[folder] = (folder.stat().st_ino, hashlib.sha256(raw).digest())
+    keep = set(ready[-5:]).union(weekly.values(), major.values())
+    if set(major) != set(MAJOR_RECOVERY) or len(MAJOR_RECOVERY) > 3:
+        # A new or incomplete volume cannot prove which historical points exist.
+        return [], pins
+    return [p for p in ready if p not in keep][:limit], pins
+
+
+def rotate_verified(destination, newest, limit, *, guard=None):
+    """Only after restore, under the existing writer lock and consumed allowance."""
+    now = datetime.now(HKT)
+    targets, expected = weekly_plan(destination, newest, now, limit)
+    if not targets:
+        return 0
+    for path in expected:
+        verified_backup_bytes(path)
+    for i, path in enumerate(targets):
+        if not shutil.rmtree.avoids_symlink_attacks:
+            raise ValueError('Unsafe removal environment.')
+        if guard is not None:
+            guard()
+        verified_backup_bytes(path)
+        remaining, live = weekly_plan(destination, newest, now, limit - i)
+        if live != expected or remaining != targets[i:]:
+            raise ValueError('Backup selection changed.')
+        shutil.rmtree(path)
+        del expected[path]
+    if weekly_plan(destination, newest, now, 0)[1] != expected:
+        raise ValueError('Cannot reconcile rotation.')
+    return len(targets)
+
+
+def rotate_retained(root, target, manifest, guard):
+    """Post-health only. Never prune a comparison or claim a second allowance."""
+    if not re.fullmatch('[0-9a-f]{40}', target) or not re.fullmatch('[0-9a-f]{64}', manifest):
+        raise ValueError('Invalid retained release.')
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        destination = root / 'release_backups'
+        if destination.resolve(strict=True) != destination or destination.is_mount():
+            raise ValueError('Invalid release root.')
+        newest = completed_backups(destination)[-1]
+        verified_backup_bytes(newest)
+        raw = (newest / 'manifest.json').read_bytes()
+        header = json.loads(raw)
+        if (hashlib.sha256(raw).hexdigest() != manifest or header['target_sha'] != target
+                or not re.fullmatch('[0-9a-f]{64}', header['observation'])):
+            raise ValueError('Missing retained release.')
+        guard()
+        limit = claim_limit(destination, target)
+        return rotate_verified(destination, newest, limit, guard=guard) if limit else 0
+    finally:
+        os.close(fd)
+
+
+def backup(root, target, *, environ=None, prune_if_needed=False, maintain_reserve=False, observation=None,
+           rotate=False):
+    if rotate and not maintain_reserve:
+        raise ValueError('Rotation requires a release allowance.')
     if observation is not None and (not re.fullmatch('[0-9a-f]{64}', observation)
                                     or prune_if_needed or maintain_reserve):
         raise ValueError('Invalid observation backup scope.')
@@ -184,7 +295,7 @@ def backup(root, target, *, environ=None, prune_if_needed=False, maintain_reserv
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, observation)
+        return _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, observation, rotate)
     finally:
         os.close(directory)
 
@@ -230,7 +341,7 @@ def _comparison_reserve(destination, files, copies, *, floor=0):
     return budget
 
 
-def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, observation=None):
+def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, observation=None, rotate=False):
     env = os.environ if environ is None else environ
     if not re.fullmatch(r'[0-9a-f]{40}', target):
         raise ValueError('A full target commit SHA is required.')
@@ -275,7 +386,9 @@ def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, obs
         destination = destination / OBSERVATION_DIR
         destination.mkdir(mode=0o700, exist_ok=False)
     limit = claim_limit(destination, target) if maintain_reserve else None
-    removed = 0 if observation is not None else ensure_backup_space(destination, required, prune_if_needed, limit)
+    # Never fall through to the old oldest-first rule on a rotating volume.
+    removed = 0 if observation is not None else ensure_backup_space(destination, required,
+                                                                    prune_if_needed and not rotate, limit)
     folder = destination / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex)
     folder.mkdir(mode=0o700)
     manifest = dict(target_sha=target, started_at=datetime.now(timezone.utc).isoformat(),
@@ -334,7 +447,9 @@ def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, obs
 
     # Extra pruning is allowed only after the new backup and restore succeeded.
     extra = 0
-    if maintain_reserve:
+    if rotate and limit:
+        extra = rotate_verified(destination, folder, limit)
+    elif maintain_reserve and not rotate:
         candidates, _, required = reserve_plan(destination, folder, checked_usage(destination),
                                                limit - removed)
         extra = prune_checked(destination, candidates, required)
@@ -349,7 +464,7 @@ if __name__ == '__main__':
     parser.add_argument('--maintain-reserve', action='store_true')
     args = parser.parse_args()
     folder, result = backup(os.getenv('DRINK_DATA_DIR') or '/data', args.target, prune_if_needed=args.prune_if_needed,
-                            maintain_reserve=args.maintain_reserve)
+                            maintain_reserve=args.maintain_reserve, rotate=args.maintain_reserve)
     usage = checked_usage(folder)
     for item in result['files']:
         if item['path'] == 'squad_plans.json':

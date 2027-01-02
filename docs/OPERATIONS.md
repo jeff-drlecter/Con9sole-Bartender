@@ -3,8 +3,9 @@
 ## C9-32 unattended handoff candidate (inactive)
 
 The installed workflow still requires the supervised procedure below.
-`scripts.automatic_release.handoff` has no CLI, deployed caller or default
-submitter. It runs on an independently protected controller with a verified
+`scripts.release_dispatch.run` invokes `scripts.automatic_release.handoff`
+for the image route. Neither has a CLI, deployed caller or default
+transport. They run on an independently protected controller with a verified
 local checkout and pinned data root. Never execute it from the target checkout
 with production credentials. The job carries observation evidence only.
 
@@ -46,6 +47,29 @@ with production credentials. The job carries observation evidence only.
   and rollback checks. For a separately authorized code rollback verify
   the previous image, machine, volume and active version pair. Preserve
   subsequent writes and delivery receipts. Never rewind data automatically.
+
+The controller requires a separate canonical `release-images.json` and
+`release-images.sig` signed by the pinned issuer for
+`con9sole.release.images.v1`. The record binds the exact automatic policy
+digest, both immutable image digests and an explicit recovery decision.
+Only a trusted supervisor may supply independent image, live readiness and
+terminal health evidence. Bind the single update-only operation to the
+source digest, persistent volume and machine at the send. No build or retry.
+Nine known results for the exact running and active revision are required.
+Only confirmed failure with fresh independent recovery checks, including
+voice, active work, data compatibility and budget, can use the separately
+approved previous digest. Unknown results require reconciliation. Verify
+the original version pair after recovery. Never restore old application data.
+
+Keep the witness on a separate protected host outside the ledger restore
+domain. Its supervisor supplies an exclusive mutually authenticated TLS 1.3
+stream, independent peer pins and a pre-enrolled high-water record. Serve
+one request when readable and close on error. An independent local policy
+must authorize each exact transition, send, recovery and terminal close.
+Reject missing or stale grants. Do not reconstruct the record from the Bot,
+the job or a restored ledger. The witness stores two single-use receipts per
+epoch. It cannot transfer ownership or create a new lock. Any lost reply
+requires reconciliation even if the command never arrived.
 
 Activation requires separately verified issuer isolation, authoritative live
 readbacks, migration of the single lock with its independent witness, a
@@ -641,11 +665,27 @@ forward fix under the usual release checks. Do not restore an older receipt stor
 - `/data/game_announcements.json`: newly created games awaiting a manual Update Publisher post.
 - `*.corrupt.<timestamp>`: preserved malformed JSON awaiting manual inspection.
 
-The deployment backup uses `--prune-if-needed --maintain-reserve` after the idle check. When free space falls below twice the size of eligible live files plus 1 MiB, it checks the three newest completed release backups against their manifests and protects them. It verifies older completed backups oldest first and removes only as many as needed. Live stores and incomplete backups are excluded. A failed integrity check or insufficient reclaimable space stops the release before restart. The workflow logs each removed backup ID and the new backup's restore check. Running without flags preserves all backups. The standalone `--prune-if-needed` option retains its original minimum-space behavior.
+The deployment command uses `--prune-if-needed --maintain-reserve` after
+the idle check. The reviewed candidate requires enough space before writing.
+It rotates only after successful in-memory restore and readback. The protected
+image route rotates its retained copy separately after verified health. Both
+paths share the original per-target allowance under the writer lock. Running
+without flags never rotates. Never use the older standalone pressure-only
+mode to maintain an enrolled volume.
+
+Keep the latest five complete copies and the last complete copy in each
+Monday-based Hong Kong week intersecting the trailing calendar month,
+including partial weeks. Count overlaps once. Protect up to three reviewed
+major recovery targets pinned in the writer. A missing pin prevents deletion.
+Duplicate pins, clock reversals, partial copies or inventory changes stop the
+operation. Verify the entire inventory before removing the oldest eligible
+copies. Refresh pins only through review. No periodic job or extra storage.
 
 With both options, each release shares one removal allowance across the minimum-space check and the reserve pass. First use allows up to eight verified backups total. Subsequent releases allow up to three. Under the backup lock, a claim in `release_backups/.retention-v1/<target SHA>` consumes that release's allowance before pruning. An interrupted or repeated target gets no further deletions. Keep this directory across rollbacks. If the mandatory check cannot succeed within the allowance, the deployment stops.
 
-After restore and readback, if less than 10% is available, protect the new backup and the three newest previous copies. Verify older candidates oldest first and stop at 15% free or the remaining allowance, whichever comes first. The target is best effort. Review `space_pruned`, `reserve_pruned`, `pruned_backups` (total), `restore_check`, `free_bytes` and `total_bytes` in the workflow. Never rerun the workflow just to free space. If capacity stays low, investigate growth before the next release.
+The legacy pressure-only estimator does not model weekly selection. Review
+`space_pruned`, `reserve_pruned`, `pruned_backups` (total), `restore_check`,
+`free_bytes` and `total_bytes`. Never rerun a workflow to free space.
 
 Never delete or replace a `/data` file without first making a backup. SQLite is the correct store for event history and statistics at the current single-machine scale; a network database is unnecessary unless multiple writers or substantially higher traffic are introduced.
 

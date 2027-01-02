@@ -18,7 +18,8 @@ def validate(machines):
     mounts = config.get('mounts', [])
     if not re.fullmatch('[0-9a-f]+', identity) or machine.get('state') != 'started':
         raise ValueError('Existing Bot machine is not started')
-    if not re.fullmatch(r'registry\.fly\.io/con9sole-bartender[:@][A-Za-z0-9:._-]+', image):
+    if not re.fullmatch(r'registry\.fly\.io/con9sole-bartender(?:[:@][A-Za-z0-9:._-]+'
+                        r'|:git-[0-9a-f]{40}@sha256:[0-9a-f]{64})', image):
         raise ValueError('Rollback image is unavailable or unexpected')
     if len(mounts) != 1 or mounts[0].get('path') != '/data' or not mounts[0].get('volume'):
         raise ValueError('Expected the existing persistent /data volume')

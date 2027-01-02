@@ -304,12 +304,12 @@ def transfer_payload(nonce, current, policy, manifest):
                                      policy=hashlib.sha256(policy).hexdigest(), manifest=manifest))
 
 
-async def handoff(host, env):
+async def handoff(host, env, *, dispatch):
     """One protected controller call. A lost submit reply is never retried.
 
     The trusted host pins the data root. The job cannot supply paths.
     coverage() must track the same challenge and invalidate on *any* intervening voice/scope change.
-    submit() must call request.require_fresh() after its last live readback
+    dispatch() must call request.require_fresh() after its last live readback
     immediately before the synchronous single send. Never enqueue.
     """
     sealing = False
@@ -408,7 +408,14 @@ async def handoff(host, env):
         sealing = True
         await asyncio.to_thread(seal)
         request.require_fresh()
-        _require(host.submit(request) is True)
+        def final():
+            _require(_private(normal, stat.S_ISDIR) == snapshot.folder_id
+                     and _manifest(normal, fields, snapshot.tag) == snapshot.digest)
+            fence.require_sealed(state.release)
+            _require(_agent(trust)[0] == agent_pin)
+            boundary()
+
+        _require(dispatch(request, material, fence, state.release, final) is True)
         return Outcome.SUBMITTED
     except Exception:
         return Outcome.UNCERTAIN if sealing else Outcome.STOPPED
