@@ -246,9 +246,12 @@ class PrivateQuestion(discord.ui.Modal, title="私人提問"):
         self.prompt = discord.ui.TextInput(label="只交出今次問題，不包含對話紀錄", max_length=120)
         self.add_item(self.prompt)
 
+    def owns(self, i):
+        return (i.guild_id == config.GUILD_ID and i.channel_id == self.channel
+                and i.user.id == self.owner and not i.user.bot)
+
     async def valid(self, i):
-        if (i.guild_id != config.GUILD_ID or i.channel_id != self.channel
-                or i.user.id != self.owner or i.user.bot or self.pilot.enabled is not True
+        if (not self.owns(i) or self.pilot.enabled is not True
                 or self.pilot.clock() >= self.expiry or not self.pilot.grant_active()):
             return False
         return ((await self.access(i)) is True and self.pilot.enabled is True
@@ -271,11 +274,15 @@ class PrivateConsent(discord.ui.View):
 
     async def decide(self, i, yes):
         if (not i.message or i.message.flags.ephemeral is not True
-                or not await self.form.valid(i) or self.is_finished()):
+                or not self.form.owns(i) or self.is_finished()):
+            return await i.response.send_message(UNAVAILABLE, ephemeral=True, allowed_mentions=NONE)
+        if not yes:
+            # Withdraw before any await, even when fresh access is no longer available.
+            self.stop()
+            return await i.response.edit_message(content="已取消。", view=None, allowed_mentions=NONE)
+        if not await self.form.valid(i) or self.is_finished():
             return await i.response.send_message(UNAVAILABLE, ephemeral=True, allowed_mentions=NONE)
         self.stop()
-        if not yes:
-            return await i.response.edit_message(content="已取消。", view=None, allowed_mentions=NONE)
         await i.response.defer(ephemeral=True, thinking=True)
         try:
             text = await self.form.pilot.ask(self.request, self.frozen,

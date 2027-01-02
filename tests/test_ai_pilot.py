@@ -126,6 +126,89 @@ class PilotChecks(unittest.IsolatedAsyncioTestCase):
         self.assertIn("留一個防中", i.edit_original_response.await_args.kwargs["content"])
         i.channel.send.assert_not_called()
 
+    async def test_private_cancel_wins_before_access_returns(self):
+        import config
+        import discord
+        from unittest.mock import patch
+        from features.ai_mention import PrivateQuestion
+        from quick_bar_fakes import interaction, member
+
+        self.enterContext(patch.object(config, "GUILD_ID", 1))
+
+        def click(owner=10, private=True):
+            i = interaction(member(owner))
+            i.message.flags = discord.MessageFlags(ephemeral=private)
+            return i
+
+        i = click()
+        form = PrivateQuestion(self.svc, i.user.id, i.channel_id, self.ok)
+        form.prompt._value = "合成私人提問"
+        await form.on_submit(i)
+        view = i.response.send_message.await_args.kwargs["view"]
+        accept, cancel = view.children
+        wrong_server, wrong_channel = click(), click()
+        wrong_server.guild_id = 2
+        wrong_channel.channel_id = 101
+        for invalid in (click(11), click(private=False), wrong_server, wrong_channel):
+            await cancel.callback(invalid)
+            self.assertFalse(view.is_finished())
+
+        revoked = click()
+        resume = asyncio.Event()
+
+        async def access(event):
+            if event is revoked:
+                await resume.wait()
+                return False
+            return True
+
+        form.access = access
+        cancelling = asyncio.create_task(cancel.callback(revoked))
+        await asyncio.sleep(0)
+        try:
+            await accept.callback(click())
+        finally:
+            resume.set()
+            await cancelling
+        self.post.assert_not_called()
+        revoked.response.edit_message.assert_awaited_once()
+        self.assertIsNone(revoked.response.edit_message.await_args.kwargs["view"])
+        self.assertTrue(view.is_finished())
+
+    async def test_private_cancel_while_confirmation_is_checking(self):
+        import config
+        import discord
+        from unittest.mock import patch
+        from features.ai_mention import PrivateQuestion
+        from quick_bar_fakes import interaction
+
+        self.enterContext(patch.object(config, "GUILD_ID", 1))
+        i, withdraw = interaction(), interaction()
+        i.message.flags = withdraw.message.flags = discord.MessageFlags(ephemeral=True)
+        form = PrivateQuestion(self.svc, i.user.id, i.channel_id, self.ok)
+        form.prompt._value = "合成私人提問"
+        await form.on_submit(i)
+        accept, cancel = i.response.send_message.await_args.kwargs["view"].children
+        waiting, resume = asyncio.Event(), asyncio.Event()
+
+        async def slow(event):
+            if event is i:
+                waiting.set()
+                await resume.wait()
+            return True
+
+        form.access = slow
+        pending = asyncio.create_task(accept.callback(i))
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=2)
+            await cancel.callback(withdraw)
+        finally:
+            resume.set()
+            await pending
+        withdraw.response.edit_message.assert_awaited_once()
+        self.post.assert_not_called()
+        i.response.defer.assert_not_awaited()
+
     async def test_unsent_access_error_has_no_hold(self):
         self.ok.side_effect = [True, OSError()]
         self.assertIsNone(await self.ask())
