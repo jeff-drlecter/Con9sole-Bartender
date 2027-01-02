@@ -30,7 +30,9 @@ def split(suite):
     for index, group in enumerate(groups):
         if any(next(ids(mod), '').startswith('test_voice_cutover.') for mod in group):
             for target, name in ((1 - index, 'test_voice_machine_observation'),
-                                 (1 - index, 'test_voice_observation_link'),
+                                 # Leave room for the signed recovery cases.
+                                 (index, 'test_voice_observation_link'),
+                                 (index, 'test_scheduled_release'),
                                  (1 - index, 'test_voice_fence'),
                                  (1 - index, 'test_voice_observation_authority'),
                                  # Keep the two Git-backed admission suites off the
