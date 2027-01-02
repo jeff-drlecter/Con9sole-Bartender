@@ -224,7 +224,6 @@ globalThis.fetch = async (url, opts) => {
       command.join(' ') !== '/usr/local/bin/python -I /app/scripts/voice_direct_exec.py' ||
       timeout !== (n===2 ? 300 : 5) || !stdin.startsWith(n+':') || n>3 ||
       Buffer.from(stdin.slice(2),'base64').includes('eyJraWQiOi')) throw Error();
-  if (mode === 'direct_fail') return new Response(JSON.stringify({exit_code:1,stdout:stdin}));
   if (mode === 'direct_drop' && n === 3) throw Error();
   port ??= new net.Socket({fd,readable:true,writable:true});
   const data = await new Promise((resolve,reject) => {
@@ -232,7 +231,9 @@ globalThis.fetch = async (url, opts) => {
     port.once('end',reject);
     port.write(stdin+'\\n');
   });
-  return new Response(JSON.stringify({exit_code:0,exit_signal:0,stderr:'',stdout:data.toString()}));
+  // A nonzero command can still return HTTP 200 with valid TLS bytes.
+  const exit_code = mode === 'direct_fail' ? 1 : 0;
+  return new Response(JSON.stringify({exit_code,exit_signal:0,stderr:'',stdout:data.toString()}));
 };
 function modules(name) {
   if (name !== 'node:tls') return require(name);
@@ -358,6 +359,13 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                 for _ in range(4):
                     data = await reader.readline()
                     if not data:
+                        # Propagate actual client EOF to the synthetic host.
+                        # Do not make both negative fixtures sleep through
+                        # a full real timeout after the job already exited.
+                        if mode in ('direct_drop', 'direct_fail'):
+                            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as lost:
+                                lost.connect(path)
+                                lost.shutdown(socket.SHUT_WR)
                         break
                     try:
                         result = await asyncio.to_thread(direct.bridge.exchange, data.rstrip(b'\n'))
