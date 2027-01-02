@@ -1,5 +1,6 @@
 """Isolated machine identity exercises. No GitHub token request or deploy command."""
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -1073,10 +1074,14 @@ const channel = {
                              machine.Coverage(challenge, scope, '3'*64, True, 0))
 
     def configure(self):
-        client = enroll.provision_tls(False)
-        bot = enroll.provision_tls(True)
-        enroll.enroll_peer(False, (self.bot/'local.crt').read_bytes(), bot)
-        enroll.enroll_peer(True, (self.ctrl/'local.crt').read_bytes(), client)
+        # Simulate two hosts. Each writes only its own temporary directory.
+        # Both fresh certificates must exist before either peer can be pinned.
+        with ThreadPoolExecutor(max_workers=2) as hosts:
+            client, bot = hosts.map(enroll.provision_tls, (False, True))
+            first = hosts.submit(enroll.enroll_peer, False, (self.bot/'local.crt').read_bytes(), bot)
+            second = hosts.submit(enroll.enroll_peer, True, (self.ctrl/'local.crt').read_bytes(), client)
+            first.result()
+            second.result()
         self.enterContext(enroll.signing_session())
 
     def claims(self, audience):
