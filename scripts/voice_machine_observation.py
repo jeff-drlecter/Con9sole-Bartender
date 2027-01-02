@@ -4,6 +4,7 @@ The protected operations adapter supplies authoritative live readbacks. A result
 is a diagnostic, never a release receipt or an alternative v2 confirmation.
 """
 import asyncio
+import hashlib
 from dataclasses import dataclass, replace
 from enum import Enum
 import json
@@ -72,7 +73,7 @@ def preflight(receiver):
         return Readiness.HOLD
 
 
-async def observe(inventory, connect, operations, request_identity, coverage):
+async def observe(inventory, connect, operations, request_identity, coverage, *, archive=None):
     """Protected host entry. Inventory comes from the running image, never the target."""
     try:
         async with asyncio.timeout(REPLY_WINDOW):
@@ -87,7 +88,7 @@ async def observe(inventory, connect, operations, request_identity, coverage):
             _require(record.receiver == receiver)
             return record
         # _stream takes ownership, including when peer authentication fails.
-        result = await control(sock, bound, request_identity, coverage)
+        result = await control(sock, bound, request_identity, coverage, archive=archive)
         return status, result
     except Exception:
         return Readiness.HOLD, Finding.UNKNOWN
@@ -184,7 +185,12 @@ class _Session:
         self.recheck()
 
 
-async def control(sock, operations, request_identity, coverage):
+def _correlation(fields, nonce, challenge):
+    values = [_PROTOCOL, nonce, challenge, *(fields[k] for k in _FIELDS)]
+    return hashlib.sha256(json.dumps(values, separators=(',', ':')).encode('ascii')).hexdigest()
+
+
+async def control(sock, operations, request_identity, coverage, *, archive=None):
     """No Admin interaction. Fail closed on stale or incomplete cross-process evidence."""
     try:
         async with _stream(sock, False) as (reader, writer, channel):
@@ -227,6 +233,17 @@ async def control(sock, operations, request_identity, coverage):
                     if stage == 'final':
                         _require(now < restored + MANUAL_CONFIRM)
                     await _send(writer, 'current', nonce, str(index))
+                    if index == 1 and archive is not None:
+                        async with asyncio.timeout(REPLY_WINDOW):
+                            kind, echo, fresh = await _read(reader)
+                            _require(kind == 'archive' and echo == nonce and _text(_ID, fresh))
+                            await asyncio.to_thread(session.recheck)
+                        # Read back the operator's independently gated backup. No
+                        # default writer, fallback, retry or prune on this channel.
+                        tag = _correlation(session.fields, nonce, fresh)
+                        name = await archive(session.fields['target'], tag)
+                        await asyncio.to_thread(session.recheck)
+                        await _send(writer, 'archived', nonce, tag, name)
                 async with asyncio.timeout(REPLY_WINDOW):
                     _require(await _read(reader) == ['empty_observed', nonce])
                     latest = await asyncio.to_thread(coverage, scope, challenge)
@@ -241,7 +258,7 @@ async def control(sock, operations, request_identity, coverage):
         return Finding.UNKNOWN
 
 
-async def receive(sock, monitor, runtime, inspect, backup):
+async def receive(sock, monitor, runtime, inspect, backup, *, read_archive=None):
     """Bot-side operations use real Gateway revision semantics, no fabricated interactions."""
     try:
         async with _stream(sock, True) as (reader, writer, channel):
@@ -310,7 +327,17 @@ async def receive(sock, monitor, runtime, inspect, backup):
                         await inventory()
                     if index == 0:
                         challenge = object()
-                        receipt = await backup(ctx, challenge)
+                        if read_archive is None:
+                            receipt = await backup(ctx, challenge)
+                        else:
+                            _require(backup is None)
+                            fresh = secrets.token_hex(16)
+                            tag = _correlation(fields, nonce, fresh)
+                            await _send(writer, 'archive', nonce, fresh)
+                            kind, echo, digest, name = await _read(reader)
+                            check()
+                            _require(kind == 'archived' and echo == nonce and digest == tag)
+                            receipt = await asyncio.to_thread(read_archive, ctx, challenge, tag, name)
                         check()
                         _require(type(receipt) is Restore and receipt.verified is True and receipt.context == ctx
                                  and receipt.challenge is challenge and receipt.snapshot == plan)

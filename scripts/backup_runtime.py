@@ -173,14 +173,17 @@ def ensure_backup_space(destination, required, prune, limit):
     return removed
 
 
-def backup(root, target, *, environ=None, prune_if_needed=False, maintain_reserve=False):
+def backup(root, target, *, environ=None, prune_if_needed=False, maintain_reserve=False, observation=None):
+    if observation is not None and (not re.fullmatch('[0-9a-f]{64}', observation)
+                                    or prune_if_needed or maintain_reserve):
+        raise ValueError('Invalid observation backup scope.')
     if maintain_reserve and not prune_if_needed:
         raise ValueError('Reserve maintenance requires explicit pruning approval.')
     root = Path(root).resolve(strict=True)
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return _backup_locked(root, target, environ, prune_if_needed, maintain_reserve)
+        return _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, observation)
     finally:
         os.close(directory)
 
@@ -206,7 +209,7 @@ def copy_store(source, copied, relative):
         source.backup(copied)
 
 
-def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve):
+def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve, observation=None):
     env = os.environ if environ is None else environ
     if not re.fullmatch(r'[0-9a-f]{40}', target):
         raise ValueError('A full target commit SHA is required.')
@@ -286,6 +289,8 @@ def _backup_locked(root, target, environ, prune_if_needed, maintain_reserve):
         for item in manifest['files']:
             if hashlib.sha256((folder / 'stores' / item['path']).read_bytes()).hexdigest() != item['sha256']:
                 raise ValueError('Backup readback failed.')
+        if observation is not None:
+            manifest['observation'] = observation
         manifest.update(ready=True, pruned_backups=removed, completed_at=datetime.now(timezone.utc).isoformat())
         marker = folder / 'manifest.json'
         marker.write_text(json.dumps(manifest, indent=2))

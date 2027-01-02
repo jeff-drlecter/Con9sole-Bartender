@@ -10,10 +10,23 @@ from scripts import voice_direct_exec as bridge
 from scripts import voice_fence
 from scripts import voice_release_authority as authority
 from scripts import voice_machine_observation as machine
+from scripts import voice_observation_identity as identity
 from scripts import voice_workload_link as link
 from scripts.voice_cutover import REPLY_WINDOW
 from scripts.voice_observation import Finding
 from scripts.voice_observation_authority import _private, _require
+
+
+async def connect_shadow():
+    """Fixed local transport. Bot identity is checked separately by mutual TLS."""
+    peer = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        peer.setblocking(False)
+        await asyncio.get_running_loop().sock_connect(peer, str(identity._BOT / 'shadow.sock'))
+        return peer
+    except BaseException:
+        peer.close()
+        raise
 
 
 async def _relay(listener, stream):
@@ -42,7 +55,7 @@ async def _relay(listener, stream):
                     await loop.sock_sendall(peer, frame)
 
 
-async def observe(inventory, acquire, listen, connect, operations, coverage):
+async def observe(inventory, acquire, listen, connect, operations, coverage, *, archive=None):
     """Protected host injects a single authority, Bot IPC and independent observations.
 
     acquire opens the existing migrated authority for the exact verified grant.
@@ -101,7 +114,7 @@ async def observe(inventory, acquire, listen, connect, operations, coverage):
                     async with asyncio.TaskGroup() as tasks:
                         relay = tasks.create_task(_relay(listener, dst))
                         result = await link.observe_job(src, current, connect, checked, coverage,
-                                                        before_ack=before_ack)
+                                                        before_ack=before_ack, archive=archive)
                         if result[1] is not Finding.EMPTY_OBSERVED:
                             relay.cancel()
                 return result

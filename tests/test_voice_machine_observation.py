@@ -9,7 +9,8 @@ import subprocess
 import tempfile
 import textwrap
 import time
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
+import os
 
 from scripts import voice_observation_enrollment as enroll
 from scripts import voice_machine_observation as machine
@@ -451,7 +452,8 @@ new AsyncFunction('require','core',script)(modules,toolkit)
                     try:
                         result = await asyncio.to_thread(direct.bridge.exchange, data.rstrip(b'\n'))
                     except ValueError:
-                        if mode not in ('direct_revoke', 'direct_withdraw', 'direct_advanced'):
+                        if (mode not in ('direct_revoke', 'direct_withdraw', 'direct_advanced')
+                                and not mode.startswith('direct_shadow_')):
                             raise
                         break
                     writer.write(result)
@@ -459,13 +461,125 @@ new AsyncFunction('require','core',script)(modules,toolkit)
             finally:
                 writer.close()
                 await writer.wait_closed()
+        archive = None
+        if mode.startswith('direct_shadow'):
+            from scripts import backup_runtime
+            await self.start_shadow()
+            connect = direct.connect_shadow
+
+            async def archive(target, tag):
+                self.tags.append(tag)
+                if mode == 'direct_shadow_stale':
+                    tag = '0' * 64
+                folder, _ = await asyncio.to_thread(backup_runtime.backup, self.root, target,
+                                                    environ={}, observation=tag)
+                if mode == 'direct_shadow_corrupt':
+                    (folder/'stores'/'squad_plans.json').write_bytes(b'{}')
+                if mode == 'direct_shadow_revoke':
+                    (self.bot/'shadow-only').unlink()
+                if mode == 'direct_shadow_restart':
+                    self.live.monitor.invalidate()
+                if mode == 'direct_shadow_manual':
+                    self.probe.attempts.add('456.1')
+                if mode == 'direct_shadow_version':
+                    self.live.monitor.bot.resident_search = object()
+                return folder.name
+
         with patch.object(machine.readback, 'lock_status', side_effect=AssertionError('Mac lock')):
             result, _ = await asyncio.wait_for(asyncio.gather(
-                direct.observe(lambda:self.actual, acquire, listener, connect, lambda:self.state, self.coverage),
+                direct.observe(lambda:self.actual, acquire, listener, connect, lambda:self.state, self.coverage,
+                               archive=archive),
                 fly()), 12)
         with self.assertRaises(ValueError):
             fence.claim(self.state.release)
         return result
+
+    async def start_shadow(self):
+        from core import voice_shadow
+        self.enterContext(patch.dict(os.environ, DRINK_DATA_DIR=str(self.root), RESIDENT_SEARCH='0'))
+        self.enterContext(patch.object(voice_shadow, '_DATA', self.root))
+        self.enterContext(patch.object(voice_shadow, '_APP', self.root))
+        monitor = self.live.monitor
+        client = monitor.bot
+        client.resident_search = None
+        client._reported_release_ready = True
+        public(self.bot/'shadow-only', f'{machine._PROTOCOL} {"a"*40} abc {identity.pins(True)[0]}'.encode())
+        client._voice_shadow = await voice_shadow.start(monitor)
+        self.addAsyncCleanup(client._voice_shadow.close)
+        self.tags = []
+
+    async def test_direct_shadow(self):
+        self.assertEqual(await self.job('direct_shadow'),
+                         ((machine.Readiness.COMPATIBLE, Finding.EMPTY_OBSERVED), [1,0,1,4]))
+        self.assertEqual(len(self.tags), 1)
+        self.backup.assert_not_awaited()
+        self.assertIsNone(self.probe.pair)
+        self.assertIsNone(self.probe.confirmed)
+        self.report.assert_not_awaited()
+
+    async def test_shadow_wrong_attempt(self):
+        await self.shadow_hold('stale')
+
+    async def test_shadow_invalid_archive(self):
+        await self.shadow_hold('corrupt')
+
+    async def test_shadow_revoked(self):
+        await self.shadow_hold('revoke')
+
+    async def test_shadow_restart(self):
+        await self.shadow_hold('restart')
+
+    async def test_shadow_concurrent_manual(self):
+        await self.shadow_hold('manual')
+
+    async def test_shadow_version(self):
+        await self.shadow_hold('version')
+
+    def test_tag_never_allows_retention(self):
+        from scripts import backup_runtime
+        with self.assertRaisesRegex(ValueError, 'Invalid observation backup scope'):
+            backup_runtime.backup(self.root, 'b'*40, environ={}, observation='a'*64, prune_if_needed=True)
+        self.assertFalse((self.root/'release_backups').exists())
+
+    async def shadow_hold(self, mode):
+        (_, finding), calls = await self.job('direct_shadow_' + mode)
+        self.assertIs(finding, Finding.UNKNOWN)
+        self.assertEqual(len(self.tags), 1)
+        self.assertEqual(calls[1], 1)
+        self.assertIsNone(self.probe.confirmed)
+
+    async def test_bot_shadow_lifecycle(self):
+        from bot import Bot
+        from core import voice_shadow
+        self.configure()
+        self.enterContext(patch.object(voice_shadow, '_DATA', self.root))
+        self.enterContext(patch.object(voice_shadow, '_APP', self.root))
+        self.enterContext(patch.dict(os.environ, dict(FLY_APP_NAME='con9sole-bartender',
+                          DRINK_DATA_DIR=str(self.root),
+                          APP_COMMIT='a'*40, FLY_MACHINE_ID='abc', REQUIRE_PERSISTENT_DATA='0')))
+        self.enterContext(patch('core.voice_probe_ipc.start_probe', new=AsyncMock(return_value=self.probe)))
+        self.enterContext(patch.object(self.probe, 'close', new=AsyncMock()))
+        self.enterContext(patch.object(Bot, 'load_extension', new=AsyncMock()))
+        path = self.bot/'shadow.sock'
+        for marker in ('', 'wrong', 'valid', 'occupied'):
+            if marker == 'wrong':
+                public(self.bot/'shadow-only', b'wrong')
+            if marker == 'valid':
+                public(self.bot/'shadow-only', f'{machine._PROTOCOL} {"a"*40} abc {identity.pins(True)[0]}'.encode())
+            if marker == 'occupied':
+                public(path, b'unrelated')
+            async with Bot() as client:
+                client.command_sync.sync = AsyncMock()
+                await client.setup_hook()
+                self.assertIs(client._voice_probe, self.probe)
+                self.assertEqual(client._voice_shadow is not None, marker == 'valid')
+                if marker == 'valid':
+                    self.assertTrue(path.is_socket())
+                    self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            if marker == 'occupied':
+                self.assertEqual(path.read_bytes(), b'unrelated')
+            else:
+                self.assertFalse(path.exists())
 
     async def test_direct_pinned_job_no_mac(self):
         self.assertEqual(await self.job('direct'),

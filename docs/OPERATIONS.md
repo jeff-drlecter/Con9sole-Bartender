@@ -23,6 +23,33 @@ Never retry an uncertain handoff or clear its lock. No later dispatch identity, 
 adapter, automatic first install or new permission is included. Discard this isolated
 commit to return to the prior draft without changing the running Bot.
 
+### One supervised installation is a condition, not a proven outcome
+
+Keep the installed v2 probe and its human confirmation intact. This image can
+also start a **comparison-only** receiver in the Bot process. No enrollment,
+no listener. In a separately provisioned private Bot directory the exact
+`shadow-only` record binds protocol, installed image, Machine and certificate
+pair. Only the local `shadow.sock` accepts a mutually authenticated session.
+An occupied path is never replaced. A crash leaving that path, missing trust
+or a different workload requires reconciliation. Do not fall back to TCP.
+
+The isolated direct host uses `connect_shadow` and an independently gated
+archive adapter. Only after the first live sample can the adapter correlate
+an online backup to this session and its fresh challenge. The Bot checks the
+returned backup under the fixed data directory, including the plan digest
+and every file checksum. It never writes or prunes a backup. Tagged backups
+cannot request pruning. The production backup command is unchanged and cannot
+serve as this adapter. An untagged archive or old success cannot satisfy it.
+
+No host adapter, issuer, lock migration, enrollment, new production permission
+or automatic activation is installed by this change. Before arranging even
+the supervised step, verify the independent authority and sole lock, the full
+pending range and both sides of a supported handoff. Rehearse the subsequent
+authorized release without a human, including failed handoff and rollback.
+After installation require a live comparison and a separately reviewed
+controller before any change to the installed cutover condition. A diagnostic
+success never satisfies that condition. Discard the draft for rollback.
+
 ## Production
 
 - GitHub repository: `jeff-drlecter/Con9sole-Bartender`

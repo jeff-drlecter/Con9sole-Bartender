@@ -64,6 +64,7 @@ class Bot(commands.Bot):
         self._reported_release_ready = False
         self._voice_monitor = None
         self._voice_probe = None
+        self._voice_shadow = None
         self._voice_recovery = None
 
     async def connect(self, *, reconnect: bool = True) -> None:
@@ -104,6 +105,12 @@ class Bot(commands.Bot):
         super().dispatch(event, *args, **kwargs)
 
     async def close(self):
+        if self._voice_shadow is not None:
+            shadow, self._voice_shadow = self._voice_shadow, None
+            try:
+                await shadow.close()
+            except Exception:
+                log.warning("Voice observation shutdown incomplete")
         if self.resident_search is not None:
             await self.resident_search.close()
         if self._voice_probe is not None:
@@ -180,6 +187,12 @@ class Bot(commands.Bot):
                 self._voice_monitor = monitor
             except Exception:
                 log.warning("Voice comparison unavailable")
+            if self._voice_monitor is not None:
+                try:
+                    from core.voice_shadow import start
+                    self._voice_shadow = await start(self._voice_monitor)
+                except Exception:
+                    log.warning("Private observation unavailable")
 
     async def on_ready(self) -> None:
         if self._voice_recovery is not None and (not self.ws or not self.ws.open):

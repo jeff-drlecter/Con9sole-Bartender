@@ -134,7 +134,7 @@ class _Exchange:
         return assertion
 
 
-async def observe_job(sock, inventory, connect, operations, coverage, *, before_ack=None):
+async def observe_job(sock, inventory, connect, operations, coverage, *, before_ack=None, archive=None):
     """Run the observer once. The host supplies current protected readbacks.
 
     A connected job never owns the lock or chooses the target. The terminal
@@ -171,7 +171,9 @@ async def observe_job(sock, inventory, connect, operations, coverage, *, before_
                     previous = challenge
                     return coverage(scope, challenge)
 
-                status, finding = await machine.observe(runtime, connect, readback, job.request, checked_coverage)
+                options = {} if archive is None else {'archive': archive}
+                status, finding = await machine.observe(runtime, connect, readback, job.request, checked_coverage,
+                                                        **options)
                 if finding is Finding.EMPTY_OBSERVED:
                     _require(job.used)
                     async with asyncio.timeout(REPLY_WINDOW):
