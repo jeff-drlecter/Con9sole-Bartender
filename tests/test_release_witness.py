@@ -148,6 +148,16 @@ class WitnessTests(unittest.TestCase):
                 remote.after_update(self.sealed, '3'*64)
             self.assertEqual(called, [])
 
+    def test_peer_disappearing_before_handshake_ends_only_that_channel(self):
+        from unittest.mock import Mock, patch
+        root = self.root / 'early'
+        pins = peer_pins(root, create_keys=True)
+        self.store.client_pin = pins['supervisor']
+        with patch.object(witness, '_channel_root', return_value=root/'server'), \
+             patch.object(ssl.SSLContext, 'wrap_socket', side_effect=OSError(22, 'peer closed')):
+            self.assertIsNone(witness.serve_channel(Mock(), self.store, pins))
+        self.assertEqual(self.store.apply('read', {}), asdict(self.old))
+
     def test_lost_ack_is_scoped_to_stream_and_receipt_survives(self):
         from contextlib import nullcontext
         from unittest.mock import Mock, patch

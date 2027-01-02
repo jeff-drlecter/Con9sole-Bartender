@@ -6,6 +6,7 @@ The witness DB lives outside the controller's failure and restore domain.
 """
 from contextlib import closing
 from dataclasses import asdict
+import errno
 import hashlib
 import secrets
 import sqlite3
@@ -260,8 +261,15 @@ def _connect(raw, plan, server):
     _private(root/'local.key', stat.S_ISREG)
     ctx.load_cert_chain(root/'local.crt', root/'local.key', password=lambda: b'')
     raw.settimeout(_SECONDS)
-    sock = ctx.wrap_socket(raw, server_side=server,
-                           server_hostname=None if server else 'witness.con9sole.invalid')
+    try:
+        sock = ctx.wrap_socket(raw, server_side=server,
+                               server_hostname=None if server else 'witness.con9sole.invalid')
+    except OSError as exc:
+        # macOS getpeername() on an already closed peer can return EINVAL
+        # before the TLS handshake even starts. Scope only this socket error.
+        if exc.errno in (errno.EINVAL, errno.ENOTCONN):
+            raise ConnectionAbortedError('witness disconnected during handshake') from exc
+        raise
     try:
         _peer(sock, plan[peer], server)
         return sock
